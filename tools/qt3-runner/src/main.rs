@@ -1,0 +1,330 @@
+//! A dependency-free runner for the W3C QT3 test suite
+//! (<https://github.com/w3c/qt3tests>), restricted to tests applicable to
+//! XPath 3.1.
+//!
+//! Usage: `qt3-runner [QT3_DIR] [--filter PREFIX] [--report FILE] [--verbose]`
+//!
+//! The suite is not bundled: clone it into `tests/conformance/qt3tests`
+//! (see `tests/conformance/README.md`). Every test receives exactly one of
+//! the statuses pass, fail, unsupported or not-applicable; nothing is
+//! counted as passed unless its assertion was evaluated and held.
+
+#![forbid(unsafe_code)]
+
+mod assertions;
+mod catalog;
+mod dependencies;
+mod environment;
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use pegnix::{Error, EvaluationLimits, Node, Sequence, XPath};
+
+use catalog::{attr, child, children};
+use environment::{DocumentCache, Environment};
+
+/// The result of evaluating a test expression.
+pub type Outcome = Result<Sequence, Error>;
+
+/// The verdict of an assertion.
+pub enum Verdict {
+    Pass,
+    Fail(String),
+    Unsupported(String),
+}
+
+#[derive(Default, Clone, Copy)]
+struct Totals {
+    pass: usize,
+    fail: usize,
+    unsupported: usize,
+    not_applicable: usize,
+}
+
+impl Totals {
+    fn add(&mut self, other: Totals) {
+        self.pass += other.pass;
+        self.fail += other.fail;
+        self.unsupported += other.unsupported;
+        self.not_applicable += other.not_applicable;
+    }
+
+    fn total(&self) -> usize {
+        self.pass + self.fail + self.unsupported + self.not_applicable
+    }
+}
+
+struct Options {
+    root: PathBuf,
+    filter: Option<String>,
+    report: PathBuf,
+    verbose: bool,
+}
+
+fn parse_args() -> Result<Options, String> {
+    let mut options = Options {
+        root: PathBuf::from("tests/conformance/qt3tests"),
+        filter: None,
+        report: PathBuf::from("tests/conformance/reports/qt3-report.txt"),
+        verbose: false,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--filter" => options.filter = Some(args.next().ok_or("--filter needs a value")?),
+            "--report" => options.report = PathBuf::from(args.next().ok_or("--report needs a value")?),
+            "--verbose" => options.verbose = true,
+            "--help" | "-h" => {
+                return Err("usage: qt3-runner [QT3_DIR] [--filter PREFIX] [--report FILE] [--verbose]".into());
+            }
+            other => options.root = PathBuf::from(other),
+        }
+    }
+    Ok(options)
+}
+
+fn run_expression(expression: &str, env: &Environment) -> Outcome {
+    let mut builder = XPath::builder();
+    for (prefix, uri) in &env.namespaces {
+        builder = builder.namespace(prefix, uri)?;
+    }
+    for (name, _) in &env.variables {
+        builder = builder.variable(name)?;
+    }
+    if let Some(ns) = &env.default_element_namespace {
+        builder = builder.default_element_namespace(ns);
+    }
+    if let Some(uri) = &env.static_base_uri {
+        builder = builder.base_uri(uri);
+    }
+    let compiled = builder.compile(expression)?;
+    let limits =
+        EvaluationLimits { max_sequence_length: 2_000_000, max_string_length: 64 << 20, ..EvaluationLimits::default() };
+    let mut evaluation = compiled.context().limits(limits);
+    if let Some(item) = &env.context_item {
+        evaluation = evaluation.item(item.clone());
+    }
+    for (name, value) in &env.variables {
+        evaluation = evaluation.variable(name, value.clone())?;
+    }
+    evaluation.evaluate()
+}
+
+struct Runner {
+    global_environments: HashMap<String, Environment>,
+    cache: DocumentCache,
+    failures: Vec<String>,
+    unsupported: BTreeMap<String, usize>,
+    verbose: bool,
+}
+
+impl Runner {
+    fn environment(&mut self, test_case: &Node, local: &HashMap<String, Environment>, directory: &Path) -> Environment {
+        match child(test_case, "environment") {
+            Some(env) => match attr(&env, "ref") {
+                Some(name) => {
+                    local.get(&name).or_else(|| self.global_environments.get(&name)).cloned().unwrap_or_else(|| {
+                        Environment {
+                            unsupported: Some(format!("unknown environment {name}")),
+                            ..Environment::default()
+                        }
+                    })
+                }
+                None => environment::load(&env, directory, &mut self.cache),
+            },
+            None => Environment::default(),
+        }
+    }
+
+    fn run_test_case(
+        &mut self,
+        set: &str,
+        test_case: &Node,
+        local: &HashMap<String, Environment>,
+        directory: &Path,
+    ) -> Totals {
+        let mut totals = Totals::default();
+        let name = attr(test_case, "name").unwrap_or_default();
+        if let Err(reason) = dependencies::check(test_case) {
+            if self.verbose {
+                println!("n/a  {set}/{name}: {reason}");
+            }
+            totals.not_applicable += 1;
+            return totals;
+        }
+        let env = self.environment(test_case, local, directory);
+        let expression = match child(test_case, "test") {
+            Some(t) => match attr(&t, "file") {
+                Some(f) => std::fs::read_to_string(directory.join(f)).unwrap_or_default(),
+                None => t.string_value(),
+            },
+            None => String::new(),
+        };
+        let verdict = if let Some(reason) = &env.unsupported {
+            Verdict::Unsupported(reason.clone())
+        } else {
+            match assertions::result_assertion(test_case) {
+                None => Verdict::Unsupported("test case has no result".into()),
+                Some(assertion) => {
+                    let run = catch_unwind(AssertUnwindSafe(|| {
+                        let outcome = run_expression(&expression, &env);
+                        assertions::evaluate(&assertion, &outcome)
+                    }));
+                    run.unwrap_or_else(|_| Verdict::Fail("PANIC during evaluation".into()))
+                }
+            }
+        };
+        match verdict {
+            Verdict::Pass => totals.pass += 1,
+            Verdict::Fail(message) => {
+                totals.fail += 1;
+                self.failures.push(format!("FAIL {set}/{name}: {message}\n     expr: {}", expression.trim()));
+            }
+            Verdict::Unsupported(message) => {
+                totals.unsupported += 1;
+                let key: String = message.chars().take(80).collect();
+                *self.unsupported.entry(key).or_default() += 1;
+            }
+        }
+        totals
+    }
+
+    fn run_test_set(&mut self, path: &Path) -> Result<(String, Totals), String> {
+        let loaded = catalog::load(path)?;
+        let set = attr(&loaded.element, "name").unwrap_or_default();
+        let mut totals = Totals::default();
+        let cases: Vec<Node> = children(&loaded.element, "test-case").collect();
+        if dependencies::check(&loaded.element).is_err() {
+            totals.not_applicable += cases.len();
+            return Ok((set, totals));
+        }
+        let mut local = HashMap::new();
+        for env in children(&loaded.element, "environment") {
+            if let Some(name) = attr(&env, "name") {
+                let e = environment::load(&env, &loaded.directory, &mut self.cache);
+                local.insert(name, e);
+            }
+        }
+        for case in &cases {
+            let t = self.run_test_case(&set, case, &local, &loaded.directory);
+            totals.add(t);
+        }
+        Ok((set, totals))
+    }
+}
+
+fn run(options: Options) -> Result<(), String> {
+    let catalog_path = options.root.join("catalog.xml");
+    let catalog = catalog::load(&catalog_path).map_err(|e| {
+        format!("{e}\nThe QT3 suite is expected in {} (see tests/conformance/README.md)", options.root.display())
+    })?;
+    let mut runner = Runner {
+        global_environments: HashMap::new(),
+        cache: DocumentCache::default(),
+        failures: Vec::new(),
+        unsupported: BTreeMap::new(),
+        verbose: options.verbose,
+    };
+    for env in children(&catalog.element, "environment") {
+        if let Some(name) = attr(&env, "name") {
+            let e = environment::load(&env, &catalog.directory, &mut runner.cache);
+            runner.global_environments.insert(name, e);
+        }
+    }
+    let mut grand = Totals::default();
+    let mut lines = Vec::new();
+    let mut load_errors = Vec::new();
+    for set in children(&catalog.element, "test-set") {
+        let (Some(name), Some(file)) = (attr(&set, "name"), attr(&set, "file")) else {
+            continue;
+        };
+        if options.filter.as_ref().is_some_and(|f| !name.starts_with(f.as_str())) {
+            continue;
+        }
+        match runner.run_test_set(&catalog.directory.join(&file)) {
+            Ok((set_name, totals)) => {
+                grand.add(totals);
+                lines.push(format!(
+                    "{set_name:<40} pass {:>5}  fail {:>5}  unsupported {:>5}  n/a {:>5}",
+                    totals.pass, totals.fail, totals.unsupported, totals.not_applicable
+                ));
+            }
+            Err(e) => load_errors.push(e),
+        }
+    }
+    let applicable = grand.pass + grand.fail + grand.unsupported;
+    let summary = format!(
+        "QT3 (XPath 3.1) results\n\
+         total tests:     {}\n\
+         passed:          {}\n\
+         failed:          {}\n\
+         unsupported:     {}\n\
+         not applicable:  {}\n\
+         pass rate (of applicable): {:.1}%\n\
+         test sets that failed to load: {}\n",
+        grand.total(),
+        grand.pass,
+        grand.fail,
+        grand.unsupported,
+        grand.not_applicable,
+        if applicable == 0 { 0.0 } else { grand.pass as f64 * 100.0 / applicable as f64 },
+        load_errors.len()
+    );
+    println!("{summary}");
+    if let Some(dir) = options.report.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut report = String::new();
+    report.push_str(&summary);
+    report.push_str("\nPer test set:\n");
+    for l in &lines {
+        report.push_str(l);
+        report.push('\n');
+    }
+    report.push_str("\nUnsupported reasons:\n");
+    let mut reasons: Vec<_> = runner.unsupported.iter().collect();
+    reasons.sort_by(|a, b| b.1.cmp(a.1));
+    for (reason, count) in reasons {
+        report.push_str(&format!("{count:>6}  {reason}\n"));
+    }
+    report.push_str("\nLoad errors:\n");
+    for e in &load_errors {
+        report.push_str(e);
+        report.push('\n');
+    }
+    report.push_str("\nFailures:\n");
+    for f in &runner.failures {
+        report.push_str(f);
+        report.push('\n');
+    }
+    let mut file = std::fs::File::create(&options.report).map_err(|e| e.to_string())?;
+    file.write_all(report.as_bytes()).map_err(|e| e.to_string())?;
+    println!("report written to {}", options.report.display());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let options = match parse_args() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let worker = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(move || run(options));
+    match worker.map(|h| h.join()) {
+        Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
+        Ok(Ok(Err(e))) => {
+            eprintln!("qt3-runner: {e}");
+            ExitCode::FAILURE
+        }
+        _ => {
+            eprintln!("qt3-runner: internal error");
+            ExitCode::FAILURE
+        }
+    }
+}

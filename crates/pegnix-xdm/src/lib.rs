@@ -1,0 +1,34 @@
+//! XQuery and XPath Data Model 3.1 (XDM) for Pegnix.
+//!
+//! This crate is language-neutral: it knows nothing about XPath, XSLT or
+//! XQuery syntax. It provides
+//!
+//! * [`Error`] — the structured diagnostic type shared by every Pegnix crate,
+//! * [`QName`] — expanded qualified names,
+//! * [`atomic`] — atomic values, the built-in atomic type hierarchy,
+//!   casting, comparison and arithmetic,
+//! * [`node`] — an arena-based immutable node store with stable identity
+//!   and document order,
+//! * [`Item`] and [`Sequence`] — the XDM value space,
+//! * [`types`] — sequence types used by every language for type checks.
+//!
+//! Specification: <https://www.w3.org/TR/xpath-datamodel-31/>.
+
+#![forbid(unsafe_code)]
+
+pub mod atomic;
+pub mod chars;
+pub mod error;
+pub mod item;
+pub mod namespaces;
+pub mod node;
+pub mod qname;
+pub mod sequence;
+pub mod types;
+
+pub use atomic::{AtomicType, AtomicValue, Decimal, Integer};
+pub use error::{Error, ErrorCategory, Location, PegnixCode, Result, Span};
+pub use item::Item;
+pub use node::{Document, DocumentBuilder, Node, NodeKind};
+pub use qname::QName;
+pub use sequence::Sequence;

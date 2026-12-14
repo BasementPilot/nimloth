@@ -1,0 +1,145 @@
+//! The function registry.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use pegnix_xdm::{Error, PegnixCode, QName, Result, Sequence};
+
+use crate::context::FunctionContext;
+use crate::signature::FunctionSignature;
+
+/// The Rust implementation of a function. Arguments have already been
+/// converted according to the function conversion rules.
+pub type NativeFunction = fn(&mut dyn FunctionContext, &[Sequence]) -> Result<Sequence>;
+
+/// A function: its signature, implementation and properties.
+pub struct FunctionDefinition {
+    signature: FunctionSignature,
+    implementation: NativeFunction,
+    focus_dependent: bool,
+}
+
+impl FunctionDefinition {
+    /// Creates a definition.
+    pub fn new(signature: FunctionSignature, implementation: NativeFunction) -> Self {
+        Self { signature, implementation, focus_dependent: false }
+    }
+
+    /// Marks the function as depending on the focus (context item,
+    /// position or size), which prevents constant folding.
+    #[must_use]
+    pub fn focus_dependent(mut self) -> Self {
+        self.focus_dependent = true;
+        self
+    }
+
+    /// The signature.
+    pub fn signature(&self) -> &FunctionSignature {
+        &self.signature
+    }
+
+    /// The expanded name.
+    pub fn name(&self) -> &QName {
+        &self.signature.name
+    }
+
+    /// Whether the function reads the focus.
+    pub fn is_focus_dependent(&self) -> bool {
+        self.focus_dependent
+    }
+
+    /// Invokes the implementation with converted arguments.
+    pub fn invoke(&self, ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
+        (self.implementation)(ctx, args)
+    }
+}
+
+impl fmt::Debug for FunctionDefinition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.signature)
+    }
+}
+
+/// A set of functions keyed by expanded name and arity.
+#[derive(Default, Clone)]
+pub struct FunctionLibrary {
+    functions: HashMap<QName, Vec<Arc<FunctionDefinition>>>,
+}
+
+impl FunctionLibrary {
+    /// An empty library.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The shared standard library (`fn:` namespace).
+    pub fn standard() -> Arc<FunctionLibrary> {
+        static STANDARD: OnceLock<Arc<FunctionLibrary>> = OnceLock::new();
+        STANDARD
+            .get_or_init(|| {
+                let mut library = FunctionLibrary::new();
+                crate::builtins::register_all(&mut library);
+                Arc::new(library)
+            })
+            .clone()
+    }
+
+    /// Registers a function. Fails if a function with the same name accepts
+    /// an overlapping arity.
+    pub fn register(&mut self, definition: FunctionDefinition) -> Result<()> {
+        let entry = self.functions.entry(definition.name().clone()).or_default();
+        let (min, max) = definition.signature.arity_range();
+        let overlaps = entry.iter().any(|existing| {
+            let (emin, emax) = existing.signature.arity_range();
+            min <= emax.unwrap_or(usize::MAX) && emin <= max.unwrap_or(usize::MAX)
+        });
+        if overlaps {
+            return Err(Error::pegnix(
+                PegnixCode::InvalidArgument,
+                format!("function {} is already registered with this arity", definition.name()),
+            ));
+        }
+        entry.push(Arc::new(definition));
+        Ok(())
+    }
+
+    /// Finds the function with `name` accepting `arity` arguments.
+    pub fn lookup(&self, name: &QName, arity: usize) -> Option<Arc<FunctionDefinition>> {
+        self.functions.get(name)?.iter().find(|f| f.signature.accepts_arity(arity)).cloned()
+    }
+
+    /// Whether any function with `name` exists (regardless of arity).
+    pub fn contains_name(&self, name: &QName) -> bool {
+        self.functions.contains_key(name)
+    }
+
+    /// Iterates over all definitions.
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<FunctionDefinition>> {
+        self.functions.values().flatten()
+    }
+
+    /// Adds every function of `other` that does not clash with an existing
+    /// one; returns the clashes as errors.
+    pub fn extend(&mut self, other: &FunctionLibrary) -> Vec<Error> {
+        let mut errors = Vec::new();
+        for defs in other.functions.values() {
+            for def in defs {
+                let entry = self.functions.entry(def.name().clone()).or_default();
+                let (min, max) = def.signature.arity_range();
+                if entry.iter().any(|e| {
+                    let (emin, emax) = e.signature.arity_range();
+                    min <= emax.unwrap_or(usize::MAX) && emin <= max.unwrap_or(usize::MAX)
+                }) {
+                    errors.push(Error::pegnix(
+                        PegnixCode::InvalidArgument,
+                        format!("function {} is already registered", def.name()),
+                    ));
+                } else {
+                    entry.push(def.clone());
+                }
+            }
+        }
+        errors
+    }
+}

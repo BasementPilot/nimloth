@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pegnix",
+    "crates/pegnix-xdm",
+    "crates/pegnix-xml",
+    "crates/pegnix-xpath",
+    "crates/pegnix-functions",
+    "crates/pegnix-cli",
+    "tests/integration",
+    "tools/qt3-runner",
+    "tools/bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+repository = "https://github.com/BasementPilot/pegnix"
+publish = false
+
+# Pegnix has a strict zero third-party dependency policy.
+# Only internal workspace crates may appear here.
+[workspace.dependencies]
+pegnix = { path = "crates/pegnix" }
+pegnix-xdm = { path = "crates/pegnix-xdm" }
+pegnix-xml = { path = "crates/pegnix-xml" }
+pegnix-xpath = { path = "crates/pegnix-xpath" }
+pegnix-functions = { path = "crates/pegnix-functions" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+
+[profile.release]
+debug = 1

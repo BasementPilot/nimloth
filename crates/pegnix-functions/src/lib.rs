@@ -1,0 +1,27 @@
+//! XPath and XQuery Functions and Operators 3.1 for Pegnix.
+//!
+//! This crate is shared by every Pegnix expression language. It provides
+//!
+//! * [`FunctionContext`] — what a function may observe of the dynamic
+//!   context (focus, limits, collations),
+//! * [`FunctionLibrary`] — a registry of functions keyed by expanded name
+//!   and arity, open to host-defined extension functions,
+//! * [`convert_argument`] — the function conversion rules,
+//! * the built-in `fn:` library ([`FunctionLibrary::standard`]).
+//!
+//! Specification: <https://www.w3.org/TR/xpath-functions-31/>.
+
+#![forbid(unsafe_code)]
+
+mod builtins;
+mod context;
+mod conversion;
+mod known;
+mod library;
+mod signature;
+
+pub use context::{EvaluationLimits, FunctionContext};
+pub use conversion::convert_argument;
+pub use known::is_specified_function;
+pub use library::{FunctionDefinition, FunctionLibrary, NativeFunction};
+pub use signature::{FunctionSignature, parse_sequence_type};

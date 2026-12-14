@@ -1,0 +1,183 @@
+//! The XPath API.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use pegnix_xdm::chars::is_ncname;
+use pegnix_xdm::{Error, Item, PegnixCode, QName, Result, Sequence};
+use pegnix_xpath::{CompiledExpression, DynamicContext, EvaluationLimits, StaticContext};
+
+use crate::document::Document;
+
+/// Entry point for compiling XPath 3.1 expressions.
+pub struct XPath;
+
+impl XPath {
+    /// Compiles an expression with the default static context.
+    pub fn compile(source: &str) -> Result<Expression> {
+        XPath::builder().compile(source)
+    }
+
+    /// A builder for expressions that need namespaces or variables.
+    pub fn builder() -> XPathBuilder {
+        XPathBuilder { context: StaticContext::default() }
+    }
+}
+
+/// Configures the static context of an expression.
+#[derive(Clone)]
+pub struct XPathBuilder {
+    context: StaticContext,
+}
+
+fn invalid(message: String) -> Error {
+    Error::pegnix(PegnixCode::InvalidArgument, message)
+}
+
+/// Parses a variable name given by the host: `local`, `prefix:local` or
+/// `Q{uri}local`.
+fn parse_name(name: &str, namespaces: &HashMap<String, String>) -> Result<QName> {
+    let name = name.strip_prefix('$').unwrap_or(name);
+    if let Some(rest) = name.strip_prefix("Q{") {
+        let (uri, local) = rest.split_once('}').ok_or_else(|| invalid(format!("invalid name '{name}'")))?;
+        if !is_ncname(local) {
+            return Err(invalid(format!("invalid name '{name}'")));
+        }
+        return Ok(QName::new(Some(uri), local));
+    }
+    match name.split_once(':') {
+        Some((prefix, local)) if is_ncname(prefix) && is_ncname(local) => {
+            let uri = namespaces
+                .get(prefix)
+                .ok_or_else(|| invalid(format!("namespace prefix '{prefix}' is not declared")))?;
+            Ok(QName::with_prefix(Some(prefix), Some(uri), local))
+        }
+        None if is_ncname(name) => Ok(QName::local(name)),
+        _ => Err(invalid(format!("invalid name '{name}'"))),
+    }
+}
+
+impl XPathBuilder {
+    /// Declares a namespace prefix.
+    pub fn namespace(mut self, prefix: &str, uri: &str) -> Result<Self> {
+        self.context.declare_namespace(prefix, uri)?;
+        Ok(self)
+    }
+
+    /// Sets the default namespace for element names in the expression.
+    pub fn default_element_namespace(mut self, uri: &str) -> Self {
+        self.context.set_default_element_namespace(Some(uri));
+        self
+    }
+
+    /// Declares an external variable (`name`, `prefix:name` or
+    /// `Q{uri}name`) whose value is supplied at evaluation time.
+    pub fn variable(mut self, name: &str) -> Result<Self> {
+        let q = parse_name(name, self.context.namespaces())?;
+        self.context.declare_variable(q);
+        Ok(self)
+    }
+
+    /// Sets the static base URI.
+    pub fn base_uri(mut self, uri: &str) -> Self {
+        self.context.set_base_uri(Some(uri));
+        self
+    }
+
+    /// Compiles the expression.
+    pub fn compile(self, source: &str) -> Result<Expression> {
+        let compiled = pegnix_xpath::compile(source, &self.context)?;
+        Ok(Expression {
+            compiled: Arc::new(compiled),
+            namespaces: Arc::new(self.context.namespaces().clone()),
+            declared: Arc::new(self.context.variables().to_vec()),
+        })
+    }
+}
+
+/// A compiled XPath expression: immutable, cheap to clone, and safe to
+/// share between threads.
+#[derive(Clone)]
+pub struct Expression {
+    compiled: Arc<CompiledExpression>,
+    namespaces: Arc<HashMap<String, String>>,
+    declared: Arc<Vec<QName>>,
+}
+
+impl fmt::Debug for Expression {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Expression").field("source", &self.compiled.source()).finish()
+    }
+}
+
+impl Expression {
+    /// Evaluates with the document node of `document` as context item.
+    pub fn evaluate(&self, document: &Document) -> Result<Sequence> {
+        self.context().document(document).evaluate()
+    }
+
+    /// Evaluates with an absent focus (no context item).
+    pub fn evaluate_without_context(&self) -> Result<Sequence> {
+        self.context().evaluate()
+    }
+
+    /// Starts configuring a dynamic context for evaluation.
+    pub fn context(&self) -> Evaluation<'_> {
+        Evaluation { expression: self, dynamic: DynamicContext::new() }
+    }
+
+    /// The source text.
+    pub fn source(&self) -> &str {
+        self.compiled.source()
+    }
+
+    /// A readable rendering of the compiled expression tree.
+    pub fn explain(&self) -> String {
+        self.compiled.explain()
+    }
+}
+
+/// A dynamic context under construction for one evaluation.
+pub struct Evaluation<'e> {
+    expression: &'e Expression,
+    dynamic: DynamicContext,
+}
+
+impl Evaluation<'_> {
+    /// Uses the document node of `document` as the context item.
+    #[must_use]
+    pub fn document(mut self, document: &Document) -> Self {
+        self.dynamic.set_context_item(Some(Item::Node(document.root())));
+        self
+    }
+
+    /// Uses `item` as the context item.
+    #[must_use]
+    pub fn item(mut self, item: impl Into<Item>) -> Self {
+        self.dynamic.set_context_item(Some(item.into()));
+        self
+    }
+
+    /// Binds a declared external variable.
+    pub fn variable(mut self, name: &str, value: impl Into<Sequence>) -> Result<Self> {
+        let q = parse_name(name, &self.expression.namespaces)?;
+        if !self.expression.declared.contains(&q) {
+            return Err(invalid(format!("variable ${name} was not declared when compiling the expression")));
+        }
+        self.dynamic.set_variable(q, value.into());
+        Ok(self)
+    }
+
+    /// Sets evaluation limits.
+    #[must_use]
+    pub fn limits(mut self, limits: EvaluationLimits) -> Self {
+        self.dynamic.set_limits(limits);
+        self
+    }
+
+    /// Evaluates the expression.
+    pub fn evaluate(self) -> Result<Sequence> {
+        self.expression.compiled.evaluate(&self.dynamic)
+    }
+}

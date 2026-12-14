@@ -1,0 +1,90 @@
+//! The `pegnix` command-line tool.
+//!
+//! Exit codes: 0 success, 1 expression error (static, type or dynamic),
+//! 2 usage error, 3 input error (unreadable or malformed document).
+
+#![forbid(unsafe_code)]
+
+mod args;
+mod xpath_command;
+
+use std::io::Write;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+Pegnix — a standards-compliant XML processing platform.
+Born in Franconia. Forged in Rust.
+
+USAGE:
+    pegnix xpath [OPTIONS] <EXPRESSION> [FILE | -]
+    pegnix help [COMMAND]
+    pegnix --version
+    pegnix --help
+
+COMMANDS:
+    xpath       Evaluate an XPath 3.1 expression
+
+Run 'pegnix help xpath' for the options of a command.";
+
+/// Exit status categories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Success = 0,
+    ExpressionError = 1,
+    Usage = 2,
+    Input = 3,
+}
+
+fn run(arguments: Vec<String>) -> Status {
+    let mut stdout = std::io::stdout().lock();
+    let mut stderr = std::io::stderr().lock();
+    let Some(command) = arguments.first() else {
+        let _ = writeln!(stderr, "{USAGE}");
+        return Status::Usage;
+    };
+    match command.as_str() {
+        "--version" | "-V" => {
+            let _ = writeln!(stdout, "pegnix {}", pegnix::VERSION);
+            Status::Success
+        }
+        "--help" | "-h" => {
+            let _ = writeln!(stdout, "{USAGE}");
+            Status::Success
+        }
+        "help" => match arguments.get(1).map(String::as_str) {
+            Some("xpath") => {
+                let _ = writeln!(stdout, "{}", xpath_command::HELP);
+                Status::Success
+            }
+            None => {
+                let _ = writeln!(stdout, "{USAGE}");
+                Status::Success
+            }
+            Some(other) => {
+                let _ = writeln!(stderr, "pegnix: unknown command '{other}'");
+                Status::Usage
+            }
+        },
+        "xpath" => xpath_command::run(&arguments[1..], &mut stdout, &mut stderr),
+        "xslt" | "xquery" | "validate" => {
+            let _ = writeln!(stderr, "pegnix: the '{command}' command is planned but not available yet");
+            Status::Usage
+        }
+        other => {
+            let _ = writeln!(stderr, "pegnix: unknown command '{other}'\n\n{USAGE}");
+            Status::Usage
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // Evaluate on a thread with a generous stack: deeply nested expressions
+    // recurse in the compiler and evaluator.
+    let worker = std::thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(move || run(arguments));
+    let status = match worker.map(|h| h.join()) {
+        Ok(Ok(status)) => status,
+        _ => Status::ExpressionError,
+    };
+    ExitCode::from(status as u8)
+}

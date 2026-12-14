@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A small library used by the Pegnix integration tests. -->
+<library xmlns:x="urn:extra">
+  <shelf id="s1">
+    <book id="b1" price="42" year="2021">
+      <title>Rust in Action</title>
+      <author>Tim</author>
+    </book>
+    <book id="b2" price="15" year="1999">
+      <title>XPath Essentials</title>
+      <author>Ana</author>
+      <author>Bo</author>
+    </book>
+  </shelf>
+  <shelf id="s2">
+    <book id="b3" price="30" year="2010" x:rating="5">
+      <title>Franconian Rivers</title>
+      <author>Pegnitz</author>
+    </book>
+    <?catalog updated?>
+    <!-- end of shelf -->
+  </shelf>
+</library>

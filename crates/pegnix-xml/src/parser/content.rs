@@ -1,0 +1,304 @@
+//! Elements, attributes, namespaces and character data.
+
+use pegnix_xdm::chars::{is_ncname, is_xml_whitespace};
+use pegnix_xdm::{Error, QName, Result, namespaces};
+
+use super::cursor::Cursor;
+use super::{Parser, predefined_entity};
+use crate::sink::Attribute;
+
+impl Parser<'_> {
+    /// Parses one element including its content.
+    pub(super) fn element_tree(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        let base = self.open.len();
+        self.start_tag(c)?;
+        while self.open.len() > base {
+            if c.at_end() {
+                let name = self.open.last().cloned().unwrap_or_default();
+                return Err(self.error(c, format!("element <{name}> is not closed")));
+            }
+            self.content_item(c)?;
+        }
+        Ok(())
+    }
+
+    /// Parses one item of element content.
+    fn content_item(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        if c.starts_with("</") {
+            self.end_tag(c)
+        } else if c.starts_with("<!--") {
+            let text = self.comment(c)?;
+            self.sink.comment(&text)
+        } else if c.starts_with("<![CDATA[") {
+            c.eat("<![CDATA[");
+            let text = c.until("]]>").ok_or_else(|| self.error(c, "unterminated CDATA section"))?;
+            c.eat("]]>");
+            self.sink.text(text)
+        } else if c.starts_with("<?") {
+            let (target, data) = self.processing_instruction(c)?;
+            self.sink.processing_instruction(&target, &data)
+        } else if c.starts_with("<!") {
+            Err(self.error(c, "unexpected markup declaration in content"))
+        } else if c.starts_with("<") {
+            self.start_tag(c)
+        } else if c.eat("&") {
+            self.content_reference(c)
+        } else {
+            self.char_data(c)
+        }
+    }
+
+    fn char_data(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        let rest = c.rest();
+        let end = rest.find(['<', '&']).unwrap_or(rest.len());
+        let text = &rest[..end];
+        if let Some(i) = text.find("]]>") {
+            c.pos += i;
+            return Err(self.error(c, "']]>' is not allowed in character data"));
+        }
+        c.pos += end;
+        self.sink.text(text)
+    }
+
+    /// A reference in content, after the `&`.
+    fn content_reference(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        if c.eat("#") {
+            let ch = self.char_reference(c)?;
+            let mut buf = [0u8; 4];
+            return self.sink.text(ch.encode_utf8(&mut buf));
+        }
+        let name = self.entity_name(c)?;
+        if let Some(text) = predefined_entity(name) {
+            return self.sink.text(text);
+        }
+        let text = self.begin_expansion(c, name)?;
+        let saved_floor = self.floor;
+        self.floor = self.open.len();
+        let mut inner = Cursor::new(&text, false);
+        let result = (|| {
+            while !inner.at_end() {
+                self.content_item(&mut inner)?;
+            }
+            if self.open.len() != self.floor {
+                return Err(self.error(&inner, format!("the replacement text of entity '{name}' is not balanced")));
+            }
+            Ok(())
+        })();
+        self.floor = saved_floor;
+        self.end_expansion();
+        result
+    }
+
+    fn end_tag(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        c.eat("</");
+        let name = c.name().ok_or_else(|| self.error(c, "expected an element name in the end tag"))?;
+        c.skip_ws();
+        if !c.eat(">") {
+            return Err(self.error(c, "expected '>' at the end of the end tag"));
+        }
+        if self.open.len() <= self.floor {
+            return Err(self.error(c, format!("end tag </{name}> does not match an element opened in the same entity")));
+        }
+        match self.open.last() {
+            Some(open) if open == name => {}
+            Some(open) => {
+                let message = format!("end tag </{name}> does not match start tag <{open}>");
+                return Err(self.error(c, message));
+            }
+            None => return Err(self.error(c, format!("unexpected end tag </{name}>"))),
+        }
+        self.open.pop();
+        self.pop_scope();
+        self.sink.end_element()
+    }
+
+    fn start_tag(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        c.eat("<");
+        let name = c.name().ok_or_else(|| self.error(c, "expected an element name"))?.to_owned();
+        let mut raw: Vec<(String, String)> = Vec::new();
+        let empty = loop {
+            let had_ws = c.skip_ws();
+            if c.eat("/>") {
+                break true;
+            }
+            if c.eat(">") {
+                break false;
+            }
+            if !had_ws {
+                return Err(self.error(c, "expected whitespace, '>' or '/>' in the start tag"));
+            }
+            let attribute = c.name().ok_or_else(|| self.error(c, "expected an attribute name"))?.to_owned();
+            c.skip_ws();
+            if !c.eat("=") {
+                return Err(self.error(c, format!("expected '=' after attribute '{attribute}'")));
+            }
+            c.skip_ws();
+            let value = self.attribute_value(c)?;
+            if raw.iter().any(|(n, _)| *n == attribute) {
+                return Err(self.error(c, format!("duplicate attribute '{attribute}'")));
+            }
+            raw.push((attribute, value));
+        };
+        self.apply_attribute_defaults(&name, &mut raw);
+        if self.open.len() >= self.options.max_depth {
+            return Err(Error::limit(format!("element nesting exceeds {} levels", self.options.max_depth)));
+        }
+        self.namespaces_and_emit(c, &name, raw)?;
+        if empty {
+            self.pop_scope();
+            self.sink.end_element()
+        } else {
+            self.open.push(name);
+            Ok(())
+        }
+    }
+
+    /// Applies namespace declarations, resolves names and emits the start
+    /// event (Namespaces in XML 1.0 §3–§6).
+    fn namespaces_and_emit(&mut self, c: &Cursor<'_>, name: &str, raw: Vec<(String, String)>) -> Result<()> {
+        let mut declarations: Vec<(Option<String>, String)> = Vec::new();
+        let mut attributes: Vec<(String, String)> = Vec::new();
+        for (attribute, value) in raw {
+            if attribute == "xmlns" {
+                if value == namespaces::XML || value == namespaces::XMLNS {
+                    return Err(self.error(c, format!("the namespace '{value}' cannot be the default namespace")));
+                }
+                declarations.push((None, value));
+            } else if let Some(prefix) = attribute.strip_prefix("xmlns:") {
+                if !is_ncname(prefix) {
+                    return Err(self.error(c, format!("invalid namespace prefix '{prefix}'")));
+                }
+                if prefix == "xmlns" {
+                    return Err(self.error(c, "the prefix 'xmlns' cannot be declared"));
+                }
+                if (prefix == "xml") != (value == namespaces::XML) || value == namespaces::XMLNS {
+                    return Err(self.error(c, format!("illegal namespace binding {prefix}={value}")));
+                }
+                if value.is_empty() {
+                    return Err(self.error(c, format!("the prefix '{prefix}' cannot be undeclared")));
+                }
+                if prefix != "xml" {
+                    declarations.push((Some(prefix.to_owned()), value));
+                }
+            } else {
+                attributes.push((attribute, value));
+            }
+        }
+        self.push_scope(&declarations);
+        let element = self.resolve(c, name, true)?;
+        let mut resolved: Vec<Attribute> = Vec::with_capacity(attributes.len());
+        for (attribute, value) in attributes {
+            let qname = self.resolve(c, &attribute, false)?;
+            if resolved.iter().any(|a| a.name == qname) {
+                return Err(self.error(c, format!("duplicate attribute {}", qname.eqname())));
+            }
+            resolved.push(Attribute { name: qname, value });
+        }
+        let decls: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), u.as_str())).collect();
+        self.sink.start_element(element, &decls, resolved)
+    }
+
+    fn resolve(&self, c: &Cursor<'_>, name: &str, is_element: bool) -> Result<QName> {
+        match name.split_once(':') {
+            Some((prefix, local)) => {
+                if !is_ncname(prefix) || !is_ncname(local) {
+                    return Err(self.error(c, format!("'{name}' is not a valid qualified name")));
+                }
+                let uri = self
+                    .lookup_prefix(Some(prefix))
+                    .ok_or_else(|| self.error(c, format!("namespace prefix '{prefix}' is not declared")))?;
+                Ok(QName::with_prefix(Some(prefix), Some(uri), local))
+            }
+            None => {
+                if !is_ncname(name) {
+                    return Err(self.error(c, format!("'{name}' is not a valid name")));
+                }
+                let uri = if is_element { self.lookup_prefix(None).filter(|u| !u.is_empty()) } else { None };
+                Ok(QName::new(uri, name))
+            }
+        }
+    }
+
+    /// `AttValue`, with references expanded and whitespace normalized
+    /// (XML 1.0 §3.3.3).
+    pub(super) fn attribute_value(&mut self, c: &mut Cursor<'_>) -> Result<String> {
+        let quote = match c.peek() {
+            Some(q @ ('"' | '\'')) => q,
+            _ => return Err(self.error(c, "expected a quoted attribute value")),
+        };
+        c.bump();
+        let mut value = String::new();
+        loop {
+            match c.peek() {
+                None => return Err(self.error(c, "unterminated attribute value")),
+                Some(q) if q == quote => {
+                    c.bump();
+                    return Ok(value);
+                }
+                Some(_) => self.attribute_text_item(c, &mut value)?,
+            }
+        }
+    }
+
+    fn attribute_text_item(&mut self, c: &mut Cursor<'_>, value: &mut String) -> Result<()> {
+        match c.bump() {
+            Some('<') => Err(self.error(c, "'<' is not allowed in attribute values")),
+            Some('&') => {
+                if c.eat("#") {
+                    value.push(self.char_reference(c)?);
+                    return Ok(());
+                }
+                let name = self.entity_name(c)?;
+                if let Some(text) = predefined_entity(name) {
+                    value.push_str(text);
+                    return Ok(());
+                }
+                let text = self.begin_expansion(c, name)?;
+                let mut inner = Cursor::new(&text, false);
+                let result = (|| {
+                    while !inner.at_end() {
+                        self.attribute_text_item(&mut inner, value)?;
+                    }
+                    Ok(())
+                })();
+                self.end_expansion();
+                result
+            }
+            Some(ch) if is_xml_whitespace(ch) => {
+                value.push(' ');
+                Ok(())
+            }
+            Some(ch) => {
+                value.push(ch);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Adds defaulted attributes and normalizes non-CDATA values according
+    /// to the internal DTD subset.
+    fn apply_attribute_defaults(&self, element: &str, attributes: &mut Vec<(String, String)>) {
+        let Some(defaults) = self.attribute_defaults.get(element) else {
+            return;
+        };
+        for def in defaults {
+            match attributes.iter_mut().find(|(n, _)| *n == def.name) {
+                Some((_, value)) if !def.cdata => {
+                    *value = value.split(' ').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(default) = &def.default {
+                        let value = if def.cdata {
+                            default.clone()
+                        } else {
+                            default.split(' ').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+                        };
+                        attributes.push((def.name.clone(), value));
+                    }
+                }
+            }
+        }
+    }
+}

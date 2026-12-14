@@ -1,0 +1,4 @@
+/target
+# Official W3C QT3 test suite checkout (fetched manually, never committed).
+/tests/conformance/qt3tests/
+/tests/conformance/reports/

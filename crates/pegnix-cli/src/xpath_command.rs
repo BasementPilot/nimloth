@@ -1,0 +1,145 @@
+//! `pegnix xpath`.
+
+use std::io::{Read, Write};
+
+use pegnix::{AtomicValue, Document, ErrorCategory, Item, NodeKind, ParseOptions, Sequence, XPath, serialize_node};
+
+use crate::Status;
+use crate::args::{Spec, parse};
+
+pub(crate) const HELP: &str = "\
+Evaluate an XPath 3.1 expression.
+
+USAGE:
+    pegnix xpath [OPTIONS] <EXPRESSION> [FILE | -]
+
+With FILE (or '-' for standard input) the document node is the context
+item; without it the context item is absent.
+
+OPTIONS:
+    -n, --namespace PREFIX=URI   Declare a namespace prefix
+    -v, --var NAME=VALUE         Bind external variable $NAME to VALUE
+                                 (as xs:untypedAtomic)
+        --explain                Print the compiled expression tree
+    -h, --help                   Print this help
+
+Each result item is printed on its own line: nodes are serialized as XML,
+attributes as name=\"value\", atomic values as their string value.
+
+EXIT STATUS:
+    0 success, 1 expression error, 2 usage error, 3 input error";
+
+const SPECS: &[Spec] = &[
+    Spec { name: "--namespace", aliases: &["-n"], takes_value: true },
+    Spec { name: "--var", aliases: &["-v"], takes_value: true },
+    Spec { name: "--explain", aliases: &[], takes_value: false },
+    Spec { name: "--help", aliases: &["-h"], takes_value: false },
+];
+
+fn usage_error(stderr: &mut dyn Write, message: &str) -> Status {
+    let _ = writeln!(stderr, "pegnix xpath: {message}\nRun 'pegnix help xpath' for usage.");
+    Status::Usage
+}
+
+fn report(stderr: &mut dyn Write, error: &pegnix::Error) -> Status {
+    let _ = writeln!(stderr, "error: {error}");
+    match error.category() {
+        ErrorCategory::Input => Status::Input,
+        _ if error.code().local_name() == "PGNX0004" => Status::Input,
+        _ => Status::ExpressionError,
+    }
+}
+
+pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> Status {
+    let parsed = match parse(arguments, SPECS) {
+        Ok(p) => p,
+        Err(message) => return usage_error(stderr, &message),
+    };
+    if parsed.flags.iter().any(|f| f == "--help") {
+        let _ = writeln!(stdout, "{HELP}");
+        return Status::Success;
+    }
+    let (expression, input) = match parsed.positionals.as_slice() {
+        [e] => (e, None),
+        [e, f] => (e, Some(f)),
+        [] => return usage_error(stderr, "missing expression"),
+        _ => return usage_error(stderr, "too many arguments"),
+    };
+
+    let mut builder = XPath::builder();
+    let mut variables = Vec::new();
+    for (option, value) in &parsed.options {
+        let Some((name, value)) = value.split_once('=') else {
+            return usage_error(stderr, &format!("{option} expects NAME=VALUE, got '{value}'"));
+        };
+        let result = match option.as_str() {
+            "--namespace" => builder.namespace(name, value),
+            _ => {
+                variables.push((name.to_owned(), value.to_owned()));
+                builder.variable(name)
+            }
+        };
+        builder = match result {
+            Ok(b) => b,
+            Err(e) => return report(stderr, &e),
+        };
+    }
+
+    let compiled = match builder.compile(expression) {
+        Ok(c) => c,
+        Err(e) => return report(stderr, &e),
+    };
+    if parsed.flags.iter().any(|f| f == "--explain") {
+        let _ = write!(stdout, "{}", compiled.explain());
+        return Status::Success;
+    }
+
+    let document = match input {
+        None => None,
+        Some(path) => match load(path) {
+            Ok(d) => Some(d),
+            Err(e) => return report(stderr, &e),
+        },
+    };
+
+    let mut evaluation = compiled.context();
+    if let Some(d) = &document {
+        evaluation = evaluation.document(d);
+    }
+    for (name, value) in variables {
+        evaluation = match evaluation.variable(&name, AtomicValue::untyped(value)) {
+            Ok(e) => e,
+            Err(e) => return report(stderr, &e),
+        };
+    }
+    match evaluation.evaluate() {
+        Ok(result) => {
+            print(stdout, &result);
+            Status::Success
+        }
+        Err(e) => report(stderr, &e),
+    }
+}
+
+fn load(path: &str) -> pegnix::Result<Document> {
+    if path == "-" {
+        let mut bytes = Vec::new();
+        std::io::stdin().read_to_end(&mut bytes).map_err(|e| {
+            pegnix::Error::pegnix(pegnix::PegnixCode::Resource, format!("cannot read standard input: {e}"))
+        })?;
+        Document::parse_bytes(&bytes, &ParseOptions::default())
+    } else {
+        Document::from_file(path)
+    }
+}
+
+fn print(stdout: &mut dyn Write, result: &Sequence) {
+    for item in result.iter() {
+        let line = match item {
+            Item::Node(n) if n.kind() == NodeKind::Document => serialize_node(n),
+            Item::Node(n) => serialize_node(n),
+            Item::Atomic(a) => a.string_value(),
+        };
+        let _ = writeln!(stdout, "{line}");
+    }
+}

@@ -1,0 +1,145 @@
+//! Built-in function library tests.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+use common::{assert_error, assert_eval, eval_typed};
+
+#[test]
+fn strings() {
+    assert_eval("concat('a', 1, (), 'b')", "a1b");
+    assert_error("concat('a')", "XPST0017");
+    assert_eval("string-join((1, 2, 3), '-')", "1-2-3");
+    assert_eval("string-join(())", "");
+    assert_eval("substring('motor car', 6)", " car");
+    assert_eval("substring('metadata', 4, 3)", "ada");
+    assert_eval("substring('12345', 1.5, 2.6)", "234");
+    assert_eval("substring('12345', 0, 3)", "12");
+    assert_eval("substring('12345', 5, -3)", "");
+    assert_eval("substring('12345', -3, 5)", "1");
+    assert_eval("substring('12345', 0 div 0e0, 3)", "");
+    assert_eval("substring('12345', -42, 1 div 0e0)", "12345");
+    assert_eval("substring('\u{1F600}ab', 2)", "ab");
+    assert_eval("string-length('\u{1F600}ab')", "3");
+    assert_eval("normalize-space('  a \t b\n ')", "a b");
+    assert_eval("upper-case('straße')", "STRASSE");
+    assert_eval("lower-case('ÄB')", "äb");
+    assert_eval("translate('bar', 'abc', 'ABC')", "BAr");
+    assert_eval("translate('--aaa--', 'abc-', 'ABC')", "AAA");
+    assert_eval("contains('tattoo', 'tat')", "true");
+    assert_eval("contains('', ())", "true");
+    assert_eval("starts-with('tattoo', 'tat')", "true");
+    assert_eval("ends-with('tattoo', 'too')", "true");
+    assert_eval("substring-before('tattoo', 'attoo')", "t");
+    assert_eval("substring-after('tattoo', 'tat')", "too");
+    assert_eval("substring-after('tattoo', 'x')", "");
+    assert_eval("codepoints-to-string((80, 101, 103))", "Peg");
+    assert_eval("string-to-codepoints('Ab')", "65 98");
+    assert_error("codepoints-to-string(0)", "FOCH0001");
+    assert_eval("compare('a', 'b')", "-1");
+    assert_eval("compare('b', 'b')", "0");
+    assert_eval("compare((), 'b')", "");
+    assert_eval("codepoint-equal('a', 'a')", "true");
+    assert_error("contains('a', 'b', 'http://example.org/collation')", "FOCH0002");
+    assert_eval("contains('a', 'a', 'http://www.w3.org/2005/xpath-functions/collation/codepoint')", "true");
+    assert_eval("string(12.50)", "12.5");
+    assert_eval("string(())", "");
+}
+
+#[test]
+fn sequences() {
+    assert_eval("empty(())", "true");
+    assert_eval("exists((1))", "true");
+    assert_eval("head((1, 2))", "1");
+    assert_eval("tail((1, 2, 3))", "2 3");
+    assert_eval("insert-before((1, 2, 3), 2, ('a', 'b'))", "1 a b 2 3");
+    assert_eval("insert-before((1, 2), 0, 'x')", "x 1 2");
+    assert_eval("insert-before((1, 2), 10, 'x')", "1 2 x");
+    assert_eval("remove((1, 2, 3), 2)", "1 3");
+    assert_eval("remove((1, 2, 3), 0)", "1 2 3");
+    assert_eval("reverse(1 to 3)", "3 2 1");
+    assert_eval("subsequence((1, 2, 3, 4), 2)", "2 3 4");
+    assert_eval("subsequence((1, 2, 3, 4), 2, 2)", "2 3");
+    assert_eval("subsequence((1, 2, 3, 4), 1.5, 1.5)", "2 3");
+    assert_eval("distinct-values((1, 1.0, 1e0, 'a', 'a', 0e0 div 0e0, 0e0 div 0e0))", "1 a NaN");
+    assert_eval("index-of((10, 20, 30, 20), 20)", "2 4");
+    assert_eval("index-of(('a', 1), 1)", "2");
+    assert_eval("deep-equal((1, 2), (1, 2))", "true");
+    assert_eval("deep-equal((1, 2), (1, 2, 3))", "false");
+    assert_eval("deep-equal(0e0 div 0e0, 0e0 div 0e0)", "true");
+    assert_eval("zero-or-one(())", "");
+    assert_error("zero-or-one((1, 2))", "FORG0003");
+    assert_error("one-or-more(())", "FORG0004");
+    assert_error("exactly-one((1, 2))", "FORG0005");
+    assert_eval("unordered((3, 1))", "3 1");
+}
+
+#[test]
+fn aggregates() {
+    assert_eq!(eval_typed("sum((1, 2, 3))").unwrap(), "integer:6");
+    assert_eq!(eval_typed("sum(())").unwrap(), "integer:0");
+    assert_eq!(eval_typed("sum((), ())").unwrap(), "");
+    assert_eq!(eval_typed("sum((1, 2.5))").unwrap(), "decimal:3.5");
+    assert_eq!(eval_typed("avg((1, 2))").unwrap(), "decimal:1.5");
+    assert_eq!(eval_typed("avg(())").unwrap(), "");
+    assert_eq!(eval_typed("max((1, 2.5, 2))").unwrap(), "decimal:2.5");
+    assert_eq!(eval_typed("max((1, 2e0))").unwrap(), "double:2");
+    assert_eq!(eval_typed("min(('b', 'a'))").unwrap(), "string:a");
+    assert_eq!(eval_typed("max((1, 0e0 div 0e0))").unwrap(), "double:NaN");
+    assert_error("max((1, 'a'))", "FORG0006");
+    assert_error("sum(('a', 'b'))", "FORG0006");
+    assert_eval("count(())", "0");
+}
+
+#[test]
+fn numerics() {
+    assert_eq!(eval_typed("abs(-3)").unwrap(), "integer:3");
+    assert_eq!(eval_typed("abs(xs:byte(-3))").unwrap(), "integer:3");
+    assert_eq!(eval_typed("abs(-1.5)").unwrap(), "decimal:1.5");
+    assert_eq!(eval_typed("floor(-1.5)").unwrap(), "decimal:-2");
+    assert_eq!(eval_typed("ceiling(1.2e0)").unwrap(), "double:2");
+    assert_eq!(eval_typed("ceiling(-0.5e0)").unwrap(), "double:-0");
+    assert_eq!(eval_typed("round(2.5)").unwrap(), "decimal:3");
+    assert_eq!(eval_typed("round(-2.5)").unwrap(), "decimal:-2");
+    assert_eq!(eval_typed("round(-0.4e0)").unwrap(), "double:-0");
+    assert_eq!(eval_typed("round(1.125, 2)").unwrap(), "decimal:1.13");
+    assert_eq!(eval_typed("round(1234, -2)").unwrap(), "integer:1200");
+    assert_eq!(eval_typed("round-half-to-even(2.5)").unwrap(), "decimal:2");
+    assert_eq!(eval_typed("round-half-to-even(3.567812e0, 2)").unwrap(), "double:3.57");
+    assert_eq!(eval_typed("number('12')").unwrap(), "double:12");
+    assert_eq!(eval_typed("number('x')").unwrap(), "double:NaN");
+    assert_eq!(eval_typed("number(())").unwrap(), "double:NaN");
+    assert_eq!(eval_typed("abs(())").unwrap(), "");
+}
+
+#[test]
+fn errors_and_qnames() {
+    assert_error("error()", "FOER0000");
+    let e = common::eval("error(QName('http://www.w3.org/2005/xqt-errors', 'err:XPTY0004'), 'custom')").unwrap_err();
+    assert!(e.is("XPTY0004"));
+    assert_eq!(e.message(), "custom");
+    let e = common::eval("error(QName('urn:app', 'app:oops'), 'boom')").unwrap_err();
+    assert_eq!(e.code().namespace(), Some("urn:app"));
+    assert_eval("trace(1, 'label')", "1");
+    assert_eval("local-name-from-QName(QName('urn:x', 'p:local'))", "local");
+    assert_eval("namespace-uri-from-QName(QName('urn:x', 'p:local'))", "urn:x");
+    assert_eval("prefix-from-QName(QName('urn:x', 'p:local'))", "p");
+    assert_error("QName('', 'p:local')", "FOCA0002");
+    assert_error("QName('urn:x', '1bad')", "FOCA0002");
+}
+
+#[test]
+fn boolean_and_context() {
+    assert_eval("not(1)", "false");
+    assert_eval("(10, 20, 30)[position() = last()]", "30");
+    assert_eval("(1 to 3) ! last()", "3 3 3");
+    assert_eval("default-collation()", "http://www.w3.org/2005/xpath-functions/collation/codepoint");
+}
+
+#[test]
+fn argument_conversion() {
+    assert_error("substring(1, 1)", "XPTY0004");
+    assert_error("string-length((1, 2))", "XPTY0004");
+    assert_eval("string-length('abc' cast as xs:untypedAtomic)", "3");
+    assert_eval("abs('-1' cast as xs:untypedAtomic)", "1");
+}

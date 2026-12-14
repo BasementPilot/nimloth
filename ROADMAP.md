@@ -1,0 +1,75 @@
+# Pegnix roadmap
+
+Legend: [x] done and tested · [~] partially done · [ ] not started
+
+## Milestone 0 — Foundation
+- [x] Cargo workspace, Edition 2024, `forbid(unsafe_code)`, workspace lints
+- [x] Crate boundaries: xdm, xml, functions, xpath, facade, cli
+- [x] AGENTS.md, ROADMAP.md, CONFORMANCE.md, CHANGELOG.md, docs/
+- [x] Test infrastructure (unit, integration, fixtures, doctests)
+- [x] Zero external dependencies verified (Cargo.lock)
+
+## Milestone 1 — Minimal executable XPath engine
+- [x] Basic XDM values, integer/decimal/double arithmetic, booleans, strings, sequences
+- [x] Lexer (nested comments, EQNames, literals), recursive-descent parser, AST
+- [x] Evaluation, structured errors with W3C codes and line/column
+- [x] Public facade, minimal CLI
+- [x] All 12 required expressions covered by tests
+- [x] Integer limit documented (i128) with explicit FOAR0002 on overflow
+
+## Milestone 2 — XML and node model
+- [x] XML 1.0 parser: declarations, encodings (UTF-8/16, Latin-1, ASCII), CDATA,
+      comments, PIs, references, line-ending and attribute normalization
+- [x] Namespaces in XML well-formedness
+- [x] Internal DTD subset: general entities, ATTLIST defaults (no parameter entities)
+- [x] Security limits: entity expansion count/size/nesting, element depth
+- [x] Arena document storage, stable node identity, document order
+- [x] All axes except `namespace` (optional; raises XPST0010)
+- [x] Predicates with correct reverse-axis positions; path/union semantics
+- [~] Serialization (basic XML method only)
+- [ ] `xml:base` handling in `base-uri()`; `fn:id`/`fn:idref`
+
+## Milestone 3 — Complete core expression language
+- [x] for / let / some / every / if, simple map, arrow (static), range, concat
+- [x] General, value and node comparisons
+- [x] instance of, treat as, cast as, castable as, constructor functions
+- [x] Static context (namespaces, default element ns, variables), XPST0008/0017/0081
+- [x] Constant folding that preserves dynamic errors
+- [ ] `xs:error`, `xs:NOTATION` in sequence types; cast to union types
+- [ ] Static type inference
+
+## Milestone 4 — Complete atomic type system
+- [ ] Arbitrary-precision integers (replace i128 behind `Integer`)
+- [~] Decimals: exact, 36 fractional digits; arbitrary precision pending
+- [ ] Date/time types, durations, timezones, arithmetic
+- [ ] hexBinary, base64Binary, list types
+- [ ] Full casting table (19.1)
+
+## Milestone 5 — Advanced XPath 3.1
+- [ ] Function items, named references, inline functions, closures
+- [ ] Dynamic calls, partial application, higher-order functions
+- [ ] Maps, arrays, lookup and unary lookup
+- [ ] Make `Item::string_value` fallible (FOTY0014 for function items)
+
+## Milestone 6 — Functions and operators
+- [~] 87 functions (117 arity signatures) implemented; unimplemented spec functions raise PGNX0002
+- [ ] Native W3C regular expressions (matches/replace/tokenize/analyze-string)
+- [ ] Unicode normalization, collation keys, UCA collations (optional)
+- [ ] JSON (parse-json, json-doc, xml-to-json, json-to-xml)
+- [ ] fn:doc / collection / unparsed-text via a resource resolver
+- [ ] format-number/integer/date, serialize
+
+## Milestone 7 — Conformance
+- [x] Native QT3 runner (catalog, environments, dependencies, assertions)
+- [x] First full run recorded in CONFORMANCE.md
+- [ ] Exact `assert-xml` canonical comparison, `serialization-matches`
+- [ ] Systematic failure resolution
+
+## Milestone 8 — Optimization and stabilization
+- [x] Benchmark harness (tools/bench)
+- [ ] Lazy sequences (ranges, paths); avoid materializing `1 to 10^9`
+- [ ] Positional predicate optimization beyond constants
+- [ ] API review, diagnostics polish, security review
+
+## Future
+XSLT 3.0 · XQuery 3.1 · XML Schema · WebAssembly · `pegnix xslt|xquery|validate`

@@ -1,0 +1,242 @@
+//! The [`Node`] handle.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use super::NodeKind;
+use super::axes::{Axis, AxisIter};
+use super::document::{Document, NONE, NodeData};
+use crate::atomic::AtomicValue;
+use crate::namespaces;
+use crate::qname::QName;
+
+/// A reference to a node: its tree and its index in that tree.
+///
+/// Two `Node` values are equal iff they denote the same node (XDM node
+/// identity). `Ord` is document order.
+#[derive(Clone)]
+pub struct Node {
+    doc: Document,
+    id: u32,
+}
+
+impl Node {
+    pub(crate) fn new(doc: Document, id: u32) -> Self {
+        Self { doc, id }
+    }
+
+    pub(crate) fn data(&self) -> &NodeData {
+        &self.doc.data.nodes[self.id as usize]
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub(crate) fn sibling(&self, id: u32) -> Node {
+        Node::new(self.doc.clone(), id)
+    }
+
+    /// The tree containing this node.
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    /// The node kind.
+    pub fn kind(&self) -> NodeKind {
+        self.data().kind
+    }
+
+    /// The node name (`dm:node-name`): elements and attributes have their
+    /// QName, processing instructions their target, everything else none.
+    pub fn name(&self) -> Option<&QName> {
+        let n = self.data().name;
+        if n == NONE { None } else { self.doc.data.names.get(n as usize) }
+    }
+
+    fn own_value(&self) -> &str {
+        let v = self.data().value;
+        if v == NONE { "" } else { self.doc.data.values.get(v as usize).map_or("", |b| b) }
+    }
+
+    /// The string value (`dm:string-value`).
+    pub fn string_value(&self) -> String {
+        match self.kind() {
+            NodeKind::Document | NodeKind::Element => {
+                let data = &self.doc.data;
+                let mut out = String::new();
+                let end = self.data().end;
+                for i in self.id + 1..end {
+                    let n = &data.nodes[i as usize];
+                    if n.kind == NodeKind::Text {
+                        if let Some(v) = data.values.get(n.value as usize) {
+                            out.push_str(v);
+                        }
+                    }
+                }
+                out
+            }
+            _ => self.own_value().to_owned(),
+        }
+    }
+
+    /// The typed value (`dm:typed-value`) of an untyped node.
+    ///
+    /// Elements, attributes, text and document nodes produce
+    /// `xs:untypedAtomic`; comments, processing instructions and namespace
+    /// nodes produce `xs:string`.
+    pub fn typed_value(&self) -> AtomicValue {
+        let s: Arc<str> = Arc::from(self.string_value());
+        match self.kind() {
+            NodeKind::Comment | NodeKind::ProcessingInstruction | NodeKind::Namespace => AtomicValue::string(s),
+            _ => AtomicValue::UntypedAtomic(s),
+        }
+    }
+
+    /// The parent node.
+    pub fn parent(&self) -> Option<Node> {
+        let p = self.data().parent;
+        (p != NONE).then(|| self.sibling(p))
+    }
+
+    /// The root of the tree containing this node.
+    pub fn root(&self) -> Node {
+        self.sibling(0)
+    }
+
+    /// Iterates over the nodes on `axis` in axis order (reverse document
+    /// order for reverse axes).
+    pub fn axis(&self, axis: Axis) -> AxisIter {
+        AxisIter::new(self, axis)
+    }
+
+    /// The children of this node.
+    pub fn children(&self) -> AxisIter {
+        self.axis(Axis::Child)
+    }
+
+    /// The attributes of this element.
+    pub fn attributes(&self) -> AxisIter {
+        self.axis(Axis::Attribute)
+    }
+
+    /// The attribute with the given expanded name.
+    pub fn attribute(&self, namespace: Option<&str>, local: &str) -> Option<Node> {
+        self.attributes().find(|a| a.name().is_some_and(|n| n.is(namespace, local)))
+    }
+
+    /// Whether the node has children.
+    pub fn has_children(&self) -> bool {
+        self.children().next().is_some()
+    }
+
+    /// The in-scope namespaces of an element as `(prefix, uri)` pairs,
+    /// always including the `xml` binding. Empty for other node kinds.
+    pub fn in_scope_namespaces(&self) -> Vec<(Option<String>, String)> {
+        if self.kind() != NodeKind::Element {
+            return Vec::new();
+        }
+        let mut seen: Vec<Option<String>> = Vec::new();
+        let mut out = vec![(Some("xml".to_owned()), namespaces::XML.to_owned())];
+        let mut current = Some(self.clone());
+        while let Some(node) = current {
+            if node.kind() == NodeKind::Element {
+                let d = node.data();
+                let decls = &self.doc.data.namespaces;
+                for (prefix, uri) in decls.iter().skip(d.ns_start as usize).take(d.ns_count as usize) {
+                    let prefix = prefix.as_deref().map(str::to_owned);
+                    if seen.contains(&prefix) {
+                        continue;
+                    }
+                    seen.push(prefix.clone());
+                    if !uri.is_empty() {
+                        out.push((prefix, uri.to_string()));
+                    }
+                }
+            }
+            current = node.parent();
+        }
+        out
+    }
+
+    /// The namespace declarations made on this element itself, as
+    /// `(prefix, uri)` pairs (an empty URI undeclares the default namespace).
+    pub fn namespace_declarations(&self) -> Vec<(Option<&str>, &str)> {
+        if self.kind() != NodeKind::Element {
+            return Vec::new();
+        }
+        let d = self.data();
+        self.doc
+            .data
+            .namespaces
+            .iter()
+            .skip(d.ns_start as usize)
+            .take(d.ns_count as usize)
+            .map(|(p, u)| (p.as_deref(), &**u))
+            .collect()
+    }
+
+    /// Resolves a namespace prefix (`None` for the default namespace)
+    /// against the in-scope namespaces of this element.
+    pub fn lookup_namespace(&self, prefix: Option<&str>) -> Option<String> {
+        self.in_scope_namespaces().into_iter().find(|(p, _)| p.as_deref() == prefix).map(|(_, uri)| uri)
+    }
+
+    /// The base URI (`dm:base-uri`). `xml:base` is not yet taken into
+    /// account; the document's base URI is returned.
+    pub fn base_uri(&self) -> Option<&str> {
+        self.doc.base_uri()
+    }
+
+    /// The document URI of a document node.
+    pub fn document_uri(&self) -> Option<&str> {
+        if self.kind() == NodeKind::Document { self.doc.document_uri() } else { None }
+    }
+
+    /// Whether `self` is an ancestor of `other`.
+    pub fn is_ancestor_of(&self, other: &Node) -> bool {
+        self.doc.ptr_eq(&other.doc) && self.id < other.id && other.id < self.data().end
+    }
+
+    fn order_key(&self) -> (u64, u32) {
+        (self.doc.data.id, self.id)
+    }
+}
+
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.doc.ptr_eq(&other.doc)
+    }
+}
+
+impl Eq for Node {}
+
+impl Hash for Node {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.order_key().hash(state);
+    }
+}
+
+impl PartialOrd for Node {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Document order (XDM §2.4): stable across trees by tree creation order.
+impl Ord for Node {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.order_key().cmp(&other.order_key())
+    }
+}
+
+impl fmt::Debug for Node {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.name() {
+            Some(n) => write!(f, "{}({n:?})#{}", self.kind().name(), self.id),
+            None => write!(f, "{}#{}", self.kind().name(), self.id),
+        }
+    }
+}

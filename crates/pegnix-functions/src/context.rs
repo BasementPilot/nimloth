@@ -1,0 +1,69 @@
+//! The dynamic context as seen by functions.
+
+use pegnix_xdm::{Error, Item, Result};
+
+/// Configurable limits that protect against runaway evaluation.
+///
+/// Exceeding a limit raises `pgnx:PGNX0001`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationLimits {
+    /// Maximum nesting depth of expression evaluation.
+    pub max_depth: usize,
+    /// Maximum number of items in a materialized sequence.
+    pub max_sequence_length: usize,
+    /// Maximum length (in bytes) of a constructed string.
+    pub max_string_length: usize,
+}
+
+impl Default for EvaluationLimits {
+    fn default() -> Self {
+        Self { max_depth: 512, max_sequence_length: 50_000_000, max_string_length: 1 << 30 }
+    }
+}
+
+impl EvaluationLimits {
+    /// Checks a sequence length against the limit.
+    pub fn check_sequence_length(&self, len: usize) -> Result<()> {
+        if len > self.max_sequence_length {
+            return Err(Error::limit(format!(
+                "sequence of {len} items exceeds the limit of {} items",
+                self.max_sequence_length
+            )));
+        }
+        Ok(())
+    }
+
+    /// Checks a string length against the limit.
+    pub fn check_string_length(&self, len: usize) -> Result<()> {
+        if len > self.max_string_length {
+            return Err(Error::limit(format!(
+                "string of {len} bytes exceeds the limit of {} bytes",
+                self.max_string_length
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The parts of the dynamic context available to function implementations.
+///
+/// Implemented by each language's evaluator.
+pub trait FunctionContext {
+    /// The context item, if the focus is defined.
+    fn context_item(&self) -> Option<&Item>;
+    /// The context position (1-based), if the focus is defined.
+    fn context_position(&self) -> Option<usize>;
+    /// The context size, if the focus is defined.
+    fn context_size(&self) -> Option<usize>;
+    /// Evaluation limits.
+    fn limits(&self) -> &EvaluationLimits;
+    /// The URI of the default collation.
+    fn default_collation(&self) -> &str;
+    /// The static base URI.
+    fn static_base_uri(&self) -> Option<&str>;
+}
+
+/// Returns the context item or raises `XPDY0002`.
+pub(crate) fn require_context_item(ctx: &dyn FunctionContext) -> Result<Item> {
+    ctx.context_item().cloned().ok_or_else(|| Error::new("XPDY0002", "the context item is absent"))
+}

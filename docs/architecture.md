@@ -1,0 +1,80 @@
+# Architecture
+
+## Crates and dependency direction
+
+```
+pegnix-xdm  ◄── pegnix-xml
+    ▲   ▲
+    │   └────── pegnix-functions
+    │                 ▲
+    └──────────── pegnix-xpath
+                      ▲
+pegnix (facade: xdm + xml + functions + xpath)
+    ▲
+pegnix-cli, tools/qt3-runner, tools/bench, tests/integration
+```
+
+No cycles. Lower crates never depend on language crates.
+
+| Crate | Owns | Must not know about |
+|---|---|---|
+| `pegnix-xdm` | `Error`/`Span`/codes, `QName`, atomic types and operations, node arena, `Item`, `Sequence`, `SequenceType` | XML syntax, XPath syntax |
+| `pegnix-xml` | Decoding, well-formedness, namespaces, DTD subset, `Sink` events, serializer | XPath |
+| `pegnix-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, built-ins | Any expression syntax |
+| `pegnix-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator | File I/O |
+| `pegnix` | Ergonomic API | — |
+
+## Data model
+
+**Documents** (`pegnix-xdm/src/node`) are immutable arenas behind an `Arc`.
+Nodes are stored in document order (pre-order, attributes right after their
+element). Each `NodeData` holds kind, parent index, subtree end index, interned
+name index, value index, attribute count and namespace-declaration range.
+Consequences:
+
+- identity = (document pointer, index); document order = (document id, index);
+- `a` is an ancestor of `b` iff `a < b < a.end`;
+- child/sibling traversal jumps via `end`; `preceding` needs no extra state;
+- names are interned per document; text is stored once per node;
+- namespace nodes are not materialized; in-scope namespaces are computed from
+  declarations on ancestors (the namespace axis is unsupported, as allowed).
+
+**Sequences** are `Empty | One(Item) | Many(Arc<[Item]>)`: cloning is cheap,
+singletons don't allocate a buffer. Evaluation is currently eager.
+
+**Atomic values** carry their (possibly derived) type. `Integer` wraps `i128`
+behind a checked API so it can become arbitrary precision without API change.
+`Decimal` is an `i128` mantissa plus scale — never `f64`.
+
+## XPath pipeline
+
+1. `lexer::tokenize` — flat tokens with spans; keywords are names.
+2. `parser::parse` — recursive descent per grammar production; QNames are
+   resolved immediately against the `StaticContext` (XPath has no prolog);
+   nesting is bounded.
+3. `compile::compile` — AST → IR: variables to slots (lexical scopes),
+   external variables to indices, function calls to `Arc<FunctionDefinition>`,
+   `xs:T(...)` to casts, XPST0008/XPST0017 checks, unimplemented spec
+   functions to PGNX0002, constant folding (`compile/fold.rs`) that keeps the
+   subexpression if folding raises an error.
+4. `CompiledExpression` — immutable, `Send + Sync`, reusable.
+5. `eval::Evaluator` — explicit `Focus` parameter, slot vector for locals,
+   depth and size limits; functions receive a `FunctionContext` view.
+
+Axis steps collect nodes in axis order, apply predicates (so reverse-axis
+positions count from the context node), then return document order. `E1/E2`
+sorts and deduplicates node results and rejects mixed node/atomic results.
+
+## Diagnostics
+
+One `Error` type everywhere: code QName (`err:` or `pgnx:`), category, message,
+span, line/column, optional cause. Compilation and evaluation attach the span
+of the innermost failing expression and compute line/column from the source.
+
+## Extensibility
+
+- Functions: `FunctionLibrary::register` with a `FunctionSignature` and a
+  `fn(&mut dyn FunctionContext, &[Sequence]) -> Result<Sequence>`; install via
+  `StaticContext::set_functions`. XSLT/XQuery will add their own libraries.
+- Parsing: `pegnix_xml::parse_events` with a custom `Sink`.
+- Resources: `ResourceResolver` trait reserved for `fn:doc` and external entities.

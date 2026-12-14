@@ -1,0 +1,190 @@
+//! Evaluating QT3 result assertions.
+
+use pegnix::{Item, NodeKind, Sequence, XPath, serialize_node};
+
+use crate::catalog::{attr, child};
+use crate::{Outcome, Verdict};
+use pegnix::Node;
+
+/// Evaluates an XPath assertion expression with `$result` bound.
+fn check(expression: &str, result: &Sequence) -> Result<bool, String> {
+    let compiled = XPath::builder()
+        .variable("result")
+        .and_then(|b| b.compile(expression))
+        .map_err(|e| format!("cannot compile assertion '{expression}': {e}"))?;
+    let value = compiled
+        .context()
+        .variable("result", result.clone())
+        .and_then(|e| e.evaluate())
+        .map_err(|e| format!("assertion '{expression}' raised {e}"))?;
+    match value.as_slice() {
+        [Item::Atomic(pegnix::AtomicValue::Boolean(b))] => Ok(*b),
+        other => Ok(Sequence::from_vec(other.to_vec()).effective_boolean_value().unwrap_or(false)),
+    }
+}
+
+fn describe(result: &Sequence) -> String {
+    let parts: Vec<String> = result
+        .iter()
+        .take(10)
+        .map(|i| match i {
+            Item::Atomic(a) => format!("{a:?}"),
+            Item::Node(n) => serialize_node(n),
+        })
+        .collect();
+    format!("({})", parts.join(", "))
+}
+
+fn verdict(ok: bool, message: impl FnOnce() -> String) -> Verdict {
+    if ok { Verdict::Pass } else { Verdict::Fail(message()) }
+}
+
+/// Evaluates the assertion element `assertion` against the outcome.
+pub fn evaluate(assertion: &Node, outcome: &Outcome) -> Verdict {
+    // A feature Pegnix does not support yet never counts as pass or fail,
+    // whatever the expected result is.
+    if let Err(e) = outcome {
+        if e.code().local_name() == "PGNX0002" {
+            return Verdict::Unsupported(e.to_string());
+        }
+    }
+    let name = assertion.name().map(|n| n.local_name().to_owned()).unwrap_or_default();
+    let text = assertion.string_value();
+    match name.as_str() {
+        "any-of" => {
+            let mut failures = Vec::new();
+            for a in element_children(assertion) {
+                match evaluate(&a, outcome) {
+                    Verdict::Pass => return Verdict::Pass,
+                    Verdict::Fail(m) | Verdict::Unsupported(m) => failures.push(m),
+                }
+            }
+            Verdict::Fail(format!("none of: {}", failures.join(" | ")))
+        }
+        "all-of" => {
+            for a in element_children(assertion) {
+                let v = evaluate(&a, outcome);
+                if !matches!(v, Verdict::Pass) {
+                    return v;
+                }
+            }
+            Verdict::Pass
+        }
+        "not" => match element_children(assertion).first().map(|a| evaluate(a, outcome)) {
+            Some(Verdict::Pass) => Verdict::Fail("negated assertion passed".into()),
+            Some(Verdict::Fail(_)) => Verdict::Pass,
+            Some(other) => other,
+            None => Verdict::Unsupported("empty not".into()),
+        },
+        "error" => {
+            let code = attr(assertion, "code").unwrap_or_default();
+            match outcome {
+                Err(e) => verdict(code == "*" || e.code().local_name() == code, || {
+                    format!("expected error {code}, got {}", e.code().local_name())
+                }),
+                Ok(r) => Verdict::Fail(format!("expected error {code}, got result {}", describe(r))),
+            }
+        }
+        _ => {
+            let result = match outcome {
+                Ok(r) => r,
+                Err(e) if e.code().local_name() == "PGNX0002" => return Verdict::Unsupported(e.to_string()),
+                Err(e) => return Verdict::Fail(format!("unexpected error {e}")),
+            };
+            value_assertion(&name, assertion, &text, result)
+        }
+    }
+}
+
+fn element_children(node: &Node) -> Vec<Node> {
+    node.children().filter(|c| c.kind() == NodeKind::Element).collect()
+}
+
+fn as_verdict(r: Result<bool, String>, message: impl FnOnce() -> String) -> Verdict {
+    match r {
+        Ok(ok) => verdict(ok, message),
+        Err(e) if e.contains("PGNX0002") => Verdict::Unsupported(e),
+        Err(e) => Verdict::Fail(e),
+    }
+}
+
+fn value_assertion(name: &str, assertion: &Node, text: &str, result: &Sequence) -> Verdict {
+    let fail = || format!("{name} '{text}' failed; result {}", describe(result));
+    match name {
+        "assert" => as_verdict(check(text, result), fail),
+        "assert-true" => verdict(matches!(result.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))]), fail),
+        "assert-false" => {
+            verdict(matches!(result.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(false))]), fail)
+        }
+        "assert-empty" => verdict(result.is_empty(), fail),
+        "assert-count" => verdict(text.trim().parse::<usize>().is_ok_and(|n| n == result.len()), fail),
+        "assert-eq" => {
+            as_verdict(check(&format!("count($result) = 1 and deep-equal($result, ({text}))"), result), fail)
+        }
+        "assert-deep-eq" => as_verdict(check(&format!("deep-equal($result, ({text}))"), result), fail),
+        "assert-type" => as_verdict(check(&format!("$result instance of {text}"), result), fail),
+        "assert-permutation" => as_verdict(
+            check(
+                &format!(
+                    "let $e := ({text}) return count($e) = count($result) and \
+                     (every $i in $e satisfies some $j in $result satisfies deep-equal($i, $j))"
+                ),
+                result,
+            ),
+            fail,
+        ),
+        "assert-string-value" => {
+            let actual: Vec<String> = result.iter().map(Item::string_value).collect();
+            let actual = actual.join(" ");
+            let normalize = attr(assertion, "normalize-space").is_some_and(|v| v == "true" || v == "1");
+            let (a, e) = if normalize { (collapse(&actual), collapse(text)) } else { (actual, text.to_owned()) };
+            verdict(a == e, fail)
+        }
+        "assert-xml" => {
+            let expected = match attr(assertion, "file") {
+                Some(_) => return Verdict::Unsupported("assert-xml with file".into()),
+                None => text.to_owned(),
+            };
+            // Compare structurally: parse the expected fragment and use
+            // fn:deep-equal against the result nodes.
+            let wrapped = format!("<qt3-wrapper>{expected}</qt3-wrapper>");
+            let Ok(doc) = pegnix::Document::parse(&wrapped) else {
+                return Verdict::Unsupported("assert-xml fragment does not parse".into());
+            };
+            let Some(wrapper) = doc.root().children().next() else {
+                return Verdict::Unsupported("empty assert-xml".into());
+            };
+            let expected: Sequence = wrapper.children().map(Item::Node).collect();
+            let ignore_ws = |s: &Sequence| -> Sequence {
+                s.iter()
+                    .filter(|i| !matches!(i, Item::Node(n) if n.kind() == NodeKind::Text && n.string_value().trim().is_empty()))
+                    .cloned()
+                    .collect()
+            };
+            let compiled = XPath::builder()
+                .variable("a")
+                .and_then(|b| b.variable("b"))
+                .and_then(|b| b.compile("deep-equal($a, $b)"));
+            let outcome = compiled.and_then(|c| {
+                c.context().variable("a", ignore_ws(result))?.variable("b", ignore_ws(&expected))?.evaluate()
+            });
+            match outcome {
+                Ok(v) => verdict(matches!(v.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))]), fail),
+                Err(e) => Verdict::Fail(e.to_string()),
+            }
+        }
+        "serialization-matches" | "assert-serialization-error" | "assert-serialization" => {
+            Verdict::Unsupported(format!("{name} is not supported by the runner"))
+        }
+        other => Verdict::Unsupported(format!("unknown assertion {other}")),
+    }
+}
+
+fn collapse(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The `result` child of a test case.
+pub fn result_assertion(test_case: &Node) -> Option<Node> {
+    child(test_case, "result").and_then(|r| element_children(&r).into_iter().next())
+}

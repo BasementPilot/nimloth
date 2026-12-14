@@ -1,0 +1,324 @@
+//! Incremental construction of a [`Document`].
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::NodeKind;
+use super::document::{Document, DocumentData, NONE, NodeData, next_document_id};
+use crate::error::{Error, PegnixCode, Result};
+use crate::qname::QName;
+
+/// Builds an immutable [`Document`] from a stream of events in document
+/// order. Used by the XML parser and, in the future, by node constructors.
+///
+/// Adjacent text events are merged into a single text node and empty text
+/// is dropped, as required by XDM §6.7.
+pub struct DocumentBuilder {
+    nodes: Vec<NodeData>,
+    names: Vec<QName>,
+    name_index: HashMap<QName, u32>,
+    values: Vec<Box<str>>,
+    namespaces: Vec<(Option<Arc<str>>, Arc<str>)>,
+    stack: Vec<u32>,
+    pending_text: String,
+    accepting_attributes: bool,
+    document_uri: Option<Arc<str>>,
+    base_uri: Option<Arc<str>>,
+}
+
+fn misuse(message: &str) -> Error {
+    Error::pegnix(PegnixCode::InvalidArgument, message.to_owned())
+}
+
+impl Default for DocumentBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DocumentBuilder {
+    /// Starts a new tree rooted at a document node.
+    pub fn new() -> Self {
+        let mut b = Self {
+            nodes: Vec::new(),
+            names: Vec::new(),
+            name_index: HashMap::new(),
+            values: Vec::new(),
+            namespaces: Vec::new(),
+            stack: Vec::new(),
+            pending_text: String::new(),
+            accepting_attributes: false,
+            document_uri: None,
+            base_uri: None,
+        };
+        b.nodes.push(NodeData {
+            kind: NodeKind::Document,
+            parent: NONE,
+            end: NONE,
+            name: NONE,
+            value: NONE,
+            attr_count: 0,
+            ns_start: 0,
+            ns_count: 0,
+        });
+        b.stack.push(0);
+        b
+    }
+
+    /// Sets the document URI (also used as base URI unless one is set).
+    pub fn set_document_uri(&mut self, uri: &str) {
+        self.document_uri = Some(Arc::from(uri));
+    }
+
+    /// Sets the base URI.
+    pub fn set_base_uri(&mut self, uri: &str) {
+        self.base_uri = Some(Arc::from(uri));
+    }
+
+    fn intern(&mut self, name: QName) -> u32 {
+        if let Some(&i) = self.name_index.get(&name) {
+            return i;
+        }
+        let i = self.names.len() as u32;
+        self.names.push(name.clone());
+        self.name_index.insert(name, i);
+        i
+    }
+
+    fn store_value(&mut self, value: &str) -> u32 {
+        let i = self.values.len() as u32;
+        self.values.push(Box::from(value));
+        i
+    }
+
+    fn next_id(&self) -> Result<u32> {
+        let id = self.nodes.len();
+        if id >= (NONE - 1) as usize {
+            return Err(Error::limit("document exceeds the maximum number of nodes"));
+        }
+        Ok(id as u32)
+    }
+
+    fn current_parent(&self) -> u32 {
+        self.stack.last().copied().unwrap_or(0)
+    }
+
+    fn flush_text(&mut self) -> Result<()> {
+        if self.pending_text.is_empty() {
+            return Ok(());
+        }
+        let text = std::mem::take(&mut self.pending_text);
+        let id = self.next_id()?;
+        let value = self.store_value(&text);
+        let parent = self.current_parent();
+        self.nodes.push(leaf(NodeKind::Text, parent, id, NONE, value));
+        Ok(())
+    }
+
+    /// Opens an element with the given namespace declarations
+    /// (`(prefix, uri)`, prefix `None` for the default namespace, empty URI
+    /// for an undeclaration).
+    pub fn start_element(&mut self, name: QName, namespaces: &[(Option<&str>, &str)]) -> Result<()> {
+        self.flush_text()?;
+        let id = self.next_id()?;
+        let name = self.intern(name);
+        let ns_start = self.namespaces.len() as u32;
+        for (prefix, uri) in namespaces {
+            self.namespaces.push((prefix.map(Arc::from), Arc::from(*uri)));
+        }
+        let parent = self.current_parent();
+        self.nodes.push(NodeData {
+            kind: NodeKind::Element,
+            parent,
+            end: NONE,
+            name,
+            value: NONE,
+            attr_count: 0,
+            ns_start,
+            ns_count: namespaces.len() as u32,
+        });
+        self.stack.push(id);
+        self.accepting_attributes = true;
+        Ok(())
+    }
+
+    /// Adds an attribute to the element just opened. Attributes must be
+    /// added before any child content.
+    pub fn attribute(&mut self, name: QName, value: &str) -> Result<()> {
+        if !self.accepting_attributes {
+            return Err(misuse("attributes must directly follow start_element"));
+        }
+        let owner = self.current_parent();
+        let id = self.next_id()?;
+        let name = self.intern(name);
+        let value = self.store_value(value);
+        self.nodes.push(leaf(NodeKind::Attribute, owner, id, name, value));
+        if let Some(element) = self.nodes.get_mut(owner as usize) {
+            element.attr_count += 1;
+        }
+        Ok(())
+    }
+
+    /// Closes the innermost open element.
+    pub fn end_element(&mut self) -> Result<()> {
+        self.flush_text()?;
+        if self.stack.len() <= 1 {
+            return Err(misuse("end_element without matching start_element"));
+        }
+        let id = self.stack.pop().unwrap_or(0);
+        let end = self.nodes.len() as u32;
+        if let Some(element) = self.nodes.get_mut(id as usize) {
+            element.end = end;
+        }
+        self.accepting_attributes = false;
+        Ok(())
+    }
+
+    /// Appends character data.
+    pub fn text(&mut self, text: &str) {
+        self.accepting_attributes = false;
+        self.pending_text.push_str(text);
+    }
+
+    /// Appends a comment.
+    pub fn comment(&mut self, text: &str) -> Result<()> {
+        self.flush_text()?;
+        self.accepting_attributes = false;
+        let id = self.next_id()?;
+        let value = self.store_value(text);
+        let parent = self.current_parent();
+        self.nodes.push(leaf(NodeKind::Comment, parent, id, NONE, value));
+        Ok(())
+    }
+
+    /// Appends a processing instruction.
+    pub fn processing_instruction(&mut self, target: &str, data: &str) -> Result<()> {
+        self.flush_text()?;
+        self.accepting_attributes = false;
+        let id = self.next_id()?;
+        let name = self.intern(QName::local(target));
+        let value = self.store_value(data);
+        let parent = self.current_parent();
+        self.nodes.push(leaf(NodeKind::ProcessingInstruction, parent, id, name, value));
+        Ok(())
+    }
+
+    /// Finishes the tree.
+    pub fn finish(mut self) -> Result<Document> {
+        self.flush_text()?;
+        if self.stack.len() != 1 {
+            return Err(misuse("unclosed elements remain"));
+        }
+        let end = self.nodes.len() as u32;
+        if let Some(root) = self.nodes.first_mut() {
+            root.end = end;
+        }
+        let base_uri = self.base_uri.or_else(|| self.document_uri.clone());
+        Ok(Document::from_data(DocumentData {
+            id: next_document_id(),
+            nodes: self.nodes,
+            names: self.names,
+            values: self.values,
+            namespaces: self.namespaces,
+            document_uri: self.document_uri,
+            base_uri,
+        }))
+    }
+}
+
+fn leaf(kind: NodeKind, parent: u32, id: u32, name: u32, value: u32) -> NodeData {
+    NodeData { kind, parent, end: id + 1, name, value, attr_count: 0, ns_start: 0, ns_count: 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::Axis;
+
+    /// `<a x="1"><b>one</b><c/>tail<b>two</b></a>`
+    fn sample() -> Document {
+        let mut b = DocumentBuilder::new();
+        b.start_element(QName::local("a"), &[(Some("p"), "urn:p")]).unwrap();
+        b.attribute(QName::local("x"), "1").unwrap();
+        b.start_element(QName::local("b"), &[]).unwrap();
+        b.text("one");
+        b.end_element().unwrap();
+        b.start_element(QName::local("c"), &[]).unwrap();
+        b.end_element().unwrap();
+        b.text("ta");
+        b.text("il");
+        b.start_element(QName::local("b"), &[]).unwrap();
+        b.text("two");
+        b.end_element().unwrap();
+        b.end_element().unwrap();
+        b.finish().unwrap()
+    }
+
+    fn names(nodes: impl Iterator<Item = crate::Node>) -> Vec<String> {
+        nodes
+            .map(|n| match n.name() {
+                Some(q) => q.local_name().to_owned(),
+                None => format!("#{}", n.kind().name()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn structure() {
+        let doc = sample();
+        let root = doc.root();
+        let a = root.children().next().unwrap();
+        assert_eq!(a.string_value(), "onetailtwo");
+        assert_eq!(names(a.children()), ["b", "c", "#text", "b"]);
+        assert_eq!(names(a.attributes()), ["x"]);
+        assert_eq!(a.attribute(None, "x").unwrap().string_value(), "1");
+        assert_eq!(names(root.axis(Axis::Descendant)), ["a", "b", "#text", "c", "#text", "b", "#text"]);
+        assert_eq!(a.lookup_namespace(Some("p")).as_deref(), Some("urn:p"));
+    }
+
+    #[test]
+    fn reverse_axes() {
+        let doc = sample();
+        let a = doc.root().children().next().unwrap();
+        let last_b = a.children().last().unwrap();
+        assert_eq!(names(last_b.axis(Axis::PrecedingSibling)), ["#text", "c", "b"]);
+        assert_eq!(names(last_b.axis(Axis::Preceding)), ["#text", "c", "#text", "b"]);
+        assert_eq!(names(last_b.axis(Axis::Ancestor)), ["a", "#document-node"]);
+        let text = last_b.children().next().unwrap();
+        assert_eq!(names(text.axis(Axis::AncestorOrSelf)), ["#text", "b", "a", "#document-node"]);
+    }
+
+    #[test]
+    fn attribute_axes() {
+        let doc = sample();
+        let a = doc.root().children().next().unwrap();
+        let x = a.attributes().next().unwrap();
+        assert_eq!(x.parent().unwrap(), a);
+        assert_eq!(x.axis(Axis::FollowingSibling).count(), 0);
+        assert_eq!(names(x.axis(Axis::Following)), ["b", "#text", "c", "#text", "b", "#text"]);
+        assert_eq!(x.axis(Axis::Preceding).count(), 0);
+        assert_eq!(x.axis(Axis::Child).count(), 0);
+    }
+
+    #[test]
+    fn identity_and_order() {
+        let doc = sample();
+        let all: Vec<_> = doc.root().axis(Axis::DescendantOrSelf).collect();
+        for pair in all.windows(2) {
+            assert!(pair[0] < pair[1]);
+        }
+        let other = sample();
+        assert_ne!(doc.root(), other.root());
+        assert!(doc.root() < other.root());
+        assert!(doc.root().is_ancestor_of(&all[2]));
+    }
+
+    #[test]
+    fn misuse_is_an_error() {
+        let mut b = DocumentBuilder::new();
+        assert!(b.attribute(QName::local("x"), "1").is_err());
+        assert!(b.end_element().is_err());
+        b.start_element(QName::local("a"), &[]).unwrap();
+        assert!(b.finish().is_err());
+    }
+}

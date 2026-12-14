@@ -1,0 +1,80 @@
+# Instructions for development sessions (humans and coding agents)
+
+Read this file first. It lets a new session continue without the original
+conversation. Keep it accurate.
+
+## Mission
+
+Build Pegnix: a production-grade, standards-compliant XML platform in pure Rust.
+Current focus: **XPath 3.1** and its foundations (XDM, XML parsing, F&O).
+Future (do not implement prematurely): XSLT 3.0, XQuery 3.1, XML Schema, WASM.
+Reserved crate names: `pegnix-xslt`, `pegnix-xquery`, `pegnix-xsd`, `pegnix-wasm`
+(do not create placeholder crates).
+
+## Non-negotiable rules
+
+1. **Zero third-party dependencies.** Only `std`/`core`/`alloc` and internal
+   workspace crates. No dev-, build- or proc-macro dependencies, no git
+   dependencies, no FFI, no vendored code, no shelling out to XML tools,
+   no network access during build or `cargo test`. Verify with
+   `cargo tree --workspace` and `grep '^name = ' Cargo.lock` (only pegnix packages).
+2. Stable Rust, Edition 2024, `#![forbid(unsafe_code)]` in every crate
+   (also enforced by `[workspace.lints]`).
+3. No `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` in production paths
+   (Clippy denies them; tests are exempt via `#![allow]` in test files).
+4. Follow the W3C specifications; never invent behaviour the spec defines.
+   Use the exact W3C error codes. Unsupported features must raise
+   `pgnx:PGNX0002` — never return a wrong result silently.
+5. Never present incomplete features as complete; keep CONFORMANCE.md honest.
+6. Never modify official QT3 expected results. Never count skipped or
+   unsupported tests as passed.
+7. Do not publish crates, push, or create releases without explicit authorization.
+8. Commits in this repository are authored solely by the configured git user;
+   do not add AI co-author trailers.
+
+## Specifications
+
+- XPath 3.1: https://www.w3.org/TR/xpath-31/
+- XDM 3.1: https://www.w3.org/TR/xpath-datamodel-31/
+- F&O 3.1: https://www.w3.org/TR/xpath-functions-31/
+- Serialization 3.1: https://www.w3.org/TR/xslt-xquery-serialization-31/
+- XML 1.0: https://www.w3.org/TR/xml/  — Namespaces: https://www.w3.org/TR/xml-names/
+- XSD 1.1 Datatypes: https://www.w3.org/TR/xmlschema11-2/
+- QT3 tests: https://github.com/w3c/qt3tests
+
+## Architecture in one paragraph
+
+`pegnix-xdm` (no deps) ← `pegnix-xml`, `pegnix-functions` ← `pegnix-xpath` ←
+`pegnix` (facade) ← `pegnix-cli`, tools. XDM is language-neutral. Functions get
+the dynamic context through the `FunctionContext` trait. XPath pipeline:
+lexer → parser (names resolved against the static context) → AST → compiler
+(variables → slots, functions → registry, constant folding) → IR →
+tree-walking evaluator. Details: docs/architecture.md; decisions: docs/decisions/.
+
+## Workflow
+
+After each meaningful increment:
+
+1. `cargo fmt --all`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. `cargo test --workspace` (includes doctests)
+4. `cargo doc --workspace --no-deps`
+5. Dependency check (rule 1)
+6. Run QT3 when behaviour changed: `cargo run --release -p qt3-runner`
+   (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
+7. Update ROADMAP.md, docs/implementation-plan.md and CHANGELOG.md
+
+Every feature needs positive, negative, edge-case and error-code tests.
+Put specification references in comments where behaviour is subtle.
+
+## Where things are
+
+- Error codes and `Error` type: `crates/pegnix-xdm/src/error.rs`
+- Atomic types, casting, comparison, arithmetic: `crates/pegnix-xdm/src/atomic/`
+- Node store and axes: `crates/pegnix-xdm/src/node/`
+- XML parser: `crates/pegnix-xml/src/parser/`
+- Built-in functions: `crates/pegnix-functions/src/builtins/` (register in `mod.rs`;
+  list of all spec function names in `known.rs`)
+- XPath grammar: `crates/pegnix-xpath/src/parser/`; IR/compiler: `src/compile/`;
+  evaluator: `src/eval/`
+- Next tasks: `docs/implementation-plan.md`

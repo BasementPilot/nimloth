@@ -1,0 +1,189 @@
+//! Sequence types, single types and kind tests (XPath 3.1 §2.5.4, §3.3.2.2).
+
+use std::sync::Arc;
+
+use pegnix_xdm::chars::{collapse_whitespace, is_ncname};
+use pegnix_xdm::types::{ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};
+use pegnix_xdm::{AtomicType, Error, QName, Result, Span, namespaces};
+
+use super::Parser;
+use super::names::NameKind;
+use crate::lexer::{Sym, Tok};
+
+/// Type names usable in `element(N, T)` / `attribute(N, T)` that are not
+/// atomic types.
+const NON_ATOMIC_TYPE_NAMES: &[&str] = &["anyType", "untyped", "anySimpleType"];
+
+impl Parser<'_> {
+    /// `SequenceType ::= ("empty-sequence" "(" ")") | (ItemType OccurrenceIndicator?)`
+    pub(super) fn sequence_type(&mut self) -> Result<SequenceType> {
+        if self.at_keyword("empty-sequence") && matches!(self.peek_at(1), Tok::Sym(Sym::LParen)) {
+            self.advance();
+            self.advance();
+            self.expect_sym(Sym::RParen)?;
+            return Ok(SequenceType::EMPTY);
+        }
+        let item = self.item_type()?;
+        let occurrence = if self.eat_sym(Sym::Question) {
+            Occurrence::Optional
+        } else if self.eat_sym(Sym::Star) {
+            Occurrence::ZeroOrMore
+        } else if self.eat_sym(Sym::Plus) {
+            Occurrence::OneOrMore
+        } else {
+            Occurrence::One
+        };
+        Ok(SequenceType::new(item, occurrence))
+    }
+
+    fn item_type(&mut self) -> Result<ItemType> {
+        let span = self.span();
+        if self.eat_sym(Sym::LParen) {
+            let inner = self.item_type()?;
+            self.expect_sym(Sym::RParen)?;
+            return Ok(inner);
+        }
+        if let Tok::Name(n) = self.peek().clone() {
+            if matches!(self.peek_at(1), Tok::Sym(Sym::LParen)) {
+                match n.as_str() {
+                    "item" => {
+                        self.advance();
+                        self.advance();
+                        self.expect_sym(Sym::RParen)?;
+                        return Ok(ItemType::AnyItem);
+                    }
+                    "function" | "map" | "array" => {
+                        return Err(self.unsupported("function, map and array types", span));
+                    }
+                    k if super::path::KIND_TEST_NAMES.contains(&k) => return Ok(ItemType::Kind(self.kind_test()?)),
+                    other => {
+                        return Err(
+                            Error::new("XPST0003", format!("'{other}(' does not start an item type")).with_span(span)
+                        );
+                    }
+                }
+            }
+        }
+        let name = self.eqname(NameKind::Element)?;
+        if name.is(Some(namespaces::XS), "numeric") {
+            return Ok(ItemType::Numeric);
+        }
+        Ok(ItemType::Atomic(atomic_type(&name, self.last_span())?))
+    }
+
+    /// `SingleType ::= SimpleTypeName "?"?`
+    pub(super) fn single_type(&mut self) -> Result<(AtomicType, bool)> {
+        let span = self.span();
+        let name = self.eqname(NameKind::Element)?;
+        let abstract_type = name.namespace() == Some(namespaces::XS)
+            && matches!(name.local_name(), "anyAtomicType" | "NOTATION" | "anySimpleType" | "anyType" | "untyped");
+        if abstract_type {
+            return Err(Error::new("XPST0080", format!("cannot cast to {name}")).with_span(span));
+        }
+        if name.is(Some(namespaces::XS), "numeric") {
+            return Err(self.unsupported("casts to union types", span));
+        }
+        let target = atomic_type(&name, span)?;
+        let optional = self.eat_sym(Sym::Question);
+        Ok((target, optional))
+    }
+
+    /// Parses a kind test, the current token being its keyword.
+    pub(super) fn kind_test(&mut self) -> Result<KindTest> {
+        let span = self.span();
+        let Tok::Name(keyword) = self.advance().tok else {
+            return Err(Error::new("XPST0003", "expected a kind test").with_span(span));
+        };
+        self.expect_sym(Sym::LParen)?;
+        let test = match keyword.as_str() {
+            "node" => KindTest::AnyNode,
+            "text" => KindTest::Text,
+            "comment" => KindTest::Comment,
+            "namespace-node" => KindTest::NamespaceNode,
+            "processing-instruction" => self.pi_test()?,
+            "document-node" => {
+                if self.at_sym(Sym::RParen) {
+                    KindTest::Document(None)
+                } else {
+                    let inner = match self.peek() {
+                        Tok::Name(n) if n == "element" || n == "schema-element" => self.kind_test()?,
+                        _ => return Err(self.unexpected("element() or schema-element()")),
+                    };
+                    KindTest::Document(Some(Box::new(inner)))
+                }
+            }
+            "element" => KindTest::Element(self.name_type_test(NameKind::Element, true)?),
+            "attribute" => KindTest::Attribute(self.name_type_test(NameKind::None, false)?),
+            "schema-element" | "schema-attribute" => {
+                let kind = if keyword == "schema-element" { NameKind::Element } else { NameKind::None };
+                let name = self.eqname(kind)?;
+                return Err(Error::new(
+                    "XPST0008",
+                    format!("{name} is not declared in the in-scope schema definitions"),
+                )
+                .with_span(span));
+            }
+            _ => return Err(Error::new("XPST0003", format!("unknown kind test '{keyword}'")).with_span(span)),
+        };
+        self.expect_sym(Sym::RParen)?;
+        Ok(test)
+    }
+
+    fn pi_test(&mut self) -> Result<KindTest> {
+        let span = self.span();
+        match self.peek().clone() {
+            Tok::Name(n) => {
+                self.advance();
+                Ok(KindTest::ProcessingInstruction(Some(Arc::from(n))))
+            }
+            Tok::String(s) => {
+                self.advance();
+                let target = collapse_whitespace(&s);
+                if !is_ncname(&target) {
+                    return Err(Error::new("XPTY0004", format!("'{s}' is not a valid processing-instruction target"))
+                        .with_span(span));
+                }
+                Ok(KindTest::ProcessingInstruction(Some(Arc::from(target))))
+            }
+            _ => Ok(KindTest::ProcessingInstruction(None)),
+        }
+    }
+
+    /// The contents of `element(...)` / `attribute(...)`.
+    fn name_type_test(&mut self, name_kind: NameKind, allow_nillable: bool) -> Result<NodeNameTest> {
+        let mut test = NodeNameTest { name: None, type_name: None, nillable: false };
+        if self.at_sym(Sym::RParen) {
+            return Ok(test);
+        }
+        if !self.eat_sym(Sym::Star) {
+            test.name = Some(self.eqname(name_kind)?);
+        }
+        if self.eat_sym(Sym::Comma) {
+            let span = self.span();
+            let type_name = self.eqname(NameKind::Element)?;
+            let known = type_name.namespace() == Some(namespaces::XS)
+                && (NON_ATOMIC_TYPE_NAMES.contains(&type_name.local_name())
+                    || AtomicType::from_qname(&type_name).is_some()
+                    || AtomicType::is_known_unsupported(&type_name));
+            if !known {
+                return Err(Error::new("XPST0008", format!("unknown type {type_name}")).with_span(span));
+            }
+            test.type_name = Some(type_name);
+            if allow_nillable && self.eat_sym(Sym::Question) {
+                test.nillable = true;
+            }
+        }
+        Ok(test)
+    }
+}
+
+/// Resolves an atomic type name.
+fn atomic_type(name: &QName, span: Span) -> Result<AtomicType> {
+    if let Some(t) = AtomicType::from_qname(name) {
+        return Ok(t);
+    }
+    if AtomicType::is_known_unsupported(name) {
+        return Err(Error::unsupported(format!("the type {name} is not supported yet")).with_span(span));
+    }
+    Err(Error::new("XPST0051", format!("{name} is not a known atomic type")).with_span(span))
+}

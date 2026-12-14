@@ -1,0 +1,181 @@
+//! The [`AtomicValue`] enum.
+
+use std::fmt;
+use std::sync::Arc;
+
+use super::format::{format_double, format_float};
+use super::{AtomicType, Decimal, Integer};
+use crate::qname::QName;
+
+/// An XDM atomic value: a value together with its type annotation.
+///
+/// Values of derived string and integer types carry their exact type in the
+/// second field so that `instance of` and casting observe the annotation.
+#[derive(Clone)]
+pub enum AtomicValue {
+    /// `xs:string` or a type derived from it.
+    String(Arc<str>, AtomicType),
+    /// `xs:untypedAtomic`.
+    UntypedAtomic(Arc<str>),
+    /// `xs:anyURI`.
+    AnyUri(Arc<str>),
+    /// `xs:boolean`.
+    Boolean(bool),
+    /// `xs:integer` or a type derived from it.
+    Integer(Integer, AtomicType),
+    /// `xs:decimal`.
+    Decimal(Decimal),
+    /// `xs:float`.
+    Float(f32),
+    /// `xs:double`.
+    Double(f64),
+    /// `xs:QName`.
+    QName(QName),
+}
+
+impl AtomicValue {
+    /// An `xs:string`.
+    pub fn string(s: impl Into<Arc<str>>) -> Self {
+        AtomicValue::String(s.into(), AtomicType::String)
+    }
+
+    /// An `xs:untypedAtomic`.
+    pub fn untyped(s: impl Into<Arc<str>>) -> Self {
+        AtomicValue::UntypedAtomic(s.into())
+    }
+
+    /// An `xs:integer`.
+    pub fn integer(i: impl Into<Integer>) -> Self {
+        AtomicValue::Integer(i.into(), AtomicType::Integer)
+    }
+
+    /// The type annotation.
+    pub fn atomic_type(&self) -> AtomicType {
+        match self {
+            AtomicValue::String(_, t) | AtomicValue::Integer(_, t) => *t,
+            AtomicValue::UntypedAtomic(_) => AtomicType::UntypedAtomic,
+            AtomicValue::AnyUri(_) => AtomicType::AnyUri,
+            AtomicValue::Boolean(_) => AtomicType::Boolean,
+            AtomicValue::Decimal(_) => AtomicType::Decimal,
+            AtomicValue::Float(_) => AtomicType::Float,
+            AtomicValue::Double(_) => AtomicType::Double,
+            AtomicValue::QName(_) => AtomicType::QName,
+        }
+    }
+
+    /// Whether the value is numeric.
+    pub fn is_numeric(&self) -> bool {
+        matches!(
+            self,
+            AtomicValue::Integer(..) | AtomicValue::Decimal(_) | AtomicValue::Float(_) | AtomicValue::Double(_)
+        )
+    }
+
+    /// Whether the value is NaN (`xs:float` or `xs:double`).
+    pub fn is_nan(&self) -> bool {
+        match self {
+            AtomicValue::Float(f) => f.is_nan(),
+            AtomicValue::Double(d) => d.is_nan(),
+            _ => false,
+        }
+    }
+
+    /// The string content of string-like values (`xs:string`,
+    /// `xs:untypedAtomic`, `xs:anyURI`) without copying.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The value converted to `f64` for numeric values.
+    pub fn to_f64(&self) -> Option<f64> {
+        match self {
+            AtomicValue::Integer(i, _) => Some(i.to_f64()),
+            AtomicValue::Decimal(d) => Some(d.to_f64()),
+            AtomicValue::Float(f) => Some(f64::from(*f)),
+            AtomicValue::Double(d) => Some(*d),
+            _ => None,
+        }
+    }
+
+    /// The canonical string value (the result of casting to `xs:string`).
+    pub fn string_value(&self) -> String {
+        match self {
+            AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => s.to_string(),
+            AtomicValue::Boolean(b) => b.to_string(),
+            AtomicValue::Integer(i, _) => i.to_string(),
+            AtomicValue::Decimal(d) => d.to_string(),
+            AtomicValue::Float(f) => format_float(*f),
+            AtomicValue::Double(d) => format_double(*d),
+            AtomicValue::QName(q) => q.lexical(),
+        }
+    }
+}
+
+impl fmt::Debug for AtomicValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}({:?})", self.atomic_type().local_name(), self.string_value())
+    }
+}
+
+impl fmt::Display for AtomicValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.string_value())
+    }
+}
+
+impl From<bool> for AtomicValue {
+    fn from(v: bool) -> Self {
+        AtomicValue::Boolean(v)
+    }
+}
+
+impl From<i64> for AtomicValue {
+    fn from(v: i64) -> Self {
+        AtomicValue::integer(v)
+    }
+}
+
+impl From<i32> for AtomicValue {
+    fn from(v: i32) -> Self {
+        AtomicValue::integer(v)
+    }
+}
+
+impl From<usize> for AtomicValue {
+    fn from(v: usize) -> Self {
+        AtomicValue::integer(v)
+    }
+}
+
+impl From<f64> for AtomicValue {
+    fn from(v: f64) -> Self {
+        AtomicValue::Double(v)
+    }
+}
+
+impl From<Decimal> for AtomicValue {
+    fn from(v: Decimal) -> Self {
+        AtomicValue::Decimal(v)
+    }
+}
+
+impl From<&str> for AtomicValue {
+    fn from(v: &str) -> Self {
+        AtomicValue::string(v)
+    }
+}
+
+impl From<String> for AtomicValue {
+    fn from(v: String) -> Self {
+        AtomicValue::string(v)
+    }
+}
+
+impl From<QName> for AtomicValue {
+    fn from(v: QName) -> Self {
+        AtomicValue::QName(v)
+    }
+}

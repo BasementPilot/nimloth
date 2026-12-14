@@ -1,0 +1,24 @@
+//! Atomic values and the built-in atomic type hierarchy.
+//!
+//! Specification references:
+//! * XDM 3.1 §2.7 (atomic values) and §2.7.4 (built-in types),
+//! * F&O 3.1 §19 (casting) and §4 (numeric operators),
+//! * XML Schema 1.1 Part 2 (lexical spaces).
+
+mod arith;
+mod cast;
+mod compare;
+mod decimal;
+mod format;
+mod integer;
+mod types;
+mod value;
+
+pub use arith::{ArithmeticOp, arithmetic, negate};
+pub use cast::{cast, cast_from_str, cast_string_to_qname};
+pub use compare::{ComparisonOp, compare, value_compare, values_equal_for_grouping};
+pub use decimal::{Decimal, RoundingMode};
+pub use format::{format_double, format_float, parse_double_lexical};
+pub use integer::Integer;
+pub use types::AtomicType;
+pub use value::AtomicValue;
