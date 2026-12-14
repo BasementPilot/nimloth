@@ -79,6 +79,15 @@ impl XPathBuilder {
         Ok(self)
     }
 
+    /// Sets the stack budget (in bytes) for compiling the expression. Deeper
+    /// nesting fails with `pgnx:PGNX0001` instead of overflowing the stack.
+    /// The default (512 KiB) is safe on a 1 MiB thread stack; raise it when
+    /// compiling on a thread with a larger stack.
+    pub fn stack_budget(mut self, bytes: usize) -> Self {
+        self.context.set_max_stack_bytes(bytes);
+        self
+    }
+
     /// Sets the static base URI.
     pub fn base_uri(mut self, uri: &str) -> Self {
         self.context.set_base_uri(Some(uri));

@@ -1,0 +1,216 @@
+//! Evaluation of individual expression kinds (one method per IR variant).
+
+use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, negate};
+use pegnix_xdm::types::SequenceType;
+use pegnix_xdm::{AtomicType, AtomicValue, Error, QName, Result, Sequence};
+
+use super::{Evaluator, Focus, compare, path, single_atomic};
+use crate::ast::CastTarget;
+use crate::compile::ir::{Ir, NodeComparison, SetOp};
+
+type Value = Result<Sequence>;
+
+impl Evaluator<'_> {
+    pub(super) fn external(&self, index: usize, name: &QName) -> Value {
+        self.env
+            .externals
+            .get(index)
+            .cloned()
+            .ok_or_else(|| Error::new("XPDY0002", format!("no value supplied for external variable ${name}")))
+    }
+
+    pub(super) fn context_item(focus: Option<&Focus>) -> Value {
+        focus.map(|f| Sequence::one(f.item.clone())).ok_or_else(|| Error::new("XPDY0002", "the context item is absent"))
+    }
+
+    pub(super) fn sequence(&mut self, items: &[Ir], focus: Option<&Focus>) -> Value {
+        let mut out = Vec::new();
+        for item in items {
+            out.extend(self.eval(item, focus)?.iter().cloned());
+            self.check_length(out.len())?;
+        }
+        Ok(Sequence::from_vec(out))
+    }
+
+    pub(super) fn call_expression(
+        &mut self,
+        function: &std::sync::Arc<pegnix_functions::FunctionDefinition>,
+        args: &[Ir],
+        focus: Option<&Focus>,
+    ) -> Value {
+        match self.call_on_range(function, args, focus)? {
+            Some(result) => Ok(result),
+            None => self.call(function, args, focus),
+        }
+    }
+
+    pub(super) fn filter(&mut self, base: &Ir, predicate: &Ir, focus: Option<&Focus>) -> Value {
+        let items = self.eval(base, focus)?.to_vec();
+        Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?))
+    }
+
+    pub(super) fn simple_map(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Value {
+        let input = self.eval(lhs, focus)?;
+        let size = input.len();
+        let mut out = Vec::new();
+        for (i, item) in input.iter().enumerate() {
+            let f = Focus { item: item.clone(), position: i + 1, size };
+            out.extend(self.eval(rhs, Some(&f))?.iter().cloned());
+            self.check_length(out.len())?;
+        }
+        Ok(Sequence::from_vec(out))
+    }
+
+    pub(super) fn or(&mut self, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        Ok(Sequence::from(self.ebv(a, focus)? || self.ebv(b, focus)?))
+    }
+
+    pub(super) fn and(&mut self, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        Ok(Sequence::from(self.ebv(a, focus)? && self.ebv(b, focus)?))
+    }
+
+    pub(super) fn general_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        if let Some(result) = self.compare_with_range(op, a, b, focus)? {
+            return Ok(Sequence::from(result));
+        }
+        let l = self.eval(a, focus)?;
+        let r = self.eval(b, focus)?;
+        Ok(Sequence::from(compare::general(op, &l, &r)?))
+    }
+
+    pub(super) fn value_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        let l = self.eval(a, focus)?;
+        let r = self.eval(b, focus)?;
+        compare::value(op, &l, &r)
+    }
+
+    pub(super) fn node_comparison(&mut self, op: NodeComparison, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        let l = self.eval(a, focus)?;
+        let r = self.eval(b, focus)?;
+        compare::node(op, &l, &r)
+    }
+
+    pub(super) fn concat(&mut self, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        let mut s = String::new();
+        for operand in [a, b] {
+            if let Some(v) = single_atomic(self.eval(operand, focus)?, "the || operator")? {
+                s.push_str(&v.string_value());
+            }
+        }
+        self.env.limits.check_string_length(s.len())?;
+        Ok(Sequence::from(AtomicValue::string(s)))
+    }
+
+    pub(super) fn range_expression(&mut self, ir: &Ir, focus: Option<&Focus>) -> Value {
+        let bounds = self.range_of(ir, focus)?.flatten();
+        self.materialize(bounds)
+    }
+
+    pub(super) fn arithmetic(&mut self, op: ArithmeticOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        let l = single_atomic(self.eval(a, focus)?, "an arithmetic operator")?;
+        let r = single_atomic(self.eval(b, focus)?, "an arithmetic operator")?;
+        match (l, r) {
+            (Some(l), Some(r)) => Ok(Sequence::from(arithmetic(op, &l, &r)?)),
+            _ => Ok(Sequence::empty()),
+        }
+    }
+
+    pub(super) fn set(&mut self, op: SetOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        let l = self.eval(a, focus)?;
+        let r = self.eval(b, focus)?;
+        path::set_operation(op, &l, &r)
+    }
+
+    pub(super) fn unary(&mut self, minus: bool, operand: &Ir, focus: Option<&Focus>) -> Value {
+        let Some(v) = single_atomic(self.eval(operand, focus)?, "a unary operator")? else {
+            return Ok(Sequence::empty());
+        };
+        if minus {
+            return Ok(Sequence::from(negate(&v)?));
+        }
+        // Unary plus: like `0 + $v` but preserving the type.
+        let v = match v {
+            AtomicValue::UntypedAtomic(s) => pegnix_xdm::atomic::cast_from_str(&s, AtomicType::Double)?,
+            other => other,
+        };
+        if !v.is_numeric() {
+            return Err(Error::new(
+                "XPTY0004",
+                format!("unary plus is not defined for xs:{}", v.atomic_type().local_name()),
+            ));
+        }
+        Ok(Sequence::from(v))
+    }
+
+    pub(super) fn conditional(&mut self, condition: &Ir, then: &Ir, otherwise: &Ir, focus: Option<&Focus>) -> Value {
+        if self.ebv(condition, focus)? { self.eval(then, focus) } else { self.eval(otherwise, focus) }
+    }
+
+    pub(super) fn for_expression(&mut self, slot: usize, input: &Ir, body: &Ir, focus: Option<&Focus>) -> Value {
+        if let Some(bounds) = self.range_of(input, focus)? {
+            return self.for_over_range(slot, bounds, body, focus);
+        }
+        let input = self.eval(input, focus)?;
+        let mut out = Vec::new();
+        for item in input.iter() {
+            self.set_local(slot, Sequence::one(item.clone()));
+            out.extend(self.eval(body, focus)?.iter().cloned());
+            self.check_length(out.len())?;
+        }
+        Ok(Sequence::from_vec(out))
+    }
+
+    pub(super) fn let_expression(&mut self, slot: usize, value: &Ir, body: &Ir, focus: Option<&Focus>) -> Value {
+        let v = self.eval(value, focus)?;
+        self.set_local(slot, v);
+        self.eval(body, focus)
+    }
+
+    pub(super) fn quantified(
+        &mut self,
+        every: bool,
+        slot: usize,
+        input: &Ir,
+        body: &Ir,
+        focus: Option<&Focus>,
+    ) -> Value {
+        let input = self.eval(input, focus)?;
+        for item in input.iter() {
+            self.set_local(slot, Sequence::one(item.clone()));
+            let satisfied = self.ebv(body, focus)?;
+            if satisfied != every {
+                return Ok(Sequence::from(satisfied));
+            }
+        }
+        Ok(Sequence::from(every))
+    }
+
+    pub(super) fn instance_of(&mut self, expr: &Ir, ty: &SequenceType, focus: Option<&Focus>) -> Value {
+        Ok(Sequence::from(ty.matches(&self.eval(expr, focus)?)))
+    }
+
+    pub(super) fn treat_as(&mut self, expr: &Ir, ty: &SequenceType, focus: Option<&Focus>) -> Value {
+        let v = self.eval(expr, focus)?;
+        if ty.matches(&v) {
+            Ok(v)
+        } else {
+            Err(Error::new("XPDY0050", format!("the value does not match the required type {ty}")))
+        }
+    }
+
+    pub(super) fn cast_expression(
+        &mut self,
+        expr: &Ir,
+        target: CastTarget,
+        optional: bool,
+        focus: Option<&Focus>,
+    ) -> Value {
+        let v = self.eval(expr, focus)?;
+        self.cast(v, target, optional)
+    }
+
+    pub(super) fn castable(&mut self, expr: &Ir, target: CastTarget, optional: bool, focus: Option<&Focus>) -> Value {
+        let v = self.eval(expr, focus)?;
+        Ok(Sequence::from(self.cast(v, target, optional).is_ok()))
+    }
+}

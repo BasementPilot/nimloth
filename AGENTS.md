@@ -61,10 +61,17 @@ After each meaningful increment:
 4. `cargo doc --workspace --no-deps`
 5. Dependency check (rule 1)
 6. Run QT3 when behaviour changed: `cargo run --release -p qt3-runner`
+   and the fuzzer after parser/evaluator changes:
+   `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems)
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
 7. Update ROADMAP.md, docs/implementation-plan.md and CHANGELOG.md
 
 Every feature needs positive, negative, edge-case and error-code tests.
+Recursive code must either be iterative or check the measured stack budget
+(`pegnix_xdm::stack::StackGuard`); tests in `tests/integration/tests/limits.rs`
+run on 2 MiB test threads and catch regressions. Keep frames of recursive
+functions small (delegate match arms to helper methods). Python or other
+scripted edits on Windows must write UTF-8 with `\n` line endings.
 Put specification references in comments where behaviour is subtle.
 
 ## Where things are

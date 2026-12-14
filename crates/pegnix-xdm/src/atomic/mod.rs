@@ -17,7 +17,7 @@ mod value;
 pub use arith::{ArithmeticOp, arithmetic, negate};
 pub use cast::{cast, cast_from_str, cast_string_to_qname};
 pub use compare::{ComparisonOp, compare, value_compare, values_equal_for_grouping};
-pub use decimal::{Decimal, RoundingMode};
+pub use decimal::{Decimal, DecimalParseError, RoundingMode};
 pub use format::{format_double, format_float, parse_double_lexical};
 pub use integer::Integer;
 pub use types::AtomicType;

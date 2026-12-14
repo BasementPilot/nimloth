@@ -36,7 +36,7 @@ fn node_name(node: Option<&pegnix_xdm::Node>) -> Sequence {
 
 fn base_uri(node: Option<&pegnix_xdm::Node>) -> Sequence {
     match node.and_then(|n| n.base_uri()) {
-        Some(u) => Sequence::from(AtomicValue::AnyUri(u.into())),
+        Some(u) => Sequence::from(AtomicValue::AnyUri(u.as_str().into())),
         None => Sequence::empty(),
     }
 }
@@ -46,4 +46,34 @@ fn document_uri(node: Option<&pegnix_xdm::Node>) -> Sequence {
         Some(u) => Sequence::from(AtomicValue::AnyUri(u.into())),
         None => Sequence::empty(),
     }
+}
+
+/// `fn:resolve-uri` (F&O 3.1 §6.1).
+pub(super) fn register_resolve_uri(r: &mut Registrar<'_>) {
+    r.add("resolve-uri", &["xs:string?"], "xs:anyURI?", |ctx, a| {
+        let base = ctx.static_base_uri().map(str::to_owned);
+        resolve_uri(&a[0], base)
+    });
+    r.add("resolve-uri", &["xs:string?", "xs:string"], "xs:anyURI?", |_, a| {
+        resolve_uri(&a[0], Some(a[1].first().map(Item::string_value).unwrap_or_default()))
+    });
+}
+
+fn resolve_uri(relative: &Sequence, base: Option<String>) -> pegnix_xdm::Result<Sequence> {
+    let Some(relative) = relative.first().map(Item::string_value) else {
+        return Ok(Sequence::empty());
+    };
+    if !pegnix_xdm::uri::is_valid_reference(&relative) {
+        return Err(pegnix_xdm::Error::new("FORG0002", format!("'{relative}' is not a valid URI reference")));
+    }
+    if pegnix_xdm::uri::is_absolute(&relative) {
+        return Ok(Sequence::from(AtomicValue::AnyUri(relative.into())));
+    }
+    let base = base.ok_or_else(|| pegnix_xdm::Error::new("FONS0005", "the static base URI is absent"))?;
+    if base.contains('#') || !pegnix_xdm::uri::is_absolute(&base) || !pegnix_xdm::uri::is_valid_reference(&base) {
+        return Err(pegnix_xdm::Error::new("FORG0002", format!("'{base}' is not a valid absolute base URI")));
+    }
+    let resolved = pegnix_xdm::uri::resolve(&base, &relative)
+        .ok_or_else(|| pegnix_xdm::Error::new("FORG0002", "cannot resolve the URI"))?;
+    Ok(Sequence::from(AtomicValue::AnyUri(resolved.into())))
 }

@@ -24,6 +24,7 @@ use crate::signature::{FunctionSignature, parse_sequence_type};
 pub(crate) fn register_all(library: &mut FunctionLibrary) -> Vec<String> {
     let mut r = Registrar { library, failures: Vec::new() };
     accessor::register(&mut r);
+    accessor::register_resolve_uri(&mut r);
     aggregate::register(&mut r);
     boolean::register(&mut r);
     context::register(&mut r);

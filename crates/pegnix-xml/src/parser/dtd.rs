@@ -25,6 +25,7 @@ impl Parser<'_> {
         let had_ws = c.skip_ws();
         if had_ws && (c.starts_with("SYSTEM") || c.starts_with("PUBLIC")) {
             self.external_id(c)?;
+            self.external_declarations = true;
             c.skip_ws();
         }
         if c.eat("[") {

@@ -4,6 +4,21 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Fixed
+- Stack overflows on deeply nested expressions and long operator chains:
+  the parser uses precedence climbing, recursive phases check a measured
+  stack budget, and tree walks (serialization, `deep-equal`, `base-uri`) are iterative.
+- Implementation limits during evaluation now raise `err:XPDY0130`.
+- `xs:numeric`, `xs:error` and `xs:NOTATION` in casts, constructors and sequence types.
+- `fn:sum`, `fn:max`, `fn:min` keep (derived) result types correctly.
+- Over-long decimal literals are rounded instead of rejected.
+- Relative collation URIs are resolved against the static base URI.
+- `cast as xs:anyType`/`xs:untyped` raise XPST0051 (was XPST0080);
+  `document(...)` in a sequence type raises XPST0003; EQNames in the `xmlns`
+  namespace raise XQST0070.
+- Entities from an unread external DTD are reported as unsupported, not malformed.
+- The CLI accepts expressions starting with `-`.
+
 ### Added
 - Cargo workspace with zero third-party dependencies and `forbid(unsafe_code)`.
 - `pegnix-xdm`: XDM items and sequences, arena node store with all axes,
@@ -19,3 +34,16 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - `pegnix` facade: `Document`, `XPath`, `XPath::builder()`, `Expression::context()`.
 - `pegnix` CLI: `pegnix xpath` with files, stdin, namespaces, variables, `--explain`.
 - QT3 conformance runner and benchmark harness.
+- `xml:base` support in `fn:base-uri`; RFC 3986 reference resolution;
+  `fn:resolve-uri`; absolute `file:` document URIs.
+- HTML ASCII case-insensitive collation; `math:` functions.
+- Lazy handling of range expressions in `count`, `empty`, `exists`,
+  `subsequence`, `for` and general comparisons.
+- `XPathBuilder::stack_budget`, `EvaluationLimits::max_stack_bytes`, `pegnix::Axis`.
+- Mutation fuzzer (`tools/fuzz`).
+
+### Changed
+- `E//T[P]` is evaluated as `E/descendant::T[P]` when no predicate depends on
+  position (up to 7× faster); hashed `distinct-values`; linear
+  `innermost`/`outermost`; leading constant positional predicates on axis
+  steps no longer materialize the axis.

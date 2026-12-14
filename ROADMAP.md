@@ -27,7 +27,8 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] All axes except `namespace` (optional; raises XPST0010)
 - [x] Predicates with correct reverse-axis positions; path/union semantics
 - [~] Serialization (basic XML method only)
-- [ ] `xml:base` handling in `base-uri()`; `fn:id`/`fn:idref`
+- [x] `xml:base` handling in `base-uri()`, absolute file URIs
+- [ ] `fn:id`/`fn:idref`
 
 ## Milestone 3 — Complete core expression language
 - [x] for / let / some / every / if, simple map, arrow (static), range, concat
@@ -35,7 +36,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] instance of, treat as, cast as, castable as, constructor functions
 - [x] Static context (namespaces, default element ns, variables), XPST0008/0017/0081
 - [x] Constant folding that preserves dynamic errors
-- [ ] `xs:error`, `xs:NOTATION` in sequence types; cast to union types
+- [x] `xs:error`, `xs:NOTATION` in sequence types; casts to `xs:numeric`/`xs:error`
 - [ ] Static type inference
 
 ## Milestone 4 — Complete atomic type system
@@ -67,7 +68,10 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 
 ## Milestone 8 — Optimization and stabilization
 - [x] Benchmark harness (tools/bench)
-- [ ] Lazy sequences (ranges, paths); avoid materializing `1 to 10^9`
+- [~] Lazy ranges in count/empty/exists/subsequence/for/general comparison
+- [ ] General lazy sequences (paths, filters)
+- [x] Stack-safety: measured stack budget, iterative tree walks, fuzzer (tools/fuzz)
+- [x] `//T[P]` → `descendant::T[P]` rewrite for position-independent predicates
 - [ ] Positional predicate optimization beyond constants
 - [ ] API review, diagnostics polish, security review
 

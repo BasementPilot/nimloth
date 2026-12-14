@@ -11,7 +11,7 @@ pub(crate) mod ir;
 
 use pegnix_xdm::{AtomicType, AtomicValue, Error, QName, Result, Sequence, namespaces};
 
-use crate::ast::{BinaryOp, Expr, ExprKind};
+use crate::ast::{BinaryOp, CastTarget, Expr, ExprKind};
 use crate::static_context::StaticContext;
 pub(crate) use explain::explain;
 use ir::{Ir, IrKind, NodeComparison, SetOp};
@@ -29,7 +29,8 @@ pub(crate) struct Compiled {
 }
 
 pub(crate) fn compile(expr: &Expr, context: &StaticContext) -> Result<Compiled> {
-    let mut compiler = Compiler { context, scopes: Vec::new(), slots: 0, externals: Vec::new(), depth: 0 };
+    let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
+    let mut compiler = Compiler { context, scopes: Vec::new(), slots: 0, externals: Vec::new(), depth: 0, guard };
     let ir = compiler.compile(expr)?;
     Ok(Compiled { ir, externals: compiler.externals, slots: compiler.slots })
 }
@@ -40,6 +41,7 @@ struct Compiler<'a> {
     slots: usize,
     externals: Vec<QName>,
     depth: usize,
+    guard: pegnix_xdm::stack::StackGuard,
 }
 
 fn boxed(ir: Ir) -> Box<Ir> {
@@ -49,7 +51,7 @@ fn boxed(ir: Ir) -> Box<Ir> {
 impl Compiler<'_> {
     fn compile(&mut self, expr: &Expr) -> Result<Ir> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > MAX_DEPTH || self.guard.exhausted() {
             return Err(Error::limit(format!("expression tree deeper than {MAX_DEPTH} levels")).with_span(expr.span));
         }
         let ir = self.compile_inner(expr).map_err(|e| e.with_span(expr.span));
@@ -66,9 +68,26 @@ impl Compiler<'_> {
         result
     }
 
+    /// Dispatches on the expression kind. The work is done in small helper
+    /// methods so that this frame, which is on the stack once per nesting
+    /// level, stays small.
     fn compile_inner(&mut self, expr: &Expr) -> Result<Ir> {
-        let span = expr.span;
         let kind = match &expr.kind {
+            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs)?,
+            ExprKind::For { .. } | ExprKind::Let { .. } | ExprKind::Quantified { .. } => self.binding(expr)?,
+            ExprKind::InstanceOf { .. }
+            | ExprKind::TreatAs { .. }
+            | ExprKind::CastAs { .. }
+            | ExprKind::CastableAs { .. } => self.typed(expr)?,
+            ExprKind::Filter { .. } | ExprKind::Path { .. } | ExprKind::SimpleMap { .. } => self.pair(expr)?,
+            ExprKind::FunctionCall { name, args } => self.function_call(name, args)?,
+            _ => self.other(expr)?,
+        };
+        Ok(Ir::new(kind, expr.span))
+    }
+
+    fn other(&mut self, expr: &Expr) -> Result<IrKind> {
+        Ok(match &expr.kind {
             ExprKind::Integer(i) => IrKind::Const(Sequence::from(AtomicValue::integer(i.clone()))),
             ExprKind::Decimal(d) => IrKind::Const(Sequence::from(AtomicValue::Decimal(*d))),
             ExprKind::Double(d) => IrKind::Const(Sequence::from(AtomicValue::Double(*d))),
@@ -79,40 +98,11 @@ impl Compiler<'_> {
             ExprKind::Sequence(items) => {
                 IrKind::Sequence(items.iter().map(|e| self.compile(e)).collect::<Result<_>>()?)
             }
-            ExprKind::FunctionCall { name, args } => self.function_call(name, args)?,
-            ExprKind::Filter { base, predicate } => {
-                IrKind::Filter { base: boxed(self.compile(base)?), predicate: boxed(self.compile(predicate)?) }
-            }
             ExprKind::Step { axis, test, predicates } => IrKind::Step {
                 axis: *axis,
-                test: test.clone(),
+                test: (**test).clone(),
                 predicates: predicates.iter().map(|p| self.compile(p)).collect::<Result<_>>()?,
             },
-            ExprKind::Path { lhs, rhs } => {
-                IrKind::Path { lhs: boxed(self.compile(lhs)?), rhs: boxed(self.compile(rhs)?) }
-            }
-            ExprKind::SimpleMap { lhs, rhs } => {
-                IrKind::SimpleMap { lhs: boxed(self.compile(lhs)?), rhs: boxed(self.compile(rhs)?) }
-            }
-            ExprKind::Binary { op, lhs, rhs } => {
-                let a = boxed(self.compile(lhs)?);
-                let b = boxed(self.compile(rhs)?);
-                match op {
-                    BinaryOp::Or => IrKind::Or(a, b),
-                    BinaryOp::And => IrKind::And(a, b),
-                    BinaryOp::General(op) => IrKind::GeneralCompare(*op, a, b),
-                    BinaryOp::Value(op) => IrKind::ValueCompare(*op, a, b),
-                    BinaryOp::Is => IrKind::NodeCompare(NodeComparison::Is, a, b),
-                    BinaryOp::Precedes => IrKind::NodeCompare(NodeComparison::Precedes, a, b),
-                    BinaryOp::Follows => IrKind::NodeCompare(NodeComparison::Follows, a, b),
-                    BinaryOp::Concat => IrKind::Concat(a, b),
-                    BinaryOp::Range => IrKind::Range(a, b),
-                    BinaryOp::Arithmetic(op) => IrKind::Arithmetic(*op, a, b),
-                    BinaryOp::Union => IrKind::Set(SetOp::Union, a, b),
-                    BinaryOp::Intersect => IrKind::Set(SetOp::Intersect, a, b),
-                    BinaryOp::Except => IrKind::Set(SetOp::Except, a, b),
-                }
-            }
             ExprKind::Unary { negate, operand } => {
                 IrKind::Unary { negate: *negate, operand: boxed(self.compile(operand)?) }
             }
@@ -121,31 +111,78 @@ impl Compiler<'_> {
                 then_branch: boxed(self.compile(then_branch)?),
                 else_branch: boxed(self.compile(else_branch)?),
             },
+            _ => return Err(Error::new("XPST0003", "internal error: unexpected expression kind")),
+        })
+    }
+
+    fn pair(&mut self, expr: &Expr) -> Result<IrKind> {
+        let (lhs, rhs) = match &expr.kind {
+            ExprKind::Filter { base, predicate } => (base, predicate),
+            ExprKind::Path { lhs, rhs } | ExprKind::SimpleMap { lhs, rhs } => (lhs, rhs),
+            _ => return Err(Error::new("XPST0003", "internal error: unexpected expression kind")),
+        };
+        let a = boxed(self.compile(lhs)?);
+        let b = boxed(self.compile(rhs)?);
+        Ok(match &expr.kind {
+            ExprKind::Filter { .. } => IrKind::Filter { base: a, predicate: b },
+            ExprKind::Path { .. } => descendant_shortcut(a, b),
+            _ => IrKind::SimpleMap { lhs: a, rhs: b },
+        })
+    }
+
+    fn binary(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Result<IrKind> {
+        let a = boxed(self.compile(lhs)?);
+        let b = boxed(self.compile(rhs)?);
+        Ok(match op {
+            BinaryOp::Or => IrKind::Or(a, b),
+            BinaryOp::And => IrKind::And(a, b),
+            BinaryOp::General(op) => IrKind::GeneralCompare(op, a, b),
+            BinaryOp::Value(op) => IrKind::ValueCompare(op, a, b),
+            BinaryOp::Is => IrKind::NodeCompare(NodeComparison::Is, a, b),
+            BinaryOp::Precedes => IrKind::NodeCompare(NodeComparison::Precedes, a, b),
+            BinaryOp::Follows => IrKind::NodeCompare(NodeComparison::Follows, a, b),
+            BinaryOp::Concat => IrKind::Concat(a, b),
+            BinaryOp::Range => IrKind::Range(a, b),
+            BinaryOp::Arithmetic(op) => IrKind::Arithmetic(op, a, b),
+            BinaryOp::Union => IrKind::Set(SetOp::Union, a, b),
+            BinaryOp::Intersect => IrKind::Set(SetOp::Intersect, a, b),
+            BinaryOp::Except => IrKind::Set(SetOp::Except, a, b),
+        })
+    }
+
+    fn binding(&mut self, expr: &Expr) -> Result<IrKind> {
+        match &expr.kind {
             ExprKind::For { var, input, body } => {
                 let input = boxed(self.compile(input)?);
-                self.bind(var, |c, slot| Ok(IrKind::For { slot, input, body: boxed(c.compile(body)?) }))?
+                self.bind(var, |c, slot| Ok(IrKind::For { slot, input, body: boxed(c.compile(body)?) }))
             }
             ExprKind::Let { var, value, body } => {
                 let value = boxed(self.compile(value)?);
-                self.bind(var, |c, slot| Ok(IrKind::Let { slot, value, body: boxed(c.compile(body)?) }))?
+                self.bind(var, |c, slot| Ok(IrKind::Let { slot, value, body: boxed(c.compile(body)?) }))
             }
             ExprKind::Quantified { every, var, input, body } => {
                 let input = boxed(self.compile(input)?);
                 let every = *every;
-                self.bind(var, |c, slot| Ok(IrKind::Quantified { every, slot, input, body: boxed(c.compile(body)?) }))?
+                self.bind(var, |c, slot| Ok(IrKind::Quantified { every, slot, input, body: boxed(c.compile(body)?) }))
             }
+            _ => Err(Error::new("XPST0003", "internal error: unexpected expression kind")),
+        }
+    }
+
+    fn typed(&mut self, expr: &Expr) -> Result<IrKind> {
+        Ok(match &expr.kind {
             ExprKind::InstanceOf { expr, ty } => {
-                IrKind::InstanceOf { expr: boxed(self.compile(expr)?), ty: ty.clone() }
+                IrKind::InstanceOf { expr: boxed(self.compile(expr)?), ty: (**ty).clone() }
             }
-            ExprKind::TreatAs { expr, ty } => IrKind::TreatAs { expr: boxed(self.compile(expr)?), ty: ty.clone() },
+            ExprKind::TreatAs { expr, ty } => IrKind::TreatAs { expr: boxed(self.compile(expr)?), ty: (**ty).clone() },
             ExprKind::CastAs { expr, target, optional } => {
                 IrKind::Cast { expr: boxed(self.compile(expr)?), target: *target, optional: *optional }
             }
             ExprKind::CastableAs { expr, target, optional } => {
                 IrKind::Castable { expr: boxed(self.compile(expr)?), target: *target, optional: *optional }
             }
-        };
-        Ok(Ir::new(kind, span))
+            _ => return Err(Error::new("XPST0003", "internal error: unexpected expression kind")),
+        })
     }
 
     fn variable(&mut self, name: &QName) -> Result<IrKind> {
@@ -169,7 +206,12 @@ impl Compiler<'_> {
         // Constructor functions for atomic types (§3.18.1.1 of XPath 3.1,
         // F&O §18): xs:T($arg) is equivalent to `$arg cast as xs:T?`.
         if name.namespace() == Some(namespaces::XS) {
-            if let Some(target) = AtomicType::from_qname(name).filter(|t| *t != AtomicType::AnyAtomic) {
+            let target = match name.local_name() {
+                "numeric" => Some(CastTarget::Numeric),
+                "error" => Some(CastTarget::Error),
+                _ => AtomicType::from_qname(name).filter(|t| *t != AtomicType::AnyAtomic).map(CastTarget::Atomic),
+            };
+            if let Some(target) = target {
                 if args.len() != 1 {
                     return Err(Error::new(
                         "XPST0017",
@@ -199,4 +241,70 @@ impl Compiler<'_> {
             None => Err(Error::new("XPST0017", format!("unknown function {}", name.eqname()))),
         }
     }
+}
+
+/// Rewrites `E/descendant-or-self::node()/child::T[P]` (the expansion of
+/// `E//T[P]`) to `E/descendant::T[P]`. This is only equivalent when no
+/// predicate can depend on the context position or size: with `[1]`,
+/// positions are relative to each parent's children (`//book[1]` is not
+/// `/descendant::book[1]`).
+fn descendant_shortcut(lhs: Box<Ir>, rhs: Box<Ir>) -> IrKind {
+    use pegnix_xdm::node::Axis;
+    use pegnix_xdm::types::KindTest;
+
+    let child_step = matches!(&rhs.kind, IrKind::Step { axis: Axis::Child, predicates, .. }
+        if predicates.iter().all(is_position_independent_boolean));
+    let inner_is_dos = matches!(&lhs.kind, IrKind::Path { rhs: inner, .. }
+        if matches!(&inner.kind, IrKind::Step { axis: Axis::DescendantOrSelf, test: crate::ast::NodeTest::Kind(KindTest::AnyNode), predicates } if predicates.is_empty()));
+    if !(child_step && inner_is_dos) {
+        return IrKind::Path { lhs, rhs };
+    }
+    let (lhs_span, rhs_span) = (lhs.span, rhs.span);
+    match (lhs.kind, rhs.kind) {
+        (IrKind::Path { lhs: outer, .. }, IrKind::Step { test, predicates, .. }) => {
+            let step = Ir::new(IrKind::Step { axis: Axis::Descendant, test, predicates }, rhs_span);
+            IrKind::Path { lhs: outer, rhs: Box::new(step) }
+        }
+        (l, r) => IrKind::Path { lhs: Box::new(Ir::new(l, lhs_span)), rhs: Box::new(Ir::new(r, rhs_span)) },
+    }
+}
+
+/// Whether a predicate always yields a boolean and never reads the context
+/// position or size, so that filtering does not depend on position.
+fn is_position_independent_boolean(predicate: &Ir) -> bool {
+    let boolean_result = match &predicate.kind {
+        IrKind::GeneralCompare(..)
+        | IrKind::ValueCompare(..)
+        | IrKind::NodeCompare(..)
+        | IrKind::And(..)
+        | IrKind::Or(..)
+        | IrKind::InstanceOf { .. }
+        | IrKind::Castable { .. } => true,
+        IrKind::Call { function, .. } => {
+            function.name().namespace() == Some(namespaces::FN)
+                && matches!(
+                    function.name().local_name(),
+                    "not" | "boolean" | "exists" | "empty" | "contains" | "starts-with" | "ends-with"
+                )
+        }
+        _ => false,
+    };
+    boolean_result && !reads_position(predicate)
+}
+
+/// Whether the expression calls a function that reads the focus position
+/// or size (conservatively anywhere in the subtree).
+fn reads_position(ir: &Ir) -> bool {
+    let mut pending = vec![ir];
+    while let Some(node) = pending.pop() {
+        if let IrKind::Call { function, .. } = &node.kind {
+            if function.name().namespace() == Some(namespaces::FN)
+                && matches!(function.name().local_name(), "position" | "last")
+            {
+                return true;
+            }
+        }
+        pending.extend(node.children());
+    }
+    false
 }

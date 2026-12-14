@@ -10,6 +10,7 @@ members = [
     "tests/integration",
     "tools/qt3-runner",
     "tools/bench",
+    "tools/fuzz",
 ]
 
 [workspace.package]

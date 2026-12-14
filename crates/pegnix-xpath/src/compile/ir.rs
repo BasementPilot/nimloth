@@ -11,9 +11,9 @@ use pegnix_functions::FunctionDefinition;
 use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp};
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::types::SequenceType;
-use pegnix_xdm::{AtomicType, Sequence, Span};
+use pegnix_xdm::{Sequence, Span};
 
-use crate::ast::NodeTest;
+use crate::ast::{CastTarget, NodeTest};
 
 /// A compiled expression node.
 #[derive(Debug)]
@@ -67,8 +67,8 @@ pub(crate) enum IrKind {
     Quantified { every: bool, slot: usize, input: Box<Ir>, body: Box<Ir> },
     InstanceOf { expr: Box<Ir>, ty: SequenceType },
     TreatAs { expr: Box<Ir>, ty: SequenceType },
-    Cast { expr: Box<Ir>, target: AtomicType, optional: bool },
-    Castable { expr: Box<Ir>, target: AtomicType, optional: bool },
+    Cast { expr: Box<Ir>, target: CastTarget, optional: bool },
+    Castable { expr: Box<Ir>, target: CastTarget, optional: bool },
 }
 
 impl Ir {

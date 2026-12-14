@@ -4,7 +4,7 @@ use pegnix_xdm::{Error, Item, Result};
 
 /// Configurable limits that protect against runaway evaluation.
 ///
-/// Exceeding a limit raises `pgnx:PGNX0001`.
+/// Exceeding a limit raises `err:XPDY0130`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvaluationLimits {
     /// Maximum nesting depth of expression evaluation.
@@ -13,11 +13,19 @@ pub struct EvaluationLimits {
     pub max_sequence_length: usize,
     /// Maximum length (in bytes) of a constructed string.
     pub max_string_length: usize,
+    /// Maximum stack growth (in bytes) allowed for evaluating one
+    /// expression; deeper recursion raises `err:XPDY0130`.
+    pub max_stack_bytes: usize,
 }
 
 impl Default for EvaluationLimits {
     fn default() -> Self {
-        Self { max_depth: 512, max_sequence_length: 50_000_000, max_string_length: 1 << 30 }
+        Self {
+            max_depth: 512,
+            max_sequence_length: 50_000_000,
+            max_string_length: 1 << 30,
+            max_stack_bytes: pegnix_xdm::stack::DEFAULT_STACK_BUDGET,
+        }
     }
 }
 
@@ -25,7 +33,7 @@ impl EvaluationLimits {
     /// Checks a sequence length against the limit.
     pub fn check_sequence_length(&self, len: usize) -> Result<()> {
         if len > self.max_sequence_length {
-            return Err(Error::limit(format!(
+            return Err(Error::dynamic_limit(format!(
                 "sequence of {len} items exceeds the limit of {} items",
                 self.max_sequence_length
             )));
@@ -36,7 +44,7 @@ impl EvaluationLimits {
     /// Checks a string length against the limit.
     pub fn check_string_length(&self, len: usize) -> Result<()> {
         if len > self.max_string_length {
-            return Err(Error::limit(format!(
+            return Err(Error::dynamic_limit(format!(
                 "string of {len} bytes exceeds the limit of {} bytes",
                 self.max_string_length
             )));

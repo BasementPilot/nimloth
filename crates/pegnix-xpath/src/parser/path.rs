@@ -53,7 +53,7 @@ fn descendant_or_self(span: Span) -> Expr {
     Expr::new(
         ExprKind::Step {
             axis: Axis::DescendantOrSelf,
-            test: NodeTest::Kind(KindTest::AnyNode),
+            test: Box::new(NodeTest::Kind(KindTest::AnyNode)),
             predicates: Vec::new(),
         },
         span,
@@ -84,6 +84,7 @@ impl Parser<'_> {
     }
 
     fn relative_path_from(&mut self, mut lhs: Expr) -> Result<Expr> {
+        let mut grown = 0;
         loop {
             let span = self.span();
             if self.eat_sym(Sym::Slash) {
@@ -92,9 +93,14 @@ impl Parser<'_> {
             } else if self.eat_sym(Sym::SlashSlash) {
                 let rhs = self.step_expr()?;
                 lhs = path(path(lhs, descendant_or_self(span)), rhs);
+                self.enter()?;
+                grown += 1;
             } else {
+                self.depth -= grown;
                 return Ok(lhs);
             }
+            self.enter()?;
+            grown += 1;
         }
     }
 
@@ -180,17 +186,19 @@ impl Parser<'_> {
         }
     }
 
+    #[inline(never)]
     fn finish_step(&mut self, axis: Axis, test: NodeTest, start: Span) -> Result<Expr> {
         let mut predicates = Vec::new();
         while self.at_sym(Sym::LBracket) {
             predicates.push(self.predicate()?);
         }
         let span = start.to(self.last_span());
-        Ok(Expr::new(ExprKind::Step { axis, test, predicates }, span))
+        Ok(Expr::new(ExprKind::Step { axis, test: Box::new(test), predicates }, span))
     }
 
     /// `NodeTest ::= KindTest | NameTest`; `principal` selects the default
     /// namespace rule for unprefixed names.
+    #[inline(never)]
     fn node_test(&mut self, principal: NodeKind) -> Result<NodeTest> {
         let span = self.span();
         match self.peek().clone() {

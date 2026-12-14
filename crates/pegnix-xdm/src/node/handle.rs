@@ -184,10 +184,41 @@ impl Node {
         self.in_scope_namespaces().into_iter().find(|(p, _)| p.as_deref() == prefix).map(|(_, uri)| uri)
     }
 
-    /// The base URI (`dm:base-uri`). `xml:base` is not yet taken into
-    /// account; the document's base URI is returned.
-    pub fn base_uri(&self) -> Option<&str> {
-        self.doc.base_uri()
+    /// The base URI (`dm:base-uri`, XML Base): the document's base URI,
+    /// adjusted by `xml:base` attributes on the element and its ancestors.
+    /// Relative `xml:base` values are resolved against the parent's base
+    /// URI; when no absolute base is known the relative value is kept.
+    pub fn base_uri(&self) -> Option<String> {
+        let element = match self.kind() {
+            NodeKind::Element => Some(self.clone()),
+            NodeKind::Document => return self.doc.base_uri().map(str::to_owned),
+            NodeKind::Namespace => return None,
+            _ => self.parent(),
+        };
+        let Some(element) = element else {
+            return self.doc.base_uri().map(str::to_owned);
+        };
+        // Collect xml:base values from the element up to the root, then
+        // resolve them outermost first (iteratively: documents may be deep).
+        let mut values = Vec::new();
+        let mut current = Some(element);
+        while let Some(e) = current {
+            if e.kind() != NodeKind::Element {
+                break;
+            }
+            if let Some(attr) = e.attribute(Some(namespaces::XML), "base") {
+                values.push(attr.string_value());
+            }
+            current = e.parent();
+        }
+        let mut base = self.doc.base_uri().map(str::to_owned);
+        for value in values.into_iter().rev() {
+            base = match base.as_deref().and_then(|b| crate::uri::resolve(b, &value)) {
+                Some(resolved) => Some(resolved),
+                None => Some(value),
+            };
+        }
+        base
     }
 
     /// The document URI of a document node.

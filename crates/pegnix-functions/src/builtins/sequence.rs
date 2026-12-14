@@ -80,17 +80,51 @@ fn fn_subsequence(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
         .collect())
 }
 
+/// A hash key consistent with [`values_equal_for_grouping`]: values that
+/// are equal always get the same key, so only values sharing a key need the
+/// exact comparison. Numbers are keyed by their value rounded to `f32`:
+/// numeric equality may promote to xs:float (e.g. decimal 1.2 equals
+/// float 1.2), and any values equal under some promotion are equal as `f32`.
+#[derive(PartialEq, Eq, Hash)]
+enum GroupKey {
+    Number(u32),
+    Text(String),
+    Boolean(bool),
+    Name(Option<String>, String),
+}
+
+fn group_key(v: &AtomicValue) -> GroupKey {
+    if let Some(f) = v.to_f64() {
+        let f = if f.is_nan() {
+            f64::NAN
+        } else if f == 0.0 {
+            0.0
+        } else {
+            f
+        };
+        return GroupKey::Number((f as f32).to_bits());
+    }
+    match v {
+        AtomicValue::Boolean(b) => GroupKey::Boolean(*b),
+        AtomicValue::QName(q) => GroupKey::Name(q.namespace().map(str::to_owned), q.local_name().to_owned()),
+        other => GroupKey::Text(other.string_value()),
+    }
+}
+
 fn fn_distinct_values(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     check_collation(ctx, a.get(1))?;
-    let mut seen: Vec<AtomicValue> = Vec::new();
+    let mut buckets: std::collections::HashMap<GroupKey, Vec<usize>> = std::collections::HashMap::new();
+    let mut kept: Vec<AtomicValue> = Vec::new();
     for item in a[0].iter() {
         if let Item::Atomic(v) = item {
-            if !seen.iter().any(|s| values_equal_for_grouping(s, v)) {
-                seen.push(v.clone());
+            let bucket = buckets.entry(group_key(v)).or_default();
+            if !bucket.iter().any(|&i| values_equal_for_grouping(&kept[i], v)) {
+                bucket.push(kept.len());
+                kept.push(v.clone());
             }
         }
     }
-    Ok(seen.into_iter().map(Item::Atomic).collect())
+    Ok(kept.into_iter().map(Item::Atomic).collect())
 }
 
 fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
@@ -131,35 +165,48 @@ fn significant_children(n: &Node) -> Vec<Node> {
     n.children().filter(|c| !matches!(c.kind(), NodeKind::Comment | NodeKind::ProcessingInstruction)).collect()
 }
 
+/// Node comparison for `fn:deep-equal`, using an explicit work list so that
+/// deep trees cannot overflow the call stack.
 fn nodes_deep_equal(a: &Node, b: &Node) -> bool {
-    if a.kind() != b.kind() {
-        return false;
-    }
-    match a.kind() {
-        NodeKind::Document => children_equal(a, b),
-        NodeKind::Element => {
-            if a.name() != b.name() {
-                return false;
-            }
-            let attrs_a: Vec<Node> = a.attributes().collect();
-            let attrs_b: Vec<Node> = b.attributes().collect();
-            if attrs_a.len() != attrs_b.len() {
-                return false;
-            }
-            let attrs_equal = attrs_a
-                .iter()
-                .all(|x| attrs_b.iter().any(|y| x.name() == y.name() && x.string_value() == y.string_value()));
-            attrs_equal && children_equal(a, b)
+    let mut pending = vec![(a.clone(), b.clone())];
+    while let Some((a, b)) = pending.pop() {
+        if a.kind() != b.kind() {
+            return false;
         }
-        NodeKind::Attribute | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
-            a.name() == b.name() && a.string_value() == b.string_value()
+        match a.kind() {
+            NodeKind::Document | NodeKind::Element => {
+                if a.kind() == NodeKind::Element && !element_shells_equal(&a, &b) {
+                    return false;
+                }
+                let ca = significant_children(&a);
+                let cb = significant_children(&b);
+                if ca.len() != cb.len() {
+                    return false;
+                }
+                pending.extend(ca.into_iter().zip(cb));
+            }
+            NodeKind::Attribute | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
+                if a.name() != b.name() || a.string_value() != b.string_value() {
+                    return false;
+                }
+            }
+            NodeKind::Text | NodeKind::Comment => {
+                if a.string_value() != b.string_value() {
+                    return false;
+                }
+            }
         }
-        NodeKind::Text | NodeKind::Comment => a.string_value() == b.string_value(),
     }
+    true
 }
 
-fn children_equal(a: &Node, b: &Node) -> bool {
-    let ca = significant_children(a);
-    let cb = significant_children(b);
-    ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| nodes_deep_equal(x, y))
+/// Element names and attribute sets (in any order) are equal.
+fn element_shells_equal(a: &Node, b: &Node) -> bool {
+    if a.name() != b.name() {
+        return false;
+    }
+    let attrs_a: Vec<Node> = a.attributes().collect();
+    let attrs_b: Vec<Node> = b.attributes().collect();
+    attrs_a.len() == attrs_b.len()
+        && attrs_a.iter().all(|x| attrs_b.iter().any(|y| x.name() == y.name() && x.string_value() == y.string_value()))
 }

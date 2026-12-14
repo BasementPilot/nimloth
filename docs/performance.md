@@ -8,7 +8,29 @@ measurements.
 `cargo run --release -p pegnix-bench` (tools/bench) — `std::time::Instant`,
 `std::hint::black_box`, deterministic generated workloads, median of samples.
 
-## Baseline (2026-12-15, Windows, release build)
+## Current (2026-12-15, Windows, release build)
+
+Same workload. Machine timings vary by ±15% between runs; compare old and
+new builds side by side before drawing conclusions.
+
+| Benchmark | Median |
+|---|---|
+| parse document | ~22 ms |
+| compile `//book[@price > 50]/title` | 7.0 µs |
+| `count(//book)` | 0.75 ms |
+| `//book[@price > 50]/title` | 6.0 ms |
+| `sum(//book/@price)` | 5.2 ms |
+| `(//book)[last()]/@id` | 1.4 ms |
+| `//book[author = 'Author 7'][1]` | 11.2 ms |
+| `count(//title/ancestor::*)` | 3.6 ms |
+| `distinct-values(//author)` | 3.5 ms |
+| `sum(for $i in 1 to 100000 return $i * $i mod 7)` | 37.4 ms |
+
+The `//` rewrite is responsible for most of the gain; `[1]` after a path
+step (`//book[author = 'Author 7'][1]`) still uses the child-axis expansion
+because the positional predicate makes the rewrite invalid.
+
+## Initial baseline (2026-12-15, Windows, release build)
 
 Workload: generated library with 10,000 books (855 KB).
 
@@ -27,9 +49,6 @@ Workload: generated library with 10,000 books (855 KB).
 
 ## Known opportunities (unmeasured — investigate before changing)
 
-- `//x` evaluates `descendant-or-self::node()/child::x`; rewrite to
-  `descendant::x` when no positional predicate is involved.
 - Eager sequences: lazy iteration for ranges/paths and early exit for
   `[1]`, `exists`, `empty`, EBV.
-- `distinct-values` is quadratic; use hashing keyed by a canonical value.
 - Node `string_value` allocates; atomization of untyped attributes could borrow.

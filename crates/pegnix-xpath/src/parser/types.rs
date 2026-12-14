@@ -8,6 +8,7 @@ use pegnix_xdm::{AtomicType, Error, QName, Result, Span, namespaces};
 
 use super::Parser;
 use super::names::NameKind;
+use crate::ast::CastTarget;
 use crate::lexer::{Sym, Tok};
 
 /// Type names usable in `element(N, T)` / `attribute(N, T)` that are not
@@ -16,6 +17,7 @@ const NON_ATOMIC_TYPE_NAMES: &[&str] = &["anyType", "untyped", "anySimpleType"];
 
 impl Parser<'_> {
     /// `SequenceType ::= ("empty-sequence" "(" ")") | (ItemType OccurrenceIndicator?)`
+    #[inline(never)]
     pub(super) fn sequence_type(&mut self) -> Result<SequenceType> {
         if self.at_keyword("empty-sequence") && matches!(self.peek_at(1), Tok::Sym(Sym::LParen)) {
             self.advance();
@@ -36,6 +38,7 @@ impl Parser<'_> {
         Ok(SequenceType::new(item, occurrence))
     }
 
+    #[inline(never)]
     fn item_type(&mut self) -> Result<ItemType> {
         let span = self.span();
         if self.eat_sym(Sym::LParen) {
@@ -68,27 +71,35 @@ impl Parser<'_> {
         if name.is(Some(namespaces::XS), "numeric") {
             return Ok(ItemType::Numeric);
         }
+        if name.is(Some(namespaces::XS), "error") || name.is(Some(namespaces::XS), "NOTATION") {
+            return Ok(ItemType::NoValue(name));
+        }
         Ok(ItemType::Atomic(atomic_type(&name, self.last_span())?))
     }
 
     /// `SingleType ::= SimpleTypeName "?"?`
-    pub(super) fn single_type(&mut self) -> Result<(AtomicType, bool)> {
+    #[inline(never)]
+    pub(super) fn single_type(&mut self) -> Result<(CastTarget, bool)> {
         let span = self.span();
         let name = self.eqname(NameKind::Element)?;
         let abstract_type = name.namespace() == Some(namespaces::XS)
-            && matches!(name.local_name(), "anyAtomicType" | "NOTATION" | "anySimpleType" | "anyType" | "untyped");
+            && matches!(name.local_name(), "anyAtomicType" | "NOTATION" | "anySimpleType");
         if abstract_type {
             return Err(Error::new("XPST0080", format!("cannot cast to {name}")).with_span(span));
         }
-        if name.is(Some(namespaces::XS), "numeric") {
-            return Err(self.unsupported("casts to union types", span));
-        }
-        let target = atomic_type(&name, span)?;
+        let target = if name.is(Some(namespaces::XS), "numeric") {
+            CastTarget::Numeric
+        } else if name.is(Some(namespaces::XS), "error") {
+            CastTarget::Error
+        } else {
+            CastTarget::Atomic(atomic_type(&name, span)?)
+        };
         let optional = self.eat_sym(Sym::Question);
         Ok((target, optional))
     }
 
     /// Parses a kind test, the current token being its keyword.
+    #[inline(never)]
     pub(super) fn kind_test(&mut self) -> Result<KindTest> {
         let span = self.span();
         let Tok::Name(keyword) = self.advance().tok else {
@@ -129,6 +140,7 @@ impl Parser<'_> {
         Ok(test)
     }
 
+    #[inline(never)]
     fn pi_test(&mut self) -> Result<KindTest> {
         let span = self.span();
         match self.peek().clone() {
@@ -150,6 +162,7 @@ impl Parser<'_> {
     }
 
     /// The contents of `element(...)` / `attribute(...)`.
+    #[inline(never)]
     fn name_type_test(&mut self, name_kind: NameKind, allow_nillable: bool) -> Result<NodeNameTest> {
         let mut test = NodeNameTest { name: None, type_name: None, nillable: false };
         if self.at_sym(Sym::RParen) {

@@ -157,6 +157,13 @@ fn value_assertion(name: &str, assertion: &Node, text: &str, result: &Sequence) 
             let expected: Sequence = wrapper.children().map(Item::Node).collect();
             let ignore_ws = |s: &Sequence| -> Sequence {
                 s.iter()
+                    .flat_map(|i| match i {
+                        // A document node serializes as its children.
+                        Item::Node(n) if n.kind() == NodeKind::Document => n.children().map(Item::Node).collect(),
+                        other => vec![other.clone()],
+                    })
+                    .collect::<Vec<_>>()
+                    .iter()
                     .filter(|i| !matches!(i, Item::Node(n) if n.kind() == NodeKind::Text && n.string_value().trim().is_empty()))
                     .cloned()
                     .collect()
@@ -168,8 +175,22 @@ fn value_assertion(name: &str, assertion: &Node, text: &str, result: &Sequence) 
             let outcome = compiled.and_then(|c| {
                 c.context().variable("a", ignore_ws(result))?.variable("b", ignore_ws(&expected))?.evaluate()
             });
+            // fn:deep-equal ignores comments and processing instructions;
+            // assert-xml does not, so compare those separately.
+            let markup = |s: &Sequence| -> Vec<(NodeKind, String, String)> {
+                s.iter()
+                    .filter_map(|i| i.as_node())
+                    .flat_map(|n| n.axis(pegnix::Axis::DescendantOrSelf).collect::<Vec<_>>())
+                    .filter(|n| matches!(n.kind(), NodeKind::Comment | NodeKind::ProcessingInstruction))
+                    .map(|n| (n.kind(), n.name().map(|q| q.lexical()).unwrap_or_default(), n.string_value()))
+                    .collect()
+            };
             match outcome {
-                Ok(v) => verdict(matches!(v.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))]), fail),
+                Ok(v) => verdict(
+                    matches!(v.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))])
+                        && markup(result) == markup(&expected),
+                    fail,
+                ),
                 Err(e) => Verdict::Fail(e.to_string()),
             }
         }

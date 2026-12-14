@@ -39,6 +39,10 @@ pub(crate) struct Parser<'a> {
     scopes: Vec<Vec<Option<String>>>,
     /// Current binding stack per prefix (`None` = default namespace).
     bindings: HashMap<Option<String>, Vec<String>>,
+    /// Whether the DTD has an external subset or parameter-entity
+    /// references, in which case undeclared entities are not a
+    /// well-formedness error (XML 1.0 §4.1, WFC: Entity Declared).
+    external_declarations: bool,
     /// Raw names of the open elements.
     open: Vec<String>,
     /// Elements below this depth may not be closed (inside an entity).
@@ -60,6 +64,7 @@ pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink) -> 
         attribute_defaults: HashMap::new(),
         scopes: Vec::new(),
         bindings: HashMap::new(),
+        external_declarations: false,
         open: Vec::new(),
         floor: 0,
         entity_stack: Vec::new(),
@@ -243,6 +248,11 @@ impl Parser<'_> {
             Some(Entity::External { unparsed: false }) => {
                 return Err(Error::unsupported(format!(
                     "external entity '{name}' is not loaded (external entities are disabled)"
+                )));
+            }
+            None if self.external_declarations => {
+                return Err(Error::unsupported(format!(
+                    "entity '{name}' is not declared in the internal subset; external DTD subsets are not loaded"
                 )));
             }
             None => return Err(self.error(c, format!("undeclared entity '{name}'"))),

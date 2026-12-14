@@ -56,7 +56,8 @@ behind a checked API so it can become arbitrary precision without API change.
    external variables to indices, function calls to `Arc<FunctionDefinition>`,
    `xs:T(...)` to casts, XPST0008/XPST0017 checks, unimplemented spec
    functions to PGNX0002, constant folding (`compile/fold.rs`) that keeps the
-   subexpression if folding raises an error.
+   subexpression if folding raises an error, and the `E//T[P]` →
+   `E/descendant::T[P]` rewrite when no predicate depends on position.
 4. `CompiledExpression` — immutable, `Send + Sync`, reusable.
 5. `eval::Evaluator` — explicit `Focus` parameter, slot vector for locals,
    depth and size limits; functions receive a `FunctionContext` view.
@@ -64,6 +65,16 @@ behind a checked API so it can become arbitrary precision without API change.
 Axis steps collect nodes in axis order, apply predicates (so reverse-axis
 positions count from the context node), then return document order. `E1/E2`
 sorts and deduplicates node results and rejects mixed node/atomic results.
+
+## Stack safety
+
+Parsing, compiling and evaluating nested expressions is recursive. Each
+phase creates a `pegnix_xdm::stack::StackGuard` that measures stack growth by
+comparing addresses of locals (safe Rust) and fails cleanly when the budget
+(default 512 KiB) is exceeded; fixed nesting caps bound the AST depth so that
+dropping trees stays safe. The parser uses precedence climbing so a nesting
+level costs few frames. Walks over documents (serialization, `deep-equal`,
+`base-uri`, string values, axes) are iterative and unbounded by stack.
 
 ## Diagnostics
 

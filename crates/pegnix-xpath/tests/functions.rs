@@ -143,3 +143,85 @@ fn argument_conversion() {
     assert_eval("string-length('abc' cast as xs:untypedAtomic)", "3");
     assert_eval("abs('-1' cast as xs:untypedAtomic)", "1");
 }
+
+#[test]
+fn collations() {
+    assert_eval(
+        "contains('iNPut', 'PU', 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')",
+        "true",
+    );
+    assert_eval(
+        "substring-before('aXbX', 'x', 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')",
+        "a",
+    );
+    assert_eval(
+        "compare('ABC', 'abd', 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')",
+        "-1",
+    );
+    assert_error("compare('a', 'b', 'http://www.w3.org/2013/collation/UCA?lang=en')", "FOCH0002");
+}
+
+#[test]
+fn relative_collation_uris_use_the_static_base_uri() {
+    let mut ctx = pegnix_xpath::StaticContext::default();
+    ctx.set_base_uri(Some("http://www.w3.org/2005/xpath-functions/"));
+    let expr = pegnix_xpath::compile("substring-after('banana', 'a', 'collation/codepoint')", &ctx).unwrap();
+    let r = expr.evaluate(&pegnix_xpath::DynamicContext::new()).unwrap();
+    assert_eq!(r.first().unwrap().string_value(), "nana");
+}
+
+#[test]
+fn numeric_union_and_error_types() {
+    assert_eq!(eval_typed("xs:numeric('12')").unwrap(), "double:12");
+    assert_eq!(eval_typed("xs:numeric(12)").unwrap(), "integer:12");
+    assert_eq!(eval_typed("'1.5' cast as xs:numeric").unwrap(), "double:1.5");
+    assert_error("xs:numeric('12.5f2')", "FORG0001");
+    assert_eval("xs:error(())", "");
+    assert_error("xs:error(1)", "FORG0001");
+    assert_error("xs:error(()) cast as xs:error", "XPTY0004");
+    assert_eval("1 instance of xs:error", "false");
+    assert_eval("'a' instance of xs:NOTATION", "false");
+    assert_error("1 treat as xs:error", "XPDY0050");
+    assert_eval("1 castable as xs:error", "false");
+}
+
+#[test]
+fn aggregate_result_types() {
+    assert_eq!(eval_typed("sum(xs:unsignedShort('1'))").unwrap(), "unsignedShort:1");
+    assert_eq!(eval_typed("max((xs:positiveInteger(123), xs:unsignedShort(124)))").unwrap(), "unsignedShort:124");
+    assert_eq!(eval_typed("max((xs:token('z'), xs:anyURI('http://b.com')))").unwrap(), "token:z");
+    assert_eq!(eval_typed("min((xs:token('z'), xs:anyURI('http://b.com')))").unwrap(), "string:http://b.com");
+}
+
+#[test]
+fn uris() {
+    assert_eval("resolve-uri('b/c', 'http://a/x/y')", "http://a/x/b/c");
+    assert_eval("resolve-uri('../g', 'http://a/b/c/d')", "http://a/b/g");
+    assert_eval("resolve-uri('urn:x', 'http://a/')", "urn:x");
+    assert_eval("resolve-uri((), 'http://a/')", "");
+    assert_error("resolve-uri(':', 'http://a/')", "FORG0002");
+    assert_error("resolve-uri('x', 'http:%%')", "FORG0002");
+    assert_error("resolve-uri('x', 'relative')", "FORG0002");
+    assert_error("resolve-uri('x')", "FONS0005");
+}
+
+#[test]
+fn literal_limits() {
+    assert_eval("0.000000000000000000000000000000000000000000000000001", "0");
+    assert_error("9999999999999999999999999999999999999999999999.5", "FOAR0002");
+}
+
+#[test]
+fn evaluation_limits_use_xpdy0130() {
+    assert_error("(1 to 3000000000)[2]", "XPDY0130");
+}
+
+#[test]
+fn distinct_values_scales_and_keeps_first_occurrence() {
+    assert_eq!(eval_typed("distinct-values((1.0, 1, 1e0, xs:float(1)))").unwrap(), "decimal:1");
+    assert_eq!(eval_typed("distinct-values((0e0, -0e0, 0))").unwrap(), "double:0");
+    assert_eq!(eval_typed("distinct-values((xs:decimal('1.2'), xs:float('1.2')))").unwrap(), "decimal:1.2");
+    assert_eq!(eval_typed("distinct-values(('a', xs:untypedAtomic('a'), xs:anyURI('a')))").unwrap(), "string:a");
+    assert_eq!(eval_typed("distinct-values((true(), 1, 'true'))").unwrap(), "boolean:true integer:1 string:true");
+    assert_eval("count(distinct-values(for $i in 1 to 200000 return $i mod 1000))", "1000");
+}

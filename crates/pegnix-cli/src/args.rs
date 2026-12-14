@@ -23,7 +23,11 @@ pub(crate) fn parse(args: &[String], specs: &[Spec]) -> Result<Parsed, String> {
     let mut iter = args.iter();
     let mut only_positionals = false;
     while let Some(arg) = iter.next() {
-        if only_positionals || arg == "-" || !arg.starts_with('-') {
+        // Options look like `-x` or `--name`; anything else starting with
+        // '-' (such as the expression `-1 idiv 2`) is a positional argument.
+        let looks_like_option = arg.starts_with("--")
+            || (arg.starts_with('-') && arg.chars().nth(1).is_some_and(|c| c.is_ascii_alphabetic()));
+        if only_positionals || arg == "-" || !looks_like_option {
             parsed.positionals.push(arg.clone());
             continue;
         }
@@ -77,5 +81,7 @@ mod tests {
         assert!(parse(&args(&["-n"]), SPECS).is_err());
         let p = parse(&args(&["--", "-1"]), SPECS).unwrap();
         assert_eq!(p.positionals, vec!["-1".to_owned()]);
+        let p = parse(&args(&["-1 idiv 2", "-(3)", "-$x"]), SPECS).unwrap();
+        assert_eq!(p.positionals.len(), 3);
     }
 }

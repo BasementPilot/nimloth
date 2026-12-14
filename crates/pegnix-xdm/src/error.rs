@@ -156,9 +156,18 @@ impl Error {
         Self::pegnix(PegnixCode::Unsupported, message)
     }
 
-    /// Shorthand for an exceeded-limit error.
+    /// Shorthand for an exceeded-limit error outside expression evaluation
+    /// (for example XML parsing limits).
     pub fn limit(message: impl Into<String>) -> Self {
         Self::pegnix(PegnixCode::LimitExceeded, message)
+    }
+
+    /// An implementation-dependent limit exceeded during expression
+    /// evaluation: `err:XPDY0130` (XPath 3.1 §2.3.5, introduced for this
+    /// purpose). Carries the Pegnix limit error as its cause.
+    pub fn dynamic_limit(message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self::new("XPDY0130", message.clone()).with_cause(Self::limit(message))
     }
 
     /// An error with an arbitrary code, as raised by `fn:error`.

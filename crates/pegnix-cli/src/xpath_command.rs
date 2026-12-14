@@ -29,6 +29,10 @@ attributes as name=\"value\", atomic values as their string value.
 EXIT STATUS:
     0 success, 1 expression error, 2 usage error, 3 input error";
 
+/// Stack budget for compilation and evaluation: a quarter of the worker
+/// thread's stack.
+const STACK_BUDGET: usize = 64 * 1024 * 1024;
+
 const SPECS: &[Spec] = &[
     Spec { name: "--namespace", aliases: &["-n"], takes_value: true },
     Spec { name: "--var", aliases: &["-v"], takes_value: true },
@@ -66,7 +70,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         _ => return usage_error(stderr, "too many arguments"),
     };
 
-    let mut builder = XPath::builder();
+    // The CLI runs on a thread with a 256 MiB stack (see main.rs).
+    let mut builder = XPath::builder().stack_budget(STACK_BUDGET);
     let mut variables = Vec::new();
     for (option, value) in &parsed.options {
         let Some((name, value)) = value.split_once('=') else {
@@ -102,7 +107,12 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         },
     };
 
-    let mut evaluation = compiled.context();
+    let limits = pegnix::EvaluationLimits {
+        max_stack_bytes: STACK_BUDGET,
+        max_depth: 100_000,
+        ..pegnix::EvaluationLimits::default()
+    };
+    let mut evaluation = compiled.context().limits(limits);
     if let Some(d) = &document {
         evaluation = evaluation.document(d);
     }

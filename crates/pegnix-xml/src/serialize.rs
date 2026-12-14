@@ -24,35 +24,65 @@ pub fn serialize_node(node: &Node) -> String {
     out
 }
 
+/// A pending serialization step. The traversal uses an explicit stack so
+/// that arbitrarily deep documents cannot overflow the call stack.
+enum Step {
+    Visit(Node, bool),
+    Close(String),
+}
+
 fn write_node(node: &Node, outermost: bool, out: &mut String) {
-    match node.kind() {
-        NodeKind::Document => {
-            for child in node.children() {
-                write_node(&child, true, out);
+    let mut stack = vec![Step::Visit(node.clone(), outermost)];
+    while let Some(step) = stack.pop() {
+        let (node, outermost) = match step {
+            Step::Close(name) => {
+                out.push_str("</");
+                out.push_str(&name);
+                out.push('>');
+                continue;
             }
-        }
-        NodeKind::Element => write_element(node, outermost, out),
-        NodeKind::Text => escape_text(&node.string_value(), out),
-        NodeKind::Comment => {
-            out.push_str("<!--");
-            out.push_str(&node.string_value());
-            out.push_str("-->");
-        }
-        NodeKind::ProcessingInstruction => {
-            out.push_str("<?");
-            out.push_str(node.name().map(|n| n.local_name()).unwrap_or(""));
-            let data = node.string_value();
-            if !data.is_empty() {
-                out.push(' ');
-                out.push_str(&data);
+            Step::Visit(node, outermost) => (node, outermost),
+        };
+        match node.kind() {
+            NodeKind::Document => {
+                let children: Vec<Node> = node.children().collect();
+                stack.extend(children.into_iter().rev().map(|c| Step::Visit(c, true)));
             }
-            out.push_str("?>");
+            NodeKind::Element => {
+                let name = write_start_tag(&node, outermost, out);
+                let children: Vec<Node> = node.children().collect();
+                if children.is_empty() {
+                    out.push_str("/>");
+                } else {
+                    out.push('>');
+                    stack.push(Step::Close(name));
+                    stack.extend(children.into_iter().rev().map(|c| Step::Visit(c, false)));
+                }
+            }
+            NodeKind::Text => escape_text(&node.string_value(), out),
+            NodeKind::Comment => {
+                out.push_str("<!--");
+                out.push_str(&node.string_value());
+                out.push_str("-->");
+            }
+            NodeKind::ProcessingInstruction => {
+                out.push_str("<?");
+                out.push_str(node.name().map(|n| n.local_name()).unwrap_or(""));
+                let data = node.string_value();
+                if !data.is_empty() {
+                    out.push(' ');
+                    out.push_str(&data);
+                }
+                out.push_str("?>");
+            }
+            NodeKind::Attribute | NodeKind::Namespace => {}
         }
-        NodeKind::Attribute | NodeKind::Namespace => {}
     }
 }
 
-fn write_element(node: &Node, outermost: bool, out: &mut String) {
+/// Writes `<name` with namespace declarations and attributes (without the
+/// closing `>`), returning the element name.
+fn write_start_tag(node: &Node, outermost: bool, out: &mut String) -> String {
     let name = node.name().map(|n| n.lexical()).unwrap_or_default();
     out.push('<');
     out.push_str(&name);
@@ -80,17 +110,7 @@ fn write_element(node: &Node, outermost: bool, out: &mut String) {
         escape_attribute(&attribute.string_value(), out);
         out.push('"');
     }
-    if !node.has_children() {
-        out.push_str("/>");
-        return;
-    }
-    out.push('>');
-    for child in node.children() {
-        write_node(&child, false, out);
-    }
-    out.push_str("</");
-    out.push_str(&name);
-    out.push('>');
+    name
 }
 
 fn escape_text(s: &str, out: &mut String) {

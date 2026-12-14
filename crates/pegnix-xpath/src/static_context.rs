@@ -21,6 +21,7 @@ pub struct StaticContext {
     variables: Vec<QName>,
     functions: Arc<FunctionLibrary>,
     base_uri: Option<String>,
+    max_stack_bytes: usize,
 }
 
 impl Default for StaticContext {
@@ -45,6 +46,7 @@ impl Default for StaticContext {
             variables: Vec::new(),
             functions: FunctionLibrary::standard(),
             base_uri: None,
+            max_stack_bytes: pegnix_xdm::stack::DEFAULT_STACK_BUDGET,
         }
     }
 }
@@ -131,6 +133,17 @@ impl StaticContext {
     /// The function library.
     pub fn functions(&self) -> &Arc<FunctionLibrary> {
         &self.functions
+    }
+
+    /// Sets the stack budget (bytes) for parsing and compiling; deeper
+    /// nesting raises `pgnx:PGNX0001`.
+    pub fn set_max_stack_bytes(&mut self, bytes: usize) {
+        self.max_stack_bytes = bytes;
+    }
+
+    /// The stack budget for parsing and compiling.
+    pub fn max_stack_bytes(&self) -> usize {
+        self.max_stack_bytes
     }
 
     /// The static base URI.

@@ -14,14 +14,17 @@ use crate::ast::Expr;
 use crate::lexer::{Sym, Tok, Token, tokenize};
 use crate::static_context::StaticContext;
 
-/// Maximum syntactic nesting depth, protecting against stack overflow on
-/// adversarial input.
+/// Maximum syntactic nesting depth. Together with the measured stack budget
+/// (`StaticContext::set_max_stack_bytes`) it protects against stack
+/// overflow on adversarial input; it also bounds the AST depth, which keeps
+/// dropping the tree safe.
 const MAX_NESTING: usize = 200;
 
 /// Parses an XPath 3.1 expression, resolving names against `context`.
 pub fn parse(source: &str, context: &StaticContext) -> Result<Expr> {
     let tokens = tokenize(source)?;
-    let mut parser = Parser { tokens, pos: 0, context, depth: 0 };
+    let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
+    let mut parser = Parser { tokens, pos: 0, context, depth: 0, guard };
     let expr = parser.expr()?;
     if !matches!(parser.peek(), Tok::Eof) {
         return Err(parser.unexpected("end of expression"));
@@ -34,6 +37,7 @@ pub(crate) struct Parser<'a> {
     pos: usize,
     context: &'a StaticContext,
     depth: usize,
+    guard: pegnix_xdm::stack::StackGuard,
 }
 
 impl Parser<'_> {
@@ -88,19 +92,11 @@ impl Parser<'_> {
         matches!(self.peek(), Tok::Name(n) if n == keyword)
     }
 
-    fn eat_keyword(&mut self, keyword: &str) -> bool {
-        if self.at_keyword(keyword) {
-            self.advance();
-            true
-        } else {
-            false
-        }
-    }
-
     fn expect_keyword(&mut self, keyword: &str) -> Result<Span> {
         if self.at_keyword(keyword) { Ok(self.advance().span) } else { Err(self.unexpected(&format!("'{keyword}'"))) }
     }
 
+    #[inline(never)]
     fn unexpected(&self, expected: &str) -> Error {
         let found = match self.peek() {
             Tok::Eof => "end of expression".to_owned(),
@@ -119,7 +115,7 @@ impl Parser<'_> {
 
     fn enter(&mut self) -> Result<()> {
         self.depth += 1;
-        if self.depth > MAX_NESTING {
+        if self.depth > MAX_NESTING || self.guard.exhausted() {
             return Err(Error::limit(format!("expression nesting exceeds {MAX_NESTING} levels")).with_span(self.span()));
         }
         Ok(())
@@ -129,6 +125,7 @@ impl Parser<'_> {
         self.depth -= 1;
     }
 
+    #[inline(never)]
     fn unsupported(&self, feature: &str, span: Span) -> Error {
         Error::unsupported(format!("{feature} are not supported yet")).with_span(span)
     }

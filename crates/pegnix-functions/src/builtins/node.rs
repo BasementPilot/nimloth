@@ -54,15 +54,28 @@ fn sorted_nodes(seq: &Sequence) -> Vec<Node> {
 }
 
 /// Nodes of the input that are not ancestors of other nodes in the input.
+/// In document order a node's descendants follow it immediately, so it
+/// suffices to look at the next node (linear time after sorting).
 fn innermost(seq: &Sequence) -> Sequence {
     let nodes = sorted_nodes(seq);
-    nodes.iter().filter(|n| !nodes.iter().any(|m| n.is_ancestor_of(m))).map(|n| Item::Node(n.clone())).collect()
+    nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, n)| nodes.get(i + 1).is_none_or(|next| !n.is_ancestor_of(next)))
+        .map(|(_, n)| Item::Node(n.clone()))
+        .collect()
 }
 
-/// Nodes of the input that have no ancestor in the input.
+/// Nodes of the input that have no ancestor in the input: in document order,
+/// a node is covered iff the last kept node is its ancestor.
 fn outermost(seq: &Sequence) -> Sequence {
-    let nodes = sorted_nodes(seq);
-    nodes.iter().filter(|n| !nodes.iter().any(|m| m.is_ancestor_of(n))).map(|n| Item::Node(n.clone())).collect()
+    let mut kept: Vec<Node> = Vec::new();
+    for n in sorted_nodes(seq) {
+        if !kept.last().is_some_and(|k| k.is_ancestor_of(&n)) {
+            kept.push(n);
+        }
+    }
+    kept.into_iter().map(Item::Node).collect()
 }
 
 /// `fn:lang`: compares the nearest `xml:lang` value case-insensitively,

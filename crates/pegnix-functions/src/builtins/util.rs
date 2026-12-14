@@ -24,7 +24,7 @@ pub(crate) fn opt_string(arg: &Sequence) -> Option<String> {
 pub(crate) fn integer_arg(arg: &Sequence) -> Result<i128> {
     match opt_atomic(arg) {
         Some(AtomicValue::Integer(i, _)) => {
-            i.to_i128().ok_or_else(|| Error::limit("integer argument exceeds implementation limits"))
+            i.to_i128().ok_or_else(|| Error::dynamic_limit("integer argument exceeds implementation limits"))
         }
         _ => Err(Error::new("XPTY0004", "expected an xs:integer argument")),
     }
@@ -82,6 +82,13 @@ pub(crate) fn collation(ctx: &dyn FunctionContext, arg: Option<&Sequence>) -> Re
     let uri = match arg {
         Some(a) => string_arg(a),
         None => return Ok(Collation::Codepoint),
+    };
+    // A relative collation URI is resolved against the static base URI
+    // (F&O §5.3.1).
+    let uri = if pegnix_xdm::uri::is_absolute(&uri) {
+        uri
+    } else {
+        ctx.static_base_uri().and_then(|base| pegnix_xdm::uri::resolve(base, &uri)).unwrap_or(uri)
     };
     if uri == namespaces::CODEPOINT_COLLATION || uri == ctx.default_collation() {
         Ok(Collation::Codepoint)

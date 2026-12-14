@@ -156,6 +156,9 @@ pub enum ItemType {
     Numeric,
     /// A kind test.
     Kind(KindTest),
+    /// A type with an empty value space, such as `xs:error` or the
+    /// abstract `xs:NOTATION` (Pegnix never creates NOTATION values).
+    NoValue(QName),
 }
 
 impl ItemType {
@@ -166,6 +169,7 @@ impl ItemType {
             (ItemType::Atomic(t), Item::Atomic(a)) => a.atomic_type().derives_from(*t),
             (ItemType::Numeric, Item::Atomic(a)) => a.is_numeric(),
             (ItemType::Kind(k), Item::Node(n)) => k.matches(n),
+            (ItemType::NoValue(_), _) => false,
             _ => false,
         }
     }
@@ -248,6 +252,7 @@ impl fmt::Display for ItemType {
             ItemType::Atomic(t) => write!(f, "xs:{}", t.local_name()),
             ItemType::Numeric => f.write_str("xs:numeric"),
             ItemType::Kind(k) => write!(f, "{k}"),
+            ItemType::NoValue(name) => write!(f, "{name}"),
         }
     }
 }

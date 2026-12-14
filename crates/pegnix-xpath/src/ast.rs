@@ -41,6 +41,29 @@ pub enum NodeTest {
     LocalName(Arc<str>),
 }
 
+/// The target type of a cast (XPath 3.1 §3.14.2: a generalized atomic type
+/// or a union type).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastTarget {
+    /// A built-in atomic type.
+    Atomic(AtomicType),
+    /// The union type `xs:numeric` (members xs:double, xs:float, xs:decimal).
+    Numeric,
+    /// The union type `xs:error`, which has no members.
+    Error,
+}
+
+impl CastTarget {
+    /// The target's name, e.g. `xs:integer`.
+    pub fn name(self) -> String {
+        match self {
+            CastTarget::Atomic(t) => format!("xs:{}", t.local_name()),
+            CastTarget::Numeric => "xs:numeric".to_owned(),
+            CastTarget::Error => "xs:error".to_owned(),
+        }
+    }
+}
+
 /// A binary operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinaryOp {
@@ -92,7 +115,7 @@ pub enum ExprKind {
     /// A static function call.
     FunctionCall {
         /// The function name.
-        name: QName,
+        name: Box<QName>,
         /// The arguments.
         args: Vec<Expr>,
     },
@@ -108,7 +131,7 @@ pub enum ExprKind {
         /// The axis.
         axis: Axis,
         /// The node test.
-        test: NodeTest,
+        test: Box<NodeTest>,
         /// Predicates, evaluated in axis order.
         predicates: Vec<Expr>,
     },
@@ -156,7 +179,7 @@ pub enum ExprKind {
     /// `for $var in input return body` (one binding).
     For {
         /// The variable.
-        var: QName,
+        var: Box<QName>,
         /// The binding sequence.
         input: Box<Expr>,
         /// The return expression.
@@ -165,7 +188,7 @@ pub enum ExprKind {
     /// `let $var := value return body` (one binding).
     Let {
         /// The variable.
-        var: QName,
+        var: Box<QName>,
         /// The bound value.
         value: Box<Expr>,
         /// The return expression.
@@ -176,7 +199,7 @@ pub enum ExprKind {
         /// `true` for `every`.
         every: bool,
         /// The variable.
-        var: QName,
+        var: Box<QName>,
         /// The binding sequence.
         input: Box<Expr>,
         /// The test expression.
@@ -187,21 +210,21 @@ pub enum ExprKind {
         /// The operand.
         expr: Box<Expr>,
         /// The tested type.
-        ty: SequenceType,
+        ty: Box<SequenceType>,
     },
     /// `expr treat as type`
     TreatAs {
         /// The operand.
         expr: Box<Expr>,
         /// The asserted type.
-        ty: SequenceType,
+        ty: Box<SequenceType>,
     },
     /// `expr cast as type?`
     CastAs {
         /// The operand.
         expr: Box<Expr>,
         /// The target type.
-        target: AtomicType,
+        target: CastTarget,
         /// Whether `?` allows the empty sequence.
         optional: bool,
     },
@@ -210,7 +233,7 @@ pub enum ExprKind {
         /// The operand.
         expr: Box<Expr>,
         /// The target type.
-        target: AtomicType,
+        target: CastTarget,
         /// Whether `?` allows the empty sequence.
         optional: bool,
     },

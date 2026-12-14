@@ -139,6 +139,14 @@ fn entity_errors() {
 }
 
 #[test]
+fn entities_from_an_unread_external_subset_are_unsupported_not_malformed() {
+    let e = parse("<!DOCTYPE html SYSTEM 'xhtml.dtd'><html>&nbsp;</html>").unwrap_err();
+    assert_eq!(e.code().local_name(), "PGNX0002");
+    assert_malformed("<!DOCTYPE html><html>&nbsp;</html>");
+    assert!(parse("<!DOCTYPE html SYSTEM 'x.dtd'><html>&amp;</html>").is_ok());
+}
+
+#[test]
 fn billion_laughs_is_bounded() {
     let mut dtd = String::from("<!DOCTYPE a [<!ENTITY l0 'lol'>");
     for i in 1..10 {

@@ -70,6 +70,7 @@ Exit codes: 0 success, 1 expression error, 2 usage error, 3 input error.
 | `pegnix-cli` | The `pegnix` binary |
 | `tools/qt3-runner` | W3C QT3 conformance runner |
 | `tools/bench` | Dependency-free benchmark harness |
+| `tools/fuzz` | Dependency-free mutation fuzzer |
 
 See [docs/architecture.md](docs/architecture.md).
 
@@ -82,6 +83,7 @@ cargo test --workspace
 cargo doc --workspace --no-deps
 cargo run --release -p qt3-runner        # needs the QT3 suite, see tests/conformance/README.md
 cargo run --release -p pegnix-bench
+cargo run --release -p pegnix-fuzz -- 400000 1   # mutation fuzzing, must report no problems
 ```
 
 Contributor and agent instructions: [AGENTS.md](AGENTS.md). Plan: [ROADMAP.md](ROADMAP.md).

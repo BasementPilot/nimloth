@@ -24,7 +24,9 @@ pub mod namespaces;
 pub mod node;
 pub mod qname;
 pub mod sequence;
+pub mod stack;
 pub mod types;
+pub mod uri;
 
 pub use atomic::{AtomicType, AtomicValue, Decimal, Integer};
 pub use error::{Error, ErrorCategory, Location, PegnixCode, Result, Span};

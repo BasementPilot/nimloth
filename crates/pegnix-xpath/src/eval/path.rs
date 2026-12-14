@@ -60,6 +60,21 @@ pub(super) fn set_operation(op: SetOp, l: &Sequence, r: &Sequence) -> Result<Seq
     Ok(Sequence::from_vec(document_order(result)))
 }
 
+/// For a constant numeric predicate, the position it selects: `Some(Some(k))`
+/// for a positive integral value, `Some(None)` for values that select nothing
+/// (zero, negative, fractional, NaN), `None` for non-constant predicates.
+fn constant_position(predicate: &Ir) -> Option<Option<usize>> {
+    let constant = predicate.as_const()?;
+    let [Item::Atomic(a)] = constant.as_slice() else {
+        return None;
+    };
+    if !a.is_numeric() {
+        return None;
+    }
+    let f = a.to_f64()?;
+    if f >= 1.0 && f.fract() == 0.0 && f < 9.0e15 { Some(Some(f as usize)) } else { Some(None) }
+}
+
 impl Evaluator<'_> {
     /// Whether a predicate value selects the item at `position` (§3.2.1):
     /// a single numeric value is compared with the position, anything else
@@ -111,9 +126,18 @@ impl Evaluator<'_> {
             .ok_or_else(|| Error::new("XPTY0020", "the context item for an axis step is not a node"))?;
         // Nodes are collected in axis order so that predicate positions are
         // relative to the axis direction (e.g. `ancestor::*[1]` is the parent).
-        let mut items: Vec<Item> = node.axis(axis).filter(|n| matches(test, axis, n)).map(Item::Node).collect();
+        let mut matching = node.axis(axis).filter(|n| matches(test, axis, n));
+        // A leading constant positional predicate such as `[1]` selects one
+        // node without materializing the whole axis.
+        let first = predicates.split_first().and_then(|(p, rest)| Some((constant_position(p)?, rest)));
+        let (mut items, remaining): (Vec<Item>, &[Ir]) = match first {
+            Some((position, rest)) => {
+                (position.and_then(|k| matching.nth(k - 1)).map(Item::Node).into_iter().collect(), rest)
+            }
+            None => (matching.map(Item::Node).collect(), predicates),
+        };
         self.check_length(items.len())?;
-        for predicate in predicates {
+        for predicate in remaining {
             items = self.apply_predicate(items, predicate)?;
         }
         // The result of an axis step is in document order.

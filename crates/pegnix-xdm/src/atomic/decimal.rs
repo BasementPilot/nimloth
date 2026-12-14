@@ -157,6 +157,54 @@ impl Decimal {
         Ok(Decimal::normalized(if negative { -mantissa } else { mantissa }, scale))
     }
 
+    /// Parses a decimal lexical form, rounding (half-to-even) fractional
+    /// digits beyond the supported precision instead of failing. Fails with
+    /// [`DecimalParseError::TooManyDigits`] only when the integer part
+    /// itself does not fit. Used for XPath numeric literals.
+    pub fn parse_rounded(s: &str) -> Result<Decimal, DecimalParseError> {
+        match Decimal::parse(s) {
+            Err(DecimalParseError::TooManyDigits) => {}
+            other => return other,
+        }
+        let (negative, body) = match s.as_bytes().first() {
+            Some(b'-') => (true, &s[1..]),
+            Some(b'+') => (false, &s[1..]),
+            _ => (false, s),
+        };
+        let (int_part, frac_part) = body.split_once('.').unwrap_or((body, ""));
+        let int_part = int_part.trim_start_matches('0');
+        let mut mantissa: i128 = 0;
+        for b in int_part.bytes() {
+            mantissa = mantissa
+                .checked_mul(10)
+                .and_then(|m| m.checked_add(i128::from(b - b'0')))
+                .ok_or(DecimalParseError::TooManyDigits)?;
+        }
+        let mut scale = 0u32;
+        let mut digits = frac_part.bytes().map(|b| i128::from(b - b'0')).peekable();
+        while let Some(&d) = digits.peek() {
+            let next = mantissa.checked_mul(10).and_then(|m| m.checked_add(d));
+            match next {
+                Some(m) if scale < Self::MAX_SCALE && m < POW10[38] => {
+                    mantissa = m;
+                    scale += 1;
+                    digits.next();
+                }
+                _ => break,
+            }
+        }
+        // Round using the first dropped digit and whether any later digit
+        // is non-zero (half-to-even).
+        if let Some(first) = digits.next() {
+            let rest_nonzero = digits.any(|d| d != 0);
+            let round_up = first > 5 || (first == 5 && (rest_nonzero || mantissa % 2 == 1));
+            if round_up {
+                mantissa = mantissa.checked_add(1).ok_or(DecimalParseError::TooManyDigits)?;
+            }
+        }
+        Ok(Decimal::normalized(if negative { -mantissa } else { mantissa }, scale))
+    }
+
     /// Converts from a double using its shortest round-trip decimal
     /// representation. Returns `None` for NaN, infinities and values out of
     /// range.
@@ -414,6 +462,12 @@ mod tests {
         assert_eq!(Decimal::parse("."), Err(DecimalParseError::Invalid));
         assert_eq!(Decimal::parse("1e3"), Err(DecimalParseError::Invalid));
         assert_eq!(Decimal::parse(&"9".repeat(50)), Err(DecimalParseError::TooManyDigits));
+        assert_eq!(Decimal::parse_rounded(&format!("0.{}1", "0".repeat(100))).unwrap(), Decimal::ZERO);
+        assert_eq!(
+            Decimal::parse_rounded("1.23456789012345678901234567890123456789").unwrap().to_string(),
+            "1.234567890123456789012345678901234568"
+        );
+        assert_eq!(Decimal::parse_rounded(&format!("{}.1", "9".repeat(50))), Err(DecimalParseError::TooManyDigits));
     }
 
     #[test]

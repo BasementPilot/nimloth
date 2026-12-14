@@ -6,14 +6,17 @@
 
 mod call;
 mod compare;
+mod ops;
 mod path;
+mod range;
 
 use std::collections::HashMap;
 
 use pegnix_functions::EvaluationLimits;
-use pegnix_xdm::atomic::{arithmetic, cast, cast_string_to_qname, negate};
+use pegnix_xdm::atomic::{cast, cast_string_to_qname};
 use pegnix_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence};
 
+use crate::ast::CastTarget;
 use crate::compile::ir::{Ir, IrKind};
 use crate::static_context::StaticContext;
 
@@ -37,6 +40,7 @@ pub(crate) struct Evaluator<'a> {
     env: &'a Environment<'a>,
     locals: Vec<Sequence>,
     depth: usize,
+    guard: pegnix_xdm::stack::StackGuard,
 }
 
 /// Evaluates a closed constant expression at compile time.
@@ -62,191 +66,72 @@ fn single_atomic(seq: Sequence, what: &str) -> Result<Option<AtomicValue>> {
 
 impl<'a> Evaluator<'a> {
     pub(crate) fn new(env: &'a Environment<'a>, slots: usize) -> Self {
-        Self { env, locals: vec![Sequence::empty(); slots], depth: 0 }
+        let guard = pegnix_xdm::stack::StackGuard::new(env.limits.max_stack_bytes);
+        Self { env, locals: vec![Sequence::empty(); slots], depth: 0, guard }
     }
 
     pub(crate) fn eval(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
         self.depth += 1;
-        if self.depth > self.env.limits.max_depth {
+        if self.depth > self.env.limits.max_depth || self.guard.exhausted() {
             self.depth -= 1;
-            return Err(
-                Error::limit(format!("evaluation depth exceeds {}", self.env.limits.max_depth)).with_span(ir.span)
-            );
+            return Err(Error::dynamic_limit(format!("evaluation depth exceeds {}", self.env.limits.max_depth))
+                .with_span(ir.span));
         }
         let result = self.eval_inner(ir, focus).map_err(|e| e.with_span(ir.span));
         self.depth -= 1;
         result
     }
 
-    fn ebv(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<bool> {
+    pub(super) fn ebv(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<bool> {
         self.eval(ir, focus)?.effective_boolean_value()
     }
 
-    fn set_local(&mut self, slot: usize, value: Sequence) {
+    pub(super) fn set_local(&mut self, slot: usize, value: Sequence) {
         if slot >= self.locals.len() {
             self.locals.resize(slot + 1, Sequence::empty());
         }
         self.locals[slot] = value;
     }
 
-    fn check_length(&self, len: usize) -> Result<()> {
+    pub(super) fn check_length(&self, len: usize) -> Result<()> {
         self.env.limits.check_sequence_length(len)
     }
 
+    /// Dispatches on the IR node. Every arm delegates to a separate method
+    /// so that this frame, which is on the stack once per nesting level,
+    /// stays small (important for deep expressions in debug builds).
     fn eval_inner(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
         use IrKind::*;
         match &ir.kind {
             Const(value) => Ok(value.clone()),
             LocalVar { slot, .. } => Ok(self.locals.get(*slot).cloned().unwrap_or_default()),
-            ExternalVar { index, name } => self
-                .env
-                .externals
-                .get(*index)
-                .cloned()
-                .ok_or_else(|| Error::new("XPDY0002", format!("no value supplied for external variable ${name}"))),
-            ContextItem => focus
-                .map(|f| pegnix_xdm::Sequence::one(f.item.clone()))
-                .ok_or_else(|| Error::new("XPDY0002", "the context item is absent")),
+            ExternalVar { index, name } => self.external(*index, name),
+            ContextItem => Self::context_item(focus),
             Root => self.root(focus),
-            Sequence(items) => {
-                let mut out = Vec::new();
-                for item in items {
-                    out.extend(self.eval(item, focus)?.iter().cloned());
-                    self.check_length(out.len())?;
-                }
-                Ok(pegnix_xdm::Sequence::from_vec(out))
-            }
-            Call { function, args } => self.call(function, args, focus),
-            Filter { base, predicate } => {
-                let items = self.eval(base, focus)?.to_vec();
-                Ok(pegnix_xdm::Sequence::from_vec(self.apply_predicate(items, predicate)?))
-            }
+            Sequence(items) => self.sequence(items, focus),
+            Call { function, args } => self.call_expression(function, args, focus),
+            Filter { base, predicate } => self.filter(base, predicate, focus),
             Step { axis, test, predicates } => self.step(*axis, test, predicates, focus),
             Path { lhs, rhs } => self.path(lhs, rhs, focus),
-            SimpleMap { lhs, rhs } => {
-                let input = self.eval(lhs, focus)?;
-                let size = input.len();
-                let mut out = Vec::new();
-                for (i, item) in input.iter().enumerate() {
-                    let f = Focus { item: item.clone(), position: i + 1, size };
-                    out.extend(self.eval(rhs, Some(&f))?.iter().cloned());
-                    self.check_length(out.len())?;
-                }
-                Ok(pegnix_xdm::Sequence::from_vec(out))
-            }
-            Or(a, b) => Ok(pegnix_xdm::Sequence::from(self.ebv(a, focus)? || self.ebv(b, focus)?)),
-            And(a, b) => Ok(pegnix_xdm::Sequence::from(self.ebv(a, focus)? && self.ebv(b, focus)?)),
-            GeneralCompare(op, a, b) => {
-                let l = self.eval(a, focus)?;
-                let r = self.eval(b, focus)?;
-                Ok(pegnix_xdm::Sequence::from(compare::general(*op, &l, &r)?))
-            }
-            ValueCompare(op, a, b) => {
-                let l = self.eval(a, focus)?;
-                let r = self.eval(b, focus)?;
-                compare::value(*op, &l, &r)
-            }
-            NodeCompare(op, a, b) => {
-                let l = self.eval(a, focus)?;
-                let r = self.eval(b, focus)?;
-                compare::node(*op, &l, &r)
-            }
-            Concat(a, b) => {
-                let mut s = String::new();
-                for operand in [a, b] {
-                    if let Some(v) = single_atomic(self.eval(operand, focus)?, "the || operator")? {
-                        s.push_str(&v.string_value());
-                    }
-                }
-                self.env.limits.check_string_length(s.len())?;
-                Ok(pegnix_xdm::Sequence::from(AtomicValue::string(s)))
-            }
-            Range(a, b) => self.range(a, b, focus),
-            Arithmetic(op, a, b) => {
-                let l = single_atomic(self.eval(a, focus)?, "an arithmetic operator")?;
-                let r = single_atomic(self.eval(b, focus)?, "an arithmetic operator")?;
-                match (l, r) {
-                    (Some(l), Some(r)) => Ok(pegnix_xdm::Sequence::from(arithmetic(*op, &l, &r)?)),
-                    _ => Ok(pegnix_xdm::Sequence::empty()),
-                }
-            }
-            Set(op, a, b) => {
-                let l = self.eval(a, focus)?;
-                let r = self.eval(b, focus)?;
-                path::set_operation(*op, &l, &r)
-            }
-            Unary { negate: neg, operand } => {
-                let Some(v) = single_atomic(self.eval(operand, focus)?, "a unary operator")? else {
-                    return Ok(pegnix_xdm::Sequence::empty());
-                };
-                let result = if *neg {
-                    negate(&v)?
-                } else {
-                    // Unary plus: like `0 + $v` but preserving the type.
-                    let v = match v {
-                        AtomicValue::UntypedAtomic(s) => pegnix_xdm::atomic::cast_from_str(&s, AtomicType::Double)?,
-                        other => other,
-                    };
-                    if !v.is_numeric() {
-                        return Err(Error::new(
-                            "XPTY0004",
-                            format!("unary plus is not defined for xs:{}", v.atomic_type().local_name()),
-                        ));
-                    }
-                    v
-                };
-                Ok(pegnix_xdm::Sequence::from(result))
-            }
-            If { condition, then_branch, else_branch } => {
-                if self.ebv(condition, focus)? {
-                    self.eval(then_branch, focus)
-                } else {
-                    self.eval(else_branch, focus)
-                }
-            }
-            For { slot, input, body } => {
-                let input = self.eval(input, focus)?;
-                let mut out = Vec::new();
-                for item in input.iter() {
-                    self.set_local(*slot, pegnix_xdm::Sequence::one(item.clone()));
-                    out.extend(self.eval(body, focus)?.iter().cloned());
-                    self.check_length(out.len())?;
-                }
-                Ok(pegnix_xdm::Sequence::from_vec(out))
-            }
-            Let { slot, value, body } => {
-                let v = self.eval(value, focus)?;
-                self.set_local(*slot, v);
-                self.eval(body, focus)
-            }
-            Quantified { every, slot, input, body } => {
-                let input = self.eval(input, focus)?;
-                for item in input.iter() {
-                    self.set_local(*slot, pegnix_xdm::Sequence::one(item.clone()));
-                    let satisfied = self.ebv(body, focus)?;
-                    if satisfied != *every {
-                        return Ok(pegnix_xdm::Sequence::from(satisfied));
-                    }
-                }
-                Ok(pegnix_xdm::Sequence::from(*every))
-            }
-            InstanceOf { expr, ty } => Ok(pegnix_xdm::Sequence::from(ty.matches(&self.eval(expr, focus)?))),
-            TreatAs { expr, ty } => {
-                let v = self.eval(expr, focus)?;
-                if ty.matches(&v) {
-                    Ok(v)
-                } else {
-                    Err(Error::new("XPDY0050", format!("the value does not match the required type {ty}")))
-                }
-            }
-            Cast { expr, target, optional } => {
-                let v = self.eval(expr, focus)?;
-                self.cast(v, *target, *optional)
-            }
-            Castable { expr, target, optional } => {
-                let v = self.eval(expr, focus)?;
-                Ok(pegnix_xdm::Sequence::from(self.cast(v, *target, *optional).is_ok()))
-            }
+            SimpleMap { lhs, rhs } => self.simple_map(lhs, rhs, focus),
+            Or(a, b) => self.or(a, b, focus),
+            And(a, b) => self.and(a, b, focus),
+            GeneralCompare(op, a, b) => self.general_comparison(*op, a, b, focus),
+            ValueCompare(op, a, b) => self.value_comparison(*op, a, b, focus),
+            NodeCompare(op, a, b) => self.node_comparison(*op, a, b, focus),
+            Concat(a, b) => self.concat(a, b, focus),
+            Range(..) => self.range_expression(ir, focus),
+            Arithmetic(op, a, b) => self.arithmetic(*op, a, b, focus),
+            Set(op, a, b) => self.set(*op, a, b, focus),
+            Unary { negate, operand } => self.unary(*negate, operand, focus),
+            If { condition, then_branch, else_branch } => self.conditional(condition, then_branch, else_branch, focus),
+            For { slot, input, body } => self.for_expression(*slot, input, body, focus),
+            Let { slot, value, body } => self.let_expression(*slot, value, body, focus),
+            Quantified { every, slot, input, body } => self.quantified(*every, *slot, input, body, focus),
+            InstanceOf { expr, ty } => self.instance_of(expr, ty, focus),
+            TreatAs { expr, ty } => self.treat_as(expr, ty, focus),
+            Cast { expr, target, optional } => self.cast_expression(expr, *target, *optional, focus),
+            Castable { expr, target, optional } => self.castable(expr, *target, *optional, focus),
         }
     }
 
@@ -264,22 +149,7 @@ impl<'a> Evaluator<'a> {
         Ok(Sequence::from(root))
     }
 
-    fn range(&mut self, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
-        let from = self.range_bound(a, focus)?;
-        let to = self.range_bound(b, focus)?;
-        let (Some(from), Some(to)) = (from, to) else {
-            return Ok(Sequence::empty());
-        };
-        if from > to {
-            return Ok(Sequence::empty());
-        }
-        let len = to.checked_sub(from).and_then(|d| d.checked_add(1)).and_then(|n| usize::try_from(n).ok());
-        let len = len.ok_or_else(|| Error::limit("range is too large"))?;
-        self.check_length(len)?;
-        Ok((from..=to).map(|i| Item::Atomic(AtomicValue::integer(pegnix_xdm::Integer::from_i128(i)))).collect())
-    }
-
-    fn range_bound(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<i128>> {
+    pub(super) fn range_bound(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<i128>> {
         let Some(v) = single_atomic(self.eval(ir, focus)?, "a range expression")? else {
             return Ok(None);
         };
@@ -296,7 +166,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn cast(&self, value: Sequence, target: AtomicType, optional: bool) -> Result<Sequence> {
+    pub(super) fn cast(&self, value: Sequence, target: CastTarget, optional: bool) -> Result<Sequence> {
         let v = single_atomic(value, "a cast expression")?;
         let Some(v) = v else {
             return if optional {
@@ -304,6 +174,23 @@ impl<'a> Evaluator<'a> {
             } else {
                 Err(Error::new("XPTY0004", "cannot cast an empty sequence (use '?' to allow it)"))
             };
+        };
+        let target = match target {
+            CastTarget::Atomic(t) => t,
+            // xs:error has no member types: every value fails (FORG0001).
+            CastTarget::Error => {
+                return Err(Error::new("FORG0001", format!("cannot cast {} to xs:error", v.string_value())));
+            }
+            // Union cast (§3.14.2): numeric values already belong to a member
+            // type; anything else is tried against the members in order,
+            // xs:double first, which accepts every numeric lexical form.
+            CastTarget::Numeric => {
+                return if v.is_numeric() {
+                    Ok(Sequence::from(v))
+                } else {
+                    Ok(Sequence::from(cast(&v, AtomicType::Double)?))
+                };
+            }
         };
         if target == AtomicType::QName {
             if let AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) = &v {

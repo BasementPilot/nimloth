@@ -38,6 +38,41 @@ fn positional_semantics_are_distinct() {
 }
 
 #[test]
+fn constant_positional_predicates_on_steps() {
+    check("//shelf[1]/book[0]", "");
+    check("//shelf[1]/book[1.5]", "");
+    check("//shelf[1]/book[2.0]", "b2");
+    check("//shelf[1]/book[2e0]", "b2");
+    check("//shelf[1]/book[3]", "");
+    check("//shelf[1]/book[1][@price = 15]", "");
+    check("//shelf[1]/book[@price = 15][1]", "b2");
+    check("//book[@id = 'b3']/preceding::*[2]/string()", "Ana");
+    check("//book[@id = 'b2']/ancestor-or-self::*[2]", "s1");
+    check("count(//book/preceding-sibling::*[1])", "1");
+}
+
+#[test]
+fn descendant_rewrite_preserves_positional_semantics() {
+    check("//book[@price > 20]", "b1 b3");
+    check("//book[@price > 20][1]", "b1 b3");
+    check("(//book[@price > 20])[1]", "b1");
+    check("//book[position() = 1]", "b1 b3");
+    check("//book[last()]", "b2 b3");
+    check("//book[not(author = 'Tim')]", "b2 b3");
+    check("//author[exists(../title)][2]/string()", "Bo");
+    check("//*[@id][contains(@id, 'b')][1]", "b1 b3");
+    check("count(//title[. instance of element()])", "3");
+}
+
+#[test]
+fn innermost_and_outermost() {
+    check("innermost((//shelf, //book, //title))", "title title title");
+    check("outermost((//title, //book, /library))", "library");
+    check("outermost((//title, //book[1]))", "b1 title b3");
+    check("innermost(())", "");
+}
+
+#[test]
 fn abbreviated_syntax() {
     check("count(//book)", "3");
     check("/library/shelf/@id", "s1 s2");
@@ -123,4 +158,30 @@ fn node_functions() {
     check("count(outermost(//shelf | //book))", "2");
     check("has-children((//book)[1])", "true");
     check("in-scope-prefixes(/*)", "xml x");
+}
+
+#[test]
+fn base_and_document_uris() {
+    let doc = fixture("books.xml");
+    let uri = eval(&doc, "document-uri(/)").unwrap();
+    assert!(uri.starts_with("file:///") && uri.ends_with("/tests/fixtures/books.xml"), "{uri}");
+    assert_eq!(eval(&doc, "base-uri((//book)[1]) = document-uri(/)").unwrap(), "true");
+
+    let options =
+        pegnix::ParseOptions { document_uri: Some("http://example.org/a/doc.xml".into()), ..Default::default() };
+    let doc = pegnix::Document::parse_with(
+        "<r xml:base='sub/'><s xml:base='../other/x.xml' k='v'><t/></s><u xml:base='http://abs.example/'/></r>",
+        &options,
+    )
+    .unwrap();
+    for (expr, expected) in [
+        ("base-uri(/r)", "http://example.org/a/sub/"),
+        ("base-uri(//s)", "http://example.org/a/other/x.xml"),
+        ("base-uri(//t)", "http://example.org/a/other/x.xml"),
+        ("base-uri(//s/@k)", "http://example.org/a/other/x.xml"),
+        ("base-uri(//u)", "http://abs.example/"),
+        ("base-uri(/)", "http://example.org/a/doc.xml"),
+    ] {
+        assert_eq!(eval(&doc, expr).unwrap(), expected, "{expr}");
+    }
 }

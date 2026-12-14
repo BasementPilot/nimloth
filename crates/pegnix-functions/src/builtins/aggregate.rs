@@ -52,7 +52,7 @@ fn sum(seq: &Sequence, zero: Option<AtomicValue>) -> Result<Sequence> {
     for v in iter {
         total = arithmetic(ArithmeticOp::Add, &total, &v)?;
     }
-    Ok(Sequence::from(strip_derived(total)))
+    Ok(Sequence::from(total))
 }
 
 fn strip_derived(v: AtomicValue) -> AtomicValue {
@@ -93,7 +93,6 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
             other => other,
         });
     }
-    let any_uri = values.iter().any(|v| matches!(v, AtomicValue::AnyUri(_)));
     let Some(first) = values.first() else {
         return Ok(Sequence::empty());
     };
@@ -136,7 +135,8 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
             };
             best = cast(&strip_derived(best), target)?;
         }
-    } else if any_uri && values.iter().any(|v| matches!(v, AtomicValue::String(..))) {
+    } else if matches!(best, AtomicValue::AnyUri(_)) && values.iter().any(|v| matches!(v, AtomicValue::String(..))) {
+        // xs:anyURI is promoted to xs:string when compared with strings.
         best = AtomicValue::string(best.string_value());
     }
     Ok(Sequence::from(best))

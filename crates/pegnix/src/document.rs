@@ -28,12 +28,15 @@ impl Document {
         pegnix_xml::parse_document(bytes, options).map(|inner| Document { inner })
     }
 
-    /// Reads and parses a file. The document URI is set to the path.
+    /// Reads and parses a file. The document URI is the file's absolute
+    /// `file:` URI.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Document> {
         let path = path.as_ref();
         let bytes = std::fs::read(path)
             .map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot read {}: {e}", path.display())))?;
-        let options = ParseOptions { document_uri: Some(path.display().to_string()), ..ParseOptions::default() };
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let uri = pegnix_xdm::uri::file_path_to_uri(&absolute.display().to_string());
+        let options = ParseOptions { document_uri: Some(uri), ..ParseOptions::default() };
         Self::parse_bytes(&bytes, &options)
     }
 

@@ -52,6 +52,7 @@ mod document;
 mod xpath;
 
 pub use document::Document;
+pub use pegnix_xdm::node::Axis;
 pub use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};
 pub use pegnix_xdm::{
     AtomicType, AtomicValue, Decimal, Error, ErrorCategory, Integer, Item, Location, Node, NodeKind, PegnixCode, QName,

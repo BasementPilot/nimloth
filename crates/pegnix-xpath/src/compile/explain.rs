@@ -72,10 +72,10 @@ fn label(ir: &Ir) -> String {
         InstanceOf { ty, .. } => format!("instance of {ty}"),
         TreatAs { ty, .. } => format!("treat as {ty}"),
         Cast { target, optional, .. } => {
-            format!("cast as xs:{}{}", target.local_name(), if *optional { "?" } else { "" })
+            format!("cast as {}{}", target.name(), if *optional { "?" } else { "" })
         }
         Castable { target, optional, .. } => {
-            format!("castable as xs:{}{}", target.local_name(), if *optional { "?" } else { "" })
+            format!("castable as {}{}", target.name(), if *optional { "?" } else { "" })
         }
     }
 }

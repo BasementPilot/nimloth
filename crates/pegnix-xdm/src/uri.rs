@@ -1,0 +1,236 @@
+//! URI reference resolution (RFC 3986 §5.2), used for base URIs
+//! (`xml:base`, `fn:base-uri`, `fn:resolve-uri`).
+
+/// The five components of a URI reference.
+struct Parts<'a> {
+    scheme: Option<&'a str>,
+    authority: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+/// Splits a reference following RFC 3986 Appendix B.
+fn split(uri: &str) -> Parts<'_> {
+    let (rest, fragment) = match uri.split_once('#') {
+        Some((r, f)) => (r, Some(f)),
+        None => (uri, None),
+    };
+    let (rest, query) = match rest.split_once('?') {
+        Some((r, q)) => (r, Some(q)),
+        None => (rest, None),
+    };
+    let scheme_end = rest.find(':').filter(|&i| {
+        i > 0
+            && rest[..i].starts_with(|c: char| c.is_ascii_alphabetic())
+            && rest[..i].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && !rest[..i].contains('/')
+    });
+    let (scheme, rest) = match scheme_end {
+        Some(i) => (Some(&rest[..i]), &rest[i + 1..]),
+        None => (None, rest),
+    };
+    let (authority, path) = match rest.strip_prefix("//") {
+        Some(after) => {
+            let end = after.find('/').unwrap_or(after.len());
+            (Some(&after[..end]), &after[end..])
+        }
+        None => (None, rest),
+    };
+    Parts { scheme, authority, path, query, fragment }
+}
+
+/// Whether `s` is syntactically a valid URI (or IRI) reference: no
+/// characters excluded by RFC 3986/3987, well-formed percent-encodings, and
+/// no colon in the first segment of a relative path.
+pub fn is_valid_reference(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hex = |j: usize| bytes.get(j).is_some_and(u8::is_ascii_hexdigit);
+                if !hex(i + 1) || !hex(i + 2) {
+                    return false;
+                }
+                i += 3;
+                continue;
+            }
+            b' ' | b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}' => return false,
+            b if b < 0x20 || b == 0x7F => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    let parts = split(s);
+    if parts.scheme.is_none() && parts.authority.is_none() {
+        let first = parts.path.split('/').next().unwrap_or("");
+        if first.contains(':') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `uri` has a scheme (is absolute or has a fragment only after one).
+pub fn is_absolute(uri: &str) -> bool {
+    split(uri).scheme.is_some()
+}
+
+/// RFC 3986 §5.2.4.
+fn remove_dot_segments(path: &str) -> String {
+    let mut output: Vec<&str> = Vec::new();
+    let absolute = path.starts_with('/');
+    let mut trailing = false;
+    for segment in path.split('/') {
+        trailing = false;
+        match segment {
+            "." => trailing = true,
+            ".." => {
+                output.pop();
+                trailing = true;
+            }
+            s => output.push(s),
+        }
+    }
+    let mut result = output.join("/");
+    if absolute && !result.starts_with('/') {
+        result.insert(0, '/');
+    }
+    if trailing && !result.ends_with('/') {
+        result.push('/');
+    }
+    result
+}
+
+/// RFC 3986 §5.2.3.
+fn merge(base: &Parts<'_>, reference_path: &str) -> String {
+    if base.authority.is_some() && base.path.is_empty() {
+        format!("/{reference_path}")
+    } else {
+        match base.path.rfind('/') {
+            Some(i) => format!("{}{reference_path}", &base.path[..=i]),
+            None => reference_path.to_owned(),
+        }
+    }
+}
+
+/// Resolves `reference` against the absolute URI `base` (RFC 3986 §5.2.2).
+/// Returns `None` if `base` is not absolute.
+pub fn resolve(base: &str, reference: &str) -> Option<String> {
+    let r = split(reference);
+    let b = split(base);
+    b.scheme?;
+    let (scheme, authority, path, query);
+    if r.scheme.is_some() {
+        scheme = r.scheme;
+        authority = r.authority;
+        path = remove_dot_segments(r.path);
+        query = r.query;
+    } else {
+        scheme = b.scheme;
+        if r.authority.is_some() {
+            authority = r.authority;
+            path = remove_dot_segments(r.path);
+            query = r.query;
+        } else {
+            authority = b.authority;
+            if r.path.is_empty() {
+                path = b.path.to_owned();
+                query = r.query.or(b.query);
+            } else {
+                path = if r.path.starts_with('/') {
+                    remove_dot_segments(r.path)
+                } else {
+                    remove_dot_segments(&merge(&b, r.path))
+                };
+                query = r.query;
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(s) = scheme {
+        out.push_str(s);
+        out.push(':');
+    }
+    if let Some(a) = authority {
+        out.push_str("//");
+        out.push_str(a);
+    }
+    out.push_str(&path);
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
+    if let Some(f) = r.fragment {
+        out.push('#');
+        out.push_str(f);
+    }
+    Some(out)
+}
+
+/// Converts an absolute file-system path to a `file:` URI, percent-encoding
+/// characters that are not allowed in a URI path.
+pub fn file_path_to_uri(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let normalized = normalized.strip_prefix("//?/").unwrap_or(&normalized);
+    let mut out = String::from("file://");
+    if !normalized.starts_with('/') {
+        out.push('/');
+    }
+    for b in normalized.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~:!$&'()*+,;=@".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = "http://a/b/c/d;p?q";
+
+    #[test]
+    fn rfc3986_normal_examples() {
+        for (r, expected) in [
+            ("g:h", "g:h"),
+            ("g", "http://a/b/c/g"),
+            ("./g", "http://a/b/c/g"),
+            ("g/", "http://a/b/c/g/"),
+            ("/g", "http://a/g"),
+            ("//g", "http://g"),
+            ("?y", "http://a/b/c/d;p?y"),
+            ("g?y", "http://a/b/c/g?y"),
+            ("#s", "http://a/b/c/d;p?q#s"),
+            ("g#s", "http://a/b/c/g#s"),
+            ("", "http://a/b/c/d;p?q"),
+            (".", "http://a/b/c/"),
+            ("./", "http://a/b/c/"),
+            ("..", "http://a/b/"),
+            ("../", "http://a/b/"),
+            ("../g", "http://a/b/g"),
+            ("../..", "http://a/"),
+            ("../../g", "http://a/g"),
+            ("../../../g", "http://a/g"),
+            ("/./g", "http://a/g"),
+            ("g.", "http://a/b/c/g."),
+            ("./../g", "http://a/b/g"),
+            ("g/../h", "http://a/b/c/h"),
+        ] {
+            assert_eq!(resolve(BASE, r).as_deref(), Some(expected), "{r}");
+        }
+        assert_eq!(resolve("relative/x", "y"), None);
+    }
+
+    #[test]
+    fn files() {
+        assert_eq!(file_path_to_uri("D:\\a b\\c.xml"), "file:///D:/a%20b/c.xml");
+        assert_eq!(file_path_to_uri("/tmp/x.xml"), "file:///tmp/x.xml");
+        assert!(is_absolute("file:///x"));
+        assert!(!is_absolute("a/b"));
+    }
+}

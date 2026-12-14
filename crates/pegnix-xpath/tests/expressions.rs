@@ -118,6 +118,10 @@ fn casts_and_types() {
     assert_error("() cast as xs:integer", "XPTY0004");
     assert_error("'abc' cast as xs:integer", "FORG0001");
     assert_error("1 cast as xs:anyAtomicType", "XPST0080");
+    assert_error("1 cast as xs:anySimpleType", "XPST0080");
+    assert_error("1 cast as xs:NOTATION", "XPST0080");
+    assert_error("1 cast as xs:anyType", "XPST0051");
+    assert_error("1 cast as xs:untyped", "XPST0051");
     assert_error("1 cast as xs:bogus", "XPST0051");
     assert_error("xs:bogus(1)", "XPST0017");
     assert_error("xs:byte(300)", "FORG0001");
