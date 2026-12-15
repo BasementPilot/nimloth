@@ -159,7 +159,7 @@ fn collations() {
         "-1",
     );
     assert_eval("compare('a', 'b', 'http://www.w3.org/2013/collation/UCA?lang=en')", "-1");
-    assert_error("compare('a', 'b', 'http://www.w3.org/2013/collation/UCA?lang=en;fallback=no')", "FOCH0002");
+    assert_error("compare('a', 'b', 'http://www.w3.org/2013/collation/UCA?lang=sv;fallback=no')", "FOCH0002");
 }
 
 #[test]

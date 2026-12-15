@@ -31,7 +31,7 @@ fn tokens() {
 }
 
 #[test]
-fn uca_fallback_collation() {
+fn uca_collation() {
     assert_eval(&format!("compare('database', 'DATABASE', '{UCA}?strength=secondary')"), "0");
     assert_eval(&format!("compare('database', 'DÂTABASE', '{UCA}?strength=secondary')"), "-1");
     assert_eval(&format!("compare('Strasse', 'Straße', '{UCA}?lang=de;strength=primary')"), "0");
@@ -44,7 +44,8 @@ fn uca_fallback_collation() {
     assert_eval(&format!("sort(('b', 'A', 'a'), '{UCA}') => string-join()"), "aAb");
     assert_eval(&format!("max(('b', 'C', 'a'), '{UCA}')"), "C");
     assert_eval(&format!("deep-equal(('a', 'b'), ('A', 'B'), '{UCA}?strength=primary')"), "true");
-    assert_error(&format!("compare('a', 'b', '{UCA}?fallback=no')"), "FOCH0002");
+    assert_error(&format!("compare('a', 'b', '{UCA}?fallback=no;reorder=Grek')"), "FOCH0002");
+    assert_eval(&format!("compare('a', 'b', '{UCA}?fallback=no')"), "-1");
     assert_error("compare('a', 'b', 'http://example.com/no-such-collation')", "FOCH0002");
 }
 

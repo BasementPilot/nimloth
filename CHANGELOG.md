@@ -4,6 +4,18 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Changed (collations)
+- UCA collations follow the Unicode Collation Algorithm with the Default
+  Unicode Collation Element Table 18.0 instead of an approximation.
+  `maxVariable` is honoured, and `fallback=no` is accepted if all parameters
+  are supported. Values of `fn:collation-key` changed.
+- `fn:sort` and `array:sort` under collations compute every key once.
+- `$items[$i]` takes constant instead of linear time.
+
+### Fixed (collations)
+- A decimal predicate that only rounds to an integer (`b[1.0000000000000000001]`)
+  selects nothing.
+
 ### Added (external entities)
 - External general entities, external DTD subsets and external parameter
   entities, loaded through `ParseOptions::resolver`; still never loaded

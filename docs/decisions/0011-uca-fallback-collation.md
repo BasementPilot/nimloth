@@ -1,6 +1,6 @@
 # 0011 — UCA collation URIs through the permitted fallback
 
-Status: accepted (milestone 6)
+Status: replaced by ADR 0016
 
 ## Context
 

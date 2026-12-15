@@ -12,8 +12,9 @@
 | [0008](0008-static-type-errors-by-sampling.md) | Static type errors by sampling the runtime |
 | [0009](0009-unicode-tables-from-ucd.md) | Unicode property tables generated from UCD files |
 | [0010](0010-backtracking-regex-engine.md) | A memoizing backtracking regex engine |
-| [0011](0011-uca-fallback-collation.md) | UCA collation URIs through the permitted fallback |
+| [0011](0011-uca-fallback-collation.md) | UCA collation URIs through the permitted fallback (replaced by 0016) |
 | [0012](0012-opt-in-resources.md) | External resources are opt-in |
 | [0013](0013-schemas-behind-a-trait.md) | Schemas behind a trait in the data model |
 | [0014](0014-work-budget.md) | A budget of steps instead of a clock |
 | [0015](0015-external-entities.md) | External entities through a resolver of the host |
+| [0016](0016-uca-with-the-ducet.md) | The Unicode Collation Algorithm with the DUCET |

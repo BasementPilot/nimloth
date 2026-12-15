@@ -64,7 +64,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
       `transform` report the missing XQuery/XSLT processor)
 - [x] Native W3C regular expressions (matches/replace/tokenize/analyze-string)
 - [x] Unicode 15.0 tables, normalization (NFC/NFD/NFKC/NFKD), collation keys
-- [x] UCA collation URIs via the permitted fallback; default and declared collations
+- [x] UCA collation URIs with the default Unicode table; default and declared collations
 - [x] JSON (parse-json, json-doc, xml-to-json, json-to-xml)
 - [x] fn:doc / collection / unparsed-text / environment variables via opt-in `Resources`
 - [x] format-number/integer/date/time/dateTime with decimal formats, serialize

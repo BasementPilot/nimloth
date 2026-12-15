@@ -2,23 +2,20 @@
 //!
 //! * the Unicode codepoint collation (§5.3.2);
 //! * the HTML ASCII case-insensitive collation (§5.3.6);
-//! * the UCA collation URI family (§5.3.4). Pegnix has no copy of the
-//!   Default Unicode Collation Element Table, so with `fallback=yes` (the
-//!   default) it uses the fallback the specification permits: a
-//!   multi-level collation derived from canonical decomposition. Level 1
-//!   compares base characters without case or accents (digits before
-//!   letters), level 2 the combining marks, level 3 the case, level 4 the
-//!   variable characters (with `alternate=shifted`), level 5 the code
-//!   points. The parameters `strength`, `alternate`, `backwards`,
-//!   `caseFirst`, `caseLevel` and `numeric` are honoured; `lang`,
-//!   `version`, `maxVariable`, `reorder` and `normalization` are accepted
-//!   and ignored. With `fallback=no` UCA URIs raise `FOCH0002`.
+//! * the UCA collation URI family (§5.3.4): the Unicode Collation Algorithm
+//!   with the Default Unicode Collation Element Table (module `uca`). The
+//!   parameters `strength`, `maxVariable`, `alternate`, `backwards`,
+//!   `caseLevel`, `caseFirst` and `numeric` are honoured. Strings are always
+//!   normalized. There are no tailorings for languages (`lang`) and no
+//!   reordering of scripts (`reorder`): with `fallback=yes` (the default)
+//!   these are ignored, with `fallback=no` they raise `FOCH0002`.
 
 use std::cmp::Ordering;
 
 use pegnix_xdm::{Error, Result, WorkBudget};
 
-use crate::unicode::{self, NormalizationForm};
+use crate::uca::{self, Alternate, Element};
+use crate::unicode::{self, NormalizationForm, ducet};
 
 /// URI of the HTML ASCII case-insensitive collation.
 pub(crate) const HTML_ASCII_CASE_INSENSITIVE: &str =
@@ -27,38 +24,33 @@ pub(crate) const HTML_ASCII_CASE_INSENSITIVE: &str =
 /// Prefix of UCA collation URIs.
 const UCA: &str = "http://www.w3.org/2013/collation/UCA";
 
-/// Separators used in sort keys: below any character of a unit key.
-const UNIT_END: char = '\u{2}';
-const LEVEL_END: char = '\u{1}';
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Alternate {
-    NonIgnorable,
-    Shifted,
-    Blanked,
-}
+/// Languages whose standard order is that of the default table, so that no
+/// tailoring is missing.
+const UNTAILORED: [&str; 8] = ["de", "en", "fr", "ga", "id", "it", "nl", "pt"];
 
 /// Parameters of a UCA collation URI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UcaParams {
     strength: u8,
     alternate: Alternate,
+    /// The last primary weight of variable elements.
+    last_variable: u16,
     backwards: bool,
-    upper_first: bool,
+    /// Whether uppercase comes first, if `caseFirst` says so.
+    upper_first: Option<bool>,
     case_level: bool,
     numeric: bool,
 }
 
 /// A collation (F&O 3.1 §5.3): the codepoint collation, the HTML ASCII
-/// case-insensitive collation or a UCA collation (see the module
-/// documentation for the UCA fallback Pegnix provides).
+/// case-insensitive collation or a UCA collation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Collation {
     /// The Unicode codepoint collation.
     Codepoint,
     /// The HTML ASCII case-insensitive collation.
     HtmlAsciiCaseInsensitive,
-    /// A UCA collation (fallback implementation).
+    /// A UCA collation.
     Uca(UcaParams),
 }
 
@@ -75,21 +67,30 @@ impl Collation {
     }
 }
 
-/// One collation element: a base character with its marks, or a run of
-/// digits with `numeric=yes`, and the byte range it came from.
+/// A part of a string for the substring functions: the elements of a base
+/// character with its marks, or one ignorable character.
 struct Unit {
-    primary: String,
-    secondary: String,
-    upper: bool,
-    variable: bool,
-    identity: String,
+    /// Two units match if these are the same.
+    key: String,
     start: usize,
     end: usize,
 }
 
-fn is_variable(c: char) -> bool {
-    let gc = unicode::general_category(c);
-    gc.starts_with('P') || gc.starts_with('Z') || gc == "Cc"
+/// Appends a weight. Comparing such characters compares the weights.
+fn push_weight(key: &mut String, weight: u16) {
+    let code = u32::from(weight);
+    // Skip the surrogates.
+    key.extend(char::from_u32(if code < 0xD800 { code } else { code + 0x800 }));
+}
+
+/// Below every weight.
+const LEVEL_END: char = '\0';
+
+/// Whether the version of the table is at least `wanted` (`6.2`), `None` if
+/// that is no version.
+fn has_version(wanted: &str) -> Option<bool> {
+    let parse = |v: &str| v.split('.').map(|n| n.parse::<u32>().ok()).collect::<Option<Vec<u32>>>();
+    Some(parse(ducet::VERSION)? >= parse(wanted)?)
 }
 
 impl UcaParams {
@@ -98,8 +99,9 @@ impl UcaParams {
         let mut p = UcaParams {
             strength: 3,
             alternate: Alternate::NonIgnorable,
+            last_variable: ducet::SYMBOL - 1,
             backwards: false,
-            upper_first: false,
+            upper_first: None,
             case_level: false,
             numeric: false,
         };
@@ -153,159 +155,86 @@ impl UcaParams {
                     })
                 }
                 "caseFirst" => match value {
-                    "upper" => p.upper_first = true,
-                    "lower" => p.upper_first = false,
+                    "upper" => p.upper_first = Some(true),
+                    "lower" => p.upper_first = Some(false),
                     _ => invalid = true,
                 },
-                "lang" | "version" | "maxVariable" | "reorder" | "normalization" => {}
+                "maxVariable" => match value {
+                    "space" => p.last_variable = ducet::PUNCTUATION - 1,
+                    "punct" => p.last_variable = ducet::SYMBOL - 1,
+                    "symbol" => p.last_variable = ducet::LAST_SYMBOL,
+                    "currency" => p.last_variable = ducet::DIGIT - 1,
+                    _ => invalid = true,
+                },
+                "lang" => {
+                    let language = value.split('-').next().unwrap_or_default();
+                    // Variants such as `de-u-co-phonebk` have other orders.
+                    let variant = value.split('-').skip(1).any(|part| part.len() != 2 && part.len() != 4);
+                    invalid |= variant || value == "fr-CA" || !UNTAILORED.contains(&language);
+                }
+                "version" => invalid |= has_version(value) != Some(true),
+                "normalization" => invalid |= yes_no(value).is_none(),
+                // Not supported.
+                "reorder" => invalid = true,
                 _ => invalid = true,
             }
         }
-        // Pegnix cannot provide the exact DUCET ordering, nor honour
-        // invalid parameters, without falling back.
-        if !fallback {
-            return Err(Error::new("FOCH0002", "UCA collations are only supported with fallback=yes"));
+        if invalid && !fallback {
+            let message = format!("no collation has exactly the properties '{query}', and fallback=no");
+            return Err(Error::new("FOCH0002", message));
         }
-        let _ = invalid;
         Ok(p)
     }
 
-    fn units(&self, s: &str) -> Vec<Unit> {
-        let mut units: Vec<Unit> = Vec::new();
-        let mut chars = s.char_indices().peekable();
-        while let Some((start, c)) = chars.next() {
-            let end = chars.peek().map_or(s.len(), |(i, _)| *i);
-            if self.numeric && c.is_ascii_digit() {
-                // A run of digits compares by numeric value.
-                let mut digits = String::from(c);
-                let mut end = end;
-                while let Some((_, d)) = chars.peek().copied().filter(|(_, d)| d.is_ascii_digit()) {
-                    chars.next();
-                    digits.push(d);
-                    end = chars.peek().map_or(s.len(), |(i, _)| *i);
-                }
-                let trimmed = digits.trim_start_matches('0');
-                let trimmed = if trimmed.is_empty() { "0" } else { trimmed };
-                let primary = format!("0{}{trimmed}", char::from_u32(0x30 + trimmed.len() as u32).unwrap_or('9'));
-                units.push(Unit {
-                    primary,
-                    secondary: String::new(),
-                    upper: false,
-                    variable: false,
-                    identity: digits,
-                    start,
-                    end,
-                });
-                continue;
-            }
-            // Compatibility characters sort like their decompositions
-            // (a ligature like its letters), differing at level 3.
-            let decomposed = unicode::normalize(&c.to_string(), NormalizationForm::Nfkd);
-            let compat = decomposed != unicode::normalize(&c.to_string(), NormalizationForm::Nfd);
-            for d in decomposed.chars() {
-                let gc = unicode::general_category(d);
-                if gc == "Mn" || gc == "Me" || gc == "Mc" {
-                    // A combining mark belongs to the preceding unit.
-                    match units.last_mut() {
-                        Some(u) if u.end == start || u.start == start => {
-                            u.secondary.push(d);
-                            u.identity.push(d);
-                            u.end = end;
-                        }
-                        _ => units.push(Unit {
-                            primary: String::new(),
-                            secondary: d.to_string(),
-                            upper: false,
-                            variable: false,
-                            identity: d.to_string(),
-                            start,
-                            end,
-                        }),
-                    }
-                    continue;
-                }
-                if gc == "Cf" {
-                    continue;
-                }
-                // Sharp s expands to "ss" (as in the DUCET); expansions give
-                // one unit per character, marked as different at level 3.
-                let (lower, expanded): (Vec<char>, bool) = match d {
-                    'ß' | 'ẞ' => (vec!['s', 's'], true),
-                    d => (d.to_lowercase().collect(), false),
-                };
-                let (last, init) = match lower.split_last() {
-                    Some((l, i)) => (*l, i.to_vec()),
-                    None => continue,
-                };
-                for ch in init {
-                    units.push(Unit {
-                        upper: true,
-                        primary: ch.to_string(),
-                        secondary: String::new(),
-                        variable: false,
-                        identity: d.to_string(),
-                        start,
-                        end,
-                    });
-                }
-                units.push(Unit {
-                    upper: d.is_uppercase() || compat || expanded,
-                    primary: last.to_string(),
-                    secondary: String::new(),
-                    variable: is_variable(d),
-                    identity: d.to_string(),
-                    start,
-                    end,
-                });
-            }
-        }
-        units
+    fn elements(&self, s: &str) -> Vec<Element> {
+        let mut elements = uca::elements(s, self.numeric);
+        uca::alternate(&mut elements, self.alternate, self.last_variable);
+        elements
     }
 
-    /// Whether a unit is ignored at levels 1 to 3.
-    fn ignorable(&self, u: &Unit) -> bool {
-        u.primary.is_empty() && u.secondary.is_empty() || (u.variable && self.alternate != Alternate::NonIgnorable)
+    /// Whether the fourth level counts.
+    fn quaternary(&self) -> bool {
+        self.strength >= 4 && self.alternate == Alternate::Shifted
     }
 
+    /// The weight of the third level, with the case before everything else
+    /// if `caseFirst` was given.
+    fn tertiary_weight(&self, e: &Element) -> u16 {
+        let case = self.upper_first.is_some_and(|first| e.is_upper() != first);
+        u16::from(e.tertiary) + if case { 0x20 } else { 0 }
+    }
+
+    /// The weight of the case level.
+    fn case_weight(&self, e: &Element) -> u16 {
+        1 + u16::from(e.is_upper() != self.upper_first.unwrap_or(false))
+    }
+
+    /// The sort key (UTS #10 §7.3).
     fn sort_key(&self, s: &str) -> String {
-        let units = self.units(s);
-        let kept: Vec<&Unit> = units.iter().filter(|u| !self.ignorable(u)).collect();
-        let mut key = String::new();
-        for u in &kept {
-            key.push_str(&u.primary);
-            key.push(UNIT_END);
-        }
-        key.push(LEVEL_END);
-        let case = |u: &Unit| if u.upper == self.upper_first { 'a' } else { 'b' };
-        if self.case_level && self.strength < 3 {
-            kept.iter().for_each(|u| key.push(case(u)));
+        let elements = self.elements(s);
+        let mut key = String::with_capacity(elements.len() * 5);
+        let mut level = |weights: &mut dyn Iterator<Item = u16>| {
+            weights.filter(|w| *w != 0).for_each(|w| push_weight(&mut key, w));
             key.push(LEVEL_END);
-        }
+        };
+        level(&mut elements.iter().map(|e| e.primary));
         if self.strength >= 2 {
-            let mut secondary: Vec<&Unit> = kept.clone();
             if self.backwards {
-                secondary.reverse();
+                level(&mut elements.iter().rev().map(|e| e.secondary));
+            } else {
+                level(&mut elements.iter().map(|e| e.secondary));
             }
-            for u in secondary {
-                key.push_str(&u.secondary);
-                key.push(UNIT_END);
-            }
-            key.push(LEVEL_END);
+        }
+        if self.case_level {
+            let letters = elements.iter().filter(|e| e.primary != 0 && !e.continued);
+            level(&mut letters.map(|e| self.case_weight(e)));
         }
         if self.strength >= 3 {
-            kept.iter().for_each(|u| key.push(case(u)));
-            key.push(LEVEL_END);
+            let kept = elements.iter().filter(|e| e.tertiary != 0);
+            level(&mut kept.map(|e| self.tertiary_weight(e)));
         }
-        if self.strength >= 4 && self.alternate == Alternate::Shifted {
-            for u in &units {
-                if u.variable {
-                    key.push_str(&u.identity);
-                } else {
-                    key.push('\u{10FFFF}');
-                }
-                key.push(UNIT_END);
-            }
-            key.push(LEVEL_END);
+        if self.quaternary() {
+            level(&mut elements.iter().filter(|e| !e.continued).map(|e| e.quaternary));
         }
         if self.strength >= 5 {
             key.push_str(&unicode::normalize(s, NormalizationForm::Nfd));
@@ -313,24 +242,60 @@ impl UcaParams {
         key
     }
 
-    /// The units used for substring matching: their keys up to the
-    /// strength (variable units dropped when they are ignorable).
-    fn match_units(&self, s: &str) -> Vec<(String, usize, usize)> {
-        self.units(s)
-            .into_iter()
-            .filter(|u| !self.ignorable(u))
-            .map(|u| {
-                let mut k = u.primary.clone();
-                if self.strength >= 2 {
-                    k.push(UNIT_END);
-                    k.push_str(&u.secondary);
+    /// The units used for the substring functions. Units are only equal if
+    /// they are equal up to the strength; ignorable ones are left out.
+    fn match_units(&self, s: &str) -> Vec<Unit> {
+        let mut units: Vec<Unit> = Vec::new();
+        // The weights of the open unit, by level.
+        let mut weights: [String; 5] = Default::default();
+        let close = |weights: &mut [String; 5], unit: Option<&mut Unit>| {
+            if let Some(unit) = unit {
+                for level in weights.iter() {
+                    unit.key.push_str(level);
+                    unit.key.push(LEVEL_END);
                 }
-                if self.strength >= 3 || self.case_level {
-                    k.push(if u.upper { 'U' } else { 'L' });
+            }
+            weights.iter_mut().for_each(String::clear);
+        };
+        // The start of the input that was added to a key.
+        let mut identified = None;
+        for e in self.elements(s) {
+            let variable = e.primary == 0 && e.quaternary != 0 && e.quaternary != 0xFFFF && self.quaternary();
+            let identify = self.strength >= 5 && identified != Some(e.start);
+            let mark = e.primary == 0
+                && (e.secondary != 0 && self.strength >= 2 || e.tertiary != 0 && self.strength >= 3 || identify);
+            let extends = e.secondary != 0 || e.tertiary != 0 || e.continued;
+            if (e.primary != 0 && !e.continued) || variable || (mark && !(extends && !units.is_empty())) {
+                close(&mut weights, units.last_mut());
+                units.push(Unit { key: String::new(), start: e.start, end: e.end });
+            } else if extends {
+                // A mark belongs to its character, even if it does not count.
+                if let Some(unit) = units.last_mut() {
+                    unit.end = unit.end.max(e.end);
                 }
-                (k, u.start, u.end)
-            })
-            .collect()
+            }
+            let [first, second, third, fourth, fifth] = &mut weights;
+            if e.primary != 0 {
+                push_weight(first, e.primary);
+            }
+            if e.secondary != 0 && self.strength >= 2 {
+                push_weight(second, e.secondary);
+            }
+            if e.tertiary != 0 && self.strength >= 3 {
+                push_weight(third, self.tertiary_weight(&e));
+            } else if self.case_level && e.primary != 0 && !e.continued {
+                push_weight(third, self.case_weight(&e));
+            }
+            if variable {
+                push_weight(fourth, e.quaternary);
+            }
+            if identify {
+                identified = Some(e.start);
+                fifth.push_str(&unicode::normalize(s.get(e.start..e.end).unwrap_or_default(), NormalizationForm::Nfd));
+            }
+        }
+        close(&mut weights, units.last_mut());
+        units
     }
 }
 
@@ -390,9 +355,8 @@ impl Collation {
         self.compare(a, b) == Ordering::Equal
     }
 
-    /// Matching units (key, start byte, end byte) for the substring
-    /// functions.
-    fn match_units(&self, s: &str) -> Vec<(String, usize, usize)> {
+    /// The units for the substring functions.
+    fn match_units(&self, s: &str) -> Vec<Unit> {
         match self {
             Collation::Uca(p) => p.match_units(s),
             _ => {
@@ -401,7 +365,7 @@ impl Collation {
                 while let Some((i, c)) = it.next() {
                     let end = it.peek().map_or(s.len(), |(j, _)| *j);
                     let k = if *self == Collation::HtmlAsciiCaseInsensitive { c.to_ascii_lowercase() } else { c };
-                    out.push((k.to_string(), i, end));
+                    out.push(Unit { key: k.to_string(), start: i, end });
                 }
                 out
             }
@@ -424,24 +388,24 @@ impl Collation {
         let mut failure = vec![0usize; n.len()];
         let mut k = 0;
         for i in 1..n.len() {
-            while k > 0 && n[i].0 != n[k].0 {
+            while k > 0 && n[i].key != n[k].key {
                 k = failure[k - 1];
             }
-            if n[i].0 == n[k].0 {
+            if n[i].key == n[k].key {
                 k += 1;
             }
             failure[i] = k;
         }
         let mut k = 0;
         for (i, unit) in h.iter().enumerate() {
-            while k > 0 && unit.0 != n[k].0 {
+            while k > 0 && unit.key != n[k].key {
                 k = failure[k - 1];
             }
-            if unit.0 == n[k].0 {
+            if unit.key == n[k].key {
                 k += 1;
             }
             if k == n.len() {
-                return Some((h[i + 1 - k].1, unit.2));
+                return Some((h[i + 1 - k].start, unit.end));
             }
         }
         None
@@ -454,7 +418,7 @@ impl Collation {
         }
         let h = self.match_units(haystack);
         let n = self.match_units(needle);
-        n.len() <= h.len() && h.iter().zip(&n).all(|(a, b)| a.0 == b.0)
+        n.len() <= h.len() && h.iter().zip(&n).all(|(a, b)| a.key == b.key)
     }
 
     /// Whether `haystack` ends with `needle` under the collation.
@@ -464,7 +428,7 @@ impl Collation {
         }
         let h = self.match_units(haystack);
         let n = self.match_units(needle);
-        n.len() <= h.len() && h[h.len() - n.len()..].iter().zip(&n).all(|(a, b)| a.0 == b.0)
+        n.len() <= h.len() && h[h.len() - n.len()..].iter().zip(&n).all(|(a, b)| a.key == b.key)
     }
 }
 
@@ -488,7 +452,140 @@ mod tests {
         assert_eq!(uca("numeric=yes").compare("Chap2", "Chap10"), Ordering::Less);
         assert_eq!(uca("").compare("Chap2", "Chap10"), Ordering::Greater);
         assert_eq!(uca("alternate=shifted").compare("database", "data base"), Ordering::Equal);
-        assert!(by_uri(&format!("{UCA}?fallback=no"), "").is_err());
+    }
+
+    /// Asserts that `words` are in strictly ascending order.
+    #[track_caller]
+    fn ascending(query: &str, words: &[&str]) {
+        let c = uca(query);
+        for (i, a) in words.iter().enumerate() {
+            for (j, b) in words.iter().enumerate() {
+                assert_eq!(c.compare(a, b), i.cmp(&j), "{query}: {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[track_caller]
+    fn same(query: &str, words: &[&str]) {
+        let c = uca(query);
+        for b in &words[1..] {
+            assert_eq!(c.compare(words[0], b), Ordering::Equal, "{query}: {:?} {b:?}", words[0]);
+        }
+    }
+
+    #[test]
+    fn default_table() {
+        // UTS #10 §1.1, §1.2 and Table 12.
+        ascending("", &["cote", "coté", "côte", "côté"]);
+        ascending("backwards=yes", &["cote", "côte", "coté", "côté"]);
+        ascending("", &["role", "roles", "rule"]);
+        ascending("", &["role", "rôle", "roles"]);
+        ascending("", &["role", "Role", "rôle"]);
+        ascending("", &[" ", "_", "-", ",", "!", "'", "(", "@", "&", "`", "+", "<", "¤", "$", "€", "0", "9", "a", "z"]);
+        // Latin, Greek, Cyrillic, Hebrew, Arabic, Thai, Hangul, kana, Han.
+        ascending("", &["z", "α", "ω", "а", "я", "א", "ب", "ก", "가", "힣", "あ", "ん", "一", "龥", "㐀", "\u{20000}"]);
+        // Expansions and special letters.
+        ascending("", &["ad", "ae", "æ", "af", "ʒ", "þ"]);
+        ascending("", &["ss", "ß", "st", "th", "þ"]);
+        // Canonically equivalent strings, also with marks in another order.
+        same("strength=tertiary", &["Å", "A\u{30A}", "\u{212B}"]);
+        same("strength=tertiary", &["\u{1E69}", "s\u{323}\u{307}", "s\u{307}\u{323}", "\u{1E61}\u{323}"]);
+        same("strength=identical", &["각", "\u{1100}\u{1161}\u{11A8}"]);
+        // Compatibility variants differ at the third level only.
+        ascending("", &["a", "ａ", "ⓐ", "A", "ª"]);
+        same("strength=secondary", &["a", "ａ", "A", "ª"]);
+        // Ignorable characters.
+        same("strength=tertiary", &["ab", "a\u{AD}b", "a\u{200D}b"]);
+        ascending("strength=identical", &["ab", "a\u{AD}b"]);
+    }
+
+    #[test]
+    fn contractions() {
+        // Thai vowels are written before the consonant, and sort after it.
+        ascending("", &["กา", "แก", "ขา", "แข"]);
+        // Discontiguous: the mark between has a lower class and does not
+        // block the contraction (UTS #10 §7.2, rule S2.1.1).
+        same("strength=tertiary", &["\u{FB2}\u{F71}\u{F80}", "\u{FB2}\u{F81}"]);
+        let c = uca("strength=primary");
+        assert_eq!(c.compare("\u{438}\u{323}\u{306}", "\u{439}"), Ordering::Equal);
+        assert_ne!(c.compare("\u{438}", "\u{439}"), Ordering::Equal);
+        // Blocked by a mark of the same class.
+        assert_ne!(c.compare("\u{438}\u{301}\u{306}", "\u{439}"), Ordering::Equal);
+    }
+
+    #[test]
+    fn variable_elements() {
+        // UTS #10 §4, Table 11.
+        ascending("", &["de luge", "de-luge", "deluge", "demark"]);
+        same("alternate=blanked", &["de luge", "de-luge", "deluge"]);
+        same("alternate=shifted", &["de luge", "de-luge", "deluge"]);
+        ascending("alternate=shifted;strength=quaternary", &["de luge", "de-luge", "deluge", "de Luge", "deLuge"]);
+        // Marks after a variable character are ignored with it.
+        same("alternate=shifted", &["a-\u{301}b", "ab"]);
+        same("alternate=shifted;maxVariable=space", &["a b", "ab"]);
+        ascending("alternate=shifted;maxVariable=space", &["a-b", "ab"]);
+        ascending("alternate=shifted", &["a+b", "a$b", "ab"]);
+        same("alternate=shifted;maxVariable=symbol", &["a+b", "ab"]);
+        ascending("alternate=shifted;maxVariable=symbol", &["a$b", "ab"]);
+        same("alternate=shifted;maxVariable=currency", &["a$b", "a+b", "a-b", "a b", "ab"]);
+        ascending("alternate=shifted;maxVariable=currency", &["カ", "カー"]);
+    }
+
+    #[test]
+    fn case_and_numbers() {
+        ascending("", &["a", "A", "á", "Á"]);
+        ascending("caseFirst=lower", &["a", "A", "á", "Á"]);
+        ascending("caseFirst=upper", &["A", "a", "Á", "á"]);
+        ascending("strength=primary;caseLevel=yes", &["a", "A", "b"]);
+        same("strength=primary;caseLevel=yes", &["a", "á", "ａ"]);
+        ascending("strength=primary;caseLevel=yes;caseFirst=upper", &["A", "a"]);
+        ascending("numeric=yes", &["$", "0", "1", "2", "10", "11", "9999", "10000", "123456789012", "a"]);
+        ascending("numeric=yes", &["a2b3", "a2b12", "a10", "a10b", "ab"]);
+        same("numeric=yes", &["7", "007", "٧"]);
+        ascending("numeric=yes;strength=identical", &["007", "7"]);
+    }
+
+    #[test]
+    fn without_fallback() {
+        let code = |q: &str| {
+            by_uri(&format!("{UCA}?fallback=no;{q}"), "")
+                .map_or_else(|e| e.code().local_name().to_owned(), |_| "ok".into())
+        };
+        for good in [
+            "",
+            "lang=en",
+            "lang=de-AT",
+            "version=6.2",
+            "version=18.0.0",
+            "strength=quaternary;alternate=shifted;maxVariable=currency",
+            "caseFirst=upper;caseLevel=yes;numeric=yes;backwards=no;normalization=yes",
+        ] {
+            assert_eq!(code(good), "ok", "{good}");
+        }
+        for bad in [
+            "lang=sv",
+            "lang=fr-CA",
+            "lang=de-u-co-phonebk",
+            "version=99",
+            "version=x",
+            "reorder=Grek,Latn",
+            "strength=6",
+            "maxVariable=letters",
+            "unknown=1",
+            "strength",
+        ] {
+            assert_eq!(code(bad), "FOCH0002", "{bad}");
+            assert!(by_uri(&format!("{UCA}?{bad}"), "").is_ok(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn long_runs_of_marks() {
+        // Linear, also for marks that start contractions.
+        for marks in ["\u{F71}", "\u{F71}\u{F72}", "\u{301}\u{323}", "\u{FB2}\u{F71}"] {
+            let text = format!("a{}", marks.repeat(200_000));
+            assert_eq!(uca("").compare(&text, &format!("{text}b")), Ordering::Less);
+        }
     }
 
     #[test]
@@ -500,5 +597,16 @@ mod tests {
         let b = uca("alternate=blanked");
         assert!(b.find("abc-def", "c-d").is_some());
         assert!(b.find("abcdef", "c-d").is_some());
+        // Marks belong to their character from the level on at which they count.
+        let d = uca("strength=secondary");
+        assert_eq!(d.find("côté", "o"), None);
+        assert_eq!(d.find("côté", "O\u{302}"), Some((1, 3)));
+        assert_eq!(c.find("co\u{302}te", "o"), Some((1, 4)));
+        assert_eq!(uca("numeric=yes").find("a10", "1"), None);
+        let e = uca("alternate=shifted;strength=quaternary");
+        assert_eq!(e.find("a-b", "ab"), None);
+        assert_eq!(e.find("xa-b", "a-b"), Some((1, 4)));
+        assert_eq!(uca("strength=identical").find("xa\u{AD}b", "ab"), None);
+        assert_eq!(uca("").find("xa\u{AD}b", "ab"), Some((1, 5)));
     }
 }

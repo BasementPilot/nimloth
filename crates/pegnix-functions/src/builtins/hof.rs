@@ -126,9 +126,26 @@ pub(super) fn boolean_result(value: &Sequence) -> Result<bool> {
     }
 }
 
-/// Orders two sort keys (sequences of atomic values) as F&O §14.2.4
-/// prescribes: item by item, NaN before other values, shorter first.
-fn compare_keys(a: &[AtomicValue], b: &[AtomicValue], c: &Collation, tz: i16, budget: &WorkBudget) -> Result<Ordering> {
+/// Replaces the strings of a sort key by their keys under the collation, so
+/// that comparing these by code point compares the strings.
+fn collation_keys(values: Vec<AtomicValue>, c: &Collation, budget: &WorkBudget) -> Result<Vec<AtomicValue>> {
+    if *c == Collation::Codepoint {
+        return Ok(values);
+    }
+    let key = |v: AtomicValue| match v.as_str() {
+        Some(s) => {
+            c.charge(s.len(), budget)?;
+            Ok(AtomicValue::from(c.key(s).into_owned()))
+        }
+        None => Ok(v),
+    };
+    values.into_iter().map(key).collect()
+}
+
+/// Orders two sort keys (sequences of atomic values, with the strings as
+/// [`collation_keys`] gives them) as F&O §14.2.4 prescribes: item by item,
+/// NaN before other values, shorter first.
+fn compare_keys(a: &[AtomicValue], b: &[AtomicValue], tz: i16, budget: &WorkBudget) -> Result<Ordering> {
     budget.spend(1)?;
     for (x, y) in a.iter().zip(b) {
         budget.spend(1 + atomic_cost(x).min(atomic_cost(y)))?;
@@ -137,10 +154,7 @@ fn compare_keys(a: &[AtomicValue], b: &[AtomicValue], c: &Collation, tz: i16, bu
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
             _ => match (x.as_str(), y.as_str()) {
-                (Some(s), Some(t)) => {
-                    c.charge(s.len() + t.len(), budget)?;
-                    c.compare(s, t)
-                }
+                (Some(s), Some(t)) => s.cmp(t),
                 _ => match compare(x, y, tz)? {
                     Some(o) => o,
                     None => {
@@ -184,10 +198,10 @@ pub(super) fn sort_items(
             }
             None => atomize(ctx, &Sequence::one(item.clone()))?,
         };
-        keyed.push((k, item));
+        keyed.push((collation_keys(k, &c, ctx.budget())?, item));
     }
     let sorted =
-        merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, &c, tz, ctx.budget()))?;
+        merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, tz, ctx.budget()))?;
     Ok(sorted.into_iter().map(|(_, item)| item).collect())
 }
 
@@ -212,10 +226,10 @@ pub(super) fn sort_members(
             }
             None => atomize(ctx, member)?,
         };
-        keyed.push((k, member.clone()));
+        keyed.push((collation_keys(k, &c, ctx.budget())?, member.clone()));
     }
     let sorted =
-        merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, &c, tz, ctx.budget()))?;
+        merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, tz, ctx.budget()))?;
     Ok(XdmArray::new(sorted.into_iter().map(|(_, m)| m).collect()))
 }
 

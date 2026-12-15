@@ -60,19 +60,34 @@ pub(super) fn set_operation(op: SetOp, l: &Sequence, r: &Sequence) -> Result<Seq
     Ok(Sequence::from_vec(document_order(result)))
 }
 
-/// For a constant numeric predicate, the position it selects: `Some(Some(k))`
-/// for a positive integral value, `Some(None)` for values that select nothing
-/// (zero, negative, fractional, NaN), `None` for non-constant predicates.
-fn constant_position(predicate: &Ir) -> Option<Option<usize>> {
-    let constant = predicate.as_const()?;
-    let [Item::Atomic(a)] = constant.as_slice() else {
+/// A numeric value as `f64`, unless rounding made an integer of a number
+/// that is none.
+fn exact_enough(a: &AtomicValue) -> Option<f64> {
+    let f = a.to_f64()?;
+    let rounded = f.fract() == 0.0 && f.abs() < 9.0e15 && {
+        let integer = AtomicValue::from(f as i64);
+        !value_compare(a, &integer, ComparisonOp::Eq, 0).unwrap_or(false)
+    };
+    (!rounded).then_some(f)
+}
+
+/// The position that a predicate with a numeric value selects: `Some(None)`
+/// for values that select nothing (zero, negative, fractional, NaN), `None`
+/// if the value is not a number.
+pub(super) fn selected_position(value: &Sequence) -> Option<Option<usize>> {
+    let [Item::Atomic(a)] = value.as_slice() else {
         return None;
     };
     if !a.is_numeric() {
         return None;
     }
-    let f = a.to_f64()?;
-    if f >= 1.0 && f.fract() == 0.0 && f < 9.0e15 { Some(Some(f as usize)) } else { Some(None) }
+    let position = exact_enough(a).filter(|f| *f >= 1.0 && f.fract() == 0.0 && *f < 9.0e15);
+    Some(position.map(|f| f as usize))
+}
+
+/// [`selected_position`] of a constant predicate.
+fn constant_position(predicate: &Ir) -> Option<Option<usize>> {
+    selected_position(predicate.as_const()?)
 }
 
 /// For a predicate `position() op N` (or `N op position()`) with a numeric
@@ -94,7 +109,7 @@ fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> {
     };
     let constant = |ir: &Ir| -> Option<f64> {
         match ir.as_const()?.as_slice() {
-            [Item::Atomic(a)] if a.is_numeric() => a.to_f64().filter(|f| !f.is_nan()),
+            [Item::Atomic(a)] if a.is_numeric() => exact_enough(a).filter(|f| !f.is_nan()),
             _ => None,
         }
     };
@@ -394,12 +409,8 @@ impl Evaluator<'_> {
     pub(super) fn apply_predicate(&mut self, items: Vec<Item>, predicate: &Ir) -> Result<Vec<Item>> {
         // Fast path for constant numeric predicates such as `[1]`.
         if let Some(constant) = predicate.as_const() {
-            if let [Item::Atomic(a)] = constant.as_slice() {
-                if a.is_numeric() {
-                    let index = items.len();
-                    let selected = (1..=index).find(|p| Self::predicate_truth(constant, *p).unwrap_or(false));
-                    return Ok(selected.and_then(|p| items.into_iter().nth(p - 1)).into_iter().collect());
-                }
+            if let Some(position) = selected_position(constant) {
+                return Ok(position.and_then(|p| items.into_iter().nth(p - 1)).into_iter().collect());
             }
         }
         let size = items.len();

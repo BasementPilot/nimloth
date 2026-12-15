@@ -71,7 +71,16 @@ impl Evaluator<'_> {
                 return Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?));
             }
         }
-        let items = self.eval(base, focus)?.to_vec();
+        let items = self.eval(base, focus)?;
+        // `$items[$i]`: the value does not depend on the item.
+        if matches!(predicate.kind, crate::compile::ir::IrKind::LocalVar { .. }) {
+            let value = self.eval(predicate, None)?;
+            if let Some(position) = super::path::selected_position(&value) {
+                let item = position.and_then(|p| items.as_slice().get(p - 1));
+                return Ok(item.map_or_else(Sequence::empty, |i| Sequence::one(i.clone())));
+            }
+        }
+        let items = items.to_vec();
         self.spend(items.len())?;
         Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?))
     }

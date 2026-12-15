@@ -10,11 +10,5 @@ exists.
 
 ## Queue
 
-1. Exact UCA (DUCET) collation once `allkeys.txt` is available to
-   `tools/unicode-gen` (replaces the fallback of ADR 0011).
-2. IANA time zone data for the `$place` argument of `format-dateTime`.
-3. Fully lazy sequences, if measurements justify them.
-
-## Dependencies between tasks
-
-- DUCET tables reuse the generator of ADR 0009.
+1. IANA time zone data for the `$place` argument of `format-dateTime`.
+2. Fully lazy sequences, if measurements justify them.

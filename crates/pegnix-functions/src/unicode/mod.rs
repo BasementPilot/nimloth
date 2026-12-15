@@ -6,6 +6,8 @@
 //! combining classes, composition exclusions) comes from these tables.
 
 #[allow(clippy::unreadable_literal)]
+pub(crate) mod ducet;
+#[allow(clippy::unreadable_literal)]
 pub(crate) mod tables;
 
 use std::collections::HashMap;
@@ -95,7 +97,7 @@ const N_COUNT: u32 = V_COUNT * T_COUNT;
 const S_COUNT: u32 = L_COUNT * N_COUNT;
 
 /// Appends the full (canonical or compatibility) decomposition of `c`.
-fn decompose_into(c: char, compat: bool, out: &mut Vec<char>) {
+pub(crate) fn decompose_into(c: char, compat: bool, out: &mut Vec<char>) {
     let mut stack = vec![c];
     while let Some(c) = stack.pop() {
         let cp = u32::from(c);

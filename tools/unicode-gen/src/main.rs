@@ -9,8 +9,14 @@
 //! `Blocks.txt`, `To/Gc.pl`, `CombiningClass.pl`, `Decomposition.pl` and
 //! `lib/CompEx/Y.pl`. Pegnix reads no data at run time; the generated file
 //! is committed.
+//!
+//! `pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>` generates
+//! `crates/pegnix-functions/src/unicode/ducet.rs` from the Default Unicode
+//! Collation Element Table (<https://www.unicode.org/Public/UCA/>).
 
 #![forbid(unsafe_code)]
+
+mod ducet;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -24,11 +30,19 @@ const CATEGORIES: [&str; 30] = [
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    let (Some(dir), Some(out)) = (args.get(1), args.get(2)) else {
-        eprintln!("usage: pegnix-unicode-gen <unicore-dir> <output.rs>");
-        return ExitCode::from(2);
+    let (generated, out) = match &args[1..] {
+        [option, table, out] if option == "--ducet" => {
+            let text = std::fs::read_to_string(table).map_err(|e| format!("cannot read {table}: {e}"));
+            (text.and_then(|t| ducet::generate(&t)), out)
+        }
+        [dir, out] => (generate(Path::new(dir)), out),
+        _ => {
+            eprintln!("usage: pegnix-unicode-gen <unicore-dir> <output.rs>");
+            eprintln!("       pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>");
+            return ExitCode::from(2);
+        }
     };
-    match generate(Path::new(dir)) {
+    match generated {
         Ok(text) => match std::fs::write(out, text) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

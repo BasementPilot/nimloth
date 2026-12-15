@@ -375,3 +375,27 @@ fn nested_descendant_steps_stay_polynomial() {
         assert_eq!(pegnix_integration_tests::eval(&doc, &expression).unwrap(), expected, "{expression}");
     }
 }
+
+#[test]
+fn positions_are_compared_exactly() {
+    check("//shelf[1]/book[1.00000000000000000000000000001]", "");
+    check("(//book)[1.00000000000000000000000000001]", "");
+    check("//shelf[1]/book[position() = 1.00000000000000000000000000001]", "");
+    check("//shelf[1]/book[position() < 1.00000000000000000000000000001]", "b1");
+    check("//shelf[1]/book[position() <= 0.99999999999999999999999999999]", "");
+    check("//shelf[1]/book[position() ge 1.00000000000000000000000000001][1]", "b2");
+    check("//shelf[1]/book[1.0]", "b1");
+    check("//shelf[1]/book[1e0]", "b1");
+}
+
+#[test]
+fn predicates_that_are_variables() {
+    check("for $i in (2, 1, 0, 9, -1, 1.5, 1.00000000000000000000000000001) return (//book)[$i]", "b2 b1");
+    check("let $i := xs:double('NaN') return (//book)[$i]", "");
+    check("let $i := true() return (//shelf[1]/book)[$i]", "b1 b2");
+    check("let $i := () return (//book)[$i]", "");
+    check("let $i := 'x' return (//book)[$i][1]", "b1");
+    check_error("let $i := (1, 2) return (//book)[$i]", "FORG0006");
+    check_error("let $i := xs:date('2020-01-01') return (//book)[$i]", "FORG0006");
+    check("let $i := (1, 2) return ()[$i]", "");
+}

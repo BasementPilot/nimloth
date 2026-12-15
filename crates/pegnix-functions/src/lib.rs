@@ -24,6 +24,7 @@ mod library;
 mod regex;
 mod resources;
 mod signature;
+mod uca;
 mod unicode;
 
 pub use collation::Collation;
