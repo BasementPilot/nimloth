@@ -180,6 +180,11 @@ impl AxisIter {
     /// The axes of a namespace node.
     fn of_namespace(node: &Node, axis: Axis) -> Self {
         let element = Node::new(node.document().clone(), node.id());
+        if node.id() == 0 {
+            // A namespace node without element.
+            let itself = matches!(axis, Axis::SelfAxis | Axis::DescendantOrSelf | Axis::AncestorOrSelf);
+            return Self::namespaces(&element, if itself { vec![node.ns()] } else { Vec::new() });
+        }
         match axis {
             Axis::SelfAxis | Axis::DescendantOrSelf => Self::namespaces(&element, vec![node.ns()]),
             Axis::Parent => Self::new(&element, Axis::SelfAxis),

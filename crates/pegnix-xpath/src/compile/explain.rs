@@ -73,6 +73,8 @@ fn label(ir: &Ir) -> String {
         SimpleMap { .. } => "simple-map !".into(),
         Or(..) => "or".into(),
         And(..) => "and".into(),
+        Compatible(rule, _) => format!("compatible {rule:?}"),
+        CompatibleCompare(op, ..) => format!("compatible-comparison {op:?}"),
         GeneralCompare(op, ..) => format!("general-comparison {op:?}"),
         ValueCompare(op, ..) => format!("value-comparison {op:?}"),
         NodeCompare(op, ..) => match op {

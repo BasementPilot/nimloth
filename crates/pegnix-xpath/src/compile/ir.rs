@@ -33,6 +33,17 @@ pub(crate) enum NodeComparison {
     Follows,
 }
 
+/// How an operand is converted in the mode for XPath 1.0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Compatibility {
+    /// Only the first item is kept.
+    First,
+    /// The first item as a string.
+    String,
+    /// The first item as an `xs:double`.
+    Number,
+}
+
 /// Node-set operators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SetOp {
@@ -91,6 +102,10 @@ pub(crate) enum IrKind {
         key: LookupKey,
     },
     Const(Box<Sequence>),
+    /// A conversion of XPath 1.0.
+    Compatible(Compatibility, Box<Ir>),
+    /// A general comparison with the rules of XPath 1.0.
+    CompatibleCompare(ComparisonOp, Box<Ir>, Box<Ir>),
     LocalVar {
         slot: usize,
         name: pegnix_xdm::QName,
@@ -210,13 +225,14 @@ impl Ir {
             Or(a, b)
             | And(a, b)
             | GeneralCompare(_, a, b)
+            | CompatibleCompare(_, a, b)
             | ValueCompare(_, a, b)
             | NodeCompare(_, a, b)
             | Concat(a, b)
             | Range(a, b)
             | Arithmetic(_, a, b)
             | Set(_, a, b) => vec![a, b],
-            Unary { operand, .. } => vec![operand],
+            Unary { operand, .. } | Compatible(_, operand) => vec![operand],
             If { condition, then_branch, else_branch } => vec![condition, then_branch, else_branch],
             For { input, body, .. } | Quantified { input, body, .. } => vec![input, body],
             Let { value, body, .. } => vec![value, body],

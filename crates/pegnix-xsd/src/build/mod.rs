@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pegnix_xdm::schema::{Content, Variety};
+use pegnix_xdm::schema::{Content, TypeOwner, Variety};
 use pegnix_xdm::stack::{DEFAULT_STACK_BUDGET, StackGuard};
 use pegnix_xdm::{
     AtomicType, AtomicValue, Error, ErrorCategory, Integer, Node, QName, Result, SchemaType, WorkBudget, namespaces,
@@ -24,12 +24,12 @@ use pegnix_xdm::{
 
 use crate::facets::{Bound, Facet, Facets, Timezone, WhiteSpace};
 use crate::identity::Constraint;
-use crate::loader::{ComponentKind, Definition, Loader};
+use crate::loader::{ComponentKind, Definition, Loader, token};
 use crate::model::{
     ANY_TYPE, AttributeDecl, AttributeId, AttributeUse, ComplexDef, Components, ConstraintId, ContentType, Derivations,
     ElementDecl, ElementId, Particle, SimpleDef, Term, TypeDef, TypeId, TypeKind,
 };
-use crate::syntax::schema_error;
+use crate::syntax::{local, schema_error};
 use crate::wildcard::{Process, Wildcard};
 
 /// Where a piece of a schema document stands.
@@ -275,6 +275,8 @@ impl<'a> Builder<'a> {
             variety: Variety::Union(Vec::new()),
             restricted_union: false,
             simple: None,
+            owner: None,
+            asserted: false,
         });
         self.add_type(error, any_simple, simple(Derivations::UNION, Facets::default()));
         let location = Arc::new(SchemaType {
@@ -283,6 +285,8 @@ impl<'a> Builder<'a> {
             variety: Variety::List(SchemaType::of_atomic(AtomicType::AnyUri)),
             restricted_union: false,
             simple: None,
+            owner: None,
+            asserted: false,
         });
         let locations = self.add_type(location, any_simple, simple(Derivations::LIST, Facets::default()));
         for (name, ty) in
@@ -361,6 +365,9 @@ impl<'a> Builder<'a> {
         for (space, name) in self.loader.order.clone() {
             let Some(definition) = self.loader.definitions.get(&(space, name.clone())).cloned() else { continue };
             match space {
+                // The schema for schemas also describes built-in types; those
+                // are present in every schema and stay as they are (§3.4.7).
+                ComponentKind::Type if self.schema.type_names.contains_key(&name) => {}
                 ComponentKind::Type => {
                     let scope = self.scope_of(space, &name, &definition);
                     let id = self.reserve_type(Source { node: definition.node, scope, name: Some(name.clone()) });
@@ -590,8 +597,21 @@ impl<'a> Builder<'a> {
             })
     }
 
+    /// The global declaration that directly contains an anonymous type.
+    fn owner(&self, source: &Source) -> Option<TypeOwner> {
+        let declaration = source.node.parent().filter(|_| source.name.is_none())?;
+        let is_global = declaration.parent().is_some_and(|p| matches!(local(&p).as_str(), "schema" | "override"));
+        let name = token(&declaration, "name").filter(|_| is_global)?;
+        let name = QName::new(self.namespace(&source.scope), &name);
+        match local(&declaration).as_str() {
+            "element" => Some(TypeOwner::Element(name)),
+            "attribute" => Some(TypeOwner::Attribute(name)),
+            _ => None,
+        }
+    }
+
     /// The type as the data model sees it.
-    fn complex_xdm(&self, name: Option<QName>, base: TypeId, content: &ContentType) -> Arc<SchemaType> {
+    fn complex_xdm(&self, source: &Source, base: TypeId, content: &ContentType, asserted: bool) -> Arc<SchemaType> {
         let content = match content {
             ContentType::Empty => Content::Empty,
             ContentType::Simple(id) => Content::Simple(self.xdm(*id)),
@@ -599,11 +619,13 @@ impl<'a> Builder<'a> {
             ContentType::Complex { .. } => Content::ElementOnly,
         };
         Arc::new(SchemaType {
-            name,
+            name: source.name.clone(),
             base: Some(self.xdm(base)),
             variety: Variety::Complex(content),
             restricted_union: false,
             simple: None,
+            owner: self.owner(source),
+            asserted,
         })
     }
 

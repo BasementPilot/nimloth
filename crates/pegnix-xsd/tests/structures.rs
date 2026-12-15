@@ -583,7 +583,7 @@ fn substitution_groups() {
     no(&s, "<r><m3>1</m3></r>", "cvc-complex-type.2.4");
     ok(&s, "<r><blocked>1</blocked></r>");
     let d = s.components().element_declaration(&pegnix_xdm::QName::local("head")).unwrap();
-    assert_eq!(d.names.len(), 2);
+    assert_eq!(d.members.len(), 2);
     bad(
         "<xs:element name='h' type='xs:int'/><xs:element name='m' type='xs:string' substitutionGroup='h'/>",
         "e-props-correct.4",

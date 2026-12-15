@@ -60,6 +60,8 @@ pub struct NodeNameTest {
     pub type_name: Option<QName>,
     /// Whether `?` (nillable) was specified after the type name.
     pub nillable: bool,
+    /// The type, if it is a user-defined union: its members match as well.
+    pub union: Option<Arc<SchemaType>>,
 }
 
 /// A kind test (XPath 3.1 §2.5.5.3 and following).
@@ -146,18 +148,21 @@ impl KindTest {
                     && test
                         .type_name
                         .as_ref()
-                        .is_none_or(|t| annotation_matches(node, t) && (test.nillable || !node.is_nilled()))
+                        .is_none_or(|t| annotation_matches(node, t, test) && (test.nillable || !node.is_nilled()))
             }
             KindTest::Attribute(test) => {
                 node.kind() == NodeKind::Attribute
                     && name_matches(test, node)
-                    && test.type_name.as_ref().is_none_or(|t| annotation_matches(node, t))
+                    && test.type_name.as_ref().is_none_or(|t| annotation_matches(node, t, test))
             }
             KindTest::SchemaElement(declaration) => {
+                // The type is that of the declaration with the name of the
+                // node (XPath 3.1 §2.5.5.4).
                 node.kind() == NodeKind::Element
-                    && node.name().is_some_and(|n| declaration.names.contains(n))
-                    && node.type_annotation().is_some_and(|t| t.derives_from(&declaration.ty))
-                    && (declaration.nillable || !node.is_nilled())
+                    && declaration.members.iter().find(|m| node.name() == Some(&m.name)).is_some_and(|member| {
+                        node.type_annotation().is_some_and(|t| t.derives_from(&member.ty))
+                            && (member.nillable || !node.is_nilled())
+                    })
             }
             KindTest::SchemaAttribute(declaration) => {
                 node.kind() == NodeKind::Attribute
@@ -180,8 +185,11 @@ fn is_xs(name: &QName, locals: &[&str]) -> bool {
     name.namespace() == Some(namespaces::XS) && locals.contains(&name.local_name())
 }
 
-fn annotation_matches(node: &Node, type_name: &QName) -> bool {
-    node.type_annotation().is_some_and(|t| t.derives_from_name(type_name))
+fn annotation_matches(node: &Node, type_name: &QName, test: &NodeNameTest) -> bool {
+    node.type_annotation().is_some_and(|t| match &test.union {
+        Some(union) => t.derives_from(union),
+        None => t.derives_from_name(type_name),
+    })
 }
 
 fn builtin_subtype(a: &QName, b: &QName) -> bool {
@@ -299,10 +307,10 @@ pub fn item_subtype(a: &ItemType, b: &ItemType) -> bool {
                 }
         }
         (Kind(KindTest::SchemaElement(x)), Kind(KindTest::SchemaElement(y))) => {
-            x.names.iter().all(|n| y.names.contains(n)) && x.ty.derives_from(&y.ty)
+            x.members.iter().all(|m| y.members.iter().any(|n| n.name == m.name)) && x.ty.derives_from(&y.ty)
         }
         (Kind(KindTest::SchemaElement(x)), Kind(KindTest::Element(y))) => {
-            y.name.as_ref().is_none_or(|n| x.names == [n.clone()])
+            y.name.as_ref().is_none_or(|n| x.members.iter().all(|m| m.name == *n))
                 && y.type_name.as_ref().is_none_or(|t| x.ty.derives_from_name(t) && (y.nillable || !x.nillable))
         }
         (Kind(KindTest::SchemaAttribute(x)), Kind(KindTest::Attribute(y))) => {

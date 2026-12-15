@@ -9,10 +9,10 @@
 
 use std::rc::Rc;
 
-use pegnix_xdm::Result;
 use pegnix_xdm::chars::{
     is_name_char, is_name_start_char, is_ncname, is_nmtoken, is_xml_whitespace, trim_xml_whitespace,
 };
+use pegnix_xdm::{Result, UnparsedEntity};
 
 use super::content_model::{Content, Fragment, ModelBuilder, Occurrence};
 use super::cursor::{Cursor, Origin};
@@ -403,6 +403,7 @@ impl Parser<'_> {
         }
         let name = self.nc_name(c, "an entity")?.to_owned();
         self.require_ws(c)?;
+        let mut unparsed = None;
         let content = if c.starts_with("\"") || c.starts_with("'") {
             self.entity_value(c)?
         } else {
@@ -415,6 +416,10 @@ impl Parser<'_> {
                 self.require_ws(c)?;
                 let notation = self.nc_name(c, "a notation")?;
                 self.use_notation(c, "Notation Declared", notation);
+                unparsed = Some(UnparsedEntity {
+                    system_id: id.uri.to_string(),
+                    public_id: id.public.as_deref().map(str::to_owned),
+                });
                 EntityContent::Unparsed
             } else {
                 EntityContent::Parsed(id)
@@ -433,8 +438,8 @@ impl Parser<'_> {
         if parameter {
             self.parameter_entities.entry(name).or_insert(entity);
         } else if predefined_entity(&name).is_none() && !self.entities.contains_key(&name) {
-            if matches!(entity.content, EntityContent::Unparsed) {
-                self.sink.unparsed_entity(&name)?;
+            if let Some(unparsed) = unparsed {
+                self.sink.unparsed_entity(&name, unparsed)?;
             }
             self.entities.insert(name, entity);
         }

@@ -33,10 +33,10 @@ pub mod uri;
 
 pub use atomic::{AtomicType, AtomicValue, Decimal, Integer};
 pub use budget::{CancellationToken, WorkBudget};
-pub use error::{Error, ErrorCategory, Location, PegnixCode, Result, Span};
+pub use error::{Error, ErrorCategory, Location, Origin, PegnixCode, Result, Span};
 pub use function::{FunctionItem, XdmArray, XdmMap, drop_items, same_key};
 pub use item::Item;
-pub use node::{AttributeType, Document, DocumentBuilder, Node, NodeHandle, NodeKind};
+pub use node::{AttributeType, Document, DocumentBuilder, LoneNode, Node, NodeHandle, NodeKind, UnparsedEntity};
 pub use qname::QName;
 pub use schema::{SchemaComponents, SchemaType};
 pub use sequence::Sequence;

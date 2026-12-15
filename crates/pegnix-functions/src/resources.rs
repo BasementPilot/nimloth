@@ -11,10 +11,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
-use pegnix_xdm::{Document, Error, Item, Result, WorkBudget};
+use pegnix_xdm::{Document, Error, Item, Result, Sequence, WorkBudget};
 use pegnix_xml::{ParseOptions, ResourceResolver, decode_legacy, decode_utf32};
 
 use crate::builtins::resources::must_pass;
+use crate::context::FunctionContext;
 
 /// The resources of a dynamic context.
 #[derive(Clone, Default)]
@@ -26,6 +27,18 @@ pub struct Resources {
     file_access: bool,
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
+    transformer: Option<Arc<dyn Transformer>>,
+}
+
+/// An XSLT processor for `fn:transform`.
+pub trait Transformer: Send + Sync {
+    /// Runs the transformation that `options`, a map, describes. The result
+    /// is the map of its results.
+    ///
+    /// # Errors
+    ///
+    /// `FOXT0001` to `FOXT0006`, and the errors of the stylesheet.
+    fn transform(&self, context: &mut dyn FunctionContext, options: &Sequence) -> Result<Sequence>;
 }
 
 impl std::fmt::Debug for Resources {
@@ -42,6 +55,17 @@ impl Resources {
     /// No resources.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the processor behind `fn:transform`. Without one the function
+    /// raises `FOXT0004`.
+    pub fn set_transformer(&mut self, transformer: Option<Arc<dyn Transformer>>) {
+        self.transformer = transformer;
+    }
+
+    /// The processor behind `fn:transform`.
+    pub fn transformer(&self) -> Option<Arc<dyn Transformer>> {
+        self.transformer.clone()
     }
 
     /// Makes `document` available to `fn:doc` under the absolute `uri`.
@@ -79,7 +103,7 @@ impl Resources {
     }
 
     /// The options for parsing a document.
-    pub(crate) fn parse_options(&self) -> ParseOptions {
+    pub fn parse_options(&self) -> ParseOptions {
         ParseOptions { resolver: self.entity_resolver.clone(), ..ParseOptions::default() }
     }
 

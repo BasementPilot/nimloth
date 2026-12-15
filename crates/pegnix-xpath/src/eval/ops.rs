@@ -1,24 +1,21 @@
 //! Evaluation of individual expression kinds (one method per IR variant).
 
-use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, negate};
+use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, cast, negate, value_compare};
 use pegnix_xdm::types::SequenceType;
-use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, QName, Result, Sequence};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, Result, Sequence};
 
 use super::{Evaluator, Focus, compare, path};
 use crate::ast::CastTarget;
-use crate::compile::ir::{Ir, IrKind, NodeComparison, SetOp};
+use crate::compile::ir::{Compatibility, Ir, IrKind, NodeComparison, SetOp};
 
 type Value = Result<Sequence>;
 
-impl Evaluator<'_> {
-    pub(super) fn external(&self, index: usize, name: &QName) -> Value {
-        self.env
-            .externals
-            .get(index)
-            .cloned()
-            .ok_or_else(|| Error::new("XPDY0002", format!("no value supplied for external variable ${name}")))
-    }
+/// `fn:number`
+fn number(value: &AtomicValue) -> AtomicValue {
+    cast(value.plain(), AtomicType::Double).unwrap_or(AtomicValue::Double(f64::NAN))
+}
 
+impl Evaluator<'_> {
     pub(super) fn context_item(focus: Option<&Focus>) -> Value {
         focus.map(|f| Sequence::one(f.item.clone())).ok_or_else(|| Error::new("XPDY0002", "the context item is absent"))
     }
@@ -112,6 +109,14 @@ impl Evaluator<'_> {
         Ok(Sequence::from(self.ebv(a, focus)? && self.ebv(b, focus)?))
     }
 
+    /// The namespace for a prefix, or for names without one.
+    pub(super) fn namespace(&self, prefix: Option<&str>) -> Option<String> {
+        match prefix {
+            Some(p) => self.stat.namespaces.get(p).cloned(),
+            None => self.stat.default_element_namespace.clone(),
+        }
+    }
+
     fn comparison_limits(&self) -> compare::Limits<'_> {
         compare::Limits { budget: self.env.budget, max_sequence_length: self.env.limits.max_sequence_length }
     }
@@ -127,15 +132,68 @@ impl Evaluator<'_> {
             &l,
             &r,
             self.env.implicit_timezone,
-            self.env.collation,
+            self.stat.collation.as_ref(),
             self.comparison_limits(),
+            &|prefix| self.namespace(prefix),
         )?))
+    }
+
+    /// A general comparison with the rules of XPath 1.0 (§3.7.2).
+    pub(super) fn compatible_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        let l = self.eval(a, focus)?;
+        let r = self.eval(b, focus)?;
+        let boolean = |s: &Sequence| matches!(s.as_slice(), [Item::Atomic(AtomicValue::Boolean(_))]);
+        if boolean(&l) || boolean(&r) {
+            let truth = |s: &Sequence| s.effective_boolean_value().map(|b| AtomicValue::Double(f64::from(u8::from(b))));
+            let (l, r) = (truth(&l)?, truth(&r)?);
+            return value_compare(&l, &r, op, 0).map(Sequence::from);
+        }
+        let equality = matches!(op, ComparisonOp::Eq | ComparisonOp::Ne);
+        let numbers = |values: &[AtomicValue]| values.iter().map(number).collect::<Vec<_>>();
+        let (left, right) = (self.atomize(&l)?, self.atomize(&r)?);
+        let tz = self.env.implicit_timezone;
+        for a in &left {
+            for b in &right {
+                self.spend(1)?;
+                let numeric = !equality || a.is_numeric() || b.is_numeric();
+                let holds = if numeric {
+                    let pair = numbers(&[a.clone(), b.clone()]);
+                    value_compare(&pair[0], &pair[1], op, tz)?
+                } else {
+                    let (a, b) = (Sequence::from(a.clone()), Sequence::from(b.clone()));
+                    let resolve = |prefix: Option<&str>| self.namespace(prefix);
+                    compare::general(op, &a, &b, tz, self.stat.collation.as_ref(), self.comparison_limits(), &resolve)?
+                };
+                if holds {
+                    return Ok(Sequence::from(true));
+                }
+            }
+        }
+        Ok(Sequence::from(false))
+    }
+
+    /// The conversions of operands in the mode for XPath 1.0.
+    pub(super) fn compatible(&mut self, rule: Compatibility, operand: &Ir, focus: Option<&Focus>) -> Value {
+        let value = self.eval(operand, focus)?;
+        let first = value.first().cloned();
+        Ok(match (rule, first) {
+            (Compatibility::First, first) => first.map(Sequence::one).unwrap_or_default(),
+            (Compatibility::String, None) => Sequence::from(""),
+            (Compatibility::String, Some(item)) => Sequence::from(item.string_value_within(self.env.budget)?.as_str()),
+            (Compatibility::Number, first) => {
+                let atom = match first {
+                    Some(item) => self.atomize(&Sequence::one(item))?.into_iter().next(),
+                    None => None,
+                };
+                Sequence::from(atom.as_ref().map_or(AtomicValue::Double(f64::NAN), number))
+            }
+        })
     }
 
     pub(super) fn value_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
-        compare::value(op, &l, &r, self.env.implicit_timezone, self.env.collation, self.comparison_limits())
+        compare::value(op, &l, &r, self.env.implicit_timezone, self.stat.collation.as_ref(), self.comparison_limits())
     }
 
     pub(super) fn node_comparison(&mut self, op: NodeComparison, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {

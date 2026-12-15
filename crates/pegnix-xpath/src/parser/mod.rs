@@ -8,7 +8,7 @@ mod names;
 mod path;
 mod types;
 
-use pegnix_xdm::types::ItemType;
+use pegnix_xdm::types::{ItemType, SequenceType};
 use pegnix_xdm::{Error, Result, Span, WorkBudget};
 
 use crate::ast::Expr;
@@ -30,6 +30,11 @@ pub fn parse(source: &str, context: &StaticContext, budget: &WorkBudget) -> Resu
 /// Parses an item type such as `document-node(element(a))`.
 pub(crate) fn parse_item_type(source: &str, context: &StaticContext) -> Result<ItemType> {
     parse_all(source, context, &context.budget(), "end of item type", |p| p.item_type()).map_err(|e| e.locate(source))
+}
+
+/// Parses a sequence type such as `xs:integer*`.
+pub(crate) fn parse_sequence_type(source: &str, context: &StaticContext) -> Result<SequenceType> {
+    parse_all(source, context, &context.budget(), "end of type", |p| p.sequence_type()).map_err(|e| e.locate(source))
 }
 
 fn parse_all<T>(

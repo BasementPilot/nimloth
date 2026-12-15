@@ -63,6 +63,9 @@ pub fn is_valid_reference(s: &str) -> bool {
         i += 1;
     }
     let parts = split(s);
+    if s.matches('#').count() > 1 {
+        return false;
+    }
     if parts.scheme.is_none() && parts.authority.is_none() {
         let first = parts.path.split('/').next().unwrap_or("");
         if first.contains(':') {

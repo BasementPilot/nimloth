@@ -87,6 +87,25 @@ impl DecimalFormat {
         Ok(())
     }
 
+    /// Checks that the characters with a meaning in pictures differ.
+    pub fn check(&self) -> Result<()> {
+        let characters = [
+            self.decimal_separator,
+            self.grouping_separator,
+            self.exponent_separator,
+            self.percent,
+            self.per_mille,
+            self.digit,
+            self.pattern_separator,
+        ];
+        for (i, c) in characters.iter().enumerate() {
+            if self.digit_value(*c).is_some() || characters.iter().skip(i + 1).any(|other| other == c) {
+                return Err(Error::new("XPST0003", format!("'{c}' has several meanings in the decimal format")));
+            }
+        }
+        Ok(())
+    }
+
     fn digit_value(&self, c: char) -> Option<u32> {
         let d = u32::from(c).checked_sub(u32::from(self.zero_digit))?;
         (d < 10).then_some(d)

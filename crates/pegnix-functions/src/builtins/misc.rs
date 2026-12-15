@@ -54,15 +54,17 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("nilled", &["node()?"], "xs:boolean?", |_, a| Ok(nilled(opt_node(&a[0]))));
     r.add_focus("path", &[], "xs:string?", |ctx, _| path(ctx, Some(&node_of(context_item(ctx)?)?)));
     r.add("path", &["node()?"], "xs:string?", |ctx, a| path(ctx, opt_node(&a[0])));
-    // Pegnix is an XPath processor: there is no XQuery or XSLT processor
-    // behind these optional functions (F&O 3.1 §16.3.1, §16.3.2).
+    // There is no XQuery processor behind this optional function (F&O 3.1
+    // §16.3.1).
     for params in [&["xs:string"][..], &["xs:string", "map(*)"][..]] {
         r.add_unavailable("load-xquery-module", params, "map(*)", |_, _| {
             Err(Error::new("FOQM0006", "no XQuery processor is available"))
         });
     }
-    r.add_unavailable("transform", &["map(*)"], "map(*)", |_, _| {
-        Err(Error::new("FOXT0004", "XSLT transformation is not available in this processor"))
+    // The host decides whether there is an XSLT processor (§16.3.2).
+    r.add_context("transform", &["map(*)"], "map(*)", |ctx, a| match ctx.transformer() {
+        Some(transformer) => transformer.transform(ctx, &a[0]),
+        None => Err(Error::new("FOXT0004", "fn:transform is not enabled")),
     });
     r.add("default-language", &[], "xs:language", |_, _| {
         Ok(Sequence::from(Item::Atomic(AtomicValue::String("en".into(), AtomicType::Language))))
@@ -263,7 +265,9 @@ fn ids(arg: &Sequence, root: &Node, element_with_id: bool) -> Result<Sequence> {
 }
 
 fn idrefs(ctx: &dyn FunctionContext, arg: &Sequence, root: &Node) -> Result<Sequence> {
-    let wanted: std::collections::HashSet<String> = tokens(arg)?.into_iter().collect();
+    // Unlike those of fn:id, the strings are not split.
+    let wanted: std::collections::HashSet<String> =
+        arg.iter().filter_map(|i| Some(i.as_atomic()?.string_value().trim().to_owned())).collect();
     if wanted.is_empty() {
         return Ok(Sequence::empty());
     }

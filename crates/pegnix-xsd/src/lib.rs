@@ -140,6 +140,20 @@ fn functions_document() -> Result<Document> {
     parse_str(include_str!("functions.xsd"), &ParseOptions::default())
 }
 
+/// The schema document for a namespace whose declarations every processor
+/// knows: that of XML and that of the results of built-in functions.
+///
+/// # Errors
+///
+/// None for the documents as they are.
+pub fn known_schema(namespace: &str) -> Result<Option<Document>> {
+    match namespace {
+        namespaces::FN => functions_document().map(Some),
+        namespaces::XML => parse_str(include_str!("xml.xsd"), &ParseOptions::default()).map(Some),
+        _ => Ok(None),
+    }
+}
+
 /// The schema for schema documents, without the built-in types (XSD 1.1
 /// Part 1 appendix A, Part 2 appendix A).
 fn schemas_document() -> Result<Document> {

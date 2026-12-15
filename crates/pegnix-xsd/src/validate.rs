@@ -44,6 +44,11 @@ pub enum RootMode {
 pub struct ValidationOptions {
     /// Treatment of undeclared document elements.
     pub root: RootMode,
+    /// The type of the document element, instead of the one it is declared
+    /// with.
+    pub root_type: Option<QName>,
+    /// Whether IDs must be unique and references to them have a target.
+    pub check_ids: bool,
     /// Validation stops after this many violations.
     pub max_violations: usize,
     /// Maximum number of steps (see [`WorkBudget`]), including those of
@@ -55,7 +60,14 @@ pub struct ValidationOptions {
 
 impl Default for ValidationOptions {
     fn default() -> Self {
-        ValidationOptions { root: RootMode::Strict, max_violations: 100, max_steps: u64::MAX, cancellation: None }
+        ValidationOptions {
+            root: RootMode::Strict,
+            root_type: None,
+            check_ids: true,
+            max_violations: 100,
+            max_steps: u64::MAX,
+            cancellation: None,
+        }
     }
 }
 
@@ -156,6 +168,37 @@ enum Expect {
     },
 }
 
+/// The normalized value of an element, handed out in the parts of its text.
+struct Divided(std::vec::IntoIter<char>);
+
+impl Divided {
+    /// What the next text node contributes: normalization only removes
+    /// whitespace or turns it into spaces.
+    fn part(&mut self, text: &str) -> String {
+        let mut out = String::new();
+        for c in text.chars() {
+            let next = self.0.as_slice().first().copied();
+            let stays = if is_xml_whitespace(c) { next.is_some_and(is_xml_whitespace) } else { next.is_some() };
+            out.extend(if stays { self.0.next() } else { None });
+        }
+        out
+    }
+}
+
+/// See [`Frame::divided`].
+fn divided(node: &Node, ty: &Arc<SchemaType>, budget: &WorkBudget) -> Result<Option<Divided>> {
+    if node.children().all(|c| matches!(c.kind(), NodeKind::Text | NodeKind::Element)) {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    for child in node.children().filter(|c| c.kind() == NodeKind::Text) {
+        text.push_str(&child.string_value_within(budget)?);
+    }
+    let resolve = |p: Option<&str>| resolve_prefix(node, p, budget);
+    let value = ty.normalize(&text, &ValueContext::new(&resolve, budget));
+    Ok(Some(Divided(value.chars().collect::<Vec<_>>().into_iter())))
+}
+
 struct Frame {
     source: Node,
     children: AxisIter,
@@ -164,6 +207,10 @@ struct Frame {
     declaration: Option<ElementId>,
     expect: Expect,
     text: String,
+    /// The normalized value of simple content that has comments or processing
+    /// instructions, as far as it is not in the copy yet: its parts stay
+    /// between them.
+    divided: Option<Divided>,
     has_elements: bool,
     inherited: Inherited,
     /// The default value with the prefixes of the copy, if it has others.
@@ -265,13 +312,15 @@ pub(crate) fn validate(schema: &Components, document: &Document, options: &Valid
     if let Some(uri) = document.base_uri() {
         v.builder.set_base_uri(uri);
     }
-    for entity in document.unparsed_entities() {
-        v.builder.unparsed_entity(entity);
+    for name in document.unparsed_entities() {
+        v.builder.unparsed_entity(name, document.unparsed_entity(name).cloned().unwrap_or_default());
     }
     v.run()?;
     // Then the copy is not complete.
     let stopped = v.is_full();
-    v.check_ids();
+    if options.check_ids {
+        v.check_ids();
+    }
     // Reports what `resolve_prefix` left to the next step.
     budget.spend(1)?;
     let Validator { builder, mut violations, assertions, constraints, nillable, damage, .. } = v;
@@ -365,7 +414,12 @@ impl Validator<'_> {
                 frame.text.push_str(&text);
                 self.builder.text(&text);
             }
-            Expect::Text(_) => frame.text.push_str(&text),
+            Expect::Text(_) => {
+                frame.text.push_str(&text);
+                if let Some(value) = &mut frame.divided {
+                    self.builder.text(&value.part(&text));
+                }
+            }
             Expect::Elements { .. } => {
                 if !text.chars().all(is_xml_whitespace) {
                     self.report("cvc-complex-type.2.3", "text is not allowed in element-only content", &frame.source);
@@ -441,6 +495,7 @@ impl Validator<'_> {
             Binding::Wildcard(Process::Skip) => return self.open_skipped(node, name, inherited),
             Binding::Declared(id) => (Some(id), Process::Strict),
             Binding::Wildcard(process) => (global, process),
+            Binding::Root if self.options.root_type.is_some() => (None, Process::Strict),
             Binding::Root => {
                 (global, if self.options.root == RootMode::Strict { Process::Strict } else { Process::Lax })
             }
@@ -454,7 +509,17 @@ impl Validator<'_> {
             }
         };
         let specified = self.instance_type(node);
-        let local_type = parent_type.and_then(|t| self.schema.locally_declared(t, &name));
+        let local_type = match (parent_type, &self.options.root_type) {
+            (Some(parent), _) => self.schema.locally_declared(parent, &name),
+            (None, Some(name)) => {
+                let ty = self.schema.type_names.get(name).copied();
+                if ty.is_none() {
+                    self.report("cvc-type.1", format!("the type {} is not defined", name.readable()), node);
+                }
+                ty
+            }
+            (None, None) => None,
+        };
         let mut nilled = false;
         let ty = match declaration {
             Some(id) => {
@@ -602,6 +667,7 @@ impl Validator<'_> {
             declaration: None,
             expect: Expect::Anything,
             text: String::new(),
+            divided: None,
             has_elements: false,
             inherited,
             default: None,
@@ -755,6 +821,10 @@ impl Validator<'_> {
             handle,
             ty,
             declaration,
+            divided: match &expect {
+                Expect::Text(ty) => divided(node, ty, self.budget)?,
+                _ => None,
+            },
             expect,
             text: String::new(),
             has_elements: false,
@@ -839,8 +909,8 @@ impl Validator<'_> {
             let ty = value.atomic_type();
             if ty.derives_from(AtomicType::Id) {
                 let id = value.string_value();
-                if let (Some(owner), 1) = (owner, values.len()) {
-                    self.builder.mark_id(handle, owner, &id);
+                if values.len() == 1 {
+                    self.builder.mark_id(handle, owner.unwrap_or(handle), &id);
                 }
                 let entry = self.ids.owners.entry(id).or_insert_with(|| (owner, false, node.clone()));
                 if owner.is_some() && entry.0 != owner {
@@ -867,7 +937,17 @@ impl Validator<'_> {
     fn close(&mut self, frame: Frame, parent: Option<NodeHandle>) -> Result<()> {
         let schema = self.schema;
         let Frame {
-            source: node, handle, ty, declaration, expect, text, has_elements, added, default: renamed, ..
+            source: node,
+            handle,
+            ty,
+            declaration,
+            expect,
+            text,
+            has_elements,
+            added,
+            divided,
+            default: renamed,
+            ..
         } = frame;
         let constraint = declaration.and_then(|d| schema.element(d).value.as_ref());
         let is_empty = !has_elements && text.is_empty();
@@ -913,7 +993,9 @@ impl Validator<'_> {
                                 return Err(unresolvable_default(&name));
                             }
                         }
-                        self.builder.text(&ty.normalize(&text, &context));
+                        if divided.is_none() || default.is_some() {
+                            self.builder.text(&ty.normalize(&text, &context));
+                        }
                         self.record_values(&values, handle, parent, &node);
                     }
                 }
@@ -1349,8 +1431,9 @@ fn copy_typed(element: &Node, budget: &WorkBudget) -> Result<Document> {
             } else if let Some(ty) = node.type_annotation().filter(|_| !is_skipped(&node)) {
                 builder.annotate(handle, &ty, node.is_nilled());
             }
-            if let Some((_, parent)) = stack.last().filter(|_| node.is_id()) {
-                builder.mark_id(handle, *parent, &collapse_whitespace(&node.string_value()));
+            if node.is_id() {
+                let parent = stack.last().map_or(handle, |(_, parent)| *parent);
+                builder.mark_id(handle, parent, &collapse_whitespace(&node.string_value()));
             }
             if node.is_idrefs() {
                 builder.mark_idrefs(handle);

@@ -2,15 +2,19 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_functions::EvaluationLimits;
 use pegnix_xdm::atomic::DateTime;
+use pegnix_xdm::stack::StackGuard;
 use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{CancellationToken, Error, Item, PegnixCode, QName, Result, Sequence, WorkBudget};
 
+use crate::ast::Expr;
+use crate::compile::Scope;
 use crate::compile::{self, ir::Ir};
-use crate::eval::{Environment, Evaluator, Focus};
+use crate::eval::{Documents, Environment, Evaluator, Focus, Host, StaticPart};
 use crate::parser;
 use crate::static_context::StaticContext;
 
@@ -126,15 +130,7 @@ pub struct CompiledExpression {
     slots: usize,
     externals: Vec<QName>,
     source: Arc<str>,
-    namespaces: HashMap<String, String>,
-    default_element_namespace: Option<String>,
-    base_uri: Option<String>,
-    functions: Arc<pegnix_functions::FunctionLibrary>,
-    decimal_formats: HashMap<Option<QName>, pegnix_functions::DecimalFormat>,
-    collations: HashMap<String, String>,
-    default_collation: String,
-    collation: Option<pegnix_functions::Collation>,
-    schema: Option<Arc<dyn pegnix_xdm::SchemaComponents>>,
+    stat: Arc<StaticPart>,
     /// The declared type of the context item, which the compiler relied on.
     context_item_type: Option<SequenceType>,
 }
@@ -153,22 +149,94 @@ pub fn compile(source: &str, context: &StaticContext) -> Result<CompiledExpressi
 /// Like [`compile`], with steps from `budget`, which replaces the step limit
 /// and the cancellation token of the context.
 pub fn compile_within(source: &str, context: &StaticContext, budget: &WorkBudget) -> Result<CompiledExpression> {
-    let result = parser::parse(source, context, budget).and_then(|ast| compile::compile(&ast, context, budget));
+    PreparedContext::new(context.clone()).compile(source, budget, &|_| false)
+}
+
+/// A static context that many expressions share.
+#[derive(Clone)]
+pub struct PreparedContext {
+    context: StaticContext,
+    stat: Arc<StaticPart>,
+}
+
+impl PreparedContext {
+    /// Prepares a context for compiling.
+    pub fn new(context: StaticContext) -> Self {
+        let stat = Arc::new(StaticPart::new(&context));
+        Self { context, stat }
+    }
+
+    /// The static context.
+    pub fn context(&self) -> &StaticContext {
+        &self.context
+    }
+
+    /// Compiles an expression. Besides the variables of the context, it can
+    /// refer to those for which `scope` is true.
+    ///
+    /// # Errors
+    ///
+    /// Static errors and type errors.
+    pub fn compile(
+        &self,
+        source: &str,
+        budget: &WorkBudget,
+        scope: &dyn Fn(&QName) -> bool,
+    ) -> Result<CompiledExpression> {
+        let ast = parser::parse(source, &self.context, budget).map_err(|e| e.locate(source))?;
+        self.compile_ast(&ast, source, budget, scope)
+    }
+
+    /// Parses an expression without compiling it.
+    ///
+    /// # Errors
+    ///
+    /// Syntax errors, and names with undeclared prefixes.
+    pub fn parse(&self, source: &str, budget: &WorkBudget) -> Result<Expr> {
+        parser::parse(source, &self.context, budget).map_err(|e| e.locate(source))
+    }
+
+    /// Parses a sequence type such as `xs:integer*`.
+    ///
+    /// # Errors
+    ///
+    /// Syntax errors and unknown types.
+    pub fn parse_sequence_type(&self, source: &str) -> Result<SequenceType> {
+        parser::parse_sequence_type(source, &self.context)
+    }
+
+    /// Compiles a part of an expression that was parsed with this context.
+    ///
+    /// # Errors
+    ///
+    /// Static errors and type errors.
+    pub fn compile_ast(
+        &self,
+        ast: &Expr,
+        source: &str,
+        budget: &WorkBudget,
+        scope: &dyn Fn(&QName) -> bool,
+    ) -> Result<CompiledExpression> {
+        finish(ast, source, self, budget, scope)
+    }
+}
+
+fn finish(
+    ast: &Expr,
+    source: &str,
+    prepared: &PreparedContext,
+    budget: &WorkBudget,
+    scope: &Scope<'_>,
+) -> Result<CompiledExpression> {
+    let context = &prepared.context;
+    let result = compile::compile(ast, context, &prepared.stat, budget, scope);
     let compiled = result.map_err(|e| e.locate(source))?;
     Ok(CompiledExpression {
         ir: compiled.ir,
         slots: compiled.slots,
         externals: compiled.externals,
         source: Arc::from(source),
-        namespaces: context.namespaces().clone(),
-        default_element_namespace: context.default_element_namespace().map(str::to_owned),
-        base_uri: context.base_uri().map(str::to_owned),
-        functions: context.functions().clone(),
-        decimal_formats: context.decimal_formats().clone(),
-        collations: context.collations().clone(),
-        default_collation: context.default_collation().to_owned(),
-        collation: context.default_collation_object(),
-        schema: context.schema().cloned(),
+        stat: Arc::clone(&prepared.stat),
         context_item_type: context.context_item_type().cloned().map(SequenceType::one),
     })
 }
@@ -218,25 +286,117 @@ impl CompiledExpression {
         }
         let now = context.now()?;
         let env = Environment {
-            externals: &externals,
+            externals: &|index| Ok(externals.get(index).cloned().unwrap_or_default()),
             limits: &context.limits,
             budget,
-            namespaces: &self.namespaces,
-            default_element_namespace: self.default_element_namespace.as_deref(),
-            base_uri: self.base_uri.as_deref(),
             implicit_timezone: context.implicit_timezone,
             current_date_time: &now,
-            schema: self.schema.as_ref(),
-            functions: &self.functions,
-            decimal_formats: &self.decimal_formats,
-            default_collation: &self.default_collation,
-            collation: self.collation.as_ref(),
-            collations: &self.collations,
             resources: Some(&context.resources),
             trace: context.trace.as_deref(),
-            documents: std::cell::RefCell::new(HashMap::new()),
+            documents: &Documents::default(),
+            host: None,
         };
         let focus = context.context_item.clone().map(|item| Focus { item, position: 1, size: 1 });
-        Evaluator::new(&env, self.slots).eval(&self.ir, focus.as_ref()).map_err(|e| e.locate(&self.source))
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.initial = context.context_item.clone();
+        evaluator.eval(&self.ir, focus.as_ref()).map_err(|e| e.locate(&self.source))
+    }
+
+    /// Evaluates the expression as part of a program of another language.
+    /// `variables` gives the values of the [external
+    /// variables](CompiledExpression::external_variables) by index, and
+    /// `initial` the item for functions such as `fn:current` of XSLT.
+    ///
+    /// # Errors
+    ///
+    /// Type errors and dynamic errors.
+    pub fn evaluate_hosted(
+        &self,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        focus: Option<&Focus>,
+        initial: Option<&Item>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+    ) -> Result<Sequence> {
+        let env = Environment {
+            externals: variables,
+            limits: &program.limits,
+            budget: &program.budget,
+            implicit_timezone: program.implicit_timezone,
+            current_date_time: &program.now,
+            resources: Some(&program.resources),
+            trace: program.trace.as_deref(),
+            documents: &program.documents,
+            host: Some(host),
+        };
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.guard = program.guard;
+        evaluator.initial = initial.cloned();
+        evaluator.eval(&self.ir, focus).map_err(|e| e.locate(&self.source))
+    }
+
+    /// Whether, as a predicate, it selects items regardless of their
+    /// position: it is never a number, and does not call `fn:position` or
+    /// `fn:last`.
+    pub fn ignores_position(&self) -> bool {
+        compile::infer::position_independent(&self.ir)
+    }
+
+    /// Whether the expression calls a function with this name, not counting
+    /// the bodies of inline functions.
+    pub fn calls(&self, namespace: Option<&str>, local: &str) -> bool {
+        let mut open = vec![&self.ir];
+        while let Some(ir) = open.pop() {
+            if matches!(&ir.kind, compile::ir::IrKind::Call { function, .. } if function.name().is(namespace, local)) {
+                return true;
+            }
+            open.extend(ir.children());
+        }
+        false
+    }
+
+    /// The value, if the expression is a constant.
+    pub fn constant(&self) -> Option<&Sequence> {
+        self.ir.as_const()
+    }
+}
+
+/// What the expressions of one run of a program have in common.
+pub struct ProgramContext {
+    /// Limits for each expression.
+    pub limits: EvaluationLimits,
+    /// Where all work takes its steps from.
+    pub budget: WorkBudget,
+    /// Measures the stack from the start of the program.
+    pub guard: StackGuard,
+    /// Minutes east of UTC.
+    pub implicit_timezone: i16,
+    /// The current date and time.
+    pub now: DateTime,
+    /// External resources.
+    pub resources: Arc<pegnix_functions::Resources>,
+    /// Receives the output of `fn:trace`.
+    pub trace: Option<Arc<TraceHandler>>,
+    /// The documents loaded so far.
+    pub documents: Documents,
+}
+
+impl ProgramContext {
+    /// The common part of a dynamic context, for a run that starts now.
+    ///
+    /// # Errors
+    ///
+    /// If the current time is out of range.
+    pub fn new(context: &DynamicContext) -> Result<Self> {
+        Ok(Self {
+            limits: context.limits.clone(),
+            budget: WorkBudget::new(context.limits.max_steps).with_cancellation(context.cancellation.clone()),
+            guard: StackGuard::new(context.limits.max_stack_bytes),
+            implicit_timezone: context.implicit_timezone,
+            now: context.now()?,
+            resources: Arc::clone(&context.resources),
+            trace: context.trace.clone(),
+            documents: Documents::default(),
+        })
     }
 }

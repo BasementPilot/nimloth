@@ -97,6 +97,21 @@ pub struct SchemaType {
     pub restricted_union: bool,
     /// Validation of user-defined simple types.
     pub simple: Option<Arc<dyn SimpleType>>,
+    /// The global declaration that contains an anonymous type.
+    pub owner: Option<TypeOwner>,
+    /// Whether the definition of a complex type, or of one it is derived
+    /// from, has assertions.
+    pub asserted: bool,
+}
+
+/// The global declaration with an anonymous type, by which it is known as the
+/// same type in schemas that were built from the same documents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypeOwner {
+    /// A global element declaration.
+    Element(QName),
+    /// A global attribute declaration.
+    Attribute(QName),
 }
 
 impl fmt::Debug for SchemaType {
@@ -125,7 +140,15 @@ impl SchemaType {
 
     fn plain(name: &str, base: Option<Arc<SchemaType>>, variety: Variety) -> Arc<SchemaType> {
         let name = Some(QName::with_prefix(Some("xs"), Some(namespaces::XS), name));
-        Arc::new(SchemaType { name, base, variety, restricted_union: false, simple: None })
+        Arc::new(SchemaType {
+            name,
+            base,
+            variety,
+            restricted_union: false,
+            simple: None,
+            owner: None,
+            asserted: false,
+        })
     }
 
     /// Whether this is a simple type.
@@ -156,7 +179,9 @@ impl SchemaType {
 
     /// Whether two definitions are the same type.
     pub fn is_same(&self, other: &SchemaType) -> bool {
-        std::ptr::eq(self, other) || (self.name.is_some() && self.name == other.name)
+        std::ptr::eq(self, other)
+            || (self.name.is_some() && self.name == other.name)
+            || (self.owner.is_some() && self.owner == other.owner)
     }
 
     /// `derives-from(self, other)` (XPath 3.1 §2.5.5.2): the same type, one
@@ -171,9 +196,24 @@ impl SchemaType {
             current = t.base.as_deref();
         }
         match &other.variety {
-            Variety::Union(members) if !other.restricted_union => members.iter().any(|m| self.derives_from(m)),
+            Variety::Union(members) if other.is_pure_union() => members.iter().any(|m| self.derives_from(m)),
             _ => false,
         }
+    }
+
+    /// Whether this is a pure union type (XDM §2.8.1): without facets and
+    /// without list types among its members, however deep.
+    pub fn is_pure_union(&self) -> bool {
+        let mut open = vec![self];
+        while let Some(ty) = open.pop() {
+            match &ty.variety {
+                Variety::Union(_) if ty.restricted_union => return false,
+                Variety::Union(members) => open.extend(members.iter().map(|m| &**m)),
+                Variety::List(_) if !std::ptr::eq(ty, self) => return false,
+                _ => {}
+            }
+        }
+        matches!(self.variety, Variety::Union(_))
     }
 
     /// Like [`SchemaType::derives_from`], for a type known by name only.
@@ -280,7 +320,9 @@ impl SchemaType {
                     return Ok(vec![if self.simple.is_some() { plain.annotate(self) } else { plain }]);
                 }
                 let plain = match (builtin, value.plain()) {
-                    (AtomicType::Notation, v @ AtomicValue::Notation(_)) => v.clone(),
+                    (AtomicType::Notation, AtomicValue::Notation(q) | AtomicValue::QName(q)) => {
+                        AtomicValue::Notation(q.clone())
+                    }
                     (AtomicType::Notation, v) => {
                         return Err(Error::new(
                             "XPTY0004",
@@ -387,6 +429,16 @@ pub struct AnnotatedValue {
     pub ty: Arc<SchemaType>,
 }
 
+/// A declaration in a substitution group.
+pub struct ElementMember {
+    /// The declared name.
+    pub name: QName,
+    /// The declared type.
+    pub ty: Arc<SchemaType>,
+    /// Whether `xsi:nil` is allowed.
+    pub nillable: bool,
+}
+
 /// A global element declaration as `schema-element()` needs it.
 pub struct ElementDeclaration {
     /// The declared name.
@@ -395,9 +447,9 @@ pub struct ElementDeclaration {
     pub ty: Arc<SchemaType>,
     /// Whether `xsi:nil` is allowed.
     pub nillable: bool,
-    /// The names that may stand for the element: its own (unless abstract)
-    /// and those of its substitution group members.
-    pub names: Vec<QName>,
+    /// What may stand for the element: the element itself (unless abstract)
+    /// and the members of its substitution group.
+    pub members: Vec<ElementMember>,
 }
 
 impl fmt::Debug for ElementDeclaration {

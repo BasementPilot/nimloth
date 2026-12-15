@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use pegnix_xdm::schema::{AttributeDeclaration, ElementDeclaration, SchemaType};
+use pegnix_xdm::schema::{AttributeDeclaration, ElementDeclaration, ElementMember, SchemaType};
 use pegnix_xdm::{Error, ErrorCategory, Node, QName, Result};
 
 use super::{AttributeSet, Builder};
@@ -559,16 +559,16 @@ impl Builder<'_> {
     fn declare(&mut self) {
         for (name, id) in &self.schema.element_names {
             let decl = self.schema.element(*id);
-            let names = self
+            let members = self
                 .schema
                 .substitution_group(*id)
                 .iter()
                 .map(|e| self.schema.element(*e))
                 .filter(|e| !e.is_abstract)
-                .map(|e| e.name.clone())
+                .map(|e| ElementMember { name: e.name.clone(), ty: self.xdm(e.ty), nillable: e.nillable })
                 .collect();
             let ty: Arc<SchemaType> = self.xdm(decl.ty);
-            let declaration = ElementDeclaration { name: name.clone(), ty, nillable: decl.nillable, names };
+            let declaration = ElementDeclaration { name: name.clone(), ty, nillable: decl.nillable, members };
             self.schema.element_declarations.insert(name.clone(), Arc::new(declaration));
         }
         for (name, id) in &self.schema.attribute_names {

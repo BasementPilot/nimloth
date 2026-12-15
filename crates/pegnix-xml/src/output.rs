@@ -396,6 +396,11 @@ pub fn serialize_sequence_within(items: &[Item], params: &OutputParams, budget: 
 /// Sequence normalization (Serialization 3.1 §2) followed by markup or
 /// text output.
 fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<String> {
+    write_markup(items, Writer::new(params), budget)
+}
+
+fn write_markup(items: &[Item], mut writer: Writer<'_>, budget: &WorkBudget) -> Result<String> {
+    let params = writer.params;
     // Flatten arrays.
     let mut flat: Vec<Item> = Vec::new();
     let mut work: Vec<Item> = items.iter().rev().cloned().collect();
@@ -410,7 +415,6 @@ fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<
         }
     }
     let mut out = String::new();
-    let mut writer = Writer::new(params);
     params.check_markup()?;
     if matches!(params.method, Method::Xml | Method::Xhtml)
         && (params.doctype_system.is_some() || params.standalone.is_some())
@@ -472,9 +476,9 @@ fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<
 /// passes on.
 pub(crate) fn node_markup(node: &Node, params: &OutputParams, budget: &WorkBudget) -> Result<String> {
     let params = OutputParams { method: Method::Xml, item_separator: None, ..params.clone() };
+    let writer = Writer { lenient: true, ..Writer::new(&params) };
     match node.kind() {
         NodeKind::Attribute => {
-            let writer = Writer::new(&params);
             let mut out = String::new();
             writer.name(&node.name().map(|n| n.lexical()).unwrap_or_default(), &mut out)?;
             out.push_str("=\"");
@@ -483,7 +487,7 @@ pub(crate) fn node_markup(node: &Node, params: &OutputParams, budget: &WorkBudge
             Ok(out)
         }
         NodeKind::Namespace => Ok(crate::serialize_node(node)),
-        _ => markup(&[Item::Node(node.clone())], &params, budget),
+        _ => write_markup(&[Item::Node(node.clone())], writer, budget),
     }
 }
 
@@ -568,7 +572,6 @@ fn is_uri_attribute(element: &str, attribute: &str) -> bool {
         "profile" => &["head"],
         "src" => &["audio", "embed", "frame", "iframe", "img", "input", "script", "source", "track", "video"],
         "usemap" => &["img", "input", "object"],
-        "value" => &["input"],
         _ => return false,
     };
     elements.contains(&element)
@@ -615,6 +618,9 @@ enum Step {
 struct Writer<'a> {
     params: &'a OutputParams,
     max_char: u32,
+    /// Whether names and comments with characters that the encoding lacks
+    /// are written with references, although these mean nothing there.
+    lenient: bool,
     doctype_written: bool,
     cdata: HashSet<(Option<String>, String)>,
     suppress: HashSet<(Option<String>, String)>,
@@ -652,6 +658,7 @@ impl<'a> Writer<'a> {
         Writer {
             params,
             max_char: params.max_char().unwrap_or(0x10FFFF),
+            lenient: false,
             doctype_written: false,
             cdata: params.cdata_section_elements.iter().map(key).collect(),
             suppress: params.suppress_indentation.iter().map(key).collect(),
@@ -848,6 +855,16 @@ impl<'a> Writer<'a> {
 
     /// Copies names, comments and processing instructions.
     fn literal(&self, s: &str, out: &mut String) -> Result<()> {
+        // The adaptive method is for people: it shows what it can.
+        if self.lenient && s.chars().any(|c| u32::from(c) > self.max_char) {
+            for c in s.chars() {
+                match u32::from(c) {
+                    code if code > self.max_char => out.push_str(&format!("&#x{code:X};")),
+                    _ => out.push(c),
+                }
+            }
+            return Ok(());
+        }
         for c in s.chars() {
             self.check_encodable(c)?;
             self.check_allowed(c, true)?;
@@ -948,17 +965,24 @@ impl<'a> Writer<'a> {
         }
         self.doctype_written = true;
         let name = self.element_name(node);
-        // Only whitespace may precede the first element (§6.1.7, §7.4.6).
+        // Text before the first element may only be whitespace (§6.1.7,
+        // §7.4.6).
         let html5 = self.html_like()
             && self.params.is_html5()
+            && self.is_html_element(node)
             && node
                 .axis(pegnix_xdm::node::Axis::PrecedingSibling)
-                .all(|n| n.kind() == NodeKind::Text && n.string_value().trim().is_empty());
+                .all(|n| n.kind() != NodeKind::Text || n.string_value().trim().is_empty());
+        let quote = |system: &str| if system.contains('"') { '\'' } else { '"' };
         match (&self.params.doctype_public, &self.params.doctype_system) {
             (Some(public), Some(system)) => {
-                out.push_str(&format!("<!DOCTYPE {name} PUBLIC \"{public}\" \"{system}\">"));
+                let q = quote(system);
+                out.push_str(&format!("<!DOCTYPE {name} PUBLIC \"{public}\" {q}{system}{q}>"));
             }
-            (None, Some(system)) => out.push_str(&format!("<!DOCTYPE {name} SYSTEM \"{system}\">")),
+            (None, Some(system)) => {
+                let q = quote(system);
+                out.push_str(&format!("<!DOCTYPE {name} SYSTEM {q}{system}{q}>"));
+            }
             (Some(public), None) if self.params.method == Method::Html => {
                 out.push_str(&format!("<!DOCTYPE {name} PUBLIC \"{public}\">"));
             }
@@ -1181,7 +1205,7 @@ impl<'a> Writer<'a> {
             let prefix = name.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
             out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
             let media = self.params.media_type.as_deref().unwrap_or("text/html");
-            self.escaped_value(&format!("{media}; charset={}", self.params.encoding), out)?;
+            self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out)?;
             out.push_str(if self.params.method == Method::Html { "\">" } else { "\" />" });
         }
         stack.push(Step::Close(name, depth, indented && !children.is_empty()));

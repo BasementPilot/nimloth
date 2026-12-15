@@ -76,6 +76,9 @@ pub(crate) struct DocumentData {
     /// Elements and processing instructions at the top level of external
     /// entities, with the URIs of these; sorted by node.
     pub entity_bases: Vec<(u32, Arc<str>)>,
+    /// The lines of elements in the text that was parsed, if they were
+    /// recorded; sorted by node.
+    pub lines: Vec<(u32, u32)>,
     /// ID values and the elements that own them (first occurrence wins).
     pub ids: std::collections::HashMap<Arc<str>, u32>,
     /// The first element whose own content is the ID.
@@ -90,7 +93,7 @@ pub(crate) struct DocumentData {
     /// holds it is then not part of the data model instance.
     pub parentless: bool,
     /// Names of the unparsed entities declared in the DTD.
-    pub unparsed_entities: std::collections::HashSet<Box<str>>,
+    pub unparsed_entities: std::collections::BTreeMap<Box<str>, super::UnparsedEntity>,
 }
 
 /// The type annotations of a validated document.
@@ -136,7 +139,9 @@ impl Document {
     /// attribute, of an attribute declared as `ID` in the DTD, or of an
     /// attribute or element with the schema type `xs:ID`.
     pub fn element_with_id(&self, id: &str) -> Option<Node> {
-        self.data.ids.get(id).map(|i| Node::new(self.clone(), *i))
+        // An element without parent can only be found by its content.
+        let owner = self.data.ids.get(id).filter(|owner| self.data.element_ids.get(id) != Some(*owner))?;
+        Some(Node::new(self.clone(), *owner))
     }
 
     /// The first element whose own typed value is the ID `id` (only in
@@ -158,12 +163,17 @@ impl Document {
 
     /// Whether the DTD declares an unparsed entity `name`.
     pub fn has_unparsed_entity(&self, name: &str) -> bool {
-        self.data.unparsed_entities.contains(name)
+        self.data.unparsed_entities.contains_key(name)
     }
 
     /// The names of the unparsed entities declared in the DTD.
     pub fn unparsed_entities(&self) -> impl Iterator<Item = &str> {
-        self.data.unparsed_entities.iter().map(|n| &**n)
+        self.data.unparsed_entities.keys().map(|n| &**n)
+    }
+
+    /// The unparsed entity `name` declared in the DTD.
+    pub fn unparsed_entity(&self, name: &str) -> Option<&super::UnparsedEntity> {
+        self.data.unparsed_entities.get(name)
     }
 
     /// The document URI, if one was assigned.

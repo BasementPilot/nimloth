@@ -67,7 +67,7 @@ fn resolve(ctx: &dyn FunctionContext, reference: &str, code: &str, unresolved: &
 fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
     let absolute = resolve(ctx, reference, "FODC0005", "FODC0002")?;
     if let Some(node) = ctx.cached_document(&absolute) {
-        return Ok(node);
+        return ctx.prepare_document(node);
     }
     let not_found = || Error::new("FODC0002", format!("cannot retrieve the document '{absolute}'"));
     let resources = ctx.resources().ok_or_else(not_found)?;
@@ -86,7 +86,7 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
         document.root()
     };
     ctx.cache_document(&absolute, node.clone());
-    Ok(node)
+    ctx.prepare_document(node)
 }
 
 /// The decoded text of a resource (F&O 3.1 §14.8.1).
@@ -146,6 +146,18 @@ fn fn_unparsed_text_available(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> 
     Ok(Sequence::from(text_resource(ctx, &href, encoding.as_deref()).is_ok()))
 }
 
+/// A document of a collection, which is the same at every call.
+fn prepare_member(ctx: &mut dyn FunctionContext, node: Node) -> Result<Node> {
+    let Some(uri) = node.document_uri().map(str::to_owned) else {
+        return ctx.prepare_document(node);
+    };
+    if let Some(known) = ctx.cached_document(&uri) {
+        return ctx.prepare_document(known);
+    }
+    ctx.cache_document(&uri, node.clone());
+    ctx.prepare_document(node)
+}
+
 fn collection(ctx: &mut dyn FunctionContext, reference: Option<String>) -> Result<Sequence> {
     let key = match &reference {
         Some(r) => Some(resolve(ctx, r, "FODC0004", "FODC0002")?),
@@ -153,7 +165,16 @@ fn collection(ctx: &mut dyn FunctionContext, reference: Option<String>) -> Resul
     };
     let items = ctx.resources().and_then(|r| r.collection(key.as_deref(), ctx.budget()));
     match items {
-        Some(items) => Ok(Sequence::from_vec(items?)),
+        Some(items) => {
+            let mut out = Vec::new();
+            for item in items? {
+                out.push(match item {
+                    Item::Node(n) => Item::Node(prepare_member(ctx, n)?),
+                    other => other,
+                });
+            }
+            Ok(Sequence::from_vec(out))
+        }
         None => Err(Error::new(
             "FODC0002",
             match key {

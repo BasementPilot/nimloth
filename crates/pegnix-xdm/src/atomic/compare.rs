@@ -129,7 +129,9 @@ pub fn compare(a: &AtomicValue, b: &AtomicValue, implicit_timezone: i16) -> Resu
     }
     match (a, b) {
         (AtomicValue::Boolean(x), AtomicValue::Boolean(y)) => Ok(Some(x.cmp(y))),
-        (AtomicValue::QName(x), AtomicValue::QName(y)) => Ok(if x == y { Some(Ordering::Equal) } else { None }),
+        (AtomicValue::QName(x), AtomicValue::QName(y)) | (AtomicValue::Notation(x), AtomicValue::Notation(y)) => {
+            Ok(if x == y { Some(Ordering::Equal) } else { None })
+        }
         (AtomicValue::DateTime(x, tx), AtomicValue::DateTime(y, ty))
             if date_time_family(*tx) == date_time_family(*ty) =>
         {
@@ -166,7 +168,7 @@ fn compare_durations(x: &Duration, tx: AtomicType, y: &Duration, ty: AtomicType)
 /// Whether ordering comparisons (`lt`, `gt`, ...) are defined for the pair.
 fn supports_ordering(a: &AtomicValue, b: &AtomicValue) -> bool {
     match (a, b) {
-        (AtomicValue::QName(_), AtomicValue::QName(_)) => false,
+        (AtomicValue::QName(_), AtomicValue::QName(_)) | (AtomicValue::Notation(_), AtomicValue::Notation(_)) => false,
         (AtomicValue::DateTime(_, t), AtomicValue::DateTime(..)) => is_ordered_date_time(*t),
         (AtomicValue::Duration(_, x), AtomicValue::Duration(_, y)) => {
             x == y && matches!(x, AtomicType::YearMonthDuration | AtomicType::DayTimeDuration)

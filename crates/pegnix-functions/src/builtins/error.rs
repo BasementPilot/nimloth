@@ -32,5 +32,9 @@ fn fn_error(_: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> 
         Some(d) => string_arg(d),
         None => "error raised by fn:error".to_owned(),
     };
-    Err(Error::custom(code, message))
+    let error = Error::custom(code, message);
+    Err(match args.get(2) {
+        Some(value) => error.with_value(value.clone()),
+        None => error,
+    })
 }

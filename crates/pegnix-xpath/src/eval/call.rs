@@ -38,11 +38,11 @@ impl FunctionContext for CallContext<'_, '_> {
     }
 
     fn default_collation(&self) -> &str {
-        self.eval.env.default_collation
+        &self.eval.stat.default_collation
     }
 
     fn static_base_uri(&self) -> Option<&str> {
-        self.eval.env.base_uri
+        self.eval.stat.base_uri.as_deref()
     }
 
     fn implicit_timezone(&self) -> i16 {
@@ -62,7 +62,7 @@ impl FunctionContext for CallContext<'_, '_> {
     }
 
     fn collation_alias(&self, uri: &str) -> Option<&str> {
-        self.eval.env.collations.get(uri).map(String::as_str)
+        self.eval.stat.collations.get(uri).map(String::as_str)
     }
 
     fn resources(&self) -> Option<&pegnix_functions::Resources> {
@@ -83,16 +83,39 @@ impl FunctionContext for CallContext<'_, '_> {
         }
     }
 
+    fn initial_item(&self) -> Option<&Item> {
+        self.eval.initial.as_ref()
+    }
+
+    fn transformer(&self) -> Option<Arc<dyn pegnix_functions::Transformer>> {
+        let own = self.eval.env.resources.and_then(pegnix_functions::Resources::transformer);
+        match self.eval.env.host {
+            Some(host) => host.transformer(own),
+            None => own,
+        }
+    }
+
+    fn host(&self) -> Option<std::rc::Rc<dyn std::any::Any>> {
+        self.eval.env.host.map(|h| std::rc::Rc::clone(h).state())
+    }
+
+    fn prepare_document(&self, document: pegnix_xdm::Node) -> Result<pegnix_xdm::Node> {
+        match self.eval.env.host {
+            Some(h) => h.prepare_document(document),
+            None => Ok(document),
+        }
+    }
+
     fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
-        self.eval.env.namespaces.get(prefix).map(String::as_str)
+        self.eval.stat.namespaces.get(prefix).map(String::as_str)
     }
 
     fn schema(&self) -> Option<&dyn pegnix_xdm::SchemaComponents> {
-        self.eval.env.schema.map(std::convert::AsRef::as_ref)
+        self.eval.stat.schema.as_deref()
     }
 
     fn decimal_format(&self, name: Option<&QName>) -> Option<pegnix_functions::DecimalFormat> {
-        match self.eval.env.decimal_formats.get(&name.cloned()) {
+        match self.eval.stat.decimal_formats.get(&name.cloned()) {
             Some(f) => Some(f.clone()),
             None if name.is_none() => Some(pegnix_functions::DecimalFormat::default()),
             None => None,
@@ -112,11 +135,13 @@ impl Evaluator<'_> {
             return Ok(values);
         }
         let signature = function.signature();
+        // Functions of the host language keep user-defined types.
+        let strip = |ty| move |v| if function.is_of_host() { v } else { strip_annotations(v, ty) };
         values
             .into_iter()
             .enumerate()
             .map(|(i, value)| match signature.param_type(i) {
-                Some(ty) => self.convert(value, ty).map(|v| strip_annotations(v, ty)).map_err(|e| {
+                Some(ty) => self.convert(value, ty).map(strip(ty)).map_err(|e| {
                     let e = if e.is("XPTY0004") {
                         Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
                     } else {

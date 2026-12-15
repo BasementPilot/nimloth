@@ -348,18 +348,18 @@ impl Parser {
             }
             // Names of Unicode 3.1 that later versions changed
             // (XSD 1.1 Part 2 §G.4.2.3).
-            if self.schema {
-                match block {
-                    "Greek" => return Ok(CharSet::from_ranges(vec![(0x370, 0x3FF)])),
-                    "CombiningMarksforSymbols" => return Ok(CharSet::from_ranges(vec![(0x20D0, 0x20FF)])),
-                    "PrivateUse" => {
-                        let ranges = vec![(0xE000, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)];
-                        return Ok(CharSet::from_ranges(ranges));
-                    }
-                    // An unknown block matches anything (§G.4.2.4).
-                    _ if unicode::block_range(block).is_none() => return Ok(CharSet::empty().complement()),
-                    _ => {}
+            match block {
+                "Greek" => return Ok(CharSet::from_ranges(vec![(0x370, 0x3FF)])),
+                "CombiningMarksforSymbols" => return Ok(CharSet::from_ranges(vec![(0x20D0, 0x20FF)])),
+                "PrivateUse" => {
+                    let ranges = vec![(0xE000, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)];
+                    return Ok(CharSet::from_ranges(ranges));
                 }
+                // In schemas an unknown block matches anything (§G.4.2.4).
+                _ if self.schema && unicode::block_range(block).is_none() => {
+                    return Ok(CharSet::empty().complement());
+                }
+                _ => {}
             }
             let (a, b) = unicode::block_range(block).ok_or_else(|| invalid(format!("unknown block '{block}'")))?;
             return Ok(CharSet::from_ranges(vec![(a, b)]));

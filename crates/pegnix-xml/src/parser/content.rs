@@ -71,6 +71,21 @@ impl Parser<'_> {
         }
     }
 
+    /// Tells the sink the line of an element.
+    fn announce_line(&mut self, start: Option<usize>) {
+        if !self.options.line_numbers {
+            return;
+        }
+        // Positions only grow.
+        if let Some(position) = start.or(self.reference_position) {
+            let (last, line) = self.line;
+            let passed = self.main_text.get(last..position).unwrap_or_default();
+            let line = line + passed.bytes().filter(|b| *b == b'\n').count() as u32;
+            self.line = (position.max(last), line);
+            self.sink.line(line);
+        }
+    }
+
     fn char_data(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         let rest = c.rest();
         let end = rest.find(['<', '&']).unwrap_or(rest.len());
@@ -191,7 +206,7 @@ impl Parser<'_> {
         if self.open.len() >= self.options.max_depth {
             return Err(Error::limit(format!("element nesting exceeds {} levels", self.options.max_depth)));
         }
-        self.namespaces_and_emit(c, &name, raw)?;
+        self.namespaces_and_emit(c, start, &name, raw)?;
         if empty {
             self.validate_end(c);
             self.pop_scope();
@@ -204,7 +219,13 @@ impl Parser<'_> {
 
     /// Applies namespace declarations, resolves names and emits the start
     /// event (Namespaces in XML 1.0 §3–§6).
-    fn namespaces_and_emit(&mut self, c: &Cursor<'_>, name: &str, raw: Vec<(String, String)>) -> Result<()> {
+    fn namespaces_and_emit(
+        &mut self,
+        c: &Cursor<'_>,
+        start: usize,
+        name: &str,
+        raw: Vec<(String, String)>,
+    ) -> Result<()> {
         let mut declarations: Vec<(Option<String>, String)> = Vec::new();
         let mut attributes: Vec<(String, String)> = Vec::new();
         for (attribute, value) in raw {
@@ -253,6 +274,7 @@ impl Parser<'_> {
         }
         let decls: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), u.as_str())).collect();
         self.announce_entity()?;
+        self.announce_line(c.is_main().then_some(start));
         self.sink.start_element(element, &decls, resolved)
     }
 

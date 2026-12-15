@@ -439,7 +439,8 @@ fn as_date_picture_error(e: Error) -> Error {
 
 fn format_number(n: i64, marker: &Marker, presentation: &str, language: &'static Language) -> Result<String> {
     let style = Style { language, ordinal: marker.second == Some('o'), variant: None };
-    let negative = n < 0;
+    // Years are absolute values (F&O 3.1 §9.8.4.1).
+    let negative = n < 0 && marker.component != 'Y';
     let numbering = numbering::primary_token(presentation).map_err(as_date_picture_error)?;
     let mut magnitude = n.unsigned_abs();
     if marker.component == 'Y' {
@@ -487,6 +488,12 @@ fn format_component(marker: &Marker, value: &DateTime, kind: Kind, zone: Option<
         Value::Timezone(tz, gmt) => {
             let mut out = match zone {
                 Some(name) if name_presentation && tz.is_some() => apply_case(name, &presentation),
+                // Without a picture, the width decides whether the minutes are
+                // always there.
+                _ if marker.presentation.is_none() && marker.max_width.is_some_and(|w| w <= 2) => {
+                    let picture = if marker.max_width == Some(1) { "1" } else { "01" };
+                    format_timezone(tz, gmt, picture, false)
+                }
                 _ => format_timezone(tz, gmt, &presentation, marker.second == Some('t')),
             };
             // Padded, but never shortened (§9.8.4.6).
@@ -658,7 +665,7 @@ mod tests {
         assert_eq!(f(d, Kind::Date, "[MNn] [D], [Y]"), "December 31, 2002");
         assert_eq!(f(d, Kind::Date, "[D] [MNn], [Y]"), "31 December, 2002");
         assert_eq!(f(d, Kind::Date, "[[[Y0001]-[M01]-[D01]]]"), "[2002-12-31]");
-        assert_eq!(f(d, Kind::Date, "[YWw]"), "Two Thousand Two");
+        assert_eq!(f(d, Kind::Date, "[YWw]"), "Two Thousand and Two");
         assert_eq!(f(d, Kind::Date, "[FNn], [D1o] [MNn]"), "Tuesday, 31st December");
         assert_eq!(f(d, Kind::Date, "[Y01]"), "02");
         let t = "15:58:45.762+02:00";

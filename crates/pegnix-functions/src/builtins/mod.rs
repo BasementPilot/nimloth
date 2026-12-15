@@ -9,7 +9,7 @@ mod datetime;
 mod error;
 mod format;
 mod hof;
-mod json;
+pub(crate) mod json;
 mod maps;
 mod math;
 mod misc;
@@ -19,7 +19,7 @@ mod qname;
 mod regex;
 pub(crate) mod resources;
 mod sequence;
-mod serialize;
+pub(crate) mod serialize;
 mod string;
 mod util;
 

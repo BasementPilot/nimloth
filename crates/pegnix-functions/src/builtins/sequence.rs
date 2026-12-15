@@ -110,7 +110,9 @@ fn group_key(v: &AtomicValue, tz: i16, c: &Collation) -> GroupKey {
     }
     match v.plain() {
         AtomicValue::Boolean(b) => GroupKey::Boolean(*b),
-        AtomicValue::QName(q) => GroupKey::Name(q.namespace().map(str::to_owned), q.local_name().to_owned()),
+        AtomicValue::QName(q) | AtomicValue::Notation(q) => {
+            GroupKey::Name(q.namespace().map(str::to_owned), q.local_name().to_owned())
+        }
         // Equal instants may be written with different timezones.
         AtomicValue::DateTime(d, _) => GroupKey::Text(d.timeline(tz).to_string()),
         AtomicValue::Duration(d, _) => GroupKey::Text(format!("{}:{}", d.months(), d.seconds())),

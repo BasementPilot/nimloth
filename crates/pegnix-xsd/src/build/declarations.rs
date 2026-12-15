@@ -650,6 +650,8 @@ impl Builder<'_> {
                     ]),
                     restricted_union: false,
                     simple: None,
+                    owner: None,
+                    asserted: false,
                 };
                 self.add_simple(Arc::new(ty), ANY_SIMPLE_TYPE, Derivations::UNION, Arc::default())
             }
@@ -679,6 +681,8 @@ impl Builder<'_> {
             variety: pegnix_xdm::schema::Variety::Atomic(base),
             restricted_union: false,
             simple: Some(facets.clone()),
+            owner: None,
+            asserted: false,
         };
         let base = self.schema.type_names.get(&xs(base.local_name())).copied().unwrap_or(ANY_SIMPLE_TYPE);
         self.add_simple(Arc::new(ty), base, Derivations::RESTRICTION, facets)

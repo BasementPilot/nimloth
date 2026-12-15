@@ -177,6 +177,8 @@ pub(crate) struct Parser<'a> {
     /// Position in the main document of the outermost entity reference
     /// being expanded, for error locations.
     reference_position: Option<usize>,
+    /// A position in the main document and its line.
+    line: (usize, u32),
     /// What is checked besides well-formedness, if anything.
     validity: Option<Validity>,
 }
@@ -220,6 +222,7 @@ pub(crate) fn parse(
         expanded_bytes: 0,
         defaulted_bytes: 0,
         reference_position: None,
+        line: (0, 1),
         validity: max_violations.map(Validity::new),
     };
     let mut c = Cursor::new(text, Origin::Main);

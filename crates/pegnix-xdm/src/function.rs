@@ -122,6 +122,7 @@ fn key_hash(v: &AtomicValue) -> KeyHash {
         }
         AtomicValue::Duration(d, _) => KeyHash::Other(format!("duration:{}:{}", d.months(), d.seconds())),
         AtomicValue::QName(q) => KeyHash::Other(q.eqname()),
+        AtomicValue::Notation(q) => KeyHash::Other(format!("NOTATION:{}", q.eqname())),
         other => KeyHash::Other(format!("{}:{}", other.atomic_type().primitive().local_name(), other.string_value())),
     }
 }

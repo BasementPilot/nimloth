@@ -12,9 +12,12 @@ pub(crate) mod infer;
 pub(crate) mod ir;
 pub(crate) mod types;
 
+use std::sync::Arc;
+
 use pegnix_xdm::{AtomicType, AtomicValue, Error, QName, Result, Sequence, WorkBudget, namespaces};
 
 use crate::ast::{BinaryOp, Expr, ExprKind};
+use crate::eval::StaticPart;
 use crate::static_context::StaticContext;
 pub(crate) use explain::explain;
 
@@ -22,7 +25,7 @@ pub(crate) use explain::explain;
 pub(crate) fn constructor_target(name: &QName) -> Option<crate::ast::CastTarget> {
     Compiler::constructor_target(name)
 }
-use ir::{Ir, IrKind, NodeComparison, SetOp};
+use ir::{Compatibility, Ir, IrKind, NodeComparison, SetOp};
 
 /// Maximum depth of the expression tree accepted by the compiler.
 const MAX_DEPTH: usize = 400;
@@ -36,14 +39,48 @@ pub(crate) struct Compiled {
     pub slots: usize,
 }
 
-pub(crate) fn compile(expr: &Expr, context: &StaticContext, budget: &WorkBudget) -> Result<Compiled> {
+pub(crate) fn compile(
+    expr: &Expr,
+    context: &StaticContext,
+    stat: &Arc<StaticPart>,
+    budget: &WorkBudget,
+    scope: &Scope<'_>,
+) -> Result<Compiled> {
     let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
     let frames = vec![Frame::default()];
-    let mut compiler = Compiler { context, frames, externals: Vec::new(), depth: 0, guard, budget };
+    let mut compiler = Compiler { context, stat, frames, externals: Vec::new(), depth: 0, guard, budget, scope };
     let mut ir = compiler.compile(expr)?;
     let slots = compiler.frames.first().map_or(0, |f| f.next_slot);
     infer::annotate(&mut ir, slots, context, budget)?;
     Ok(Compiled { ir, externals: compiler.externals, slots })
+}
+
+fn compatible(rule: Compatibility, ir: Ir) -> Ir {
+    let span = ir.span;
+    Ir::new(IrKind::Compatible(rule, boxed(ir)), span)
+}
+
+/// The conversions of XPath 1.0 (XPath 3.1 §3.1.5.2): a parameter for one
+/// item takes the first, and one for a string or a number converts it as
+/// `fn:string` or `fn:number`.
+fn compatible_arguments(function: &pegnix_functions::FunctionDefinition, args: Vec<Ir>) -> Vec<Ir> {
+    use pegnix_xdm::types::{ItemType, Occurrence};
+    let signature = function.signature();
+    args.into_iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            let Some(ty) = signature.param_type(i) else { return arg };
+            if !matches!(ty.occurrence, Occurrence::One | Occurrence::Optional) {
+                return arg;
+            }
+            let rule = match ty.item {
+                Some(ItemType::Atomic(AtomicType::String)) => Compatibility::String,
+                Some(ItemType::Atomic(AtomicType::Double) | ItemType::Numeric) => Compatibility::Number,
+                _ => Compatibility::First,
+            };
+            compatible(rule, arg)
+        })
+        .collect()
 }
 
 /// The variables of one function body (the main expression is frame 0;
@@ -60,12 +97,17 @@ struct Frame {
 
 struct Compiler<'a> {
     context: &'a StaticContext,
+    stat: &'a Arc<StaticPart>,
     frames: Vec<Frame>,
     externals: Vec<QName>,
     depth: usize,
     guard: pegnix_xdm::stack::StackGuard,
     budget: &'a WorkBudget,
+    scope: &'a Scope<'a>,
 }
+
+/// Tells whether a variable is declared by the host language.
+pub(crate) type Scope<'a> = dyn Fn(&QName) -> bool + 'a;
 
 fn boxed(ir: Ir) -> Box<Ir> {
     Box::new(ir)
@@ -80,7 +122,7 @@ impl Compiler<'_> {
         self.budget.spend(1)?;
         let ir = self.compile_inner(expr).map_err(|e| e.with_span(expr.span));
         self.depth -= 1;
-        fold::fold(ir?, self.context, self.budget)
+        fold::fold(ir?, self.stat, self.budget)
     }
 
     fn frame(&mut self) -> &mut Frame {
@@ -126,7 +168,9 @@ impl Compiler<'_> {
             return Some(IrKind::LocalVar { slot: *slot, name: name.clone() });
         }
         if index == 0 {
-            return None;
+            // A function can outlive the evaluation, so that it keeps the
+            // values of external variables, too.
+            return (self.frames.len() > 1).then(|| self.external(name)).flatten();
         }
         let outer = self.resolve_local(name, index - 1)?;
         let frame = &mut self.frames[index];
@@ -180,7 +224,11 @@ impl Compiler<'_> {
                 predicates: predicates.iter().map(|p| self.compile(p)).collect::<Result<_>>()?,
             },
             ExprKind::Unary { negate, operand } => {
-                IrKind::Unary { negate: *negate, operand: boxed(self.compile(operand)?) }
+                let mut operand = self.compile(operand)?;
+                if self.context.is_compatible() {
+                    operand = compatible(Compatibility::Number, operand);
+                }
+                IrKind::Unary { negate: *negate, operand: boxed(operand) }
             }
             ExprKind::If { condition, then_branch, else_branch } => IrKind::If {
                 condition: boxed(self.compile(condition)?),
@@ -212,13 +260,22 @@ impl Compiler<'_> {
         Ok(match op {
             BinaryOp::Or => IrKind::Or(a, b),
             BinaryOp::And => IrKind::And(a, b),
+            BinaryOp::General(op) if self.context.is_compatible() => IrKind::CompatibleCompare(op, a, b),
             BinaryOp::General(op) => IrKind::GeneralCompare(op, a, b),
             BinaryOp::Value(op) => IrKind::ValueCompare(op, a, b),
             BinaryOp::Is => IrKind::NodeCompare(NodeComparison::Is, a, b),
             BinaryOp::Precedes => IrKind::NodeCompare(NodeComparison::Precedes, a, b),
             BinaryOp::Follows => IrKind::NodeCompare(NodeComparison::Follows, a, b),
             BinaryOp::Concat => IrKind::Concat(a, b),
+            BinaryOp::Range if self.context.is_compatible() => {
+                let first = |ir: Box<Ir>| boxed(compatible(Compatibility::First, *ir));
+                IrKind::Range(first(a), first(b))
+            }
             BinaryOp::Range => IrKind::Range(a, b),
+            BinaryOp::Arithmetic(op) if self.context.is_compatible() => {
+                let number = |ir: Box<Ir>| boxed(compatible(Compatibility::Number, *ir));
+                IrKind::Arithmetic(op, number(a), number(b))
+            }
             BinaryOp::Arithmetic(op) => IrKind::Arithmetic(op, a, b),
             BinaryOp::Union => IrKind::Set(SetOp::Union, a, b),
             BinaryOp::Intersect => IrKind::Set(SetOp::Intersect, a, b),
@@ -261,21 +318,29 @@ impl Compiler<'_> {
         })
     }
 
+    /// Resolves an external variable.
+    fn external(&mut self, name: &QName) -> Option<IrKind> {
+        if !self.context.variables().contains(name) && !(self.scope)(name) {
+            return None;
+        }
+        let index = match self.externals.iter().position(|v| v == name) {
+            Some(i) => i,
+            None => {
+                self.externals.push(name.clone());
+                self.externals.len() - 1
+            }
+        };
+        Some(IrKind::ExternalVar { index, name: name.clone() })
+    }
+
     fn variable(&mut self, name: &QName) -> Result<IrKind> {
         if !self.frames.is_empty() {
             if let Some(kind) = self.resolve_local(name, self.frames.len() - 1) {
                 return Ok(kind);
             }
         }
-        if self.context.variables().contains(name) {
-            let index = match self.externals.iter().position(|v| v == name) {
-                Some(i) => i,
-                None => {
-                    self.externals.push(name.clone());
-                    self.externals.len() - 1
-                }
-            };
-            return Ok(IrKind::ExternalVar { index, name: name.clone() });
+        if let Some(kind) = self.external(name) {
+            return Ok(kind);
         }
         Err(Error::new("XPST0008", format!("variable ${} is not declared", name.readable())))
     }
@@ -302,7 +367,10 @@ impl Compiler<'_> {
         let library = self.context.functions();
         match library.lookup(name, args.len()) {
             Some(function) => {
-                let args = args.iter().map(|a| self.compile(a)).collect::<Result<_>>()?;
+                let mut args: Vec<Ir> = args.iter().map(|a| self.compile(a)).collect::<Result<_>>()?;
+                if self.context.is_compatible() {
+                    args = compatible_arguments(&function, args);
+                }
                 Ok(IrKind::Call { function, args })
             }
             None if library.contains_name(name) => Err(Error::new(

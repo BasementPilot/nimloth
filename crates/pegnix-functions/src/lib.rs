@@ -18,6 +18,7 @@ mod collation;
 mod context;
 mod conversion;
 mod format;
+mod hosting;
 mod json;
 mod known;
 mod languages;
@@ -34,9 +35,15 @@ pub use collation::Collation;
 pub use context::{EvaluationLimits, FunctionContext};
 pub use conversion::{CoercedFunction, convert_argument, strip_annotations};
 pub use format::DecimalFormat;
+pub use hosting::{
+    RegexMatch, complete_output, find_matches, format_numeral, knows_language, option_value, output_normalization,
+    read_output_map, read_output_parameters,
+};
 pub use known::is_specified_function;
-pub use library::{FunctionDefinition, FunctionLibrary, NativeClosure, NativeFunction};
+pub use library::{
+    FunctionDefinition, FunctionLibrary, HostCall, HostClosure, HostFunction, NativeClosure, NativeFunction,
+};
 pub use regex::SchemaPattern;
-pub use resources::Resources;
+pub use resources::{Resources, Transformer};
 pub use signature::{FunctionSignature, parse_sequence_type};
 pub use unicode::UNICODE_VERSION;

@@ -52,7 +52,7 @@ pub fn cast(value: &AtomicValue, target: AtomicType) -> Result<AtomicValue> {
         },
         AtomicType::Decimal | AtomicType::Float | AtomicType::Double => numeric_cast(value, target),
         AtomicType::QName => match value {
-            AtomicValue::QName(q) => Ok(AtomicValue::QName(q.clone())),
+            AtomicValue::QName(q) | AtomicValue::Notation(q) => Ok(AtomicValue::QName(q.clone())),
             _ => Err(not_castable(value, target)),
         },
         t if t.is_date_time() => date_time_cast(value, target),

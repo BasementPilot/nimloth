@@ -61,7 +61,7 @@ fn round_double(x: f64, precision: i64, mode: RoundingMode) -> f64 {
     if !x.is_finite() || x == 0.0 {
         return x;
     }
-    let rounded = match Decimal::from_f64(x).and_then(|d| d.round(precision, mode)) {
+    let rounded = match Decimal::from_f64_exact(x).and_then(|d| d.round(precision, mode)) {
         Some(d) => d.to_f64(),
         None => x,
     };

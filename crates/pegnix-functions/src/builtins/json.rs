@@ -26,7 +26,7 @@ pub(super) fn register(r: &mut Registrar<'_>) {
 
 /// The value of an option, converted to `ty` with the function conversion
 /// rules (§1.5: wrong types raise `XPTY0004`).
-pub(super) fn option(
+pub(crate) fn option(
     ctx: &dyn FunctionContext,
     options: Option<&Sequence>,
     name: &str,

@@ -9,7 +9,7 @@ use super::{Evaluator, Focus};
 use crate::ast::NodeTest;
 use crate::compile::ir::{Ir, IrKind, SetOp};
 
-fn matches(test: &NodeTest, axis: Axis, node: &Node) -> bool {
+pub(crate) fn matches(test: &NodeTest, axis: Axis, node: &Node) -> bool {
     let principal = || node.kind() == axis.principal_node_kind();
     match test {
         NodeTest::Kind(k) => k.matches(node),

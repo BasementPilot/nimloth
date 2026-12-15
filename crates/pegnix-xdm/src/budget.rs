@@ -75,6 +75,11 @@ impl WorkBudget {
         self
     }
 
+    /// What can cancel the work.
+    pub fn cancellation(&self) -> Option<&CancellationToken> {
+        self.cancellation.as_ref()
+    }
+
     /// The steps taken so far.
     pub fn spent(&self) -> u64 {
         self.limit - self.ready.get() - self.reserve.get()

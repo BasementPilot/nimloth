@@ -32,6 +32,7 @@ pub struct StaticContext {
     context_item_type: Option<ItemType>,
     max_steps: u64,
     cancellation: Option<CancellationToken>,
+    compatible: bool,
 }
 
 impl Default for StaticContext {
@@ -64,6 +65,7 @@ impl Default for StaticContext {
             context_item_type: None,
             max_steps: u64::MAX,
             cancellation: None,
+            compatible: false,
         }
     }
 }
@@ -93,6 +95,30 @@ impl StaticContext {
             self.namespaces.insert(prefix.to_owned(), uri.to_owned());
         }
         Ok(())
+    }
+
+    /// Sets the namespace that functions find for the empty prefix, such as
+    /// `fn:element-available` in XSLT. Names in expressions do not use it
+    /// (see [`StaticContext::set_default_element_namespace`]).
+    pub fn set_default_namespace(&mut self, uri: &str) {
+        self.namespaces.insert(String::new(), uri.to_owned());
+    }
+
+    /// Removes all namespaces except that of `xml`, for languages where
+    /// programs declare them all.
+    pub fn clear_namespaces(&mut self) {
+        self.namespaces.retain(|p, _| p == "xml");
+    }
+
+    /// Turns the XPath 1.0 compatibility mode on (§2.1.1). It is off by
+    /// default.
+    pub fn set_compatible(&mut self, compatible: bool) {
+        self.compatible = compatible;
+    }
+
+    /// Whether the XPath 1.0 compatibility mode is on.
+    pub fn is_compatible(&self) -> bool {
+        self.compatible
     }
 
     /// Sets the default namespace for element and type names.

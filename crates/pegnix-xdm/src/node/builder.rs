@@ -22,6 +22,8 @@ pub struct DocumentBuilder {
     nodes: Vec<NodeData>,
     names: Vec<QName>,
     name_index: HashMap<QName, u32>,
+    /// The same names with other prefixes.
+    prefixed_index: HashMap<(QName, Box<str>), u32>,
     values: Vec<Box<str>>,
     namespaces: Vec<(Option<Arc<str>>, Arc<str>)>,
     stack: Vec<u32>,
@@ -30,6 +32,7 @@ pub struct DocumentBuilder {
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
     entity_bases: Vec<(u32, Arc<str>)>,
+    lines: Vec<(u32, u32)>,
     ids: HashMap<Arc<str>, u32>,
     element_ids: HashMap<Arc<str>, u32>,
     idrefs: Vec<u32>,
@@ -37,7 +40,32 @@ pub struct DocumentBuilder {
     typed: Option<Box<super::document::TypedTree>>,
     type_index: HashMap<usize, u32>,
     parentless: bool,
-    unparsed_entities: std::collections::HashSet<Box<str>>,
+    unparsed_entities: std::collections::BTreeMap<Box<str>, UnparsedEntity>,
+}
+
+/// An unparsed entity of a DTD.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnparsedEntity {
+    /// The system identifier, resolved against the base URI of the
+    /// declaration if that is known.
+    pub system_id: String,
+    /// The public identifier.
+    pub public_id: Option<String>,
+}
+
+/// A node without parent that is not an element.
+#[derive(Clone, Copy, Debug)]
+pub enum LoneNode<'a> {
+    /// An attribute.
+    Attribute(&'a QName, &'a str),
+    /// A text node, which may be empty.
+    Text(&'a str),
+    /// A comment.
+    Comment(&'a str),
+    /// A processing instruction with its target and data.
+    ProcessingInstruction(&'a str, &'a str),
+    /// A namespace node with its prefix and URI.
+    Namespace(Option<&'a str>, &'a str),
 }
 
 /// The type of an attribute, as far as it matters to `fn:id` and
@@ -72,6 +100,7 @@ impl DocumentBuilder {
             nodes: Vec::new(),
             names: Vec::new(),
             name_index: HashMap::new(),
+            prefixed_index: HashMap::new(),
             values: Vec::new(),
             namespaces: Vec::new(),
             stack: Vec::new(),
@@ -80,6 +109,7 @@ impl DocumentBuilder {
             document_uri: None,
             base_uri: None,
             entity_bases: Vec::new(),
+            lines: Vec::new(),
             ids: HashMap::new(),
             element_ids: HashMap::new(),
             idrefs: Vec::new(),
@@ -87,7 +117,7 @@ impl DocumentBuilder {
             typed: None,
             type_index: HashMap::new(),
             parentless: false,
-            unparsed_entities: std::collections::HashSet::new(),
+            unparsed_entities: std::collections::BTreeMap::new(),
         };
         b.nodes.push(NodeData {
             kind: NodeKind::Document,
@@ -122,13 +152,25 @@ impl DocumentBuilder {
         self.entity_bases.push((node.0, shared.unwrap_or_else(|| Arc::from(uri))));
     }
 
+    /// Records the line of an element, the last one that was started.
+    pub fn set_line(&mut self, node: NodeHandle, line: u32) {
+        self.lines.push((node.0, line));
+    }
+
     fn intern(&mut self, name: QName) -> u32 {
-        if let Some(&i) = self.name_index.get(&name) {
-            return i;
+        let next = self.names.len() as u32;
+        let i = match self.name_index.get(&name) {
+            None => *self.name_index.entry(name.clone()).or_insert(next),
+            // Equality does not consider the prefix.
+            Some(&i) if self.names.get(i as usize).is_some_and(|known| known.prefix() == name.prefix()) => i,
+            Some(_) => {
+                let key = (name.clone(), Box::from(name.prefix().unwrap_or_default()));
+                *self.prefixed_index.entry(key).or_insert(next)
+            }
+        };
+        if i == next {
+            self.names.push(name);
         }
-        let i = self.names.len() as u32;
-        self.names.push(name.clone());
-        self.name_index.insert(name, i);
         i
     }
 
@@ -319,14 +361,65 @@ impl DocumentBuilder {
     }
 
     /// Records an unparsed entity declared in the DTD.
-    pub fn unparsed_entity(&mut self, name: &str) {
-        self.unparsed_entities.insert(Box::from(name));
+    /// Only the first declaration of a name counts.
+    pub fn unparsed_entity(&mut self, name: &str, entity: UnparsedEntity) {
+        self.unparsed_entities.entry(Box::from(name)).or_insert(entity);
     }
 
     /// Makes the document element the root of the tree: the tree then has
     /// no document node (used for XSD assertions).
     pub fn parentless(&mut self) {
         self.parentless = true;
+    }
+
+    /// Creates a node that is the root of its own tree. The base URI is that
+    /// of the place where it was constructed.
+    ///
+    /// # Errors
+    ///
+    /// None in practice: the tree has only this node.
+    pub fn lone(node: LoneNode<'_>, base_uri: Option<&str>) -> Result<crate::Node> {
+        let mut b = Self::new();
+        if let Some(uri) = base_uri {
+            b.set_base_uri(uri);
+        }
+        b.parentless = true;
+        match node {
+            LoneNode::Attribute(name, value) => {
+                b.accepting_attributes = true;
+                b.typed_attribute(name.clone(), value, AttributeType::Untyped)?;
+            }
+            LoneNode::Text(text) => {
+                let value = b.store_value(text);
+                b.nodes.push(leaf(NodeKind::Text, 0, 1, NONE, value));
+            }
+            LoneNode::Comment(text) => b.comment(text)?,
+            LoneNode::ProcessingInstruction(target, data) => b.processing_instruction(target, data)?,
+            LoneNode::Namespace(prefix, uri) => {
+                b.parentless = false;
+                b.namespaces.push((prefix.map(Arc::from), Arc::from(uri)));
+                return Ok(super::Node::namespace_node(b.finish()?, 0, 2));
+            }
+        }
+        Ok(b.finish()?.root())
+    }
+
+    /// Creates an attribute without parent that has a type.
+    ///
+    /// # Errors
+    ///
+    /// None in practice, as for [`DocumentBuilder::lone`].
+    pub fn lone_typed(name: &QName, value: &str, ty: &Arc<SchemaType>, base_uri: Option<&str>) -> Result<crate::Node> {
+        let mut b = Self::new();
+        if let Some(uri) = base_uri {
+            b.set_base_uri(uri);
+        }
+        b.parentless = true;
+        b.accepting_attributes = true;
+        b.typed_attribute(name.clone(), value, AttributeType::Untyped)?;
+        let node = b.last_node();
+        b.annotate(node, ty, false);
+        Ok(b.finish()?.root())
     }
 
     /// Finishes the tree.
@@ -361,6 +454,7 @@ impl DocumentBuilder {
             document_uri: self.document_uri,
             base_uri,
             entity_bases: self.entity_bases,
+            lines: self.lines,
             ids: self.ids,
             element_ids: self.element_ids,
             idrefs: self.idrefs,

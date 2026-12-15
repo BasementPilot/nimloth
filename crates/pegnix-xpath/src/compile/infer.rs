@@ -21,7 +21,7 @@ use pegnix_xdm::stack::StackGuard;
 use pegnix_xdm::types::{KindTest, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, Error, NodeKind, Result, WorkBudget, namespaces};
 
-use super::ir::{Ir, IrKind};
+use super::ir::{Compatibility, Ir, IrKind};
 use super::types::{ItemKind, Max, StaticType, concrete_atomic, sample, sample_sequence};
 use crate::ast::{CastTarget, NodeTest};
 use crate::static_context::StaticContext;
@@ -256,6 +256,23 @@ impl Inference<'_> {
                 check_comparison(op, a, b, &span_ir)?;
                 StaticType::boolean()
             }
+            IrKind::CompatibleCompare(_, a, b) => {
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                StaticType::boolean()
+            }
+            IrKind::Compatible(rule, operand) => {
+                let rule = *rule;
+                self.visit(operand, focus)?;
+                match rule {
+                    Compatibility::First => {
+                        let ty = &operand.ty;
+                        StaticType { item: ty.item.clone(), min_one: ty.min_one, max: Max::One }
+                    }
+                    Compatibility::String => StaticType::one(ItemKind::Atomic(AtomicType::String)),
+                    Compatibility::Number => StaticType::one(ItemKind::Atomic(AtomicType::Double)),
+                }
+            }
             IrKind::ValueCompare(op, a, b) => {
                 let op = *op;
                 self.visit(a, focus)?;
@@ -424,6 +441,10 @@ fn check_argument(
         return fail(format!("expected {param}, got an empty sequence"));
     }
     if !arg.ty.min_one {
+        return Ok(());
+    }
+    // The static type of a value says nothing about user-defined types.
+    if matches!(param.item, Some(pegnix_xdm::types::ItemType::Schema(_))) {
         return Ok(());
     }
     let expects_nodes = matches!(param.item, Some(pegnix_xdm::types::ItemType::Kind(_)));

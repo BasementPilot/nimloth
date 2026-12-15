@@ -90,6 +90,9 @@ pub(super) fn value(
 
 /// Applies the untyped-value conversions of general comparisons (§3.7.2)
 /// to one pair of atomic values.
+/// The namespaces for prefixes in untyped values.
+pub(super) type Prefixes<'a> = &'a dyn Fn(Option<&str>) -> Option<String>;
+
 fn general_pair(
     op: ComparisonOp,
     a: &AtomicValue,
@@ -97,9 +100,11 @@ fn general_pair(
     tz: i16,
     collation: Option<&pegnix_functions::Collation>,
     budget: &WorkBudget,
+    resolve: Prefixes<'_>,
 ) -> Result<bool> {
-    fn convert(untyped: &str, other: &AtomicValue) -> Result<AtomicValue> {
+    fn convert(untyped: &str, other: &AtomicValue, resolve: Prefixes<'_>) -> Result<AtomicValue> {
         match other {
+            AtomicValue::QName(_) => pegnix_xdm::atomic::cast_string_to_qname(untyped, resolve),
             AtomicValue::UntypedAtomic(_) | AtomicValue::String(..) | AtomicValue::AnyUri(_) => {
                 Ok(AtomicValue::string(untyped))
             }
@@ -118,7 +123,7 @@ fn general_pair(
     let (a, b) = (a.plain(), b.plain());
     match (a, b) {
         (AtomicValue::UntypedAtomic(x), _) => {
-            let x = convert(x, b)?;
+            let x = convert(x, b, resolve)?;
             let y = match b {
                 AtomicValue::UntypedAtomic(s) => AtomicValue::string(s.clone()),
                 other => other.clone(),
@@ -126,7 +131,7 @@ fn general_pair(
             compare_atomic(&x, &y, op, tz, collation, budget)
         }
         (_, AtomicValue::UntypedAtomic(y)) => {
-            let y = convert(y, a)?;
+            let y = convert(y, a, resolve)?;
             compare_atomic(a, &y, op, tz, collation, budget)
         }
         _ => compare_atomic(a, b, op, tz, collation, budget),
@@ -142,6 +147,7 @@ pub(super) fn general(
     tz: i16,
     collation: Option<&pegnix_functions::Collation>,
     limits: Limits<'_>,
+    resolve: Prefixes<'_>,
 ) -> Result<bool> {
     let left = limits.atomize(l)?;
     if left.is_empty() {
@@ -152,7 +158,7 @@ pub(super) fn general(
         let cost = atomic_cost(a);
         for b in &right {
             limits.budget.spend(1 + cost.max(atomic_cost(b)))?;
-            if general_pair(op, a, b, tz, collation, limits.budget)? {
+            if general_pair(op, a, b, tz, collation, limits.budget, resolve)? {
                 return Ok(true);
             }
         }

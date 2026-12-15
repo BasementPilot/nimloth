@@ -8,11 +8,12 @@ mod call;
 mod compare;
 pub(crate) mod function;
 mod ops;
-mod path;
+pub(crate) mod path;
 mod range;
 mod stream;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_functions::{EvaluationLimits, convert_argument};
@@ -28,47 +29,124 @@ use crate::static_context::StaticContext;
 
 /// The focus: context item, position and size (XPath 3.1 §2.1.2).
 #[derive(Clone, Debug)]
-pub(crate) struct Focus {
+pub struct Focus {
+    /// The context item.
     pub item: Item,
+    /// The context position, counted from 1.
     pub position: usize,
+    /// The context size.
     pub size: usize,
 }
 
+impl Focus {
+    /// A focus on one item alone.
+    pub fn on(item: Item) -> Self {
+        Self { item, position: 1, size: 1 }
+    }
+}
+
+/// What evaluation needs of the static context of an expression. Functions
+/// keep that of the expression they come from.
+pub(crate) struct StaticPart {
+    pub namespaces: HashMap<String, String>,
+    pub default_element_namespace: Option<String>,
+    pub base_uri: Option<String>,
+    /// User-defined types (for constructor functions looked up by name).
+    pub schema: Option<Arc<dyn pegnix_xdm::SchemaComponents>>,
+    /// The function library (for `fn:function-lookup`).
+    pub functions: Arc<pegnix_functions::FunctionLibrary>,
+    /// Decimal formats for `fn:format-number`.
+    pub decimal_formats: HashMap<Option<pegnix_xdm::QName>, pegnix_functions::DecimalFormat>,
+    /// The default collation URI.
+    pub default_collation: String,
+    /// The default collation when it is not the codepoint collation.
+    pub collation: Option<pegnix_functions::Collation>,
+    /// Collation URIs declared by the host, mapped to supported ones.
+    pub collations: HashMap<String, String>,
+}
+
+impl std::fmt::Debug for StaticPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaticPart").field("base_uri", &self.base_uri).finish_non_exhaustive()
+    }
+}
+
+impl StaticPart {
+    pub(crate) fn new(context: &StaticContext) -> Self {
+        Self {
+            namespaces: context.namespaces().clone(),
+            default_element_namespace: context.default_element_namespace().map(str::to_owned),
+            base_uri: context.base_uri().map(str::to_owned),
+            schema: context.schema().cloned(),
+            functions: context.functions().clone(),
+            decimal_formats: context.decimal_formats().clone(),
+            default_collation: context.default_collation().to_owned(),
+            collation: context.default_collation_object(),
+            collations: context.collations().clone(),
+        }
+    }
+}
+
+/// Where the values of external variables come from, by index.
+pub(crate) type Externals<'a> = dyn Fn(usize) -> Result<Sequence> + 'a;
+
 /// Everything the evaluator needs besides the IR.
 pub(crate) struct Environment<'a> {
-    pub externals: &'a [Sequence],
+    pub externals: &'a Externals<'a>,
     pub limits: &'a EvaluationLimits,
     /// Where every part of the evaluation takes its steps from.
     pub budget: &'a WorkBudget,
-    pub namespaces: &'a HashMap<String, String>,
-    pub default_element_namespace: Option<&'a str>,
-    pub base_uri: Option<&'a str>,
     /// Minutes east of UTC.
     pub implicit_timezone: i16,
     /// Stable for the whole evaluation (F&O §9: current-dateTime).
     pub current_date_time: &'a pegnix_xdm::atomic::DateTime,
-    /// User-defined types (for constructor functions looked up by name).
-    pub schema: Option<&'a Arc<dyn pegnix_xdm::SchemaComponents>>,
-    /// The function library (for `fn:function-lookup`).
-    pub functions: &'a pegnix_functions::FunctionLibrary,
-    /// Decimal formats for `fn:format-number`.
-    pub decimal_formats: &'a HashMap<Option<pegnix_xdm::QName>, pegnix_functions::DecimalFormat>,
-    /// The default collation URI.
-    pub default_collation: &'a str,
-    /// The default collation when it is not the codepoint collation.
-    pub collation: Option<&'a pegnix_functions::Collation>,
-    /// Collation URIs declared by the host, mapped to supported ones.
-    pub collations: &'a HashMap<String, String>,
     /// External resources (absent during constant folding).
     pub resources: Option<&'a pegnix_functions::Resources>,
     /// Receives the output of `fn:trace`.
     pub trace: Option<&'a crate::expression::TraceHandler>,
     /// Documents loaded by `fn:doc` during this evaluation, by URI.
-    pub documents: std::cell::RefCell<HashMap<String, pegnix_xdm::Node>>,
+    pub documents: &'a Documents,
+    /// The language the expression is part of.
+    pub host: Option<&'a Rc<dyn Host>>,
+}
+
+/// Documents by URI.
+pub type Documents = std::cell::RefCell<HashMap<String, pegnix_xdm::Node>>;
+
+/// A language that evaluates XPath expressions as parts of its programs.
+pub trait Host: 'static {
+    /// The state of the program for the functions of the language.
+    fn state(self: Rc<Self>) -> Rc<dyn std::any::Any>;
+    /// Changes a document just loaded by `fn:doc` or `fn:collection`.
+    ///
+    /// # Errors
+    ///
+    /// Any error ends the call of the function.
+    fn prepare_document(&self, document: pegnix_xdm::Node) -> Result<pegnix_xdm::Node>;
+    /// The processor for `fn:transform`; `given` is that of the resources.
+    fn transformer(
+        &self,
+        given: Option<Arc<dyn pegnix_functions::Transformer>>,
+    ) -> Option<Arc<dyn pegnix_functions::Transformer>> {
+        given
+    }
+    /// Clears what the language adds to the dynamic context for the call of a
+    /// function item, and returns it for [`Host::end_call`].
+    fn begin_call(&self) -> Rc<dyn std::any::Any> {
+        Rc::new(())
+    }
+    /// Restores what [`Host::begin_call`] returned.
+    fn end_call(&self, state: Rc<dyn std::any::Any>) {
+        let _ = state;
+    }
 }
 
 pub(crate) struct Evaluator<'a> {
     env: &'a Environment<'a>,
+    /// The static context of the function being evaluated.
+    pub(crate) stat: Arc<StaticPart>,
+    /// The context item of the whole expression.
+    pub(crate) initial: Option<Item>,
     locals: Vec<Sequence>,
     pub(crate) depth: usize,
     /// Set once a path visit had to be given up because of nested context
@@ -79,39 +157,38 @@ pub(crate) struct Evaluator<'a> {
 }
 
 /// Evaluates a closed constant expression at compile time.
-pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext, budget: &WorkBudget) -> Result<Sequence> {
+pub(crate) fn evaluate_constant(ir: &Ir, stat: &Arc<StaticPart>, budget: &WorkBudget) -> Result<Sequence> {
     let limits =
         EvaluationLimits { max_sequence_length: 100_000, max_string_length: 1 << 20, ..EvaluationLimits::default() };
     // Folding never evaluates context-dependent expressions (see fold.rs),
     // so the clock and timezone used here are irrelevant placeholders.
     let epoch = pegnix_xdm::atomic::DateTime::from_unix_seconds(&pegnix_xdm::Decimal::ZERO, 0)?;
-    let default_collation = context.default_collation_object();
     let env = Environment {
-        externals: &[],
+        externals: &|_| Err(Error::new("XPDY0002", "variables have no value yet")),
         limits: &limits,
         budget,
-        namespaces: context.namespaces(),
-        default_element_namespace: context.default_element_namespace(),
-        base_uri: context.base_uri(),
         implicit_timezone: 0,
         current_date_time: &epoch,
-        schema: context.schema(),
-        functions: context.functions(),
-        decimal_formats: context.decimal_formats(),
-        default_collation: context.default_collation(),
-        collation: default_collation.as_ref(),
-        collations: context.collations(),
         resources: None,
         trace: None,
-        documents: std::cell::RefCell::new(HashMap::new()),
+        documents: &Documents::default(),
+        host: None,
     };
-    Evaluator::new(&env, 0).eval(ir, None)
+    Evaluator::new(&env, Arc::clone(stat), 0).eval(ir, None)
 }
 
 impl<'a> Evaluator<'a> {
-    pub(crate) fn new(env: &'a Environment<'a>, slots: usize) -> Self {
+    pub(crate) fn new(env: &'a Environment<'a>, stat: Arc<StaticPart>, slots: usize) -> Self {
         let guard = pegnix_xdm::stack::StackGuard::new(env.limits.max_stack_bytes);
-        Self { env, locals: vec![Sequence::empty(); slots], depth: 0, nested_contexts: false, guard }
+        Self {
+            env,
+            stat,
+            initial: None,
+            locals: vec![Sequence::empty(); slots],
+            depth: 0,
+            nested_contexts: false,
+            guard,
+        }
     }
 
     pub(crate) fn eval(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
@@ -211,7 +288,9 @@ impl<'a> Evaluator<'a> {
             | Lookup { .. } => self.eval_function_kind(ir, focus),
             Const(value) => Ok((**value).clone()),
             LocalVar { slot, .. } => Ok(self.locals.get(*slot).cloned().unwrap_or_default()),
-            ExternalVar { index, name } => self.external(*index, name),
+            ExternalVar { index, .. } => (self.env.externals)(*index),
+            Compatible(rule, operand) => self.compatible(*rule, operand, focus),
+            CompatibleCompare(op, a, b) => self.compatible_comparison(*op, a, b, focus),
             ContextItem => Self::context_item(focus),
             Root => self.root(focus),
             Sequence(items) => self.sequence(items, focus),
@@ -282,10 +361,7 @@ impl<'a> Evaluator<'a> {
                 Err(Error::new("XPTY0004", "cannot cast an empty sequence (use '?' to allow it)"))
             };
         };
-        let resolve = |prefix: Option<&str>| match prefix {
-            Some(p) => self.env.namespaces.get(p).cloned(),
-            None => self.env.default_element_namespace.map(str::to_owned),
-        };
+        let resolve = |prefix: Option<&str>| self.namespace(prefix);
         if let CastTarget::Schema(ty) = target {
             return Ok(ty
                 .cast(&v, &ValueContext::new(&resolve, self.env.budget))?

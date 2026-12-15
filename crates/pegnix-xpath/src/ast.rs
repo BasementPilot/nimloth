@@ -41,6 +41,13 @@ pub enum NodeTest {
     LocalName(Arc<str>),
 }
 
+impl NodeTest {
+    /// Whether the test selects `node` on `axis`.
+    pub fn selects(&self, axis: Axis, node: &pegnix_xdm::Node) -> bool {
+        crate::eval::path::matches(self, axis, node)
+    }
+}
+
 /// The target type of a cast (XPath 3.1 §3.14.2: a generalized atomic type
 /// or a union type).
 #[derive(Clone, Debug, PartialEq, Eq)]

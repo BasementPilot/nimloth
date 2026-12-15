@@ -1,6 +1,6 @@
 //! `fn:serialize` (F&O 3.1 §14.1.3).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, Sequence, namespaces};
 use pegnix_xml::{Method, Normalization, OutputParams, serialize_sequence_within};
@@ -15,6 +15,9 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("serialize", &["item()*"], "xs:string", fn_serialize);
     r.add("serialize", &["item()*", "item()?"], "xs:string", fn_serialize);
 }
+
+/// Names of parameters.
+pub(crate) type Seen = HashSet<(Option<String>, String)>;
 
 /// Parameters plus the name of the normalization form.
 struct Parameters {
@@ -66,8 +69,7 @@ fn qnames(seq: &Sequence) -> Vec<QName> {
 }
 
 /// Parameters given as a map (§14.1.3, Table 1).
-fn from_map(ctx: &dyn FunctionContext, options: &Sequence) -> Result<Parameters> {
-    let mut p = OutputParams::default();
+pub(crate) fn from_map(ctx: &dyn FunctionContext, options: &Sequence, p: &mut OutputParams) -> Result<Option<String>> {
     let mut normalization = None;
     let get = |name: &str, ty: &str| option(ctx, Some(options), name, ty);
     if let Some(v) = get("method", "xs:anyAtomicType?")? {
@@ -141,7 +143,7 @@ fn from_map(ctx: &dyn FunctionContext, options: &Sequence) -> Result<Parameters>
             }
         }
     }
-    Ok(Parameters { output: p, normalization })
+    Ok(normalization)
 }
 
 fn element_error(message: impl Into<String>) -> Error {
@@ -176,8 +178,9 @@ fn element_qnames(node: &Node, value: &str) -> Result<Vec<QName>> {
     Ok(out)
 }
 
-/// Parameters given as an `output:serialization-parameters` element.
-fn from_element(root: &Node) -> Result<Parameters> {
+/// Parameters given as an `output:serialization-parameters` element, which
+/// replace those in `p`. `seen` gets their names.
+pub(crate) fn from_element(root: &Node, p: &mut OutputParams, seen: &mut Seen) -> Result<Option<String>> {
     let output_ns = Some(namespaces::OUTPUT);
     if root.kind() != NodeKind::Element
         || root.name().is_none_or(|n| n.namespace() != output_ns || n.local_name() != "serialization-parameters")
@@ -187,9 +190,7 @@ fn from_element(root: &Node) -> Result<Parameters> {
     if root.attributes().any(|a| a.name().is_some_and(|n| n.namespace().is_none())) {
         return Err(element_error("unexpected attribute on serialization-parameters"));
     }
-    let mut p = OutputParams::default();
     let mut normalization = None;
-    let mut seen = HashSet::new();
     for child in root.children().filter(|c| c.kind() == NodeKind::Element) {
         let Some(name) = child.name() else { continue };
         if name.namespace().is_none() {
@@ -214,6 +215,7 @@ fn from_element(root: &Node) -> Result<Parameters> {
             if value.is_some() {
                 return Err(element_error("use-character-maps takes character-map children"));
             }
+            let mut mapped = HashMap::new();
             for m in child.children().filter(|c| c.kind() == NodeKind::Element) {
                 if m.name().is_none_or(|n| n.namespace() != output_ns || n.local_name() != "character-map") {
                     return Err(element_error("expected output:character-map"));
@@ -234,10 +236,11 @@ fn from_element(root: &Node) -> Result<Parameters> {
                 let (Some(c), None) = (chars.next(), chars.next()) else {
                     return Err(element_error("character must be a single character"));
                 };
-                if p.character_map.insert(c, map_string).is_some() {
+                if mapped.insert(c, map_string).is_some() {
                     return Err(Error::new("SEPM0018", format!("character '{c}' is mapped twice")));
                 }
             }
+            p.character_map.extend(mapped);
             continue;
         }
         let value = value.ok_or_else(|| element_error(format!("{local} needs a value attribute")))?;
@@ -278,14 +281,22 @@ fn from_element(root: &Node) -> Result<Parameters> {
             other => return Err(element_error(format!("unknown serialization parameter {other}"))),
         }
     }
-    Ok(Parameters { output: p, normalization })
+    Ok(normalization)
 }
 
 fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let params = match a.get(1).and_then(Sequence::first) {
         None => Parameters { output: OutputParams::default(), normalization: None },
-        Some(Item::Map(_)) => from_map(ctx, &a[1])?,
-        Some(Item::Node(n)) => from_element(n)?,
+        Some(Item::Map(_)) => {
+            let mut output = OutputParams::default();
+            let normalization = from_map(ctx, &a[1], &mut output)?;
+            Parameters { output, normalization }
+        }
+        Some(Item::Node(n)) => {
+            let mut output = OutputParams::default();
+            let normalization = from_element(n, &mut output, &mut Seen::new())?;
+            Parameters { output, normalization }
+        }
         Some(_) => return Err(Error::new("XPTY0004", "serialization parameters must be a map or an element")),
     };
     let mut output = params.output;
@@ -305,7 +316,7 @@ fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
 }
 
 /// `normalization-form` (Serialization 3.1 §5.1.9).
-fn normalization(form: &str) -> Result<Option<Normalization>> {
+pub(crate) fn normalization(form: &str) -> Result<Option<Normalization>> {
     let normalize: fn(&str) -> String = match form.to_uppercase().as_str() {
         "NONE" | "" => return Ok(None),
         "NFC" | "FULLY-NORMALIZED" => |s| normalize(s, NormalizationForm::Nfc),

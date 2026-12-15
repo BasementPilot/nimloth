@@ -235,7 +235,7 @@ impl Parser<'_> {
     /// The contents of `element(...)` / `attribute(...)`.
     #[inline(never)]
     fn name_type_test(&mut self, name_kind: NameKind, allow_nillable: bool) -> Result<NodeNameTest> {
-        let mut test = NodeNameTest { name: None, type_name: None, nillable: false };
+        let mut test = NodeNameTest { name: None, type_name: None, union: None, nillable: false };
         if self.at_sym(Sym::RParen) {
             return Ok(test);
         }
@@ -245,9 +245,10 @@ impl Parser<'_> {
         if self.eat_sym(Sym::Comma) {
             let span = self.span();
             let type_name = self.eqname(NameKind::Element)?;
-            if self.context.schema_type(&type_name).is_none() {
+            let Some(ty) = self.context.schema_type(&type_name) else {
                 return Err(Error::new("XPST0008", format!("unknown type {type_name}")).with_span(span));
-            }
+            };
+            test.union = Some(ty).filter(|t| matches!(t.variety, pegnix_xdm::schema::Variety::Union(_)));
             test.type_name = Some(type_name);
             if allow_nillable && self.eat_sym(Sym::Question) {
                 test.nillable = true;

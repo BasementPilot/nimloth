@@ -70,7 +70,7 @@ impl Compiler<'_> {
                 Ok(IrKind::FocusFunctionRef { function, arity })
             }
             Some(function) => {
-                let item = BuiltinFunction { function, arity, focus: None };
+                let item = BuiltinFunction { function, arity, focus: None, origin: None };
                 Ok(IrKind::Const(Box::new(Sequence::one(Item::Function(Arc::new(item))))))
             }
             None if !library.contains_name(name) && pegnix_functions::is_specified_function(name) => {

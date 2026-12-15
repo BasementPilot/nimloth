@@ -373,7 +373,7 @@ impl Collation {
 
     /// A key such that comparing keys by code point compares the strings
     /// under the collation (equal keys mean equal strings).
-    pub(crate) fn key<'a>(&self, s: &'a str) -> std::borrow::Cow<'a, str> {
+    pub fn key<'a>(&self, s: &'a str) -> std::borrow::Cow<'a, str> {
         match self {
             Collation::Codepoint => std::borrow::Cow::Borrowed(s),
             Collation::HtmlAsciiCaseInsensitive => std::borrow::Cow::Owned(s.to_ascii_lowercase()),

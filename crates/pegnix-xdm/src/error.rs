@@ -6,6 +6,7 @@
 //! namespace `urn:pegnix:errors` (see [`PegnixCode`]).
 
 use std::fmt;
+use std::sync::Arc;
 
 use crate::namespaces;
 use crate::qname::QName;
@@ -127,6 +128,15 @@ impl PegnixCode {
     }
 }
 
+/// Where the code that failed is: an instruction of a stylesheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// The URI of the module.
+    pub module: Option<Arc<str>>,
+    /// The line in the module.
+    pub line: Option<u32>,
+}
+
 /// A structured Pegnix error.
 ///
 /// The error is boxed internally so that `Result<T, Error>` stays small.
@@ -143,6 +153,8 @@ struct Inner {
     span: Option<Span>,
     location: Option<Location>,
     cause: Option<Error>,
+    value: Option<crate::Sequence>,
+    origin: Option<Arc<Origin>>,
 }
 
 impl Error {
@@ -195,7 +207,18 @@ impl Error {
     }
 
     fn build(code: QName, category: ErrorCategory, message: String) -> Self {
-        Self { inner: Box::new(Inner { code, category, message, span: None, location: None, cause: None }) }
+        Self {
+            inner: Box::new(Inner {
+                code,
+                category,
+                message,
+                span: None,
+                location: None,
+                cause: None,
+                value: None,
+                origin: None,
+            }),
+        }
     }
 
     /// The error code.
@@ -233,6 +256,18 @@ impl Error {
         self.inner.cause.as_ref()
     }
 
+    /// The error object: the third argument of `fn:error`.
+    pub fn value(&self) -> Option<&crate::Sequence> {
+        self.inner.value.as_ref()
+    }
+
+    /// Attaches an error object.
+    #[must_use]
+    pub fn with_value(mut self, value: crate::Sequence) -> Self {
+        self.inner.value = Some(value);
+        self
+    }
+
     /// Attaches a span unless one is already present.
     #[must_use]
     pub fn with_span(mut self, span: Span) -> Self {
@@ -247,6 +282,21 @@ impl Error {
     pub fn with_location(mut self, location: Location) -> Self {
         if self.inner.location.is_none() {
             self.inner.location = Some(location);
+        }
+        self
+    }
+
+    /// The place of the instruction that failed, if the error comes from a
+    /// stylesheet. Then [`Error::location`] is relative to the expression.
+    pub fn origin(&self) -> Option<&Origin> {
+        self.inner.origin.as_deref()
+    }
+
+    /// Attaches the place of an instruction unless one is already present.
+    #[must_use]
+    pub fn with_origin(mut self, origin: &Arc<Origin>) -> Self {
+        if self.inner.origin.is_none() {
+            self.inner.origin = Some(Arc::clone(origin));
         }
         self
     }
@@ -283,8 +333,19 @@ fn w3c_category(code: &str) -> ErrorCategory {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}] {}", self.inner.code.local_name(), self.inner.message)?;
-        if let Some(loc) = self.inner.location {
-            write!(f, " (line {}, column {})", loc.line, loc.column)?;
+        match (&self.inner.origin, self.inner.location) {
+            (Some(origin), _) if origin.line.is_some() || origin.module.is_some() => {
+                f.write_str(" (")?;
+                if let Some(line) = origin.line {
+                    write!(f, "line {line}")?;
+                }
+                if let Some(module) = &origin.module {
+                    write!(f, "{}{module}", if origin.line.is_some() { " of " } else { "in " })?;
+                }
+                f.write_str(")")?;
+            }
+            (_, Some(loc)) => write!(f, " (line {}, column {})", loc.line, loc.column)?,
+            _ => {}
         }
         if let Some(cause) = &self.inner.cause {
             write!(f, "\n  caused by: {cause}")?;

@@ -35,6 +35,8 @@ pub struct ParseOptions {
     pub max_steps: u64,
     /// Cancels parsing from another thread (`pgnx:PGNX0008`).
     pub cancellation: Option<CancellationToken>,
+    /// Whether elements know their lines (see [`pegnix_xdm::Node::line`]).
+    pub line_numbers: bool,
 }
 
 impl Default for ParseOptions {
@@ -49,6 +51,7 @@ impl Default for ParseOptions {
             resolver: None,
             max_steps: u64::MAX,
             cancellation: None,
+            line_numbers: false,
         }
     }
 }

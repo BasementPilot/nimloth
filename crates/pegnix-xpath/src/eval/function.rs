@@ -8,7 +8,7 @@ use pegnix_xdm::schema::Variety;
 use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, QName, Result, SchemaType, Sequence};
 
-use super::{Evaluator, Focus};
+use super::{Evaluator, Focus, StaticPart};
 use crate::ast::CastTarget;
 use crate::compile::ir::InlineFunctionDef;
 
@@ -20,6 +20,16 @@ pub(crate) struct BuiltinFunction {
     pub function: Arc<FunctionDefinition>,
     pub arity: usize,
     pub focus: Option<Focus>,
+    /// The static context and the initial context item of the reference, if
+    /// the function reads them.
+    pub origin: Option<Origin>,
+}
+
+/// Where a function item was created.
+#[derive(Clone, Debug)]
+pub(crate) struct Origin {
+    pub stat: Arc<StaticPart>,
+    pub initial: Option<Item>,
 }
 
 impl FunctionItem for BuiltinFunction {
@@ -90,6 +100,8 @@ fn schema_result(t: &Arc<SchemaType>) -> SequenceType {
 #[derive(Debug)]
 pub(crate) struct Closure {
     pub def: Arc<InlineFunctionDef>,
+    /// The static context of the expression it is part of.
+    pub stat: Arc<StaticPart>,
     pub captured: Vec<(usize, Sequence)>,
 }
 
@@ -228,7 +240,13 @@ impl Evaluator<'_> {
                 let position = self.array_index(&args[0])?;
                 array_member(array, &position).cloned()
             }
-            Item::Function(f) => self.call_function_item(f.as_ref(), args),
+            Item::Function(f) => {
+                let Some(host) = self.env.host else { return self.call_function_item(f.as_ref(), args) };
+                let state = host.begin_call();
+                let result = self.call_function_item(f.as_ref(), args);
+                host.end_call(state);
+                result
+            }
             _ => Err(Error::new("XPTY0004", "not a function")),
         }
     }
@@ -237,7 +255,21 @@ impl Evaluator<'_> {
         let any = f.as_any();
         if let Some(builtin) = any.downcast_ref::<BuiltinFunction>() {
             let values = self.convert_arguments(&builtin.function, args, &[])?;
-            return self.invoke_builtin(&builtin.function, &values, builtin.focus.as_ref());
+            let (stat, mut initial) = match builtin.origin.clone() {
+                Some(origin) => (origin.stat, origin.initial),
+                None => (Arc::clone(&self.stat), self.initial.clone()),
+            };
+            // The item for a function like `current` of the host language
+            // is not a part of the closure.
+            if builtin.function.is_of_host() {
+                initial = None;
+            }
+            let stat = std::mem::replace(&mut self.stat, stat);
+            let initial = std::mem::replace(&mut self.initial, initial);
+            let result = self.invoke_builtin(&builtin.function, &values, builtin.focus.as_ref());
+            self.stat = stat;
+            self.initial = initial;
+            return result;
         }
         if let Some(closure) = any.downcast_ref::<Closure>() {
             return self.call_closure(closure, args);
@@ -261,6 +293,10 @@ impl Evaluator<'_> {
             let result = (native.function)(&mut context, &values)?;
             return self.convert(result, &native.result);
         }
+        if let Some(closure) = any.downcast_ref::<pegnix_functions::HostClosure>() {
+            let mut context = super::call::CallContext { eval: self, focus: None };
+            return closure.call(&mut context, args);
+        }
         if let Some(coerced) = any.downcast_ref::<CoercedFunction>() {
             let converted = args
                 .into_iter()
@@ -271,6 +307,10 @@ impl Evaluator<'_> {
             return self.convert(result, &coerced.test.result);
         }
         Err(Error::unsupported(format!("cannot call {f:?}")))
+    }
+
+    fn origin(&self) -> Origin {
+        Origin { stat: Arc::clone(&self.stat), initial: self.initial.clone() }
     }
 
     /// Runs a closure in a fresh variable frame with an absent focus.
@@ -286,8 +326,12 @@ impl Evaluator<'_> {
             }
         }
         let saved = std::mem::replace(&mut self.locals, frame);
+        let stat = std::mem::replace(&mut self.stat, Arc::clone(&closure.stat));
+        let initial = self.initial.take();
         let result = self.eval(&def.body, None);
         self.locals = saved;
+        self.stat = stat;
+        self.initial = initial;
         self.convert(result?, &def.result)
     }
 
@@ -297,22 +341,23 @@ impl Evaluator<'_> {
     /// `pgnx:PGNX0002` instead of pretending not to exist.
     pub(crate) fn lookup_function(&self, name: &QName, arity: usize, focus: Option<&Focus>) -> Result<Option<Item>> {
         let user_type = || {
-            let t = self.env.schema?.type_definition(name).filter(|t| t.is_simple())?;
-            (!self.env.functions.contains_name(name)).then_some(CastTarget::Schema(t))
+            let t = self.stat.schema.as_ref()?.type_definition(name).filter(|t| t.is_simple())?;
+            (!self.stat.functions.contains_name(name)).then_some(CastTarget::Schema(t))
         };
         if let Some(target) = crate::compile::constructor_target(name).or_else(user_type) {
             return Ok(
                 (arity == 1).then(|| Item::Function(Arc::new(ConstructorFunction { name: name.clone(), target })))
             );
         }
-        let Some(function) = self.env.functions.lookup(name, arity) else {
-            if !self.env.functions.contains_name(name) && pegnix_functions::is_specified_function(name) {
+        let Some(function) = self.stat.functions.lookup(name, arity) else {
+            if !self.stat.functions.contains_name(name) && pegnix_functions::is_specified_function(name) {
                 return Err(Error::unsupported(format!("the function {} is not implemented yet", name.eqname())));
             }
             return Ok(None);
         };
+        let Some(function) = function.found() else { return Ok(None) };
         let focus = if function.is_focus_dependent() { focus.cloned() } else { None };
-        Ok(Some(Item::Function(Arc::new(BuiltinFunction { function, arity, focus }))))
+        Ok(Some(Item::Function(Arc::new(BuiltinFunction { function, arity, focus, origin: Some(self.origin()) }))))
     }
 }
 
@@ -360,7 +405,12 @@ impl Evaluator<'_> {
         use crate::compile::ir::IrKind;
         match &ir.kind {
             IrKind::FocusFunctionRef { function, arity } => {
-                let item = BuiltinFunction { function: function.clone(), arity: *arity, focus: focus.cloned() };
+                let item = BuiltinFunction {
+                    function: function.clone(),
+                    arity: *arity,
+                    focus: focus.cloned(),
+                    origin: Some(self.origin()),
+                };
                 Ok(Sequence::one(Item::Function(Arc::new(item))))
             }
             IrKind::InlineFunction { def, captures } => {
@@ -368,7 +418,11 @@ impl Evaluator<'_> {
                 for (expr, slot) in captures {
                     captured.push((*slot, self.eval(expr, focus)?));
                 }
-                Ok(Sequence::one(Item::Function(Arc::new(Closure { def: def.clone(), captured }))))
+                Ok(Sequence::one(Item::Function(Arc::new(Closure {
+                    def: def.clone(),
+                    stat: Arc::clone(&self.stat),
+                    captured,
+                }))))
             }
             IrKind::DynamicCall { function, args } => {
                 let f = self.eval(function, focus)?;

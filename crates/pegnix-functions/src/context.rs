@@ -91,6 +91,11 @@ pub trait FunctionContext {
     fn resources(&self) -> Option<&crate::Resources> {
         None
     }
+
+    /// The processor for `fn:transform`.
+    fn transformer(&self) -> Option<std::sync::Arc<dyn crate::Transformer>> {
+        self.resources().and_then(crate::Resources::transformer)
+    }
     /// A document already loaded by `fn:doc` during this evaluation (so
     /// that repeated calls return the same node, §14.6.1).
     fn cached_document(&self, uri: &str) -> Option<pegnix_xdm::Node> {
@@ -124,6 +129,21 @@ pub trait FunctionContext {
     /// of it is up to the host; by default it is ignored.
     fn trace(&mut self, value: &Sequence, label: Option<&str>) {
         let _ = (value, label);
+    }
+    /// The item that was the context item at the start of the whole
+    /// expression (`fn:current` of XSLT).
+    fn initial_item(&self) -> Option<&Item> {
+        None
+    }
+    /// What the host language keeps for its own functions, such as the
+    /// state of a transformation.
+    fn host(&self) -> Option<std::rc::Rc<dyn std::any::Any>> {
+        None
+    }
+    /// Lets the host change a document just loaded by `fn:doc` or
+    /// `fn:collection` (XSLT removes whitespace). By default it is kept.
+    fn prepare_document(&self, document: pegnix_xdm::Node) -> Result<pegnix_xdm::Node> {
+        Ok(document)
     }
     /// The in-scope schema definitions, if the host is schema-aware.
     fn schema(&self) -> Option<&dyn pegnix_xdm::SchemaComponents> {

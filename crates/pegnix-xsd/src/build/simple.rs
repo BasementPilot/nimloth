@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use pegnix_functions::SchemaPattern;
 use pegnix_xdm::chars::collapse_whitespace;
-use pegnix_xdm::schema::{ValueContext, Variety};
+use pegnix_xdm::schema::{TypeOwner, ValueContext, Variety};
 use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Node, Result, SchemaType};
 
 use super::{Builder, Scope, Source};
@@ -75,7 +75,7 @@ impl Builder<'_> {
                     return Err(schema_error("src-redefine.5", message, &definition));
                 }
                 let facets: Vec<Node> = children.into_iter().filter(|c| local(c) != "simpleType").collect();
-                self.restrict(base, &facets, scope, name.clone(), final_set, &definition)
+                self.restrict(base, &facets, scope, (name.clone(), self.owner(source)), final_set, &definition)
             }
         }
     }
@@ -86,7 +86,7 @@ impl Builder<'_> {
         base: TypeId,
         facets: &[Node],
         scope: &Scope,
-        name: Option<pegnix_xdm::QName>,
+        (name, owner): (Option<pegnix_xdm::QName>, Option<TypeOwner>),
         final_set: Derivations,
         node: &Node,
     ) -> Result<TypeDef> {
@@ -122,6 +122,8 @@ impl Builder<'_> {
             variety: base_xdm.variety.clone(),
             restricted_union,
             simple,
+            owner,
+            asserted: false,
         });
         let def = SimpleDef { final_set, method: Derivations::RESTRICTION, facets: effective };
         Ok(TypeDef { xdm, base: Some(base), kind: TypeKind::Simple(def) })
@@ -157,6 +159,8 @@ impl Builder<'_> {
             variety: Variety::List(item_xdm),
             restricted_union: false,
             simple: Some(facets.clone()),
+            owner: self.owner(source),
+            asserted: false,
         });
         let def = SimpleDef { final_set, method: Derivations::LIST, facets };
         Ok(TypeDef { xdm, base: Some(ANY_SIMPLE_TYPE), kind: TypeKind::Simple(def) })
@@ -192,6 +196,8 @@ impl Builder<'_> {
             variety: Variety::Union(members.iter().map(|m| self.xdm(*m)).collect()),
             restricted_union: false,
             simple: None,
+            owner: self.owner(source),
+            asserted: false,
         });
         check_union_size(&xdm)?;
         let def = SimpleDef { final_set, method: Derivations::UNION, facets: Arc::default() };

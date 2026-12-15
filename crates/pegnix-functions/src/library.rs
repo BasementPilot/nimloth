@@ -14,26 +14,77 @@ use crate::signature::FunctionSignature;
 /// converted according to the function conversion rules.
 pub type NativeFunction = fn(&mut dyn FunctionContext, &[Sequence]) -> Result<Sequence>;
 
+/// Like [`NativeFunction`], with data of its own: a function declared in
+/// another language, such as that of an `xsl:function`.
+pub type HostFunction = dyn Fn(&mut dyn FunctionContext, &[Sequence]) -> Result<Sequence> + Send + Sync;
+
+#[derive(Clone)]
+enum Implementation {
+    Native(NativeFunction),
+    Host(Arc<HostFunction>),
+}
+
 /// A function: its signature, implementation and properties.
+#[derive(Clone)]
 pub struct FunctionDefinition {
     signature: FunctionSignature,
-    implementation: NativeFunction,
+    implementation: Implementation,
     focus_dependent: bool,
     context_dependent: bool,
     unavailable: bool,
     constant_time: bool,
+    host: bool,
+    looked_up: Option<Arc<FunctionDefinition>>,
+    never_found: bool,
 }
 
 impl FunctionDefinition {
     /// Creates a definition.
     pub fn new(signature: FunctionSignature, implementation: NativeFunction) -> Self {
+        Self::with(signature, Implementation::Native(implementation))
+    }
+
+    /// Creates the definition of a function of the host language. Calls are
+    /// never evaluated at compile time.
+    pub fn of_host(signature: FunctionSignature, implementation: Arc<HostFunction>) -> Self {
+        Self { host: true, ..Self::with(signature, Implementation::Host(implementation)) }
+    }
+
+    /// Whether this is a function of the host language.
+    pub fn is_of_host(&self) -> bool {
+        self.host
+    }
+
+    /// What `fn:function-lookup` finds instead.
+    #[must_use]
+    pub fn when_looked_up(mut self, definition: FunctionDefinition) -> Self {
+        self.looked_up = Some(Arc::new(definition));
+        self
+    }
+
+    /// Hides the function from `fn:function-lookup`.
+    #[must_use]
+    pub fn never_found(mut self) -> Self {
+        self.never_found = true;
+        self
+    }
+
+    /// The definition for the function items of `fn:function-lookup`.
+    pub fn found(self: Arc<Self>) -> Option<Arc<Self>> {
+        if self.never_found { None } else { Some(self.looked_up.clone().unwrap_or(self)) }
+    }
+
+    fn with(signature: FunctionSignature, implementation: Implementation) -> Self {
         Self {
+            host: false,
             signature,
             implementation,
             focus_dependent: false,
             context_dependent: false,
             unavailable: false,
             constant_time: false,
+            looked_up: None,
+            never_found: false,
         }
     }
 
@@ -88,7 +139,10 @@ impl FunctionDefinition {
     pub fn invoke(&self, ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
         let walked = args.get(usize::from(self.constant_time)..).unwrap_or_default();
         ctx.budget().spend(walked.iter().fold(0u64, |sum, a| sum.saturating_add(sequence_cost(a))))?;
-        let result = (self.implementation)(ctx, args)?;
+        let result = match &self.implementation {
+            Implementation::Native(f) => f(ctx, args)?,
+            Implementation::Host(f) => f(ctx, args)?,
+        };
         if !self.constant_time {
             ctx.budget().spend(sequence_cost(&result))?;
             ctx.limits().check_sequence_length(result.len())?;
@@ -198,6 +252,82 @@ impl FunctionLibrary {
             }
         }
         errors
+    }
+}
+
+/// What calls the function of a [`HostClosure`].
+pub type HostCall =
+    dyn Fn(&mut dyn FunctionContext, &pegnix_xdm::Item, Vec<Sequence>) -> Result<Sequence> + Send + Sync;
+
+/// A function item that its host language calls: one that has left the
+/// program it belongs to.
+pub struct HostClosure {
+    /// The function, unless it is being destroyed.
+    function: Option<pegnix_xdm::Item>,
+    call: Arc<HostCall>,
+}
+
+impl HostClosure {
+    /// Wraps `function`.
+    pub fn new(function: pegnix_xdm::Item, call: Arc<HostCall>) -> Self {
+        Self { function: Some(function), call }
+    }
+
+    /// Calls the function.
+    ///
+    /// # Errors
+    ///
+    /// Those of the function.
+    pub fn call(&self, context: &mut dyn FunctionContext, arguments: Vec<Sequence>) -> Result<Sequence> {
+        match &self.function {
+            Some(function) => (self.call)(context, function, arguments),
+            None => Ok(Sequence::empty()),
+        }
+    }
+
+    fn inner(&self) -> Option<&dyn pegnix_xdm::FunctionItem> {
+        match &self.function {
+            Some(pegnix_xdm::Item::Function(function)) => Some(function.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for HostClosure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("HostClosure").field(&self.function).finish()
+    }
+}
+
+impl pegnix_xdm::FunctionItem for HostClosure {
+    fn name(&self) -> Option<pegnix_xdm::QName> {
+        self.inner()?.name()
+    }
+
+    fn arity(&self) -> usize {
+        self.inner().map_or(0, pegnix_xdm::FunctionItem::arity)
+    }
+
+    fn parameter_types(&self) -> Vec<pegnix_xdm::types::SequenceType> {
+        self.inner().map(pegnix_xdm::FunctionItem::parameter_types).unwrap_or_default()
+    }
+
+    fn return_type(&self) -> pegnix_xdm::types::SequenceType {
+        self.inner().map_or_else(pegnix_xdm::types::SequenceType::any, pegnix_xdm::FunctionItem::return_type)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn detach_items(&mut self) -> Vec<pegnix_xdm::Item> {
+        self.function.take().into_iter().collect()
+    }
+}
+
+impl Drop for HostClosure {
+    fn drop(&mut self) {
+        pegnix_xdm::drop_items(pegnix_xdm::FunctionItem::detach_items(self));
     }
 }
 

@@ -223,7 +223,7 @@ impl Node {
     /// The parent node.
     pub fn parent(&self) -> Option<Node> {
         if self.ns != 0 {
-            return Some(self.sibling(self.id));
+            return (self.id != 0).then(|| self.sibling(self.id));
         }
         let p = self.data().parent;
         (p != NONE && !(p == 0 && self.doc.data.parentless)).then(|| self.sibling(p))
@@ -231,7 +231,7 @@ impl Node {
 
     /// The root of the tree containing this node.
     pub fn root(&self) -> Node {
-        self.doc.root()
+        if self.ns != 0 && self.id == 0 { self.clone() } else { self.doc.root() }
     }
 
     /// Iterates over the nodes on `axis` in axis order (reverse document
@@ -420,6 +420,14 @@ impl Node {
         let bases = &self.doc.data.entity_bases;
         let i = bases.binary_search_by_key(&self.id, |(node, _)| *node).ok()?;
         bases.get(i).map(|(_, uri)| &**uri)
+    }
+
+    /// The line of an element in the text that was parsed, if that was
+    /// recorded.
+    pub fn line(&self) -> Option<u32> {
+        let lines = &self.doc.data.lines;
+        let i = lines.binary_search_by_key(&self.id, |(node, _)| *node).ok().filter(|_| self.ns == 0)?;
+        lines.get(i).map(|(_, line)| *line)
     }
 
     /// The document URI of a document node.

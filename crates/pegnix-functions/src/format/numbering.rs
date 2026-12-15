@@ -37,16 +37,45 @@ pub(crate) enum Numbering {
     Decimal(DigitPattern),
     /// Bijective numbering over an alphabet: `a`..`z`, `aa`, `ab`...
     Alphabetic(&'static [char]),
-    /// Consecutive symbols for 1..=`limit` (circled digits and similar).
-    Symbols {
-        first: char,
-        limit: u32,
-    },
+    /// Characters for whole numbers (circled digits and similar).
+    Symbols(&'static [Run]),
     Roman {
         upper: bool,
     },
     Words(WordCase),
 }
+
+/// Numbers from `.0` on, `.1` of them, have consecutive characters from `.2`
+/// on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Run(u32, u32, char);
+
+/// The sequences of characters for numbers, by the character for one.
+const SYMBOLS: &[(char, &[Run])] = &[
+    // Circled digits and numbers.
+    ('\u{2460}', &[Run(0, 1, '\u{24EA}'), Run(1, 20, '\u{2460}'), Run(21, 15, '\u{3251}'), Run(36, 15, '\u{32B1}')]),
+    // Parenthesized, with full stop, with comma.
+    ('\u{2474}', &[Run(1, 20, '\u{2474}')]),
+    ('\u{2488}', &[Run(0, 1, '\u{1F100}'), Run(1, 20, '\u{2488}')]),
+    ('\u{1F102}', &[Run(0, 10, '\u{1F101}')]),
+    // Double circled, negative circled, and the same without serifs.
+    ('\u{24F5}', &[Run(1, 10, '\u{24F5}')]),
+    ('\u{2776}', &[Run(0, 1, '\u{24FF}'), Run(1, 10, '\u{2776}'), Run(11, 10, '\u{24EB}')]),
+    ('\u{2780}', &[Run(0, 1, '\u{1F10B}'), Run(1, 10, '\u{2780}')]),
+    ('\u{278A}', &[Run(0, 1, '\u{1F10C}'), Run(1, 10, '\u{278A}')]),
+    // Parenthesized and circled ideographs.
+    ('\u{3220}', &[Run(1, 10, '\u{3220}')]),
+    ('\u{3280}', &[Run(1, 10, '\u{3280}')]),
+    // Aegean, Coptic epact, Rumi, Brahmi, Sinhala archaic, Mende Kikakui and
+    // counting rods; the characters for tens follow those for units.
+    ('\u{10107}', &[Run(1, 10, '\u{10107}')]),
+    ('\u{102E1}', &[Run(1, 10, '\u{102E1}')]),
+    ('\u{10E60}', &[Run(1, 10, '\u{10E60}')]),
+    ('\u{11052}', &[Run(1, 10, '\u{11052}')]),
+    ('\u{111E1}', &[Run(1, 10, '\u{111E1}')]),
+    ('\u{1E8C7}', &[Run(1, 9, '\u{1E8C7}')]),
+    ('\u{1D360}', &[Run(1, 9, '\u{1D360}')]),
+];
 
 const LATIN_LOWER: [char; 26] = [
     'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w',
@@ -147,11 +176,14 @@ pub(crate) fn primary_token(token: &str) -> Result<Numbering> {
         "w" => Numbering::Words(WordCase::Lower),
         "W" => Numbering::Words(WordCase::Upper),
         "Ww" => Numbering::Words(WordCase::Title),
-        // Circled, parenthesized and full-stop digits 1..20.
-        "\u{2460}" | "\u{2474}" | "\u{2488}" => {
-            Numbering::Symbols { first: token.chars().next().unwrap_or('1'), limit: 20 }
+        _ => {
+            let mut chars = token.chars();
+            let one = chars.next().filter(|_| chars.next().is_none());
+            match SYMBOLS.iter().find(|(c, _)| Some(*c) == one) {
+                Some((_, runs)) => Numbering::Symbols(runs),
+                None => Numbering::Decimal(DigitPattern { zero: '0', mandatory: 1, width: 1, separators: Vec::new() }),
+            }
         }
-        _ => Numbering::Decimal(DigitPattern { zero: '0', mandatory: 1, width: 1, separators: Vec::new() }),
     };
     Ok(numbering)
 }
@@ -258,11 +290,16 @@ const ONES: [&str; 20] = [
 const TENS: [&str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
 const SCALES: [&str; 7] = ["", "thousand", "million", "billion", "trillion", "quadrillion", "quintillion"];
 
-fn below_thousand(n: u128, out: &mut Vec<String>) {
+/// `and` stands before the tens and ones, also if there is no hundred but
+/// something larger (F&O 3.1 §4.6.1: "one hundred and twenty-three").
+fn below_thousand(n: u128, last: bool, out: &mut Vec<String>) {
     let (h, rest) = (n / 100, n % 100);
     if h > 0 {
         out.push(ONES[h as usize].to_owned());
         out.push("hundred".to_owned());
+    }
+    if rest > 0 && (h > 0 || last && !out.is_empty()) {
+        out.push("and".to_owned());
     }
     if rest >= 20 {
         let t = TENS[(rest / 10) as usize];
@@ -291,7 +328,7 @@ fn cardinal_words(n: u128) -> Option<Vec<String>> {
         if *g == 0 {
             continue;
         }
-        below_thousand(*g, &mut out);
+        below_thousand(*g, i == 0, &mut out);
         if i > 0 {
             out.push(SCALES[i].to_owned());
         }
@@ -355,7 +392,11 @@ impl Style<'_> {
         Some(match case {
             WordCase::Lower => words.to_lowercase(),
             WordCase::Upper => words.to_uppercase(),
-            WordCase::Title => words.split(' ').map(capitalize).collect::<Vec<_>>().join(" "),
+            WordCase::Title => {
+                // The example of F&O 3.1 §9.8.5 is "Two Thousand and Two".
+                let word = |w: &str| if w == "and" { w.to_owned() } else { capitalize(w) };
+                words.split(' ').map(word).collect::<Vec<_>>().join(" ")
+            }
         })
     }
 
@@ -376,12 +417,14 @@ pub(crate) fn format_unsigned(digits: &str, numbering: &Numbering, style: Style<
             Some(v) if v > 0 => alphabetic(v, alphabet),
             _ => fallback(),
         },
-        Numbering::Symbols { first, limit } => match value {
-            Some(v) if v >= 1 && v <= u128::from(*limit) => {
-                char::from_u32(u32::from(*first) + v as u32 - 1).map_or_else(fallback, String::from)
-            }
-            _ => fallback(),
-        },
+        Numbering::Symbols(runs) => {
+            let value = value.and_then(|v| u32::try_from(v).ok());
+            let symbol = value.and_then(|v| {
+                let Run(first, _, symbol) = runs.iter().find(|r| v >= r.0 && v - r.0 < r.1)?;
+                char::from_u32(u32::from(*symbol) + v - first)
+            });
+            symbol.map_or_else(fallback, String::from)
+        }
         Numbering::Roman { upper } => match value {
             Some(v) if (1..5000).contains(&v) => roman(v, *upper),
             _ => fallback(),
@@ -438,9 +481,9 @@ mod tests {
         }));
         for n in numbers.filter(|n| *n < 1_000_000_000_000_000_000) {
             let digits = n.to_string();
-            for (ordinal, set) in [(false, "%spellout-cardinal"), (true, "%spellout-ordinal")] {
+            for (ordinal, set) in [(false, "%spellout-cardinal-verbose"), (true, "%spellout-ordinal-verbose")] {
                 let own = styled(&digits, "w", "en", ordinal, None);
-                assert_eq!(styled(&digits, "w", "en", ordinal, Some(set)), own);
+                assert_eq!(styled(&digits, "w", "en", ordinal, Some(set)).replace(',', ""), own);
                 for tag in ["da", "de", "es", "fr", "it", "nl", "nn", "no", "pl", "pt", "pt-PT", "sv"] {
                     for variant in [None, Some("-a"), Some("-e"), Some("-er"), Some("-s")] {
                         let words = styled(&digits, "w", tag, ordinal, variant);
@@ -472,7 +515,7 @@ mod tests {
     fn sequences() {
         assert_eq!(fmt("28", "a"), "ab");
         assert_eq!(fmt("1999", "I"), "MCMXCIX");
-        assert_eq!(fmt("123", "w"), "one hundred twenty-three");
+        assert_eq!(fmt("123", "w"), "one hundred and twenty-three");
         assert_eq!(fmt("0", "Ww"), "Zero");
         assert_eq!(styled("100", "w", "en", true, None), "one hundredth");
         assert_eq!(styled("21", "Ww", "en", true, None), "Twenty-First");

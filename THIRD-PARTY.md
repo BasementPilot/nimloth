@@ -40,6 +40,9 @@ to the form that Pegnix needs:
 - `crates/pegnix-xsd/src/functions.xsd`: XPath and XQuery Functions and
   Operators 3.1, <https://www.w3.org/TR/2017/REC-xpath-functions-31-20170321/>.
   Copyright (c) 2017 World Wide Web Consortium.
+- `crates/pegnix-xsd/src/xml.xsd` follows the schema document for the XML
+  namespace, <https://www.w3.org/2001/xml.xsd>.
+  Copyright (c) 2009 World Wide Web Consortium.
 
 W3C Software and Document License: [LICENSES/W3C.txt](LICENSES/W3C.txt)
 

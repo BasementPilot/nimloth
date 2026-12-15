@@ -166,7 +166,7 @@ impl Parser<'_> {
                 if is_kind_test {
                     let test = self.kind_test()?;
                     let axis = match &test {
-                        KindTest::Attribute(_) => Axis::Attribute,
+                        KindTest::Attribute(_) | KindTest::SchemaAttribute(_) => Axis::Attribute,
                         KindTest::NamespaceNode => Axis::Namespace,
                         _ => Axis::Child,
                     };
@@ -224,7 +224,7 @@ impl Parser<'_> {
                 Ok(NodeTest::Namespace(if uri.is_empty() { None } else { Some(Arc::from(uri)) }))
             }
             ref t if Self::is_eqname(t) => {
-                let kind = if principal == NodeKind::Attribute { NameKind::None } else { NameKind::Element };
+                let kind = if principal == NodeKind::Element { NameKind::Element } else { NameKind::None };
                 Ok(NodeTest::Name(self.eqname(kind)?))
             }
             _ => Err(self.unexpected("a node test")),

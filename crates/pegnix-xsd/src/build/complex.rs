@@ -32,7 +32,7 @@ impl Builder<'_> {
     }
 
     pub(super) fn complex_type(&mut self, source: &Source) -> Result<TypeDef> {
-        let Source { node, scope, name } = source;
+        let Source { node, scope, .. } = source;
         let children = schema_children(node);
         let wrapper = children.first().filter(|c| matches!(local(c).as_str(), "simpleContent" | "complexContent"));
         let derivation = wrapper.and_then(|w| schema_children(w).into_iter().next());
@@ -131,7 +131,7 @@ impl Builder<'_> {
             Some(text) => derivations(&text, DERIVED),
             None => document.map_or(Derivations::NONE, |d| d.final_default.intersect(DERIVED)),
         };
-        let xdm = self.complex_xdm(name.clone(), base, &content);
+        let xdm = self.complex_xdm(source, base, &content, !assertions.is_empty());
         let def = ComplexDef {
             is_abstract: is_true(node, "abstract"),
             block,
@@ -195,7 +195,7 @@ impl Builder<'_> {
         if facets.is_empty() && !super::simple::is_special(&self.xdm(start)) {
             return Ok(ContentType::Simple(start));
         }
-        let def = self.restrict(start, &facets, &scope.plain(), None, Derivations::NONE, node)?;
+        let def = self.restrict(start, &facets, &scope.plain(), (None, None), Derivations::NONE, node)?;
         Ok(ContentType::Simple(self.add_type(def.xdm, def.base, def.kind)))
     }
 
