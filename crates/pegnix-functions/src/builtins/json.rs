@@ -488,6 +488,10 @@ fn xml_to_json(root: &Node) -> Result<String> {
                         }
                         keyed.push(Some(rendered));
                     } else {
+                        // Only members of a map have keys (Appendix C.2).
+                        if m.attribute(None, "key").is_some() || m.attribute(None, "escaped-key").is_some() {
+                            return Err(invalid_xml("an array member cannot have a key"));
+                        }
                         keyed.push(None);
                     }
                 }
@@ -513,6 +517,10 @@ fn fn_xml_to_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
     };
     let root = match node.kind() {
         NodeKind::Document => {
+            // "exactly one element child and no text node children"
+            if node.children().any(|c| c.kind() == NodeKind::Text) {
+                return Err(invalid_xml("the document must not contain text outside its element"));
+            }
             let elements = member_elements(node)?;
             match elements.as_slice() {
                 [e] => e.clone(),

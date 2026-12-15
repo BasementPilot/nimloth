@@ -81,86 +81,55 @@ impl CharSet {
     /// The set extended by every character related to one of its members
     /// by default case mappings (for case-insensitive matching).
     pub(crate) fn case_closure(&self) -> Self {
-        let (members, groups) = case_groups();
         let mut extra = Vec::new();
-        for (cp, group) in members {
-            if char::from_u32(*cp).is_some_and(|c| self.contains(c)) {
-                if let Some(g) = groups.get(*group) {
-                    extra.extend(g.iter().map(|m| (*m, *m)));
-                }
+        for (c, variants) in case_table() {
+            if self.contains(*c) {
+                extra.extend(variants.iter().map(|v| (u32::from(*v), u32::from(*v))));
             }
         }
         if extra.is_empty() { self.clone() } else { self.union(&Self::from_ranges(extra)) }
     }
 }
 
-type CaseGroups = (Vec<(u32, usize)>, Vec<Vec<u32>>);
+/// Whether two characters are case-variants (F&O 3.1 §5.6.2): their
+/// `fn:lower-case` or their `fn:upper-case` forms are equal.
+pub(crate) fn are_case_variants(a: char, b: char) -> bool {
+    a.to_lowercase().eq(b.to_lowercase()) || a.to_uppercase().eq(b.to_uppercase())
+}
 
-/// Equivalence classes of characters under simple case mappings: every
-/// cased character with the index of its class, and the classes.
-fn case_groups() -> &'static CaseGroups {
-    static GROUPS: std::sync::OnceLock<CaseGroups> = std::sync::OnceLock::new();
-    GROUPS.get_or_init(|| {
-        let mut ids: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
-        let mut groups: Vec<Vec<u32>> = Vec::new();
+/// Every character that has case-variants, with those variants.
+fn case_table() -> &'static [(char, Vec<char>)] {
+    static TABLE: std::sync::OnceLock<Vec<(char, Vec<char>)>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        use std::collections::{BTreeSet, HashMap};
+        // Characters changed by a mapping, and the targets of the mappings.
+        let mut cased = BTreeSet::new();
         for c in (0..=MAX).filter_map(char::from_u32) {
-            let variants = case_variants(c);
-            if variants.iter().all(|v| *v == c) {
-                continue;
-            }
-            // Merge the classes of `c` and all its variants.
-            let mut target: Option<usize> = None;
-            for v in variants {
-                let cp = u32::from(v);
-                match (ids.get(&cp).copied(), target) {
-                    (Some(g), None) => target = Some(g),
-                    (Some(g), Some(t)) if g != t => {
-                        let moved = std::mem::take(&mut groups[g]);
-                        for m in &moved {
-                            ids.insert(*m, t);
-                        }
-                        groups[t].extend(moved);
+            for mapped in [c.to_lowercase().collect::<Vec<_>>(), c.to_uppercase().collect()] {
+                if mapped != [c] {
+                    cased.insert(c);
+                    if let [target] = mapped[..] {
+                        cased.insert(target);
                     }
-                    _ => {}
-                }
-            }
-            let t = target.unwrap_or_else(|| {
-                groups.push(Vec::new());
-                groups.len() - 1
-            });
-            for v in variants {
-                let cp = u32::from(v);
-                if ids.get(&cp) != Some(&t) {
-                    ids.insert(cp, t);
-                    groups[t].push(cp);
                 }
             }
         }
-        (ids.into_iter().collect(), groups)
+        let mut by_lower: HashMap<String, Vec<char>> = HashMap::new();
+        let mut by_upper: HashMap<String, Vec<char>> = HashMap::new();
+        for c in &cased {
+            by_lower.entry(c.to_lowercase().collect()).or_default().push(*c);
+            by_upper.entry(c.to_uppercase().collect()).or_default().push(*c);
+        }
+        cased
+            .iter()
+            .map(|c| {
+                let mut variants = by_lower.get(&c.to_lowercase().collect::<String>()).cloned().unwrap_or_default();
+                variants.extend(by_upper.get(&c.to_uppercase().collect::<String>()).into_iter().flatten());
+                variants.retain(|v| v != c);
+                (*c, variants)
+            })
+            .collect()
     })
-}
-
-fn single_lower(c: char) -> char {
-    let mut it = c.to_lowercase();
-    match (it.next(), it.next()) {
-        (Some(l), None) => l,
-        _ => c,
-    }
-}
-
-fn single_upper(c: char) -> char {
-    let mut it = c.to_uppercase();
-    match (it.next(), it.next()) {
-        (Some(u), None) => u,
-        _ => c,
-    }
-}
-
-/// Characters related to `c` by simple (single-character) default case
-/// mappings, including `c` itself.
-pub(crate) fn case_variants(c: char) -> [char; 5] {
-    let (l, u) = (single_lower(c), single_upper(c));
-    [c, l, u, single_upper(l), single_lower(u)]
 }
 
 impl CharSet {

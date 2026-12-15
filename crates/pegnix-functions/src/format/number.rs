@@ -412,34 +412,30 @@ pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &Dec
         Some(p) => Some(analyse(p, df)?),
         None => None,
     };
-    // Percent and per-mille scaling happen in the value's own type, so a
-    // double can overflow to infinity (§4.7.5).
-    let scaled;
-    let multiplier = if positive.percent || negative.as_ref().is_some_and(|n| n.percent) {
-        100.0
-    } else if positive.per_mille || negative.as_ref().is_some_and(|n| n.per_mille) {
-        1000.0
-    } else {
-        1.0
-    };
-    let value = match value {
-        Some(AtomicValue::Double(d)) if multiplier != 1.0 => {
-            scaled = AtomicValue::Double(d * multiplier);
-            Some(&scaled)
-        }
-        Some(AtomicValue::Float(f)) if multiplier != 1.0 => {
-            scaled = AtomicValue::Float(f * multiplier as f32);
-            Some(&scaled)
-        }
-        other => other,
-    };
-    let binary = matches!(value, Some(AtomicValue::Double(_) | AtomicValue::Float(_)));
-    let Some((is_negative, magnitude)) = value.and_then(decompose) else {
+    let Some((is_negative, _)) = value.and_then(decompose) else {
         return Ok(df.nan.clone());
     };
+    // The sign selects the sub-picture; only that sub-picture's percent or
+    // per-mille sign scales the value (§4.7.5 steps 2 and 3).
     let sp = match (&negative, is_negative) {
         (Some(n), true) => n,
         _ => &positive,
+    };
+    let multiplier = match (sp.percent, sp.per_mille) {
+        (true, _) => 100.0,
+        (_, true) => 1000.0,
+        _ => 1.0,
+    };
+    // Scaling happens in the value's own type, so a double can overflow to
+    // infinity.
+    let scaled = match value {
+        Some(AtomicValue::Double(d)) => Some(AtomicValue::Double(d * multiplier)),
+        Some(AtomicValue::Float(f)) => Some(AtomicValue::Float(f * multiplier as f32)),
+        _ => None,
+    };
+    let binary = scaled.is_some();
+    let Some((_, magnitude)) = scaled.as_ref().or(value).and_then(decompose) else {
+        return Ok(df.nan.clone());
     };
     let (prefix, suffix) = if is_negative && negative.is_none() {
         (format!("{}{}", df.minus_sign, sp.prefix), sp.suffix.clone())
@@ -537,6 +533,12 @@ mod tests {
         assert_eq!(f(f64::NAN, "0"), "NaN");
         assert_eq!(f(f64::NEG_INFINITY, "0"), "-Infinity");
         assert_eq!(f(-1.0, "0;(0)"), "(1)");
+        // Only the selected sub-picture scales the value.
+        assert_eq!(f(-0.5, "0%;(0.0)"), "(0.5)");
+        assert_eq!(f(0.5, "0.0;0%"), "0.5");
+        assert_eq!(f(-0.5, "0.0;0%"), "50%");
+        assert_eq!(f(-0.5, "0%;0\u{2030}"), "500\u{2030}");
+        assert_eq!(d("-0.5", "0%;(0.0)"), "(0.5)");
         assert_eq!(f(0.5, "#"), "0");
         assert_eq!(f(1.5, "#"), "2");
     }

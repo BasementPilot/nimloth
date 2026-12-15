@@ -4,6 +4,26 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Fixed (specification review of milestone 6)
+- `format-number`: only the selected sub-picture's percent or per-mille
+  sign scales doubles and floats (`0%;(0.0)` scaled negative values too).
+- Serialization: NEL, LINE SEPARATOR and control characters are written as
+  references; CDATA sections and encodings; `SEPM0004`, `SEPM0009`,
+  `SERE0008`, `SERE0015`, `SESU0013`; `xml:space` and nested
+  `suppress-indentation`; HTML boolean attributes, `escape-uri-attributes`,
+  replacement of existing Content-Type `meta` elements, no whitespace next
+  to inline elements.
+- Regular expressions: `$` in multi-line mode does not match after a final
+  newline; case variants follow the definition of F&O §5.6.2 exactly.
+- `unparsed-text`: an explicit encoding wins over a byte order mark;
+  `FOUT1200` when an assumed encoding fails.
+- `xml-to-json` rejects keys on array members and text next to the root.
+- `load-xquery-module` has its specified signature again.
+- `unparsed-text-lines` checks the sequence length limit.
+
+### Added
+- The facade exports `serialize_sequence`, `OutputParams` and `Method`.
+
 ### Performance (milestone 8)
 - `exists`, `empty`, `boolean`, `not` and conditions over paths of axis
   steps stop at the first node (5.6 ms → 3 µs on the benchmark library).

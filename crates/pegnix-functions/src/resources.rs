@@ -186,17 +186,22 @@ fn file_path(uri: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Decodes a text resource (F&O 3.1 §14.8.1): a byte order mark wins,
-/// otherwise `encoding` (default UTF-8) is used. Supported encodings are
-/// UTF-8, UTF-16 (LE/BE), ISO-8859-1 and US-ASCII. Characters that are
-/// not XML characters raise `FOUT1190`.
+/// Decodes a text resource (F&O 3.1 §14.6.5): `encoding` is used if given;
+/// otherwise a byte order mark, then UTF-8. Supported encodings are UTF-8,
+/// UTF-16 (LE/BE), ISO-8859-1 and US-ASCII. Undecodable octets raise
+/// `FOUT1190`, or `FOUT1200` when the encoding had to be assumed;
+/// characters that XML does not permit raise `FOUT1190`.
 pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
-    let bad = |m: &str| Error::new("FOUT1190", m.to_owned());
+    let code = if encoding.is_some() { "FOUT1190" } else { "FOUT1200" };
+    let bad = |m: &str| Error::new(code, m.to_owned());
+    let requested = encoding.map(|e| e.trim().to_ascii_uppercase());
+    let utf16 = requested.as_deref().is_none_or(|e| e.starts_with("UTF-16"));
+    let utf8 = requested.as_deref().is_none_or(|e| matches!(e, "UTF-8" | "UTF8"));
     let (bytes, encoding) = match bytes {
-        [0xEF, 0xBB, 0xBF, rest @ ..] => (rest, "UTF-8".to_owned()),
-        [0xFF, 0xFE, rest @ ..] => (rest, "UTF-16LE".to_owned()),
-        [0xFE, 0xFF, rest @ ..] => (rest, "UTF-16BE".to_owned()),
-        _ => (bytes, encoding.map_or_else(|| "UTF-8".to_owned(), |e| e.trim().to_ascii_uppercase())),
+        [0xEF, 0xBB, 0xBF, rest @ ..] if utf8 => (rest, "UTF-8".to_owned()),
+        [0xFF, 0xFE, rest @ ..] if utf16 => (rest, "UTF-16LE".to_owned()),
+        [0xFE, 0xFF, rest @ ..] if utf16 => (rest, "UTF-16BE".to_owned()),
+        _ => (bytes, requested.unwrap_or_else(|| "UTF-8".to_owned())),
     };
     let text = match encoding.replace('_', "-").as_str() {
         "UTF-8" | "UTF8" => String::from_utf8(bytes.to_vec()).map_err(|_| bad("the resource is not valid UTF-8"))?,
@@ -221,7 +226,10 @@ pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String
         other => return Err(bad(&format!("unsupported encoding {other}"))),
     };
     if let Some(c) = text.chars().find(|c| !pegnix_xdm::chars::is_xml_char(*c)) {
-        return Err(bad(&format!("the resource contains the non-XML character U+{:04X}", u32::from(c))));
+        return Err(Error::new(
+            "FOUT1190",
+            format!("the resource contains the non-XML character U+{:04X}", u32::from(c)),
+        ));
     }
     Ok(text)
 }
@@ -242,7 +250,10 @@ mod tests {
         assert_eq!(decode_text(b"\xEF\xBB\xBFabc", None).unwrap(), "abc");
         assert_eq!(decode_text(b"\xFF\xFEa\x00", None).unwrap(), "a");
         assert_eq!(decode_text(b"\xE9", Some("iso-8859-1")).unwrap(), "\u{e9}");
-        assert!(decode_text(b"\xE9", None).unwrap_err().is("FOUT1190"));
+        assert!(decode_text(b"\xE9", None).unwrap_err().is("FOUT1200"));
+        // An explicit encoding wins over a byte order mark.
+        assert!(decode_text(b"\xFF\xFEa\x00", Some("utf-8")).unwrap_err().is("FOUT1190"));
+        assert_eq!(decode_text(b"\xFF\xFEa\x00", Some("utf-16")).unwrap(), "a");
         assert!(decode_text(b"a", Some("EBCDIC")).unwrap_err().is("FOUT1190"));
         assert!(decode_text(b"\x01", None).unwrap_err().is("FOUT1190"));
     }

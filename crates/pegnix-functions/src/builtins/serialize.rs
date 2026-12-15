@@ -28,9 +28,9 @@ fn invalid_value(name: &str, value: &str) -> Error {
 
 fn method(name: &str, value: &AtomicValue) -> Result<Method> {
     match value {
-        AtomicValue::QName(q) if q.namespace().is_some() => {
-            Err(Error::new("SEPM0016", format!("unsupported output method {}", q.lexical())))
-        }
+        // Methods in a namespace are implementation-defined (Pegnix has
+        // none); a QName in no namespace is not allowed.
+        AtomicValue::QName(q) => Err(Error::new("SEPM0016", format!("unsupported output method {}", q.eqname()))),
         other => {
             let text = other.string_value();
             Method::from_name(text.trim()).ok_or_else(|| invalid_value(name, &text))
@@ -288,6 +288,13 @@ fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
     };
     let mut output = params.output;
     output.max_length = ctx.limits().max_string_length;
+    output.normalize_nfc = Some(|s| normalize(s, NormalizationForm::Nfc));
+    // A zero-length identifier means "absent" (§14.7.3).
+    output.doctype_public = output.doctype_public.filter(|v| !v.is_empty());
+    output.doctype_system = output.doctype_system.filter(|v| !v.is_empty());
+    if matches!(output.json_node_output_method, Method::Json | Method::Adaptive) {
+        return Err(invalid_value("json-node-output-method", "json or adaptive"));
+    }
     let mut text = serialize_sequence(a[0].as_slice(), &output)?;
     if let Some(form) = params.normalization.as_deref().map(str::to_uppercase) {
         let form = match form.as_str() {

@@ -4,7 +4,7 @@
 
 use pegnix_xdm::{Error, Result};
 
-use super::charset::case_variants;
+use super::charset::are_case_variants;
 use super::program::{Inst, Program};
 
 /// Maximum number of steps of one search without memoization.
@@ -65,7 +65,7 @@ impl Machine<'_> {
     }
 
     fn chars_equal(&self, a: char, b: char) -> bool {
-        a == b || (self.case_insensitive && case_variants(a).iter().any(|v| case_variants(b).contains(v)))
+        a == b || (self.case_insensitive && are_case_variants(a, b))
     }
 
     /// Searches `input` from `start`; returns the capture slots of the
@@ -190,7 +190,10 @@ impl Machine<'_> {
                         pc += 1;
                     }
                     Inst::LineEnd => {
-                        if pos != input.len() && input.get(pos) != Some(&'\n') {
+                        // Before a newline, or at the end of an input that
+                        // does not end with one (F&O §5.6.2).
+                        let at_end = pos == input.len() && input.last() != Some(&'\n');
+                        if !at_end && input.get(pos) != Some(&'\n') {
                             break;
                         }
                         pc += 1;

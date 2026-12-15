@@ -84,7 +84,7 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` raises FOJS0004 (not schema-aware) |
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
-| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored); `escape-uri-attributes` not applied |
+| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored); XHTML namespace-prefix normalization for version 5.0 not applied |
 
 ## Static analysis
 
@@ -130,6 +130,8 @@ Dynamic errors (such as division by zero) are never raised statically.
 - `format-*`: English; ordinals and words as in "twenty-first"; unknown
   numbering sequences fall back to decimal digits.
 - `parse-json` numbers become `xs:double`; `liberal=true` changes nothing.
+- The formatting, regex, JSON, resource and serialization rules were
+  checked against the W3C texts (F&O 3.1 and Serialization 3.1), not only QT3.
 - `serialize`: `omit-xml-declaration` defaults to `yes`; output beyond the
   string length limit raises XPDY0130.
 - Resources (doc, unparsed-text, collections, environment variables) are

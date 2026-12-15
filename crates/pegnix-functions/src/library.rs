@@ -19,12 +19,29 @@ pub struct FunctionDefinition {
     implementation: NativeFunction,
     focus_dependent: bool,
     context_dependent: bool,
+    unavailable: bool,
 }
 
 impl FunctionDefinition {
     /// Creates a definition.
     pub fn new(signature: FunctionSignature, implementation: NativeFunction) -> Self {
-        Self { signature, implementation, focus_dependent: false, context_dependent: false }
+        Self { signature, implementation, focus_dependent: false, context_dependent: false, unavailable: false }
+    }
+
+    /// Marks an optional function this processor cannot provide: every call
+    /// raises the implementation's error. The arguments are not converted,
+    /// so that error takes precedence over errors in them (XPath 3.1
+    /// §2.3.4 lets a processor choose which of several errors to raise).
+    #[must_use]
+    pub fn unavailable(mut self) -> Self {
+        self.unavailable = true;
+        self.context_dependent = true;
+        self
+    }
+
+    /// Whether calls always fail (see [`FunctionDefinition::unavailable`]).
+    pub fn is_unavailable(&self) -> bool {
+        self.unavailable
     }
 
     /// Marks the function as depending on the focus (context item,

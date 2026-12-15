@@ -129,6 +129,19 @@ impl Evaluator<'_> {
     /// when the shortcut does not apply (the caller evaluates normally, so
     /// errors are reported as usual).
     pub(super) fn nonempty_path(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<bool>> {
+        self.visit_path(ir, focus, &mut |_, _| Ok(true))
+    }
+
+    /// Visits the nodes selected by a path of position-independent axis
+    /// steps, depth first (not in document order, possibly repeating a
+    /// node), until `stop` returns true. Returns whether it stopped, or
+    /// `None` when `ir` is not such a path.
+    pub(super) fn visit_path(
+        &mut self,
+        ir: &Ir,
+        focus: Option<&Focus>,
+        stop: &mut dyn FnMut(&mut Self, &Node) -> Result<bool>,
+    ) -> Result<Option<bool>> {
         // Flatten `a/b/c` into a head expression and the axis steps after it.
         let mut steps: Vec<&Ir> = Vec::new();
         let mut current = ir;
@@ -161,7 +174,7 @@ impl Evaluator<'_> {
             };
             let mut all = vec![head];
             all.extend(steps);
-            return self.nonempty_steps(&all, &node).map(Some);
+            return self.visit_steps(&all, &node, stop).map(Some);
         }
         if steps.is_empty() {
             return Ok(None);
@@ -172,7 +185,7 @@ impl Evaluator<'_> {
         }
         for item in input.iter() {
             if let Some(node) = item.as_node() {
-                if self.nonempty_steps(&steps, node)? {
+                if self.visit_steps(&steps, node, stop)? {
                     return Ok(Some(true));
                 }
             }
@@ -193,11 +206,16 @@ impl Evaluator<'_> {
         }
     }
 
-    /// Whether applying `steps` (position-independent axis steps) from
-    /// `node` yields a node, searching depth first.
-    fn nonempty_steps(&mut self, steps: &[&Ir], node: &Node) -> Result<bool> {
+    /// Applies `steps` (position-independent axis steps) from `node`
+    /// depth first, calling `stop` on every node reached by the last step.
+    fn visit_steps(
+        &mut self,
+        steps: &[&Ir],
+        node: &Node,
+        stop: &mut dyn FnMut(&mut Self, &Node) -> Result<bool>,
+    ) -> Result<bool> {
         let Some((first, rest)) = steps.split_first() else {
-            return Ok(true);
+            return stop(self, node);
         };
         if self.guard.exhausted() {
             return Err(Error::dynamic_limit("path expression is nested too deeply"));
@@ -214,7 +232,7 @@ impl Evaluator<'_> {
                     break;
                 }
             }
-            if selected && self.nonempty_steps(rest, &candidate)? {
+            if selected && self.visit_steps(rest, &candidate, stop)? {
                 return Ok(true);
             }
         }

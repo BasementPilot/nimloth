@@ -55,14 +55,13 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add_focus("path", &[], "xs:string?", |ctx, _| Ok(path(Some(&node_of(context_item(ctx)?)?))));
     r.add("path", &["node()?"], "xs:string?", |_, a| Ok(path(opt_node(&a[0]))));
     // Pegnix is an XPath processor: there is no XQuery or XSLT processor
-    // behind these optional functions (F&O 3.1 §17.6.1, §17.6.2). Any
-    // call reports the missing processor, whatever the arguments.
-    for params in [&["item()*"][..], &["item()*", "item()*"][..]] {
-        r.add_context("load-xquery-module", params, "map(*)", |_, _| {
+    // behind these optional functions (F&O 3.1 §16.3.1, §16.3.2).
+    for params in [&["xs:string"][..], &["xs:string", "map(*)"][..]] {
+        r.add_unavailable("load-xquery-module", params, "map(*)", |_, _| {
             Err(Error::new("FOQM0006", "no XQuery processor is available"))
         });
     }
-    r.add_context("transform", &["map(*)"], "map(*)", |_, _| {
+    r.add_unavailable("transform", &["map(*)"], "map(*)", |_, _| {
         Err(Error::new("FOXT0004", "XSLT transformation is not available in this processor"))
     });
     r.add("default-language", &[], "xs:language", |_, _| {

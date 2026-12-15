@@ -131,7 +131,10 @@ fn fn_unparsed_text_lines(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Resu
     };
     let encoding = a.get(1).map(string_arg);
     let text = text_resource(ctx, &href, encoding.as_deref())?;
-    Ok(lines(&text).into_iter().map(|l| Item::Atomic(AtomicValue::string(l.as_str()))).collect())
+    ctx.limits().check_string_length(text.len())?;
+    let lines = lines(&text);
+    ctx.limits().check_sequence_length(lines.len())?;
+    Ok(lines.into_iter().map(|l| Item::Atomic(AtomicValue::string(l.as_str()))).collect())
 }
 
 fn fn_unparsed_text_available(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {

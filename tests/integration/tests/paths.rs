@@ -270,3 +270,23 @@ fn positional_windows_match_general_predicates() {
         pegnix_integration_tests::eval(&doc, "count(//*[position() + 0 le 1][last()])").unwrap()
     );
 }
+
+/// `some`/`every` over paths visit nodes without building the sequence;
+/// results must match the materialized evaluation (`(path, ())` defeats it).
+#[test]
+fn quantifiers_over_paths_match_full_evaluation() {
+    let doc = pegnix_integration_tests::fixture("books.xml");
+    for path in ["//book", "//book/title", "//title/ancestor::*", "//@*", "//book[@id = 'none']"] {
+        for cond in ["exists($x/@id)", "name($x) = 'book'", "string-length(string($x)) > 3", "$x is $x"] {
+            for q in ["some", "every"] {
+                let fast = format!("{q} $x in {path} satisfies {cond}");
+                let slow = format!("{q} $x in ({path}, ()) satisfies {cond}");
+                assert_eq!(
+                    pegnix_integration_tests::eval(&doc, &fast).unwrap(),
+                    pegnix_integration_tests::eval(&doc, &slow).unwrap(),
+                    "{fast}"
+                );
+            }
+        }
+    }
+}

@@ -188,6 +188,16 @@ impl Evaluator<'_> {
         body: &Ir,
         focus: Option<&Focus>,
     ) -> Value {
+        // Over a path of axis steps the bound nodes are visited without
+        // building the sequence; order and repetitions do not change the
+        // result of `some`/`every`.
+        let mut decisive = |ev: &mut Self, node: &pegnix_xdm::Node| -> Result<bool> {
+            ev.set_local(slot, Sequence::one(pegnix_xdm::Item::Node(node.clone())));
+            Ok(ev.ebv(body, focus)? != every)
+        };
+        if let Some(stopped) = self.visit_path(input, focus, &mut decisive)? {
+            return Ok(Sequence::from(if stopped { !every } else { every }));
+        }
         let input = self.eval(input, focus)?;
         for item in input.iter() {
             self.set_local(slot, Sequence::one(item.clone()));

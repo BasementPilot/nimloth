@@ -93,6 +93,9 @@ impl Evaluator<'_> {
         values: Vec<Sequence>,
         spans: &[pegnix_xdm::Span],
     ) -> Result<Vec<Sequence>> {
+        if function.is_unavailable() {
+            return Ok(values);
+        }
         let signature = function.signature();
         values
             .into_iter()

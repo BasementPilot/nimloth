@@ -58,7 +58,7 @@ fn text() {
     assert_eq!(run("string-join(unparsed-text-lines('t.txt'), '|')", sample()).unwrap(), "line 1|line 2");
     assert_eq!(run("unparsed-text('latin1.txt', 'iso-8859-1')", sample()).unwrap(), "\u{e9}");
     assert_eq!(run("unparsed-text-available('latin1.txt')", sample()).unwrap(), "false");
-    assert_eq!(code(&run("unparsed-text('latin1.txt')", sample()).unwrap_err()), "FOUT1190");
+    assert_eq!(code(&run("unparsed-text('latin1.txt')", sample()).unwrap_err()), "FOUT1200");
     assert_eq!(code(&run("unparsed-text('t.txt#frag')", sample()).unwrap_err()), "FOUT1170");
     assert_eq!(code(&run("unparsed-text('nope.txt')", sample()).unwrap_err()), "FOUT1170");
     assert_eq!(run("json-doc('d.json')?x?2", sample()).unwrap(), "2");

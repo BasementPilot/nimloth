@@ -116,6 +116,13 @@ impl Registrar<'_> {
         }
     }
 
+    /// Registers an optional function that always reports its absence.
+    pub(crate) fn add_unavailable(&mut self, local: &str, params: &[&str], result: &str, f: NativeFunction) {
+        if let Some(sig) = self.build(local, params, result) {
+            self.insert(FunctionDefinition::new(sig, f).unavailable());
+        }
+    }
+
     /// Registers a variadic function (the last parameter repeats).
     pub(crate) fn add_variadic(&mut self, local: &str, params: &[&str], result: &str, f: NativeFunction) {
         if let Some(mut sig) = self.build(local, params, result) {

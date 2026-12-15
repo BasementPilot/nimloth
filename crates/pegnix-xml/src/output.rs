@@ -84,6 +84,10 @@ pub struct OutputParams {
     pub undeclare_prefixes: bool,
     /// Maximum length of the output in bytes (`XPDY0130` beyond).
     pub max_length: usize,
+    /// NFC normalization, applied to URI attributes before they are
+    /// escaped (`escape-uri-attributes`). This crate has no Unicode tables;
+    /// without a function the values are escaped as they are.
+    pub normalize_nfc: Option<fn(&str) -> String>,
 }
 
 impl Default for OutputParams {
@@ -109,11 +113,48 @@ impl Default for OutputParams {
             escape_uri_attributes: true,
             undeclare_prefixes: false,
             max_length: usize::MAX,
+            normalize_nfc: None,
         }
     }
 }
 
 impl OutputParams {
+    /// Whether the requested HTML version (§7.4.1: `html-version`, else
+    /// `version`, else 5) is 5.0.
+    fn is_html5(&self) -> bool {
+        let requested = self.html_version.as_deref().or(self.version.as_deref());
+        requested.is_none_or(|v| v.trim().parse::<f64>().is_ok_and(|v| v >= 5.0))
+    }
+
+    /// Checks the combinations of parameters of the markup methods
+    /// (Serialization 3.1 §5.1.1, §5.1.6, §5.1.8, §7.4.1).
+    fn check_markup(&self) -> Result<()> {
+        let version = self.version.as_deref().unwrap_or("1.0").trim();
+        match self.method {
+            Method::Xml | Method::Xhtml => {
+                if !matches!(version, "1.0" | "1.1") {
+                    return Err(Error::new("SESU0013", format!("unsupported XML version {version}")));
+                }
+                if self.undeclare_prefixes && version == "1.0" {
+                    return Err(Error::new("SEPM0010", "undeclare-prefixes requires XML 1.1"));
+                }
+                if self.omit_xml_declaration
+                    && (self.standalone.is_some() || (version != "1.0" && self.doctype_system.is_some()))
+                {
+                    return Err(Error::new("SEPM0009", "these parameters require an XML declaration"));
+                }
+            }
+            Method::Html => {
+                let requested = self.html_version.as_deref().or(self.version.as_deref()).unwrap_or("5").trim();
+                if !requested.parse::<f64>().is_ok_and(|v| (1.0..=5.0).contains(&v)) {
+                    return Err(Error::new("SESU0013", format!("unsupported HTML version {requested}")));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// The highest code point the output encoding can represent, or an
     /// error (`SESU0007`) for encodings Pegnix does not know.
     fn max_char(&self) -> Result<u32> {
@@ -143,9 +184,6 @@ fn not_serializable(what: &str) -> Error {
 /// Serializes a sequence with the given parameters.
 pub fn serialize_sequence(items: &[Item], params: &OutputParams) -> Result<String> {
     params.max_char()?;
-    if params.undeclare_prefixes && params.version.as_deref().unwrap_or("1.0") == "1.0" {
-        return Err(Error::new("SEPM0010", "undeclare-prefixes requires XML 1.1"));
-    }
     match params.method {
         Method::Json => {
             let mut out = String::new();
@@ -179,23 +217,28 @@ fn markup(items: &[Item], params: &OutputParams) -> Result<String> {
     }
     let mut out = String::new();
     let mut writer = Writer::new(params);
-    if params.method != Method::Text {
-        if params.standalone.is_some() && params.omit_xml_declaration && params.method == Method::Xml {
-            return Err(Error::new("SEPM0009", "standalone requires an XML declaration"));
+    params.check_markup()?;
+    if matches!(params.method, Method::Xml | Method::Xhtml)
+        && (params.doctype_system.is_some() || params.standalone.is_some())
+        && !is_document_entity(&flat)
+    {
+        return Err(Error::new(
+            "SEPM0004",
+            "doctype-system and standalone require a document with a single element and no text",
+        ));
+    }
+    if !params.omit_xml_declaration && matches!(params.method, Method::Xml | Method::Xhtml) {
+        out.push_str("<?xml version=\"");
+        out.push_str(params.version.as_deref().unwrap_or("1.0"));
+        out.push_str("\" encoding=\"");
+        out.push_str(&params.encoding);
+        out.push('"');
+        if let Some(s) = params.standalone {
+            out.push_str(if s { " standalone=\"yes\"" } else { " standalone=\"no\"" });
         }
-        if !params.omit_xml_declaration && matches!(params.method, Method::Xml | Method::Xhtml) {
-            out.push_str("<?xml version=\"");
-            out.push_str(params.version.as_deref().unwrap_or("1.0"));
-            out.push_str("\" encoding=\"");
-            out.push_str(&params.encoding);
-            out.push('"');
-            if let Some(s) = params.standalone {
-                out.push_str(if s { " standalone=\"yes\"" } else { " standalone=\"no\"" });
-            }
-            out.push_str("?>");
-            if params.indent {
-                out.push('\n');
-            }
+        out.push_str("?>");
+        if params.indent {
+            out.push('\n');
         }
     }
     let mut previous_atomic = false;
@@ -229,13 +272,126 @@ fn markup(items: &[Item], params: &OutputParams) -> Result<String> {
     Ok(out)
 }
 
+/// Whether the normalized sequence is a well-formed document entity: one
+/// element and no text at the top level (SEPM0004).
+fn is_document_entity(items: &[Item]) -> bool {
+    let mut elements = 0;
+    for item in items {
+        let Item::Node(node) = item else { return false };
+        let top: Vec<Node> =
+            if node.kind() == NodeKind::Document { node.children().collect() } else { vec![node.clone()] };
+        for n in top {
+            match n.kind() {
+                NodeKind::Element => elements += 1,
+                NodeKind::Text => return false,
+                _ => {}
+            }
+        }
+    }
+    elements == 1
+}
+
+/// The boolean attributes of HTML 4.01 and HTML5, which are minimized when
+/// the value equals the name (§7.2).
+const HTML_BOOLEAN: [&str; 27] = [
+    "allowfullscreen",
+    "async",
+    "autofocus",
+    "autoplay",
+    "checked",
+    "compact",
+    "controls",
+    "declare",
+    "default",
+    "defer",
+    "disabled",
+    "formnovalidate",
+    "hidden",
+    "ismap",
+    "itemscope",
+    "loop",
+    "multiple",
+    "muted",
+    "nohref",
+    "noresize",
+    "noshade",
+    "novalidate",
+    "nowrap",
+    "open",
+    "readonly",
+    "required",
+    "reversed",
+];
+
+/// Phrasing (inline) elements: whitespace must not be added next to them
+/// (§7.4.3).
+const HTML_INLINE: [&str; 55] = [
+    "a", "abbr", "acronym", "applet", "audio", "b", "basefont", "bdi", "bdo", "big", "br", "button", "canvas", "cite",
+    "code", "data", "datalist", "del", "dfn", "em", "embed", "font", "i", "iframe", "img", "input", "ins", "kbd",
+    "keygen", "label", "map", "mark", "math", "meter", "noscript", "object", "output", "progress", "q", "ruby", "s",
+    "samp", "select", "small", "span", "strike", "strong", "sub", "sup", "svg", "textarea", "time", "tt", "u", "var",
+];
+
+/// Whether the attribute holds a URI (Serialization 3.1 Appendix D); both
+/// names in lower case.
+fn is_uri_attribute(element: &str, attribute: &str) -> bool {
+    let elements: &[&str] = match attribute {
+        "action" => &["form"],
+        "archive" | "classid" | "data" => &["object"],
+        "background" => &["body"],
+        "cite" => &["blockquote", "del", "ins", "q"],
+        "codebase" => &["applet", "object"],
+        "datasrc" => &["button", "div", "input", "object", "select", "span", "table", "textarea"],
+        "for" => &["script"],
+        "formaction" => &["button", "input"],
+        "href" => &["a", "area", "base", "link"],
+        "icon" => &["command"],
+        "longdesc" => &["frame", "iframe", "img"],
+        "manifest" => &["html"],
+        "name" => &["a"],
+        "poster" => &["video"],
+        "profile" => &["head"],
+        "src" => &["audio", "embed", "frame", "iframe", "img", "input", "script", "source", "track", "video"],
+        "usemap" => &["img", "input", "object"],
+        "value" => &["input"],
+        _ => return false,
+    };
+    elements.contains(&element)
+}
+
+/// Percent-encodes everything outside printable ASCII, like
+/// `fn:escape-html-uri`.
+fn escape_uri(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if (' '..='~').contains(&c) {
+            out.push(c);
+        } else {
+            let mut buffer = [0u8; 4];
+            for b in c.encode_utf8(&mut buffer).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a character must be written as a character reference in markup:
+/// controls, NEL and LINE SEPARATOR (§5), or not representable.
+fn needs_reference(c: char, max_char: u32) -> bool {
+    let cp = u32::from(c);
+    matches!(cp, 0x7F..=0x9F | 0x2028) || cp > max_char || (cp < 0x20 && !matches!(cp, 0x9 | 0xA | 0xD))
+}
+
 const HTML_VOID: [&str; 18] = [
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
     "basefont", "frame", "isindex", "keygen",
 ];
 
 enum Step {
-    Visit(Node, usize),
+    /// A node, its depth and whether whitespace is significant around it
+    /// (`xml:space="preserve"` or `suppress-indentation` on an ancestor).
+    Visit(Node, usize, bool),
     Close(String, usize, bool),
     Newline(usize),
 }
@@ -246,6 +402,16 @@ struct Writer<'a> {
     doctype_written: bool,
     cdata: HashSet<(Option<String>, String)>,
     suppress: HashSet<(Option<String>, String)>,
+}
+
+/// Whether a child of `head` is `<meta http-equiv="Content-Type">`.
+fn is_content_type_meta(node: &Node) -> bool {
+    node.kind() == NodeKind::Element
+        && node.name().is_some_and(|n| n.local_name().eq_ignore_ascii_case("meta"))
+        && node.attributes().any(|a| {
+            a.name().is_some_and(|n| n.local_name().eq_ignore_ascii_case("http-equiv"))
+                && a.string_value().trim().eq_ignore_ascii_case("content-type")
+        })
 }
 
 fn key(q: &QName) -> (Option<String>, String) {
@@ -273,7 +439,8 @@ impl<'a> Writer<'a> {
         let ns = node.name().and_then(|n| n.namespace().map(str::to_owned));
         match self.params.method {
             Method::Html => ns.is_none() || ns.as_deref() == Some(namespaces::XHTML),
-            Method::Xhtml => ns.as_deref() == Some(namespaces::XHTML),
+            // At version 5.0 a name in no namespace also qualifies (§6).
+            Method::Xhtml => ns.as_deref() == Some(namespaces::XHTML) || (ns.is_none() && self.params.is_html5()),
             _ => false,
         }
     }
@@ -306,7 +473,7 @@ impl<'a> Writer<'a> {
                 '<' => out.push_str("&lt;"),
                 '>' => out.push_str("&gt;"),
                 '\r' => out.push_str("&#xD;"),
-                c if matches!(u32::from(c), 0x7F..=0x9F) || u32::from(c) > self.max_char => {
+                c if needs_reference(c, self.max_char) => {
                     out.push_str(&format!("&#x{:X};", u32::from(c)));
                 }
                 c => out.push(c),
@@ -314,11 +481,66 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn raw_text(&self, s: &str, out: &mut String) {
+    /// Text that allows no character references (script, style).
+    fn raw_text(&self, s: &str, out: &mut String) -> Result<()> {
         for c in s.chars() {
             if !self.mapped(c, out) {
+                self.check_encodable(c)?;
                 out.push(c);
             }
+        }
+        Ok(())
+    }
+
+    /// `SERE0008` for a character the encoding cannot represent where no
+    /// character reference is allowed (§5.1.3).
+    fn check_encodable(&self, c: char) -> Result<()> {
+        if u32::from(c) > self.max_char {
+            return Err(Error::new(
+                "SERE0008",
+                format!("U+{:04X} cannot be represented in {} here", u32::from(c), self.params.encoding),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Copies names, comments and processing instructions.
+    fn literal(&self, s: &str, out: &mut String) -> Result<()> {
+        for c in s.chars() {
+            self.check_encodable(c)?;
+        }
+        out.push_str(s);
+        Ok(())
+    }
+
+    /// A text node as CDATA sections; characters the encoding lacks are
+    /// written as references between sections (§5.1.5).
+    fn cdata_text(&self, s: &str, out: &mut String) {
+        let mut open = false;
+        let mut brackets = 0;
+        for c in s.chars() {
+            if u32::from(c) > self.max_char {
+                if open {
+                    out.push_str("]]>");
+                    open = false;
+                }
+                out.push_str(&format!("&#x{:X};", u32::from(c)));
+                brackets = 0;
+                continue;
+            }
+            if open && brackets >= 2 && c == '>' {
+                out.push_str("]]>");
+                open = false;
+            }
+            if !open {
+                out.push_str("<![CDATA[");
+                open = true;
+            }
+            brackets = if c == ']' { brackets + 1 } else { 0 };
+            out.push(c);
+        }
+        if open {
+            out.push_str("]]>");
         }
     }
 
@@ -339,7 +561,7 @@ impl<'a> Writer<'a> {
                 '\t' => out.push_str("&#x9;"),
                 '\n' => out.push_str("&#xA;"),
                 '\r' => out.push_str("&#xD;"),
-                c if u32::from(c) > self.max_char => out.push_str(&format!("&#x{:X};", u32::from(c))),
+                c if needs_reference(c, self.max_char) => out.push_str(&format!("&#x{:X};", u32::from(c))),
                 c => out.push(c),
             }
         }
@@ -358,13 +580,12 @@ impl<'a> Writer<'a> {
         }
         self.doctype_written = true;
         let name = node.name().map(|n| n.lexical()).unwrap_or_default();
-        let html5 = self.params.method == Method::Html
-            && self
-                .params
-                .html_version
-                .as_deref()
-                .or(self.params.version.as_deref())
-                .is_none_or(|v| v.starts_with('5'));
+        // Only whitespace may precede the first element (§6.1.7, §7.4.6).
+        let html5 = self.html_like()
+            && self.params.is_html5()
+            && node
+                .axis(pegnix_xdm::node::Axis::PrecedingSibling)
+                .all(|n| n.kind() == NodeKind::Text && n.string_value().trim().is_empty());
         match (&self.params.doctype_public, &self.params.doctype_system) {
             (Some(public), Some(system)) => {
                 out.push_str(&format!("<!DOCTYPE {name} PUBLIC \"{public}\" \"{system}\">"));
@@ -373,7 +594,7 @@ impl<'a> Writer<'a> {
             (Some(public), None) if self.params.method == Method::Html => {
                 out.push_str(&format!("<!DOCTYPE {name} PUBLIC \"{public}\">"));
             }
-            _ if html5 && name.eq_ignore_ascii_case("html") => out.push_str("<!DOCTYPE html>"),
+            _ if html5 && name.eq_ignore_ascii_case("html") => out.push_str(&format!("<!DOCTYPE {name}>")),
             _ => return,
         }
         if self.params.indent {
@@ -387,19 +608,29 @@ impl<'a> Writer<'a> {
         if !self.params.indent || node.name().is_some_and(|n| self.suppress.contains(&key(n))) {
             return false;
         }
-        if self.html_like()
-            && node.name().is_some_and(|n| matches!(n.local_name(), "pre" | "script" | "style" | "textarea"))
-        {
-            return false;
+        if self.html_like() {
+            let inline = |n: &Node| {
+                n.kind() == NodeKind::Element
+                    && n.name().is_some_and(|q| HTML_INLINE.contains(&q.local_name().to_ascii_lowercase().as_str()))
+            };
+            let formatted = node.name().is_some_and(|n| {
+                matches!(
+                    n.local_name().to_ascii_lowercase().as_str(),
+                    "pre" | "script" | "style" | "title" | "textarea"
+                )
+            });
+            if formatted || children.iter().any(inline) {
+                return false;
+            }
         }
         children.iter().all(|c| c.kind() != NodeKind::Text || c.string_value().trim().is_empty())
     }
 
     fn node(&mut self, root: &Node, out: &mut String) -> Result<()> {
-        let mut stack = vec![Step::Visit(root.clone(), 0)];
+        let mut stack = vec![Step::Visit(root.clone(), 0, false)];
         while let Some(step) = stack.pop() {
             check_length(out, self.params)?;
-            let (node, depth) = match step {
+            let (node, depth, preserve) = match step {
                 Step::Close(name, depth, indented) => {
                     if indented {
                         self.newline(depth, out);
@@ -413,7 +644,7 @@ impl<'a> Writer<'a> {
                     self.newline(depth, out);
                     continue;
                 }
-                Step::Visit(n, d) => (n, d),
+                Step::Visit(n, d, p) => (n, d, p),
             };
             match node.kind() {
                 NodeKind::Document => {
@@ -421,13 +652,13 @@ impl<'a> Writer<'a> {
                     let indent = self.params.indent && self.params.method != Method::Text;
                     for (i, c) in children.into_iter().enumerate().rev() {
                         let newline = indent && i > 0 && c.kind() != NodeKind::Text;
-                        stack.push(Step::Visit(c, depth));
+                        stack.push(Step::Visit(c, depth, preserve));
                         if newline {
                             stack.push(Step::Newline(0));
                         }
                     }
                 }
-                NodeKind::Element => self.element(&node, depth, &mut stack, out),
+                NodeKind::Element => self.element(&node, depth, preserve, &mut stack, out)?,
                 NodeKind::Text => {
                     let parent_name = node.parent().and_then(|p| p.name().cloned());
                     let cdata = parent_name.as_ref().is_some_and(|n| self.cdata.contains(&key(n)));
@@ -438,28 +669,36 @@ impl<'a> Writer<'a> {
                             matches!(n.local_name().to_ascii_lowercase().as_str(), "script" | "style")
                         });
                     let text = node.string_value();
-                    if cdata && self.params.method != Method::Text {
-                        out.push_str("<![CDATA[");
-                        out.push_str(&text.replace("]]>", "]]]]><![CDATA[>"));
-                        out.push_str("]]>");
+                    // cdata-section-elements applies to HTML only in XML
+                    // islands, i.e. outside HTML elements (§7.4.4).
+                    let in_html =
+                        self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));
+                    if cdata && self.params.method != Method::Text && !in_html {
+                        self.cdata_text(&text, out);
                     } else if raw {
-                        self.raw_text(&text, out);
+                        self.raw_text(&text, out)?;
                     } else {
                         self.text(&text, out);
                     }
                 }
                 NodeKind::Comment if self.params.method != Method::Text => {
                     out.push_str("<!--");
-                    out.push_str(&node.string_value());
+                    self.literal(&node.string_value(), out)?;
                     out.push_str("-->");
                 }
                 NodeKind::ProcessingInstruction if self.params.method != Method::Text => {
                     out.push_str("<?");
-                    out.push_str(node.name().map(|n| n.local_name()).unwrap_or(""));
+                    self.literal(node.name().map(|n| n.local_name()).unwrap_or(""), out)?;
                     let data = node.string_value();
+                    if self.params.method == Method::Html && data.contains('>') {
+                        return Err(Error::new(
+                            "SERE0015",
+                            "'>' in a processing instruction cannot be written as HTML",
+                        ));
+                    }
                     if !data.is_empty() {
                         out.push(' ');
-                        out.push_str(&data);
+                        self.literal(&data, out)?;
                     }
                     out.push_str(if self.params.method == Method::Html { ">" } else { "?>" });
                 }
@@ -469,18 +708,51 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn element(&mut self, node: &Node, depth: usize, stack: &mut Vec<Step>, out: &mut String) {
+    fn attributes(&self, node: &Node, html: bool, element: &str, out: &mut String) -> Result<()> {
+        for attribute in node.attributes() {
+            out.push(' ');
+            let name = attribute.name().map(|n| n.lexical()).unwrap_or_default();
+            self.literal(&name, out)?;
+            let value = attribute.string_value();
+            let lower = name.to_ascii_lowercase();
+            if html
+                && self.params.method == Method::Html
+                && HTML_BOOLEAN.contains(&lower.as_str())
+                && value.eq_ignore_ascii_case(&name)
+            {
+                continue;
+            }
+            out.push_str("=\"");
+            if html && self.params.escape_uri_attributes && is_uri_attribute(element, &lower) {
+                let value = self.params.normalize_nfc.map_or_else(|| value.clone(), |f| f(&value));
+                self.attribute_value(&escape_uri(&value), out);
+            } else {
+                self.attribute_value(&value, out);
+            }
+            out.push('"');
+        }
+        Ok(())
+    }
+
+    fn element(
+        &mut self,
+        node: &Node,
+        depth: usize,
+        preserve: bool,
+        stack: &mut Vec<Step>,
+        out: &mut String,
+    ) -> Result<()> {
         if self.params.method == Method::Text {
             let children: Vec<Node> = node.children().collect();
-            stack.extend(children.into_iter().rev().map(|c| Step::Visit(c, depth + 1)));
-            return;
+            stack.extend(children.into_iter().rev().map(|c| Step::Visit(c, depth + 1, preserve)));
+            return Ok(());
         }
         if depth == 0 || node.parent().is_none_or(|p| p.kind() == NodeKind::Document) {
             self.doctype(node, out);
         }
         let name = node.name().map(|n| n.lexical()).unwrap_or_default();
         out.push('<');
-        out.push_str(&name);
+        self.literal(&name, out)?;
         let outermost = depth == 0;
         let declarations: Vec<(Option<String>, String)> = if outermost {
             node.in_scope_namespaces().into_iter().filter(|(p, _)| p.as_deref() != Some("xml")).collect()
@@ -499,17 +771,20 @@ impl<'a> Writer<'a> {
             self.attribute_value(&uri, out);
             out.push('"');
         }
-        for attribute in node.attributes() {
-            out.push(' ');
-            out.push_str(&attribute.name().map(|n| n.lexical()).unwrap_or_default());
-            out.push_str("=\"");
-            self.attribute_value(&attribute.string_value(), out);
-            out.push('"');
-        }
         let html = self.is_html_element(node);
         let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
+        self.attributes(node, html, &local, out)?;
         let mut children: Vec<Node> = node.children().collect();
         let meta = self.params.include_content_type && html && local == "head";
+        if meta {
+            // The generated meta element replaces existing ones (§7.4.13).
+            children.retain(|c| !is_content_type_meta(c));
+        }
+        let preserve = match node.attribute(Some(namespaces::XML), "space").map(|a| a.string_value()).as_deref() {
+            Some("preserve") => true,
+            Some("default") => false,
+            _ => preserve,
+        } || node.name().is_some_and(|n| self.suppress.contains(&key(n)));
         if children.is_empty() && !meta {
             if html && HTML_VOID.contains(&local.as_str()) {
                 out.push_str(if self.params.method == Method::Html { ">" } else { " />" });
@@ -520,10 +795,10 @@ impl<'a> Writer<'a> {
             } else {
                 out.push_str("/>");
             }
-            return;
+            return Ok(());
         }
         out.push('>');
-        let indented = self.indentable(node, &children);
+        let indented = !preserve && self.indentable(node, &children);
         if indented {
             children.retain(|c| c.kind() != NodeKind::Text);
         }
@@ -531,20 +806,21 @@ impl<'a> Writer<'a> {
             if indented {
                 self.newline(depth + 1, out);
             }
+            // In the namespace (and with the prefix) of the head element.
+            let prefix = name.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
+            out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
             let media = self.params.media_type.as_deref().unwrap_or("text/html");
-            let end = if self.params.method == Method::Html { ">" } else { " />" };
-            out.push_str(&format!(
-                "<meta http-equiv=\"Content-Type\" content=\"{media}; charset={}\"{end}",
-                self.params.encoding
-            ));
+            self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out);
+            out.push_str(if self.params.method == Method::Html { "\">" } else { "\" />" });
         }
         stack.push(Step::Close(name, depth, indented && !children.is_empty()));
         for c in children.into_iter().rev() {
-            stack.push(Step::Visit(c, depth + 1));
+            stack.push(Step::Visit(c, depth + 1, preserve));
             if indented {
                 stack.push(Step::Newline(depth + 1));
             }
         }
+        Ok(())
     }
 }
 
@@ -632,11 +908,13 @@ fn json_value(root: &Item, params: &OutputParams, out: &mut String) -> Result<()
         match item {
             Item::Atomic(a) => json_atomic(a, params, out)?,
             Item::Node(n) => {
+                // Only the method is passed on; other parameters keep
+                // their defaults (§9.1.15).
                 let node_params = OutputParams {
                     method: params.json_node_output_method,
-                    omit_xml_declaration: true,
-                    indent: false,
-                    ..params.clone()
+                    max_length: params.max_length,
+                    normalize_nfc: params.normalize_nfc,
+                    ..OutputParams::default()
                 };
                 let text = markup(&[Item::Node(n.clone())], &node_params)?;
                 json_string(&text, params, out);
