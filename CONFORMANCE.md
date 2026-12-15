@@ -78,7 +78,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | English names only (other languages output `[Language: en]`); Gregorian calendar only (`[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
-| F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD), `contains-token` | Done | functions, regex | `FULLY-NORMALIZED` raises FOCH0003; Unicode 15.0 tables |
+| F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD), `contains-token` | Done | functions, regex | `FULLY-NORMALIZED` raises FOCH0003; Unicode 18.0 tables |
 | F&O §5.3 | Collations: codepoint, HTML ASCII case-insensitive, UCA URIs, `collation-key`, default and host-declared collations | Done | misc_functions, collation, QT3 | UCA with the default table; no tailorings for languages, no `reorder` |
 | F&O §7 | Boolean functions | Done | functions | — |
 | F&O §10 | QName functions | Done | functions | — |
@@ -227,7 +227,7 @@ Dynamic errors (such as division by zero) are never raised statically.
   `ga`, `id`, `it`, `nl` and `pt`, whose order is that of the table.
 - Time zones: IANA database 2026f, part of the library (ADR 0017). The default
   place is none. Formatting an `xs:time` in a zone uses its standard time.
-- Unicode data: version 15.0.0 tables (categories, blocks, decompositions);
+- Unicode data: version 18.0.0 tables (categories, blocks, decompositions);
   case mappings from the Rust standard library.
 - Regular expressions: step budget of 300 million per input string
   (XPDY0130 beyond); nesting depth 200.

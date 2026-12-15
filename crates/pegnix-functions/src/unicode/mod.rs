@@ -245,6 +245,24 @@ mod tests {
     }
 
     #[test]
+    fn characters_after_unicode_15() {
+        assert_eq!(UNICODE_VERSION, "18.0.0");
+        // Ranges that the data only gives the ends of.
+        for c in ['\u{2EBF0}', '\u{33479}', '\u{3D000}', '\u{3E000}', '\u{3FC3F}', '\u{18E01}'] {
+            assert_eq!(general_category(c), "Lo", "{c:?}");
+        }
+        assert_eq!(general_category('\u{3347A}'), "Cn");
+        assert_eq!(general_category('\u{16D70}'), "Nd");
+        assert_eq!(block_range("KiratRai"), Some((0x16D40, 0x16D7F)));
+        assert_eq!(block_range("Seal"), Some((0x3D000, 0x3FC3F)));
+        // The tables cover everything once and in order.
+        assert!(tables::GENERAL_CATEGORY.first().is_some_and(|e| e.0 == 0));
+        assert!(tables::GENERAL_CATEGORY.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 != w[1].1));
+        assert!(tables::COMBINING_CLASS.windows(2).all(|w| w[0].1 < w[1].0));
+        assert!(tables::DECOMPOSITION.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
     fn normalization() {
         use NormalizationForm::*;
         assert_eq!(normalize("e\u{301}", Nfc), "\u{e9}");
@@ -259,5 +277,10 @@ mod tests {
         // Composition exclusions stay decomposed.
         assert_eq!(normalize("\u{958}", Nfc), "\u{915}\u{93C}");
         assert_eq!(normalize("\u{212B}", Nfc), "\u{C5}");
+        // Since Unicode 16: starters that compose with each other, in steps.
+        assert_eq!(normalize("\u{16D63}\u{16D67}\u{16D67}", Nfc), "\u{16D6A}");
+        assert_eq!(normalize("\u{1611E}\u{1611E}\u{1611F}", Nfc), "\u{16126}");
+        assert_eq!(normalize("\u{16126}", Nfd), "\u{1611E}\u{1611E}\u{1611F}");
+        assert_eq!(normalize("\u{A7F1}", Nfkc), "S");
     }
 }

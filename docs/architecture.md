@@ -140,7 +140,7 @@ of the innermost failing expression and compute line/column from the source.
 
 ## Function library internals (pegnix-functions)
 
-- `unicode/`: generated Unicode 15.0 tables (ADR 0009), category/block
+- `unicode/`: generated Unicode 18.0 tables (ADR 0009), category/block
   lookup, normalization forms.
 - `regex/`: parser → tree → program → backtracking machine (ADR 0010).
 - `collation.rs`: codepoint, HTML ASCII and UCA collations; `uca.rs`: the

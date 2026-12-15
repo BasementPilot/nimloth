@@ -39,13 +39,13 @@ as bytes), B3 (`fn:trace`).
 ### C. Needs data files from the maintainer
 
 Nothing may be downloaded without approval. The generators exist or extend
-`tools/unicode-gen`; new data needs an entry in THIRD-PARTY.md.
+`tools/unicode-gen`; new data needs an entry in THIRD-PARTY.md. Done: C1
+(tables of Unicode 18.0; case mappings still come from the Rust standard library).
 
 | # | Limitation | Data |
 |---|---|---|
-| C1 | Unicode 15.0 for categories, blocks and normalization, but 18.0 for collation | Unicode Character Database 18.0 (`UCD.zip`); the generator must read its format |
 | C2 | Names of months and days, ordinals and number words only in English | CLDR; start with German, French, Spanish and Italian. Number words need rules, not only names |
-| C3 | No tailorings of collations for languages; no `reorder` | CLDR collation rules; `reorder` needs only the scripts from C1 |
+| C3 | No tailorings of collations for languages; no `reorder` | CLDR collation rules; `reorder` needs only the scripts (`Scripts.txt` of the Unicode Character Database) |
 
 ### D. Optional features, when someone needs them
 
@@ -71,5 +71,5 @@ Nothing may be downloaded without approval. The generators exist or extend
 
 ### Suggested order
 
-1. C1, as soon as the data is there; then C2 and C3.
+1. C2 and C3, as soon as the data is there.
 2. B4 to B7 and group D on demand.

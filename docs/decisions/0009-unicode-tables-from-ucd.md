@@ -15,11 +15,11 @@ exposes none of these, and third-party crates are not allowed (ADR 0001).
 `tools/unicode-gen` (a dependency-free workspace binary) reads Unicode
 Character Database data and writes
 `crates/pegnix-functions/src/unicode/tables.rs`, which is committed.
-The generator reads the directory layout produced by Perl's `mktables`
-(`unicore/`: `version`, `Blocks.txt`, `To/Gc.pl`, `CombiningClass.pl`,
-`Decomposition.pl`, `lib/CompEx/Y.pl`), which ships with every Perl
-installation, so no download is needed. The committed tables are
-Unicode 15.0.0 (`pegnix::UNICODE_VERSION`).
+The generator reads `UnicodeData.txt`, `Blocks.txt` and
+`DerivedNormalizationProps.txt` from `UCD.zip` of a Unicode release. The
+committed tables are Unicode 18.0.0 (`pegnix::UNICODE_VERSION`), like the
+collation table (ADR 0016). At first they were 15.0.0, read from the files
+that ship with Perl.
 
 Case mapping (`upper-case`, `lower-case`, case-insensitive regexes) uses
 the Rust standard library, whose Unicode version may be newer.
@@ -31,4 +31,7 @@ the Rust standard library, whose Unicode version may be newer.
   re-running QT3 (tests pinned to other Unicode versions are not
   applicable: the runner compares `unicode-version` dependencies with
   `UNICODE_VERSION`).
-- The tables add about 370 KB of source.
+- The tables were checked once against `DerivedGeneralCategory.txt` and with
+  all of `NormalizationTest.txt` (both 18.0.0), without differences. These
+  files are too large to be part of the repository.
+- The tables add about 400 KB of source.

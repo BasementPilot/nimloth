@@ -20,6 +20,9 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   writes it to standard error.
 
 ### Changed
+- General categories, blocks and normalization follow Unicode 18.0 instead of
+  15.0 (`\p{..}` in regular expressions and schemas, `fn:normalize-unicode`,
+  digits in pictures).
 - `Resources::collection` takes a `WorkBudget`.
 - `ParseOptions` and `OutputParams` have new fields.
 

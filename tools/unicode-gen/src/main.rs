@@ -1,14 +1,12 @@
 //! Generates `crates/pegnix-functions/src/unicode/tables.rs` from Unicode
 //! Character Database data.
 //!
-//! Usage: `pegnix-unicode-gen <unicore-dir> <output.rs>`
+//! Usage: `pegnix-unicode-gen <ucd-dir> <output.rs>`
 //!
-//! `<unicore-dir>` is a directory in the layout produced by Perl's
-//! `mktables` (shipped with every Perl installation as
-//! `perl5/core_perl/unicore` or `lib/unicore`): it provides `version`,
-//! `Blocks.txt`, `To/Gc.pl`, `CombiningClass.pl`, `Decomposition.pl` and
-//! `lib/CompEx/Y.pl`. Pegnix reads no data at run time; the generated file
-//! is committed.
+//! `<ucd-dir>` holds the files of `UCD.zip` from a Unicode release
+//! (<https://www.unicode.org/Public/>); `UnicodeData.txt`, `Blocks.txt` and
+//! `DerivedNormalizationProps.txt` are used (UAX #44). Pegnix reads no data
+//! at run time; the generated file is committed.
 //!
 //! `pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>` generates
 //! `crates/pegnix-functions/src/unicode/ducet.rs` from the Default Unicode
@@ -43,7 +41,7 @@ fn main() -> ExitCode {
         [option, dir, out] if option == "--zones" => (zones::generate(Path::new(dir)), out),
         [dir, out] => (generate(Path::new(dir)), out),
         _ => {
-            eprintln!("usage: pegnix-unicode-gen <unicore-dir> <output.rs>");
+            eprintln!("usage: pegnix-unicode-gen <ucd-dir> <output.rs>");
             eprintln!("       pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>");
             eprintln!("       pegnix-unicode-gen --zones <tzdb directory> <output.rs>");
             return ExitCode::from(2);
@@ -68,39 +66,69 @@ fn read(dir: &Path, name: &str) -> Result<String, String> {
     std::fs::read_to_string(dir.join(name)).map_err(|e| format!("cannot read {name}: {e}"))
 }
 
-/// The body of a Perl `return <<'END'; ... END` table.
-fn heredoc(text: &str) -> Vec<&str> {
-    let mut lines = text.lines().skip_while(|l| !l.starts_with("return <<'END'")).skip(1);
-    let mut out = Vec::new();
-    for l in lines.by_ref() {
-        if l == "END" {
-            break;
-        }
-        if !l.is_empty() {
-            out.push(l);
-        }
-    }
-    out
-}
-
 fn hex(s: &str) -> Result<u32, String> {
     u32::from_str_radix(s.trim(), 16).map_err(|_| format!("bad code point {s:?}"))
 }
 
-/// Parses `start<TAB>[end]<TAB>value` lines.
-fn ranges(lines: &[&str]) -> Result<Vec<(u32, u32, String)>, String> {
-    let mut out = Vec::new();
-    for l in lines {
-        let mut f = l.split('\t');
-        let start = hex(f.next().unwrap_or(""))?;
-        let end = match f.next() {
-            Some("") | None => start,
-            Some(e) => hex(e)?,
-        };
-        let value = f.next().ok_or_else(|| format!("missing value in {l:?}"))?.to_owned();
-        out.push((start, end, value));
+/// A code point, or a range `first..last`.
+fn range(s: &str) -> Result<(u32, u32), String> {
+    match s.split_once("..") {
+        Some((a, b)) => Ok((hex(a)?, hex(b)?)),
+        None => hex(s).map(|c| (c, c)),
     }
-    Ok(out)
+}
+
+/// The fields of a data line without its comment; `None` if nothing is left.
+fn fields(line: &str) -> Option<Vec<&str>> {
+    let line = line.split('#').next().unwrap_or("").trim();
+    (!line.is_empty()).then(|| line.split(';').map(str::trim).collect())
+}
+
+/// A line of `UnicodeData.txt`, or two for the ends of a range.
+struct Characters<'a> {
+    first: u32,
+    last: u32,
+    category: &'a str,
+    class: u8,
+    decomposition: &'a str,
+}
+
+fn unicode_data(text: &str) -> Result<Vec<Characters<'_>>, String> {
+    let mut out: Vec<Characters<'_>> = Vec::new();
+    // Set between the two lines of a range.
+    let mut open = false;
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let fields: Vec<&str> = line.split(';').collect();
+        let [code, name, category, class, _, decomposition, ..] = fields.as_slice() else {
+            return Err(format!("too few fields in {line:?}"));
+        };
+        let code = hex(code)?;
+        let previous = out.last_mut();
+        if previous.as_ref().is_some_and(|p| code <= p.last) {
+            return Err(format!("{code:X} is out of order"));
+        }
+        if open != name.ends_with(", Last>") {
+            return Err(format!("incomplete range at {code:X}"));
+        }
+        if let (true, Some(range)) = (open, previous) {
+            range.last = code;
+            open = false;
+            continue;
+        }
+        open = name.ends_with(", First>");
+        let class = class.parse().map_err(|_| format!("bad class {class}"))?;
+        out.push(Characters { first: code, last: code, category, class, decomposition });
+    }
+    if open { Err("incomplete range at the end".to_owned()) } else { Ok(out) }
+}
+
+/// The version in the first line of a file, such as `# Blocks-18.0.0.txt`.
+fn version(text: &str) -> Result<&str, String> {
+    let line = text.lines().next().unwrap_or("");
+    line.rsplit_once('-')
+        .and_then(|(_, rest)| rest.strip_suffix(".txt"))
+        .filter(|v| v.split('.').count() == 3 && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .ok_or_else(|| format!("no version in {line:?}"))
 }
 
 fn ch(cp: u32) -> String {
@@ -108,11 +136,18 @@ fn ch(cp: u32) -> String {
 }
 
 fn generate(dir: &Path) -> Result<String, String> {
-    let version = read(dir, "version")?.trim().to_owned();
+    let (blocks, data) = (read(dir, "Blocks.txt")?, read(dir, "UnicodeData.txt")?);
+    let properties = read(dir, "DerivedNormalizationProps.txt")?;
+    // UnicodeData.txt does not tell its version.
+    let version = version(&blocks).and_then(|v| match version(&properties)? {
+        other if other != v => Err(format!("files of the versions {v} and {other}")),
+        _ => Ok(v),
+    })?;
+    let characters = unicode_data(&data)?;
     let mut o = String::new();
     let _ = writeln!(o, "//! Unicode {version} property tables. GENERATED by tools/unicode-gen — do not edit.");
     let _ = writeln!(o, "//!");
-    let _ = writeln!(o, "//! Regenerate with `cargo run -p pegnix-unicode-gen -- <unicore-dir> <this file>`.");
+    let _ = writeln!(o, "//! Regenerate with `cargo run -p pegnix-unicode-gen -- <ucd-dir> <this file>`.");
     let _ = writeln!(o);
     let _ = writeln!(o, "/// The Unicode version these tables were generated from.");
     let _ = writeln!(o, "pub const UNICODE_VERSION: &str = \"{version}\";");
@@ -122,20 +157,17 @@ fn generate(dir: &Path) -> Result<String, String> {
     // (first code point, category index) pairs.
     let _ = writeln!(o, "/// Two-letter general category names, indexed by the values in [`GENERAL_CATEGORY`].");
     let _ = writeln!(o, "pub const CATEGORY_NAMES: [&str; 30] = {CATEGORIES:?};");
-    let gc = ranges(&heredoc(&read(dir, "To/Gc.pl")?))?;
     let cn = CATEGORIES.iter().position(|c| *c == "Cn").unwrap_or(29);
     let mut starts: Vec<(u32, usize)> = Vec::new();
     let mut next = 0u32;
-    for (s, e, v) in gc {
-        if s < next {
-            return Err(format!("overlapping category range at {s:X}"));
-        }
+    for c in &characters {
+        let (s, v) = (c.first, c.category);
         if s > next {
             starts.push((next, cn));
         }
         let idx = CATEGORIES.iter().position(|c| *c == v).ok_or_else(|| format!("unknown category {v}"))?;
         starts.push((s, idx));
-        next = e + 1;
+        next = c.last + 1;
     }
     if next <= 0x10FFFF {
         starts.push((next, cn));
@@ -151,45 +183,43 @@ fn generate(dir: &Path) -> Result<String, String> {
     // Blocks.
     let _ = writeln!(o, "/// `(first, last, name)` for every Unicode block.");
     let _ = writeln!(o, "pub static BLOCKS: &[(u32, u32, &str)] = &[");
-    for l in read(dir, "Blocks.txt")?.lines() {
-        let l = l.split('#').next().unwrap_or("").trim();
-        let Some((range, name)) = l.split_once(';') else { continue };
-        let Some((a, b)) = range.split_once("..") else { continue };
-        let _ = writeln!(o, "    (0x{:X}, 0x{:X}, {:?}),", hex(a)?, hex(b)?, name.trim());
+    for f in blocks.lines().filter_map(fields) {
+        let [code, name] = f.as_slice() else { return Err(format!("unexpected fields {f:?}")) };
+        let (a, b) = range(code)?;
+        let _ = writeln!(o, "    (0x{a:X}, 0x{b:X}, {name:?}),");
     }
     let _ = writeln!(o, "];\n");
 
     // Canonical combining classes (non-zero only).
-    let ccc = ranges(&heredoc(&read(dir, "CombiningClass.pl")?))?;
+    let mut classes: Vec<(u32, u32, u8)> = Vec::new();
+    for c in characters.iter().filter(|c| c.class != 0) {
+        match classes.last_mut() {
+            Some((_, last, class)) if *last + 1 == c.first && *class == c.class => *last = c.last,
+            _ => classes.push((c.first, c.last, c.class)),
+        }
+    }
     let _ = writeln!(o, "/// `(first, last, class)` for code points with a non-zero canonical combining class.");
     let _ = writeln!(o, "pub static COMBINING_CLASS: &[(u32, u32, u8)] = &[");
-    for (s, e, v) in ccc {
-        let v: u8 = v.parse().map_err(|_| format!("bad class {v}"))?;
-        if v != 0 {
-            let _ = writeln!(o, "    (0x{s:X}, 0x{e:X}, {v}),");
-        }
+    for (s, e, v) in classes {
+        let _ = writeln!(o, "    (0x{s:X}, 0x{e:X}, {v}),");
     }
     let _ = writeln!(o, "];\n");
 
     // Decompositions (Hangul syllables are algorithmic and not listed).
-    let dec = ranges(&heredoc(&read(dir, "Decomposition.pl")?))?;
     let mut entries = Vec::new();
     let mut data: Vec<u32> = Vec::new();
-    for (s, e, v) in dec {
-        let (compat, mapping) = match v.strip_prefix('<') {
+    for c in characters.iter().filter(|c| !c.decomposition.is_empty()) {
+        // A tag such as `<font>` stands for a compatibility mapping.
+        let (compat, mapping) = match c.decomposition.strip_prefix('<') {
             Some(rest) => (true, rest.split_once('>').map(|x| x.1).unwrap_or("")),
-            None => (false, v.as_str()),
+            None => (false, c.decomposition),
         };
         let cps: Vec<u32> = mapping.split_whitespace().map(hex).collect::<Result<_, _>>()?;
         if cps.is_empty() {
-            return Err(format!("empty decomposition at {s:X}"));
+            return Err(format!("empty decomposition at {:X}", c.first));
         }
-        // Reuse identical mappings (ranges map every code point alike).
-        let offset = data.len();
+        entries.push((c.first, data.len(), cps.len(), compat));
         data.extend(&cps);
-        for cp in s..=e {
-            entries.push((cp, offset, cps.len(), compat));
-        }
     }
     let _ = writeln!(o, "/// `(code point, offset into DECOMPOSITION_DATA, length, compatibility)`.");
     let _ = writeln!(o, "pub static DECOMPOSITION: &[(u32, u16, u8, bool)] = &[");
@@ -205,19 +235,22 @@ fn generate(dir: &Path) -> Result<String, String> {
     }
     let _ = writeln!(o, "];\n");
 
-    // Full composition exclusions (an inversion list).
-    let compex = read(dir, "lib/CompEx/Y.pl")?;
-    let inv = heredoc(&compex);
-    let points: Vec<u32> = inv
-        .iter()
-        .filter(|l| !l.starts_with('V'))
-        .map(|l| l.trim().parse::<u32>().map_err(|_| format!("bad inversion entry {l}")))
-        .collect::<Result<_, _>>()?;
+    // Full composition exclusions.
+    let mut exclusions: Vec<(u32, u32)> = Vec::new();
+    for f in properties.lines().filter_map(fields).filter(|f| f.get(1) == Some(&"Full_Composition_Exclusion")) {
+        let (a, b) = range(f[0])?;
+        match exclusions.last_mut() {
+            Some((_, last)) if *last + 1 == a => *last = b,
+            _ => exclusions.push((a, b)),
+        }
+    }
+    if exclusions.is_empty() {
+        return Err("no composition exclusions".to_owned());
+    }
     let _ = writeln!(o, "/// `(first, last)` ranges of the Full_Composition_Exclusion property.");
     let _ = writeln!(o, "pub static COMPOSITION_EXCLUSIONS: &[(u32, u32)] = &[");
-    for pair in points.chunks(2) {
-        let end = pair.get(1).map_or(0x10FFFF, |e| e - 1);
-        let _ = writeln!(o, "    (0x{:X}, 0x{end:X}),", pair[0]);
+    for (a, b) in exclusions {
+        let _ = writeln!(o, "    (0x{a:X}, 0x{b:X}),");
     }
     let _ = writeln!(o, "];");
     if data.len() > usize::from(u16::MAX) {

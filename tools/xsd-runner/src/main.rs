@@ -46,7 +46,7 @@ fn deviations() -> Vec<(&'static str, HashSet<&'static str>)> {
 }
 
 /// What this processor supports, in the vocabulary of `common/xsts.xsd`.
-/// The Unicode tables are those of version 15.0, whose differences from 4.0
+/// The Unicode tables are those of version 18.0, whose differences from 4.0
 /// that the suite tests are the same as those of 6.0.
 const SUPPORTED: &[&str] = &["1.1", "XML-1.0", "XML-1.0-5e", "Unicode_6.0.0", "full-xpath-in-CTA", "CTR-all-compile"];
 

@@ -35,8 +35,6 @@ of version 18.0.
   differences. This is no part of the test suite, which needs nothing
   outside of the repository; nor were Unicode's own conformance test files
   (`CollationTest_*.txt`) run.
-- The decompositions are those of Unicode 15.0 (ADR 0009), the weights those
-  of 18.0. The few characters with decompositions added in between are found
-  in the table as they are.
+- The decompositions (ADR 0009) and the weights are both those of Unicode 18.0.
 - Swedish, Spanish and other languages with an order of their own need a
   tailoring that Pegnix does not have.
