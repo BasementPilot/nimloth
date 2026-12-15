@@ -37,3 +37,9 @@ pub fn options() -> ParseOptions {
 pub fn read(path: &Path) -> Result<Document> {
     Document::from_file_with(path, &options())
 }
+
+/// The same with a URI of its own.
+pub fn read_as(path: &Path, uri: &str) -> Result<Document> {
+    let options = ParseOptions { base_uri: Some(uri.to_owned()), document_uri: Some(uri.to_owned()), ..options() };
+    Document::from_file_with(path, &options)
+}

@@ -11,6 +11,7 @@ dependencies = [
  "pegnix-xml",
  "pegnix-xpath",
  "pegnix-xsd",
+ "pegnix-xslt",
 ]
 
 [[package]]
@@ -87,6 +88,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pegnix-xslt"
+version = "0.1.0"
+dependencies = [
+ "pegnix-functions",
+ "pegnix-xdm",
+ "pegnix-xml",
+ "pegnix-xpath",
+ "pegnix-xsd",
+]
+
+[[package]]
 name = "qt3-runner"
 version = "0.1.0"
 dependencies = [
@@ -102,6 +114,13 @@ dependencies = [
 
 [[package]]
 name = "xsd-runner"
+version = "0.1.0"
+dependencies = [
+ "pegnix",
+]
+
+[[package]]
+name = "xslt-runner"
 version = "0.1.0"
 dependencies = [
  "pegnix",

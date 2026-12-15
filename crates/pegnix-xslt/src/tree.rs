@@ -1,0 +1,273 @@
+//! Stylesheet modules after the static phase (XSLT 3.0 §3.13, §4.3): without
+//! comments, whitespace and the parts that `use-when` excludes, and with the
+//! values of shadow attributes.
+
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use pegnix_xdm::chars::{is_ncname, is_xml_whitespace, trim_xml_whitespace};
+use pegnix_xdm::{Error, Node, NodeKind, Origin, QName, Result, namespaces};
+use pegnix_xpath::PreparedContext;
+
+/// The XSLT namespace.
+pub(crate) const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
+
+/// A static error in the stylesheet.
+pub(crate) fn error(code: &str, message: impl Into<String>) -> Error {
+    Error::new(code, message)
+}
+
+/// What elements inherit from the elements around them.
+pub(crate) struct Scope {
+    /// Namespaces by prefix, `""` for the default namespace.
+    pub namespaces: HashMap<String, String>,
+    pub base: Option<String>,
+    /// The effective version, in hundredths.
+    pub version: u32,
+    pub xpath_namespace: Option<String>,
+    /// The default collation, if it is not the codepoint collation.
+    pub collation: Option<String>,
+    pub default_mode: Option<QName>,
+    /// Whether `default-validation` is `preserve`.
+    pub preserve: bool,
+    pub expand_text: bool,
+    pub excluded: HashSet<String>,
+    pub extensions: HashSet<String>,
+    /// The context for compiling expressions.
+    pub prepared: OnceCell<Rc<PreparedContext>>,
+}
+
+impl Scope {
+    /// The scope around the outermost element of a module.
+    pub fn outermost(base: Option<String>) -> Self {
+        Self {
+            namespaces: HashMap::new(),
+            base,
+            version: 300,
+            xpath_namespace: None,
+            collation: None,
+            default_mode: None,
+            preserve: false,
+            expand_text: false,
+            excluded: HashSet::new(),
+            extensions: HashSet::new(),
+            prepared: OnceCell::new(),
+        }
+    }
+
+    pub fn copy(&self) -> Self {
+        Self {
+            namespaces: self.namespaces.clone(),
+            base: self.base.clone(),
+            version: self.version,
+            xpath_namespace: self.xpath_namespace.clone(),
+            collation: self.collation.clone(),
+            default_mode: self.default_mode.clone(),
+            preserve: self.preserve,
+            expand_text: self.expand_text,
+            excluded: self.excluded.clone(),
+            extensions: self.extensions.clone(),
+            prepared: OnceCell::new(),
+        }
+    }
+
+    /// Whether unknown constructs are tolerated (§3.10).
+    pub fn is_forwards(&self) -> bool {
+        self.version > 300
+    }
+
+    /// Whether the rules of XSLT 1.0 apply (§3.9).
+    pub fn is_backwards(&self) -> bool {
+        self.version < 200
+    }
+
+    /// The URI of a prefix; `""` is the default namespace.
+    pub fn namespace(&self, prefix: &str) -> Option<&str> {
+        match prefix {
+            "xml" => Some(namespaces::XML),
+            _ => self.namespaces.get(prefix).map(String::as_str).filter(|u| !u.is_empty()),
+        }
+    }
+
+    /// Expands an EQName. Without prefix the name is in no namespace.
+    pub fn qname(&self, name: &str, code: &str) -> Result<QName> {
+        expand(name, code, &|prefix| self.namespace(prefix).map(str::to_owned))
+    }
+}
+
+/// Expands an EQName, with no namespace for names without prefix.
+pub(crate) fn expand(name: &str, code: &str, resolve: &dyn Fn(&str) -> Option<String>) -> Result<QName> {
+    let name = trim_xml_whitespace(name);
+    let invalid = || error(code, format!("'{name}' is not a valid name"));
+    if let Some(rest) = name.strip_prefix("Q{") {
+        let (uri, local) = rest.split_once('}').ok_or_else(invalid)?;
+        let uri = pegnix_xdm::chars::collapse_whitespace(uri);
+        if !is_ncname(local) || uri.contains('{') {
+            return Err(invalid());
+        }
+        return Ok(QName::new(Some(uri.as_str()).filter(|u| !u.is_empty()), local));
+    }
+    match name.split_once(':') {
+        None if is_ncname(name) => Ok(QName::local(name)),
+        Some((prefix, local)) if is_ncname(prefix) && is_ncname(local) => {
+            let uri = resolve(prefix).ok_or_else(|| {
+                let code = if code == "XTSE0020" { "XTSE0280" } else { code };
+                error(code, format!("namespace prefix '{prefix}' is not declared"))
+            })?;
+            Ok(QName::with_prefix(Some(prefix), Some(&uri), local))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// An element of a stylesheet.
+pub(crate) struct Elem {
+    pub name: QName,
+    /// Attributes without shadow attributes.
+    pub attributes: Vec<(QName, String)>,
+    pub children: Vec<Child>,
+    pub scope: Rc<Scope>,
+    /// The element in the stylesheet document.
+    pub node: Node,
+}
+
+/// A child of an element.
+pub(crate) enum Child {
+    Elem(Rc<Elem>),
+    Text(String),
+}
+
+impl Elem {
+    /// The local name, if this is an element of XSLT.
+    pub fn xsl(&self) -> Option<&str> {
+        (self.name.namespace() == Some(XSL)).then(|| self.name.local_name())
+    }
+
+    pub fn is(&self, name: &str) -> bool {
+        self.xsl() == Some(name)
+    }
+
+    /// The value of an attribute without namespace.
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attributes.iter().find(|(n, _)| n.is(None, name)).map(|(_, v)| v.as_str())
+    }
+
+    /// The value of an attribute that must be there.
+    pub fn required(&self, name: &str) -> Result<&str> {
+        self.attr(name).ok_or_else(|| self.error("XTSE0010", format!("the attribute '{name}' is missing")))
+    }
+
+    /// A boolean attribute, which has been checked already.
+    pub fn flag(&self, name: &str) -> Option<bool> {
+        self.attr(name).and_then(crate::syntax::boolean)
+    }
+
+    pub fn elements(&self) -> impl Iterator<Item = &Rc<Elem>> {
+        self.children.iter().filter_map(|c| match c {
+            Child::Elem(e) => Some(e),
+            Child::Text(_) => None,
+        })
+    }
+
+    /// How messages call the element.
+    pub fn describe(&self) -> String {
+        match self.xsl() {
+            Some(name) => format!("xsl:{name}"),
+            None => format!("<{}>", self.name.lexical()),
+        }
+    }
+
+    pub fn error(&self, code: &str, message: impl AsRef<str>) -> Error {
+        error(code, format!("{}: {}", self.describe(), message.as_ref())).with_origin(&Arc::new(self.origin()))
+    }
+
+    /// Where the element is, for messages.
+    pub fn origin(&self) -> Origin {
+        Origin { module: self.node.root().document_uri().map(Arc::from), line: self.node.line() }
+    }
+
+    /// Expands the name in an attribute.
+    pub fn qname(&self, value: &str) -> Result<QName> {
+        self.scope.qname(value, "XTSE0020")
+    }
+
+    /// Expands the names in an attribute.
+    pub fn qnames(&self, value: &str) -> Result<Vec<QName>> {
+        value.split_ascii_whitespace().map(|n| self.qname(n)).collect()
+    }
+}
+
+/// Whether whitespace-only text in this element never counts (§4.3).
+fn ignores_whitespace(name: &str) -> bool {
+    matches!(
+        name,
+        "accumulator"
+            | "analyze-string"
+            | "apply-imports"
+            | "apply-templates"
+            | "attribute-set"
+            | "call-template"
+            | "character-map"
+            | "choose"
+            | "evaluate"
+            | "fork"
+            | "merge"
+            | "merge-source"
+            | "mode"
+            | "next-iteration"
+            | "next-match"
+            | "override"
+            | "package"
+            | "stylesheet"
+            | "transform"
+            | "use-package"
+    )
+}
+
+/// A child node of a stylesheet element that counts.
+pub(crate) enum Content {
+    Elem(Node),
+    Text(String),
+}
+
+/// The children of a stylesheet element without comments, processing
+/// instructions and the whitespace that does not count.
+pub(crate) fn content(parent: &Node, preserve: bool) -> Vec<Content> {
+    let is_xsl = |node: &Node, names: &[&str]| {
+        node.name().is_some_and(|n| n.namespace() == Some(XSL) && names.contains(&n.local_name()))
+    };
+    let parent_xsl = parent.name().filter(|n| n.namespace() == Some(XSL)).map(QName::local_name);
+    let mut out: Vec<Content> = Vec::new();
+    for child in parent.children() {
+        match child.kind() {
+            NodeKind::Element => out.push(Content::Elem(child)),
+            NodeKind::Text => match out.last_mut() {
+                Some(Content::Text(text)) => text.push_str(&child.string_value()),
+                _ => out.push(Content::Text(child.string_value())),
+            },
+            _ => {}
+        }
+    }
+    if parent_xsl == Some("text") {
+        return out;
+    }
+    let ignored = parent_xsl.is_some_and(ignores_whitespace);
+    let mut keep = Vec::with_capacity(out.len());
+    for (i, item) in out.iter().enumerate() {
+        keep.push(match item {
+            Content::Text(text) if text.chars().all(is_xml_whitespace) => {
+                let after = matches!(out.get(i + 1), Some(Content::Elem(e))
+                    if is_xsl(e, &["param", "sort", "context-item", "on-completion"]));
+                let before = matches!(i.checked_sub(1).and_then(|i| out.get(i)), Some(Content::Elem(e))
+                    if is_xsl(e, &["catch", "on-completion"]));
+                preserve && !ignored && !after && !before
+            }
+            _ => true,
+        });
+    }
+    let mut keep = keep.into_iter();
+    out.retain(|_| keep.next().unwrap_or(true));
+    out
+}

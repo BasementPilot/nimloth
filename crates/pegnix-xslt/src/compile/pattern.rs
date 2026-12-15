@@ -1,0 +1,311 @@
+//! Compiling patterns (§5.5). The grammar of patterns is a part of that of
+//! expressions, so that the XPath parser reads them.
+
+use std::sync::Arc;
+
+use pegnix_xdm::node::Axis;
+use pegnix_xdm::types::KindTest;
+use pegnix_xdm::{Error, Result, namespaces};
+use pegnix_xpath::PreparedContext;
+use pegnix_xpath::ast::{BinaryOp, Expr, ExprKind, NodeTest};
+use pegnix_xsd::Schema;
+
+use super::{Compiler, Unit, locate};
+use crate::ir::{Pattern, Predicate, Step, Xp};
+use crate::tree::Elem;
+
+/// Functions that have no value in patterns, with the error for them.
+const ABSENT: [(&str, &str); 4] = [
+    ("current-group", "XTSE1060"),
+    ("current-grouping-key", "XTSE1070"),
+    ("current-merge-group", "XTSE3470"),
+    ("current-merge-key", "XTSE3500"),
+];
+
+/// What the parts of one pattern have in common.
+struct Source<'a> {
+    elem: &'a Elem,
+    unit: &'a Unit,
+    text: &'a str,
+    prepared: &'a PreparedContext,
+}
+
+impl Compiler<'_, '_> {
+    /// Compiles a pattern.
+    pub(super) fn pattern(&mut self, elem: &Elem, unit: &Unit, source: &str) -> Result<Pattern> {
+        let prepared = self.prepared(&elem.scope)?;
+        let invalid = |e: Error| match e.code().local_name() {
+            "XPST0003" => elem.error("XTSE0340", format!("'{source}' is not a pattern: {}", e.message())),
+            _ => locate(e, elem),
+        };
+        let ast = prepared.parse(source, self.shared.budget).map_err(invalid)?;
+        let source = Source { elem, unit, text: source, prepared: &prepared };
+        if let Some(predicates) = item_predicates(&ast) {
+            let text = source.text.trim_start();
+            if text.starts_with('(') && !text.starts_with("(:") {
+                return Err(Self::wrong(&source));
+            }
+            return Ok(Pattern::Item(self.predicates(&source, &predicates)?));
+        }
+        self.union(&source, &ast)
+    }
+
+    fn wrong(source: &Source<'_>) -> Error {
+        source.elem.error("XTSE0340", format!("'{}' is not a pattern", source.text))
+    }
+
+    /// `UnionExprP` and `IntersectExceptExprP`
+    fn union(&mut self, source: &Source<'_>, expr: &Expr) -> Result<Pattern> {
+        if self.shared.guard.exhausted() {
+            return Err(Error::limit("the pattern is nested too deeply"));
+        }
+        let ExprKind::Binary { op, lhs, rhs } = &expr.kind else { return self.path(source, expr, true) };
+        let (a, b) = (self.union(source, lhs)?, self.union(source, rhs)?);
+        Ok(match op {
+            BinaryOp::Union => {
+                let mut all = match a {
+                    Pattern::Union(all) => all,
+                    other => vec![other],
+                };
+                match b {
+                    Pattern::Union(more) => all.extend(more),
+                    other => all.push(other),
+                }
+                Pattern::Union(all)
+            }
+            BinaryOp::Intersect => Pattern::Intersect(Box::new(a), Box::new(b)),
+            BinaryOp::Except => Pattern::Except(Box::new(a), Box::new(b)),
+            _ => return Err(Self::wrong(source)),
+        })
+    }
+
+    /// `PathExprP`; rooted paths can only be at the start.
+    fn path(&mut self, source: &Source<'_>, expr: &Expr, first: bool) -> Result<Pattern> {
+        if self.shared.guard.exhausted() {
+            return Err(Error::limit("the pattern is nested too deeply"));
+        }
+        match &expr.kind {
+            ExprKind::Root if first => Ok(Pattern::Root),
+            ExprKind::Path { lhs, rhs } => {
+                let (a, b) = (self.path(source, lhs, first)?, self.path(source, rhs, false)?);
+                Ok(Pattern::Path(Box::new(a), Box::new(b)))
+            }
+            ExprKind::Step { axis, test, predicates } => {
+                let allowed = matches!(
+                    axis,
+                    Axis::Child
+                        | Axis::Descendant
+                        | Axis::DescendantOrSelf
+                        | Axis::SelfAxis
+                        | Axis::Attribute
+                        | Axis::Namespace
+                );
+                if !allowed {
+                    return Err(Self::wrong(source));
+                }
+                // §5.5.3: without an axis, the test is for the node itself.
+                let is_document = matches!(test.as_ref(), NodeTest::Kind(KindTest::Document(_)));
+                let given = source.text.get(expr.span.start..).is_none_or(|t| !t.starts_with("document-node"));
+                let axis = if first && is_document && !given { &Axis::SelfAxis } else { axis };
+                let predicates: Vec<&Expr> = predicates.iter().collect();
+                let predicates = self.predicates(source, &predicates)?;
+                Ok(Pattern::Step(Step { axis: *axis, test: (**test).clone(), predicates }))
+            }
+            ExprKind::Filter { base, predicate } => {
+                let base = self.path(source, base, first)?;
+                let mut more = self.predicates(source, &[predicate])?;
+                Ok(match base {
+                    Pattern::Filter(base, mut predicates) => {
+                        predicates.append(&mut more);
+                        Pattern::Filter(base, predicates)
+                    }
+                    other => Pattern::Filter(Box::new(other), more),
+                })
+            }
+            ExprKind::Binary { .. } => self.union(source, expr),
+            ExprKind::VarRef(_) if first => Ok(Pattern::Nodes(self.part(source, expr)?)),
+            ExprKind::FunctionCall { name, args } if first => {
+                let known = name.namespace() == Some(namespaces::FN)
+                    && matches!(name.local_name(), "doc" | "id" | "element-with-id" | "key" | "root");
+                let literal = |e: &Expr| {
+                    matches!(
+                        e.kind,
+                        ExprKind::String(_)
+                            | ExprKind::Integer(_)
+                            | ExprKind::Decimal(_)
+                            | ExprKind::Double(_)
+                            | ExprKind::VarRef(_)
+                    )
+                };
+                let root = name.local_name() == "root" && args.is_empty();
+                if !known || !(root || args.iter().all(literal)) || (args.is_empty() && !root) {
+                    return Err(Self::wrong(source));
+                }
+                Ok(Pattern::Nodes(self.part(source, expr)?))
+            }
+            // Parentheses around a single item have no node of their own.
+            ExprKind::Sequence(items) if items.len() == 1 => match items.first() {
+                Some(item) => self.union(source, item),
+                None => Err(Self::wrong(source)),
+            },
+            _ => Err(Self::wrong(source)),
+        }
+    }
+
+    fn predicates(&mut self, source: &Source<'_>, predicates: &[&Expr]) -> Result<Vec<Predicate>> {
+        predicates
+            .iter()
+            .map(|p| {
+                let expression = self.part(source, p)?;
+                let positional = match &expression {
+                    Xp::Expression(e, ..) => !e.ignores_position(),
+                    Xp::Failure(_) => false,
+                };
+                Ok(Predicate { expression, positional })
+            })
+            .collect()
+    }
+
+    /// Compiles an expression in a pattern.
+    fn part(&mut self, source: &Source<'_>, expr: &Expr) -> Result<Xp> {
+        let Source { elem, unit, text, prepared } = source;
+        let compiled =
+            prepared.compile_ast(expr, text, self.shared.budget, &|name| self.variable(unit, name).is_some());
+        if let Ok(compiled) = &compiled {
+            for (name, code) in ABSENT {
+                if compiled.calls(Some(namespaces::FN), name) {
+                    return Err(elem.error(code, format!("fn:{name} is not permitted in a pattern")));
+                }
+            }
+        }
+        self.placed(elem, unit, compiled)
+    }
+}
+
+/// The predicates of `.[...]`.
+fn item_predicates(expr: &Expr) -> Option<Vec<&Expr>> {
+    match &expr.kind {
+        ExprKind::ContextItem => Some(Vec::new()),
+        ExprKind::Filter { base, predicate } => {
+            let mut predicates = item_predicates(base)?;
+            predicates.push(predicate);
+            Some(predicates)
+        }
+        _ => None,
+    }
+}
+
+/// The alternatives of a pattern that are rules of their own (§6.5), with
+/// their default priorities.
+pub(super) fn alternatives(pattern: Pattern) -> Vec<(Pattern, f64)> {
+    match pattern {
+        Pattern::Union(all) => all.into_iter().flat_map(alternatives).collect(),
+        other => {
+            let priority = priority(&other);
+            vec![(other, priority)]
+        }
+    }
+}
+
+/// The default priority of a pattern (§6.5).
+fn priority(pattern: &Pattern) -> f64 {
+    match pattern {
+        Pattern::Root => -0.5,
+        Pattern::Item(predicates) if predicates.is_empty() => -1.0,
+        Pattern::Item(_) => 1.0,
+        Pattern::Intersect(a, _) | Pattern::Except(a, _) => priority(a),
+        Pattern::Step(step) if step.predicates.is_empty() => match step.axis {
+            Axis::Child | Axis::Attribute | Axis::SelfAxis | Axis::Namespace => test_priority(&step.test),
+            // `/descendant-or-self::node()` has more than one step.
+            _ => 0.5,
+        },
+        _ => 0.5,
+    }
+}
+
+fn test_priority(test: &NodeTest) -> f64 {
+    match test {
+        NodeTest::Name(_) => 0.0,
+        NodeTest::AnyName => -0.5,
+        NodeTest::Namespace(_) | NodeTest::LocalName(_) => -0.25,
+        NodeTest::Kind(kind) => kind_priority(kind),
+    }
+}
+
+fn kind_priority(kind: &KindTest) -> f64 {
+    match kind {
+        KindTest::Element(t) | KindTest::Attribute(t) => match (&t.name, &t.type_name) {
+            (None, None) => -0.5,
+            (None, Some(_)) | (Some(_), None) => 0.0,
+            (Some(_), Some(_)) => 0.25,
+        },
+        KindTest::SchemaElement(_) | KindTest::SchemaAttribute(_) => 0.25,
+        KindTest::ProcessingInstruction(Some(_)) => 0.0,
+        KindTest::Document(Some(inner)) => kind_priority(inner),
+        _ => -0.5,
+    }
+}
+
+/// The name of the elements that a pattern matches, if it is only one.
+pub(super) fn element_name(pattern: &Pattern) -> Option<pegnix_xdm::QName> {
+    match pattern {
+        Pattern::Step(Step { axis: Axis::Child, test, .. }) => match test {
+            NodeTest::Name(name) => Some(name.clone()),
+            NodeTest::Kind(KindTest::Element(t)) => t.name.clone(),
+            _ => None,
+        },
+        Pattern::Path(_, last) => element_name(last),
+        Pattern::Filter(base, _) => element_name(base),
+        _ => None,
+    }
+}
+
+/// In modes with `typed="strict"` or `"lax"`, the name of an element in the
+/// first step of a path stands for `schema-element(name)` (§6.6.3).
+pub(super) fn typed(pattern: &Pattern, schema: Option<&Schema>, strict: bool) -> Result<Pattern> {
+    let same = |p: &Pattern| typed(p, schema, strict).map(Box::new);
+    Ok(match pattern {
+        Pattern::Step(step) => {
+            let NodeTest::Name(name) = &step.test else { return Ok(pattern.clone()) };
+            if matches!(step.axis, Axis::Attribute | Axis::Namespace) {
+                return Ok(pattern.clone());
+            }
+            match schema.and_then(|s| s.components().element_declaration(name)) {
+                Some(declared) => {
+                    let test = NodeTest::Kind(KindTest::SchemaElement(declared));
+                    Pattern::Step(Step { test, ..step.clone() })
+                }
+                None if strict => {
+                    let message = format!("the schema does not declare the element '{}' of a pattern", name.lexical());
+                    return Err(Error::new("XTSE3105", message));
+                }
+                None => pattern.clone(),
+            }
+        }
+        Pattern::Union(all) => Pattern::Union(all.iter().map(|p| typed(p, schema, strict)).collect::<Result<_>>()?),
+        Pattern::Intersect(a, b) => Pattern::Intersect(same(a)?, same(b)?),
+        Pattern::Except(a, b) => Pattern::Except(same(a)?, same(b)?),
+        Pattern::Filter(base, predicates) => Pattern::Filter(same(base)?, predicates.clone()),
+        Pattern::Path(a, b) if is_start(a) => Pattern::Path(a.clone(), same(b)?),
+        Pattern::Path(a, b) => Pattern::Path(same(a)?, b.clone()),
+        Pattern::Root | Pattern::Nodes(_) | Pattern::Item(_) => pattern.clone(),
+    })
+}
+
+/// Whether a relative path can follow: `/`, `//`, `id('x')/` and so on.
+fn is_start(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Root | Pattern::Nodes(_) => true,
+        Pattern::Path(a, b) => {
+            let any = matches!(&**b, Pattern::Step(Step { axis: Axis::DescendantOrSelf, test, predicates })
+                if predicates.is_empty() && *test == NodeTest::Kind(KindTest::AnyNode));
+            any && matches!(&**a, Pattern::Root | Pattern::Nodes(_))
+        }
+        _ => false,
+    }
+}
+
+/// Shares a pattern among the rules of several modes.
+pub(super) fn share(pattern: Pattern) -> Arc<Pattern> {
+    Arc::new(pattern)
+}

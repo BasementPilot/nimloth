@@ -6,3 +6,5 @@
 /tests/conformance/xsdtests/
 # W3C XML test suite (fetched manually, never committed).
 /tests/conformance/xmlconf/
+# W3C XSLT 3.0 test suite checkout (fetched manually, never committed).
+/tests/conformance/xslt30-test/

@@ -130,6 +130,12 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
                 return env;
             }
         };
+        // Nodes from a document with a URI have it as their base URI.
+        let own = attr(&source, "uri").filter(|uri| pegnix::uri::is_absolute(uri));
+        let document = match own.and_then(|uri| crate::entities::read_as(&directory.join(&file), &uri).ok()) {
+            Some(own) => own,
+            None => document,
+        };
         let document = match validated(&env, &source, document) {
             Ok(d) => d,
             Err(e) => {

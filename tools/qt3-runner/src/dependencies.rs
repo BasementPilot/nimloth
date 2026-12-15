@@ -11,8 +11,6 @@ pub type Reason = String;
 const UNSUPPORTED_FEATURES: &[&str] = &[
     "staticTyping",
     "xpath-1.0-compatibility",
-    "fn-transform-XSLT",
-    "fn-transform-XSLT30",
     "fn-load-xquery-module",
     "infoset-dtd",
     "remote_http",

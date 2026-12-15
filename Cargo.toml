@@ -7,11 +7,13 @@ members = [
     "crates/pegnix-xpath",
     "crates/pegnix-functions",
     "crates/pegnix-xsd",
+    "crates/pegnix-xslt",
     "crates/pegnix-cli",
     "tests/integration",
     "tools/qt3-runner",
     "tools/xsd-runner",
     "tools/xml-runner",
+    "tools/xslt-runner",
     "tools/bench",
     "tools/fuzz",
     "tools/unicode-gen",
@@ -33,6 +35,7 @@ pegnix-xdm = { path = "crates/pegnix-xdm" }
 pegnix-xml = { path = "crates/pegnix-xml" }
 pegnix-xpath = { path = "crates/pegnix-xpath" }
 pegnix-xsd = { path = "crates/pegnix-xsd" }
+pegnix-xslt = { path = "crates/pegnix-xslt" }
 pegnix-functions = { path = "crates/pegnix-functions" }
 
 [workspace.lints.rust]

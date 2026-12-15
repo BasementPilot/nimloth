@@ -1,0 +1,547 @@
+//! A dependency-free runner for the W3C XSLT 3.0 test suite
+//! (<https://github.com/w3c/xslt30-test>).
+//!
+//! Usage: `xslt-runner [SUITE_DIR] [--filter PREFIX] [--exclude PREFIX] [--report FILE]
+//! [--streaming] [--threads N] [--verbose]`
+//!
+//! The suite is not bundled: clone it into `tests/conformance/xslt30-test`
+//! (see `tests/conformance/README.md`). Every test receives exactly one of
+//! the statuses pass, fail, known, unsupported or not-applicable; nothing is
+//! counted as passed unless its assertions were evaluated and held. Tests
+//! for the optional streaming feature do not apply. With `--streaming` they
+//! are run without streaming, to find other errors.
+
+#![forbid(unsafe_code)]
+
+mod assertions;
+mod canonical;
+mod catalog;
+mod dependencies;
+mod environment;
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use pegnix::xslt::{Outcome, Stylesheet, StylesheetBuilder, Transformation};
+use pegnix::{Error, EvaluationLimits, Item, Node, NodeKind, Sequence};
+
+use assertions::{Verdict, Yield};
+use catalog::{attr, child, children, file_uri, is, qname, read};
+use environment::{Environment, parameter};
+
+/// Failures with a known reason; the file says how they are listed.
+const DEVIATIONS: &str = include_str!("deviations.txt");
+
+#[derive(Default, Clone, Copy)]
+struct Totals {
+    pass: usize,
+    fail: usize,
+    known: usize,
+    unsupported: usize,
+    not_applicable: usize,
+}
+
+impl Totals {
+    fn add(&mut self, other: Totals) {
+        self.pass += other.pass;
+        self.fail += other.fail;
+        self.known += other.known;
+        self.unsupported += other.unsupported;
+        self.not_applicable += other.not_applicable;
+    }
+
+    fn total(&self) -> usize {
+        self.pass + self.fail + self.known + self.unsupported + self.not_applicable
+    }
+}
+
+#[derive(Clone)]
+struct Options {
+    root: PathBuf,
+    filter: Option<String>,
+    /// Test sets that are not run; these do not appear in the results.
+    exclude: Option<String>,
+    report: PathBuf,
+    verbose: bool,
+    streaming: bool,
+    threads: usize,
+}
+
+const USAGE: &str = "usage: xslt-runner [SUITE_DIR] [--filter PREFIX] [--exclude PREFIX] [--report FILE] [--streaming] [--threads N] [--verbose]";
+
+fn parse_args() -> Result<Options, String> {
+    let mut options = Options {
+        root: PathBuf::from("tests/conformance/xslt30-test"),
+        filter: None,
+        exclude: None,
+        report: PathBuf::from("tests/conformance/reports/xslt-report.txt"),
+        verbose: false,
+        streaming: false,
+        threads: std::thread::available_parallelism().map_or(4, usize::from).min(16),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--filter" => options.filter = Some(args.next().ok_or("--filter needs a value")?),
+            "--exclude" => options.exclude = Some(args.next().ok_or("--exclude needs a value")?),
+            "--report" => options.report = PathBuf::from(args.next().ok_or("--report needs a value")?),
+            "--threads" => {
+                let value = args.next().ok_or("--threads needs a value")?;
+                options.threads = value.parse().map_err(|_| "--threads needs a number")?;
+            }
+            "--streaming" => options.streaming = true,
+            "--verbose" => options.verbose = true,
+            "--help" | "-h" => return Err(USAGE.into()),
+            other => options.root = PathBuf::from(other),
+        }
+    }
+    Ok(options)
+}
+
+fn deviation(test: &str) -> Option<&'static str> {
+    let mut reason = "";
+    for line in DEVIATIONS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some(text) = line.strip_prefix('=') {
+            reason = text.trim();
+            continue;
+        }
+        let found = match line.strip_suffix('*') {
+            Some(prefix) => test.starts_with(prefix),
+            None => test == line,
+        };
+        if found {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+/// The results of a test set.
+#[derive(Default)]
+struct Report {
+    set: String,
+    totals: Totals,
+    failures: Vec<String>,
+    known: Vec<String>,
+    unsupported: BTreeMap<String, usize>,
+    not_applicable: BTreeMap<String, usize>,
+}
+
+/// A test set that is being run.
+struct Runner<'a> {
+    options: &'a Options,
+    directory: PathBuf,
+    base: String,
+    environments: HashMap<String, Environment>,
+    report: Report,
+}
+
+/// How a test is run and what it yields.
+struct Run {
+    outcome: Result<Outcome, Error>,
+    warnings: usize,
+    output_uri: Option<String>,
+    variable: Option<String>,
+    serialized: bool,
+}
+
+impl Runner<'_> {
+    fn environment(&self, case: &Node) -> Environment {
+        let Some(node) = child(case, "environment") else { return Environment::default() };
+        match attr(&node, "ref") {
+            Some(name) => self.environments.get(&name).cloned().unwrap_or_else(|| Environment {
+                unsupported: Some(format!("unknown environment {name}")),
+                ..Environment::default()
+            }),
+            None => {
+                let mut environment = Environment::default();
+                environment.add(&node, &self.directory, &self.base);
+                environment
+            }
+        }
+    }
+
+    /// Compiles the stylesheet of a test.
+    fn compile(&self, environment: &Environment) -> Result<Stylesheet, Error> {
+        let mut builder: StylesheetBuilder =
+            Stylesheet::builder().resources(Arc::new(environment.resources())).max_steps(200_000_000);
+        for schema in &environment.schemas {
+            builder = builder.schema(&schema.root());
+        }
+        for package in &environment.packages {
+            builder = builder.package(read(&self.directory.join(&package.file))?.root());
+        }
+        for parameter in environment.parameters.iter().filter(|p| p.is_static) {
+            builder = builder.parameter(parameter.name.clone(), parameter.value.clone());
+        }
+        match &environment.stylesheet {
+            Some(file) => builder.compile(&read(&self.directory.join(file))?.root()),
+            None => {
+                let source = environment.item.as_ref().and_then(Item::as_node).map(Node::root);
+                let found = source.filter(|_| environment.defines_stylesheet).and_then(|s| associated(&s));
+                let Some((source, href)) = found else {
+                    return Err(Error::unsupported("a test without stylesheet"));
+                };
+                let (file, id) = href.split_once('#').unwrap_or((href.as_str(), ""));
+                let root = if file.is_empty() { source } else { read(&self.directory.join(file))?.root() };
+                if id.is_empty() {
+                    return builder.compile(&root);
+                }
+                let by_id = format!("(id('{id}'), //*[@xml:id = '{id}' or @id = '{id}'])[1]");
+                let found = environment::evaluate(&root, &by_id, Some(&Item::Node(root.clone())), &self.base)?;
+                match found.first() {
+                    Some(Item::Node(element)) => builder.compile(element),
+                    _ => Err(Error::new("XTRE1160", "there is no such stylesheet")),
+                }
+            }
+        }
+    }
+
+    fn run(&self, test: &Node, environment: &Environment) -> Result<Run, String> {
+        let output = child(test, "output");
+        let file = output.as_ref().and_then(|o| attr(o, "file"));
+        let output_uri = match file.as_deref() {
+            Some("#absent") => None,
+            Some(file) => Some(file_uri(&self.directory.join(file))),
+            None => Some(file_uri(&self.directory.join("results/principal.xml"))),
+        };
+        let serialized = output.as_ref().is_some_and(|o| is(o, "serialize", "yes"));
+        let mut run = Run {
+            outcome: Err(Error::unsupported("nothing")),
+            warnings: 0,
+            output_uri,
+            variable: output.as_ref().and_then(|o| attr(o, "result-var")),
+            serialized,
+        };
+        let stylesheet = match self.compile(environment) {
+            Ok(stylesheet) => stylesheet,
+            Err(e) => {
+                run.outcome = Err(e);
+                return Ok(run);
+            }
+        };
+        run.warnings = stylesheet.warnings().len();
+        let limits = EvaluationLimits {
+            max_sequence_length: 5_000_000,
+            max_string_length: 64 << 20,
+            max_steps: 200_000_000,
+            ..EvaluationLimits::default()
+        };
+        let mut transformation = Transformation::new(&stylesheet)
+            .resources(Arc::new(environment.resources()))
+            .limits(limits)
+            .global_context_item(environment.item.clone());
+        if let Some(uri) = &run.output_uri {
+            transformation = transformation.output_uri(uri);
+        }
+        match output.as_ref().and_then(|o| attr(o, "tree")).as_deref() {
+            Some("no") => transformation = transformation.build_tree(false),
+            Some("yes") => transformation = transformation.build_tree(true),
+            _ => {}
+        }
+        for p in environment.parameters.iter().filter(|p| !p.is_static) {
+            transformation = transformation.parameter(p.name.clone(), p.value.clone());
+        }
+        let mut selection = environment.item.clone().map(Sequence::one);
+        let passed = |transformation: Transformation<'_>, node: &Node| -> Result<Vec<environment::Parameter>, String> {
+            let _ = &transformation;
+            children(node, "param").map(|p| parameter(&p, &self.base)).collect()
+        };
+        if let Some(node) = child(test, "initial-template") {
+            let name = attr(&node, "name").unwrap_or_else(|| "xsl:initial-template".to_owned());
+            let name = if name == "xsl:initial-template" {
+                pegnix::QName::new(Some("http://www.w3.org/1999/XSL/Transform"), "initial-template")
+            } else {
+                qname(&node, &name)
+            };
+            transformation = transformation.initial_template(name);
+            for p in passed(transformation.clone(), &node)? {
+                transformation = transformation.template_parameter(p.name, p.value, p.tunnel);
+            }
+        }
+        if let Some(node) = child(test, "initial-mode") {
+            match attr(&node, "name").as_deref() {
+                name @ (Some("#unnamed" | "#default") | None)
+                    if attr(&node, "select").is_none()
+                        && child(test, "initial-template").is_none()
+                        && (name != Some("#default") || environment.item.is_none()) =>
+                {
+                    transformation = transformation.initial_mode(None);
+                }
+                // Not the mode without name, if the stylesheet has another
+                // default.
+                None | Some("#default") => {}
+                Some("#unnamed") => transformation = transformation.initial_mode(None),
+                Some(name) => transformation = transformation.initial_mode(Some(qname(&node, name))),
+            }
+            if let Some(select) = attr(&node, "select") {
+                let value = environment::evaluate(&node, &select, environment.item.as_ref(), &self.base);
+                selection = Some(value.map_err(|e| format!("cannot select the initial items: {e}"))?);
+            }
+            for p in passed(transformation.clone(), &node)? {
+                transformation = transformation.template_parameter(p.name, p.value, p.tunnel);
+            }
+        }
+        if let Some(node) = child(test, "initial-function") {
+            let name = qname(&node, &attr(&node, "name").unwrap_or_default());
+            let arguments = passed(transformation.clone(), &node)?.into_iter().map(|p| p.value).collect();
+            transformation = transformation.initial_function(name, arguments);
+        }
+        if let Some(selection) = selection {
+            transformation = transformation.selection(selection);
+        }
+        run.outcome = Ok(transformation.run());
+        Ok(run)
+    }
+
+    fn judge(&self, case: &Node) -> Verdict {
+        let Some(test) = child(case, "test") else {
+            return Verdict::Unsupported("there is no test".to_owned());
+        };
+        let Some(assertion) = child(case, "result").and_then(|r| catalog::elements(&r).next()) else {
+            return Verdict::Unsupported("test case has no result".to_owned());
+        };
+        let mut environment = self.environment(case);
+        environment.add(&test, &self.directory, &self.base);
+        if let Some(reason) = environment.unsupported.take() {
+            return Verdict::Unsupported(reason);
+        }
+        let run = match self.run(&test, &environment) {
+            Ok(run) => run,
+            Err(reason) => return Verdict::Unsupported(reason),
+        };
+        let results = Yield {
+            outcome: run.outcome.as_ref(),
+            warnings: run.warnings,
+            directory: &self.directory,
+            output_uri: run.output_uri.as_deref(),
+            variable: run.variable,
+            serialized: run.serialized,
+            schema: (!environment.schemas.is_empty())
+                .then(|| {
+                    let builder = pegnix::Schema::builder().allow_file_access();
+                    environment.schemas.iter().fold(builder, pegnix::SchemaBuilder::schema).build().ok()
+                })
+                .flatten(),
+        };
+        assertions::evaluate(&assertion, &results)
+    }
+
+    fn run_case(&mut self, case: &Node) {
+        let name = attr(case, "name").unwrap_or_default();
+        if self.options.filter.as_ref().is_some_and(|f| !name.starts_with(f) && !self.report.set.starts_with(f)) {
+            return;
+        }
+        if let Err(reason) = dependencies::check(case, self.options.streaming) {
+            self.report.totals.not_applicable += 1;
+            *self.report.not_applicable.entry(reason).or_default() += 1;
+            return;
+        }
+        let start = std::time::Instant::now();
+        if self.options.verbose {
+            println!("start {name}");
+        }
+        let verdict = catch_unwind(AssertUnwindSafe(|| self.judge(case)))
+            .unwrap_or_else(|_| Verdict::Fail("PANIC during the test".into()));
+        if self.options.verbose {
+            println!("end {name} {}", start.elapsed().as_millis());
+        }
+        let report = &mut self.report;
+        match (verdict, deviation(&name)) {
+            (Verdict::Pass, Some(_)) => {
+                report.totals.fail += 1;
+                report.failures.push(format!("FAIL {}/{name}: passes although a deviation is listed", report.set));
+            }
+            (Verdict::Pass, None) => report.totals.pass += 1,
+            (Verdict::Fail(message), Some(reason)) => {
+                report.totals.known += 1;
+                report.known.push(format!("KNOWN {}/{name}: {reason}\n     {message}", report.set));
+            }
+            (Verdict::Fail(message), None) => {
+                report.totals.fail += 1;
+                report.failures.push(format!("FAIL {}/{name}: {message}", report.set));
+            }
+            (Verdict::Unsupported(message), _) => {
+                report.totals.unsupported += 1;
+                let key: String = message.chars().take(160).collect();
+                *report.unsupported.entry(key).or_default() += 1;
+            }
+        }
+    }
+}
+
+/// The stylesheet that a document names with `xml-stylesheet`.
+fn associated(source: &Node) -> Option<(Node, String)> {
+    let instruction = source.children().find(|n| {
+        n.kind() == NodeKind::ProcessingInstruction && n.name().is_some_and(|n| n.local_name() == "xml-stylesheet")
+    })?;
+    let text = instruction.string_value();
+    let (_, rest) = text.split_once("href")?;
+    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+    let quote = rest.chars().next()?;
+    let href = rest.get(1..)?.split(quote).next()?;
+    Some((source.clone(), href.to_owned()))
+}
+
+fn run_test_set(path: &Path, options: &Options) -> Result<Report, String> {
+    let loaded = catalog::load(path)?;
+    let set = attr(&loaded.element, "name").unwrap_or_default();
+    let mut runner = Runner {
+        options,
+        base: file_uri(path),
+        directory: loaded.directory,
+        environments: HashMap::new(),
+        report: Report { set, ..Report::default() },
+    };
+    let cases: Vec<Node> = children(&loaded.element, "test-case").collect();
+    if let Err(reason) = dependencies::check(&loaded.element, options.streaming) {
+        runner.report.totals.not_applicable += cases.len();
+        runner.report.not_applicable.insert(reason, cases.len());
+        return Ok(runner.report);
+    }
+    for node in children(&loaded.element, "environment") {
+        if let Some(name) = attr(&node, "name") {
+            let mut environment = Environment::default();
+            environment.add(&node, &runner.directory, &runner.base);
+            runner.environments.insert(name, environment);
+        }
+    }
+    for case in &cases {
+        runner.run_case(case);
+    }
+    Ok(runner.report)
+}
+
+fn write_map(out: &mut String, title: &str, map: &BTreeMap<String, usize>) {
+    out.push_str(&format!("\n{title}:\n"));
+    let mut entries: Vec<_> = map.iter().collect();
+    entries.sort_by(|a, b| b.1.cmp(a.1));
+    for (reason, count) in entries {
+        out.push_str(&format!("{count:>6}  {reason}\n"));
+    }
+}
+
+fn run(options: &Options) -> Result<(), String> {
+    let _ = catalog::allow(&options.root);
+    let loaded = catalog::load(&options.root.join("catalog.xml")).map_err(|e| {
+        format!("{e}\nThe suite is expected in {} (see tests/conformance/README.md)", options.root.display())
+    })?;
+    let files: Vec<PathBuf> = children(&loaded.element, "test-set")
+        .filter(|set| {
+            // A filter names a test set or a test, whose name starts with
+            // that of its set.
+            let name = attr(set, "name").unwrap_or_default();
+            if options.exclude.as_ref().is_some_and(|e| name.starts_with(e.as_str())) {
+                return false;
+            }
+            options.filter.as_ref().is_none_or(|f| name.starts_with(f.as_str()) || f.starts_with(name.as_str()))
+        })
+        .filter_map(|set| attr(&set, "file"))
+        .map(|file| loaded.directory.join(file))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let reports: Mutex<Vec<(usize, Result<Report, String>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..options.threads.max(1) {
+            let worker = std::thread::Builder::new().stack_size(64 << 20);
+            let _ = worker.spawn_scoped(scope, || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(file) = files.get(index) else { break };
+                    let report = run_test_set(file, options);
+                    if let Ok(mut reports) = reports.lock() {
+                        reports.push((index, report));
+                    }
+                }
+            });
+        }
+    });
+    let mut reports = reports.into_inner().map_err(|e| e.to_string())?;
+    reports.sort_by_key(|(index, _)| *index);
+    let mut grand = Totals::default();
+    let mut lines = String::new();
+    let (mut failures, mut known, mut load_errors) = (String::new(), String::new(), String::new());
+    let (mut unsupported, mut not_applicable) = (BTreeMap::new(), BTreeMap::new());
+    let mut broken = 0;
+    for (_, report) in reports {
+        let report = match report {
+            Ok(report) => report,
+            Err(e) => {
+                broken += 1;
+                load_errors.push_str(&format!("{e}\n"));
+                continue;
+            }
+        };
+        let t = report.totals;
+        grand.add(t);
+        lines.push_str(&format!(
+            "{:<40} pass {:>5}  fail {:>5}  known {:>4}  unsupported {:>5}  n/a {:>5}\n",
+            report.set, t.pass, t.fail, t.known, t.unsupported, t.not_applicable
+        ));
+        report.failures.iter().for_each(|f| failures.push_str(&format!("{f}\n")));
+        report.known.iter().for_each(|f| known.push_str(&format!("{f}\n")));
+        for (key, count) in report.unsupported {
+            *unsupported.entry(key).or_default() += count;
+        }
+        for (key, count) in report.not_applicable {
+            *not_applicable.entry(key).or_default() += count;
+        }
+    }
+    let applicable = grand.total() - grand.not_applicable;
+    let summary = format!(
+        "XSLT 3.0 results{}\n\
+         total tests:     {}\n\
+         passed:          {}\n\
+         failed:          {}\n\
+         known reasons:   {}\n\
+         unsupported:     {}\n\
+         not applicable:  {}\n\
+         pass rate (of applicable): {:.1}%\n\
+         test sets that failed to load: {broken}\n",
+        if options.streaming { " (streaming tests run without streaming)" } else { "" },
+        grand.total(),
+        grand.pass,
+        grand.fail,
+        grand.known,
+        grand.unsupported,
+        grand.not_applicable,
+        if applicable == 0 { 0.0 } else { grand.pass as f64 * 100.0 / applicable as f64 },
+    );
+    println!("{summary}");
+    let mut text = format!("{summary}\nPer test set:\n{lines}");
+    write_map(&mut text, "Unsupported reasons", &unsupported);
+    write_map(&mut text, "Reasons why tests do not apply", &not_applicable);
+    text.push_str(&format!("\nLoad errors:\n{load_errors}\nKnown reasons:\n{known}\nFailures:\n{failures}"));
+    if let Some(dir) = options.report.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut file = std::fs::File::create(&options.report).map_err(|e| e.to_string())?;
+    file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    println!("report written to {}", options.report.display());
+    if grand.fail > 0 || broken > 0 {
+        return Err(format!("{} tests failed, {broken} test sets failed to load", grand.fail));
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let options = match parse_args() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(&options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("xslt-runner: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

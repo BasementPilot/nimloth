@@ -1,0 +1,803 @@
+//! The programming interface: compiling stylesheets and running them.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use pegnix_functions::Resources;
+use pegnix_xdm::atomic::DateTime;
+use pegnix_xdm::stack::StackGuard;
+use pegnix_xdm::{
+    CancellationToken, Document, Error, Item, Node, NodeKind, PegnixCode, QName, Result, Sequence, WorkBudget,
+};
+use pegnix_xml::ParseOptions;
+use pegnix_xpath::{DynamicContext, EvaluationLimits, Focus, ProgramContext};
+
+use crate::compile::packages::check_executable;
+use crate::compile::{Available, Shared};
+use crate::function::{TransformFunction, at_depth, next_depth};
+use crate::ir::{Program, Usage, Visibility};
+use crate::loader::document_element;
+use crate::output::{OutputChange, ResultTree};
+use crate::run::tree::Out;
+use crate::run::{Cx, Dynamic, MessageRecord, Passed, Runtime, Setup};
+use crate::space::counterpart;
+use crate::tree::XSL;
+
+/// The stack for compiling and running stylesheets. Templates call each
+/// other deeply, for example once for every item of a list.
+const STACK: usize = 256 << 20;
+
+/// What stays free of it for the functions that do not check the stack.
+const RESERVE: usize = 8 << 20;
+
+/// Runs `work` with a stack of its own, or on the current one if no thread
+/// can be started. It gets the size of the stack it may use.
+pub(crate) fn with_stack<T: Send>(limit: usize, work: impl FnOnce(usize) -> T + Send) -> Result<T> {
+    let limit = limit.min(STACK - RESERVE);
+    let depth = next_depth()?;
+    let work = move |stack| at_depth(depth, || work(stack));
+    let failed = || Error::pegnix(PegnixCode::Resource, "the thread of the transformation failed");
+    let work = std::sync::Mutex::new(Some(work));
+    let take = || work.lock().ok().and_then(|mut work| work.take());
+    let result = std::thread::scope(|scope| {
+        let builder = std::thread::Builder::new().name("pegnix-xslt".to_owned()).stack_size(limit + RESERVE);
+        match builder.spawn_scoped(scope, || take().map(|work| work(limit))) {
+            Ok(thread) => thread.join().map_err(|_| failed()),
+            Err(_) => Ok(None),
+        }
+    })?;
+    match result {
+        Some(result) => Ok(result),
+        None => {
+            let work = take().ok_or_else(failed)?;
+            Ok(work(limit.min(pegnix_xdm::stack::DEFAULT_STACK_BUDGET)))
+        }
+    }
+}
+
+/// A compiled stylesheet. Cloning is cheap.
+#[derive(Clone)]
+pub struct Stylesheet {
+    program: Arc<Program>,
+    main: usize,
+    warnings: Arc<[String]>,
+    /// For `fn:transform` with the same packages and schemas.
+    transformer: Arc<TransformFunction>,
+}
+
+impl std::fmt::Debug for Stylesheet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stylesheet").field("templates", &self.program.templates.len()).finish()
+    }
+}
+
+impl Stylesheet {
+    /// Starts compiling a stylesheet that needs other resources.
+    pub fn builder() -> StylesheetBuilder {
+        StylesheetBuilder::default()
+    }
+
+    /// Compiles a stylesheet given as text.
+    ///
+    /// # Errors
+    ///
+    /// Parse errors and static errors.
+    pub fn parse(text: &str) -> Result<Stylesheet> {
+        Self::builder().compile(
+            &pegnix_xml::parse_str(text, &ParseOptions { line_numbers: true, ..ParseOptions::default() })?.root(),
+        )
+    }
+
+    /// What is suspicious about the stylesheet, but not an error.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
+/// Compiles a [`Stylesheet`].
+#[derive(Clone, Debug, Default)]
+pub struct StylesheetBuilder {
+    resources: Arc<Resources>,
+    parameters: HashMap<QName, Sequence>,
+    packages: Vec<Node>,
+    schemas: Vec<Document>,
+    max_steps: Option<u64>,
+    cancellation: Option<CancellationToken>,
+    base_uri: Option<String>,
+}
+
+impl StylesheetBuilder {
+    /// Where modules, schemas and documents for static expressions come
+    /// from. By default, none are available.
+    #[must_use]
+    pub fn resources(mut self, resources: Arc<Resources>) -> Self {
+        self.resources = resources;
+        self
+    }
+
+    /// Sets a static parameter.
+    #[must_use]
+    pub fn parameter(mut self, name: QName, value: Sequence) -> Self {
+        self.parameters.insert(name, value);
+        self
+    }
+
+    /// Adds a package that `xsl:use-package` can refer to. The node is its
+    /// document or element.
+    #[must_use]
+    pub fn package(mut self, package: Node) -> Self {
+        self.packages.push(package);
+        self
+    }
+
+    /// Adds a schema document for `xsl:import-schema` without
+    /// `schema-location`.
+    #[must_use]
+    pub fn schema(mut self, document: &Node) -> Self {
+        self.schemas.push(document.document().clone());
+        self
+    }
+
+    /// The base URI of the stylesheet, if its nodes have none.
+    #[must_use]
+    pub fn base_uri(mut self, uri: &str) -> Self {
+        self.base_uri = Some(uri.to_owned());
+        self
+    }
+
+    /// Limits the number of steps (see [`WorkBudget`]).
+    #[must_use]
+    pub fn max_steps(mut self, steps: u64) -> Self {
+        self.max_steps = Some(steps);
+        self
+    }
+
+    /// Cancels the compilation from another thread (`pgnx:PGNX0008`).
+    #[must_use]
+    pub fn cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
+    }
+
+    /// Compiles a stylesheet, package or simplified stylesheet. The node is
+    /// its document or its outermost element, which can be part of another
+    /// document.
+    ///
+    /// # Errors
+    ///
+    /// Static errors (`XTSE*`, `XPST*`), and type errors that are certain.
+    pub fn compile(self, stylesheet: &Node) -> Result<Stylesheet> {
+        self.compile_counting(stylesheet).0
+    }
+
+    /// Also gives the steps that it took.
+    pub(crate) fn compile_counting(self, stylesheet: &Node) -> (Result<Stylesheet>, u64) {
+        match self.compile_on_stack(stylesheet) {
+            Ok(result) => result,
+            Err(e) => (Err(e), 0),
+        }
+    }
+
+    fn compile_on_stack(self, stylesheet: &Node) -> Result<(Result<Stylesheet>, u64)> {
+        let element = if stylesheet.kind() == NodeKind::Element {
+            stylesheet.clone()
+        } else {
+            document_element(stylesheet).ok_or_else(|| Error::new("XTSE0150", "there is no stylesheet"))?
+        };
+        with_stack(STACK, move |stack| {
+            let budget =
+                WorkBudget::new(self.max_steps.unwrap_or(u64::MAX)).with_cancellation(self.cancellation.clone());
+            let result = self.compile_here(&element, stack, &budget);
+            (result, budget.spent())
+        })
+    }
+
+    fn transformer(&self) -> TransformFunction {
+        let builder = Self::default();
+        TransformFunction::of(Self { packages: self.packages.clone(), schemas: self.schemas.clone(), ..builder })
+    }
+
+    /// The packages with their names and versions.
+    pub(crate) fn available(&self) -> Vec<Available> {
+        let mut available = Vec::new();
+        for package in &self.packages {
+            let element = match package.kind() {
+                NodeKind::Element => package.clone(),
+                _ => match document_element(package) {
+                    Some(element) => element,
+                    None => continue,
+                },
+            };
+            let attribute = |name: &str| element.attribute(None, name).map(|a| a.string_value().trim().to_owned());
+            if let Some(name) = attribute("name") {
+                let version = attribute("package-version").unwrap_or_else(|| "1".to_owned());
+                available.push(Available { name, version, element });
+            }
+        }
+        available
+    }
+
+    fn compile_here(&self, element: &Node, stack: usize, budget: &WorkBudget) -> Result<Stylesheet> {
+        let available = self.available();
+        // Static expressions can call fn:transform.
+        let mut resources = (*self.resources).clone();
+        if resources.transformer().is_none() {
+            resources.set_transformer(Some(Arc::new(self.transformer())));
+        }
+        let mut shared = Shared {
+            program: Program::default(),
+            resources: &resources,
+            parameters: &self.parameters,
+            available: &available,
+            schemas: &self.schemas,
+            budget,
+            base: self.base_uri.as_deref(),
+            guard: StackGuard::new(stack),
+            warnings: Vec::new(),
+            open: Vec::new(),
+            precedence: 0,
+            order: 0,
+        };
+        let main = crate::compile::compile(&mut shared, element)?;
+        if let Some(package) = shared.program.packages.get(main) {
+            check_executable(package)?;
+        }
+        Ok(Stylesheet {
+            program: Arc::new(shared.program),
+            main,
+            warnings: shared.warnings.into(),
+            transformer: Arc::new(self.transformer()),
+        })
+    }
+}
+
+/// Where a transformation starts (§2.3).
+#[derive(Clone, Debug, Default)]
+enum Start {
+    /// With `xsl:initial-template` if there is no source.
+    #[default]
+    Default,
+    Mode(Option<QName>),
+    Template(QName),
+    Function(QName, Vec<Sequence>),
+}
+
+/// A transformation to be run.
+#[derive(Clone)]
+pub struct Transformation<'s> {
+    stylesheet: &'s Stylesheet,
+    context: DynamicContext,
+    start: Start,
+    selection: Option<Sequence>,
+    global_item: Option<Item>,
+    parameters: HashMap<QName, Sequence>,
+    passed: Vec<(QName, Sequence)>,
+    tunnel: HashMap<QName, Sequence>,
+    output_uri: Option<String>,
+    build_tree: Option<bool>,
+    build_trees: Option<bool>,
+    /// Whether the value of an initial function becomes a tree, if the
+    /// stylesheet does not say otherwise.
+    function_trees: bool,
+    output_change: Option<OutputChange>,
+    evaluate_enabled: bool,
+    assertions: bool,
+    max_stack_bytes: usize,
+}
+
+impl std::fmt::Debug for Transformation<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transformation").field("start", &self.start).finish()
+    }
+}
+
+impl<'s> Transformation<'s> {
+    /// A transformation with the default settings: no resources, no limits,
+    /// assertions enabled.
+    pub fn new(stylesheet: &'s Stylesheet) -> Self {
+        Self {
+            stylesheet,
+            context: DynamicContext::new(),
+            start: Start::Default,
+            selection: None,
+            global_item: None,
+            parameters: HashMap::new(),
+            passed: Vec::new(),
+            tunnel: HashMap::new(),
+            output_uri: None,
+            build_tree: None,
+            build_trees: None,
+            function_trees: false,
+            output_change: None,
+            evaluate_enabled: true,
+            assertions: true,
+            max_stack_bytes: STACK - RESERVE,
+        }
+    }
+
+    /// Replaces the limits, resources and all else that expressions have.
+    pub(crate) fn context(mut self, context: DynamicContext) -> Self {
+        self.context = context;
+        self
+    }
+
+    /// Whether all results become trees, or none.
+    pub(crate) fn build_trees(mut self, build: bool) -> Self {
+        self.build_trees = Some(build);
+        self
+    }
+
+    /// Lets the value of an initial function become a tree.
+    pub(crate) fn function_trees(mut self) -> Self {
+        self.function_trees = true;
+        self
+    }
+
+    /// Serialization parameters for the principal result.
+    pub(crate) fn output_change(mut self, change: OutputChange) -> Self {
+        self.output_change = Some(change);
+        self
+    }
+
+    /// Limits the resources that the transformation may use. The limit of
+    /// the stack does not count here (see
+    /// [`Transformation::max_stack_bytes`]).
+    #[must_use]
+    pub fn limits(mut self, limits: EvaluationLimits) -> Self {
+        self.context.set_limits(limits);
+        self
+    }
+
+    /// Cancels the transformation from another thread (`pgnx:PGNX0008`).
+    #[must_use]
+    pub fn cancellation(mut self, token: CancellationToken) -> Self {
+        self.context.set_cancellation(Some(token));
+        self
+    }
+
+    /// The documents and texts that the stylesheet can read. By default,
+    /// none are available.
+    #[must_use]
+    pub fn resources(mut self, resources: Arc<Resources>) -> Self {
+        self.context.set_resources(resources);
+        self
+    }
+
+    /// Receives the values and labels of `fn:trace`.
+    #[must_use]
+    pub fn trace(mut self, handler: impl Fn(&Sequence, Option<&str>) + Send + Sync + 'static) -> Self {
+        self.context.set_trace(Some(Arc::new(handler)));
+        self
+    }
+
+    /// Sets the time of `fn:current-dateTime`.
+    #[must_use]
+    pub fn current_date_time(mut self, value: DateTime) -> Self {
+        self.context.set_current_date_time(Some(value));
+        self
+    }
+
+    /// Sets the implicit time zone in minutes.
+    ///
+    /// # Errors
+    ///
+    /// `FODT0003` if it is not between -840 and 840.
+    pub fn implicit_timezone(mut self, minutes: i16) -> Result<Self> {
+        self.context.set_implicit_timezone(minutes)?;
+        Ok(self)
+    }
+
+    /// Transforms a document: it becomes the initial match selection and
+    /// the global context item.
+    #[must_use]
+    pub fn source(mut self, node: Node) -> Self {
+        self.global_item = Some(Item::Node(node.clone()));
+        self.selection = Some(Sequence::one(Item::Node(node)));
+        self
+    }
+
+    /// Sets the initial match selection.
+    #[must_use]
+    pub fn selection(mut self, items: Sequence) -> Self {
+        self.selection = Some(items);
+        self
+    }
+
+    /// Sets the global context item.
+    #[must_use]
+    pub fn global_context_item(mut self, item: Option<Item>) -> Self {
+        self.global_item = item;
+        self
+    }
+
+    /// Starts with a mode instead of the default mode.
+    #[must_use]
+    pub fn initial_mode(mut self, name: Option<QName>) -> Self {
+        self.start = Start::Mode(name);
+        self
+    }
+
+    /// Starts with a named template.
+    #[must_use]
+    pub fn initial_template(mut self, name: QName) -> Self {
+        self.start = Start::Template(name);
+        self
+    }
+
+    /// Starts with a function of the stylesheet. The principal result is
+    /// the value that it returns.
+    #[must_use]
+    pub fn initial_function(mut self, name: QName, arguments: Vec<Sequence>) -> Self {
+        self.start = Start::Function(name, arguments);
+        self
+    }
+
+    /// Sets a stylesheet parameter.
+    #[must_use]
+    pub fn parameter(mut self, name: QName, value: Sequence) -> Self {
+        self.parameters.insert(name, value);
+        self
+    }
+
+    /// Passes a parameter to the initial template, or to the template rules
+    /// for the initial match selection.
+    #[must_use]
+    pub fn template_parameter(mut self, name: QName, value: Sequence, tunnel: bool) -> Self {
+        if tunnel {
+            self.tunnel.insert(name, value);
+        } else {
+            self.passed.push((name, value));
+        }
+        self
+    }
+
+    /// Sets the URI of the principal result; the URIs of others are
+    /// relative to it.
+    #[must_use]
+    pub fn output_uri(mut self, uri: &str) -> Self {
+        self.output_uri = Some(uri.to_owned());
+        self
+    }
+
+    /// Whether the principal result becomes a tree, regardless of what the
+    /// stylesheet says.
+    #[must_use]
+    pub fn build_tree(mut self, build: bool) -> Self {
+        self.build_tree = Some(build);
+        self
+    }
+
+    /// Whether `xsl:evaluate` is permitted (the default).
+    #[must_use]
+    pub fn allow_evaluate(mut self, allow: bool) -> Self {
+        self.evaluate_enabled = allow;
+        self
+    }
+
+    /// Whether `xsl:assert` is executed (the default).
+    #[must_use]
+    pub fn assertions(mut self, enabled: bool) -> Self {
+        self.assertions = enabled;
+        self
+    }
+
+    /// Limits the stack for templates and functions that call each other.
+    #[must_use]
+    pub fn max_stack_bytes(mut self, bytes: usize) -> Self {
+        self.max_stack_bytes = bytes;
+        self
+    }
+
+    /// Runs the transformation.
+    pub fn run(&self) -> Outcome {
+        let outcome = with_stack(self.max_stack_bytes, |stack| self.run_here(stack));
+        outcome.unwrap_or_else(|e| Outcome { result: Err(e), messages: Vec::new(), warnings: Vec::new(), steps: 0 })
+    }
+
+    fn run_here(&self, stack: usize) -> Outcome {
+        let mut xpath = match ProgramContext::new(&self.context) {
+            Ok(xpath) => xpath,
+            Err(e) => return Outcome { result: Err(e), messages: Vec::new(), warnings: Vec::new(), steps: 0 },
+        };
+        xpath.guard = StackGuard::new(stack);
+        let rt = Runtime::new(Setup {
+            program: Arc::clone(&self.stylesheet.program),
+            main: self.stylesheet.main,
+            xpath,
+            parameters: self.parameters.clone(),
+            output_base: self.output_uri.clone(),
+            evaluate_enabled: self.evaluate_enabled,
+            assertions: self.assertions,
+            build_trees: self.build_trees,
+            output_change: self.output_change.clone(),
+            transformer: Arc::clone(&self.stylesheet.transformer),
+        });
+        let result = self.execute(&rt);
+        let messages = rt.messages.borrow_mut().drain(..).map(Message::from).collect();
+        let warnings = rt.warnings.borrow_mut().drain(..).collect();
+        Outcome { result, messages, warnings, steps: rt.budget().spent() }
+    }
+
+    /// An item of the source, without the whitespace that the stylesheet
+    /// does not want.
+    fn prepared(&self, rt: &Rc<Runtime>, item: &Item) -> Result<Option<Item>> {
+        let Item::Node(node) = item else { return Ok(Some(item.clone())) };
+        let root = node.root();
+        if let Some(uri) = root.document_uri() {
+            rt.read.borrow_mut().insert(uri.to_owned());
+        }
+        if !matches!(root.kind(), NodeKind::Document | NodeKind::Element) {
+            return Ok(Some(item.clone()));
+        }
+        let stripped = rt.strip(root.clone(), rt.main)?;
+        if stripped == root {
+            return Ok(Some(item.clone()));
+        }
+        Ok(counterpart(node, &stripped).map(Item::Node))
+    }
+
+    fn execute(&self, rt: &Rc<Runtime>) -> Result<Results> {
+        if let Some(item) = &self.global_item {
+            let item = self.prepared(rt, item)?;
+            rt.global_item.replace(item);
+        }
+        self.check_global_item(rt)?;
+        let selection = match &self.selection {
+            Some(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    out.extend(self.prepared(rt, item)?);
+                }
+                Some(Sequence::from_vec(out))
+            }
+            None => None,
+        };
+        rt.check_parameters()?;
+        let format = rt.adapted(rt.format_of(rt.main, None)?, true);
+        let is_function = matches!(self.start, Start::Function(..));
+        let builds_tree = self.build_tree.unwrap_or((!is_function || self.function_trees) && format.builds_tree());
+        let mut out = format.out(builds_tree, self.output_uri.as_deref());
+        self.begin(rt, selection, &mut out)?;
+        let empty = match &out {
+            Out::Items(items) => items.is_empty(),
+            Out::Tree(tree) => tree.is_empty(),
+        };
+        let value = format.finish(out, builds_tree, self.output_uri.as_deref(), rt.budget())?;
+        let mut is_absent = empty;
+        let mut principal = ResultTree { uri: self.output_uri.clone(), value, format, principal: true, complete: true };
+        let mut others: Vec<ResultTree> = rt.results.borrow_mut().drain(..).collect();
+        if let Some(index) = others.iter().position(|r| r.principal) {
+            if !empty {
+                return Err(Error::new(
+                    "XTDE1490",
+                    "xsl:result-document writes the principal result, which has other content",
+                ));
+            }
+            principal = others.remove(index);
+            is_absent = false;
+        }
+        is_absent &= !others.is_empty();
+        for result in others.iter_mut().chain([&mut principal]) {
+            result.value = rt.export(std::mem::take(&mut result.value))?;
+        }
+        Ok(Results { principal, others, is_absent })
+    }
+
+    /// `xsl:global-context-item` (§3.5.6)
+    fn check_global_item(&self, rt: &Rc<Runtime>) -> Result<()> {
+        let Some(package) = rt.program.packages.get(rt.main) else { return Ok(()) };
+        let item = rt.global_item.borrow().clone();
+        let mut others = rt.program.packages.iter().enumerate().filter(|(i, _)| *i != rt.main);
+        if others.any(|(_, p)| p.context.usage == Usage::Required) {
+            let message = "a used package requires a global context item, which only the top-level package has";
+            return Err(Error::new("XTTE0590", message));
+        }
+        match (package.context.usage, item) {
+            (Usage::Required, None) => {
+                // The specification has no code; this is that of W3C bug 30173.
+                return Err(Error::new("XTDE3086", "the stylesheet needs a global context item"));
+            }
+            (Usage::Absent, _) => {
+                rt.global_item.replace(None);
+            }
+            (_, Some(item)) => {
+                if let Some(ty) = &package.context.ty {
+                    if !ty.matches_within(&Sequence::one(item), rt.budget())? {
+                        return Err(Error::new("XTTE0590", format!("the global context item is not of the type {ty}")));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn begin(&self, rt: &Rc<Runtime>, selection: Option<Sequence>, out: &mut Out) -> Result<()> {
+        let program = Arc::clone(&rt.program);
+        let Some(package) = program.packages.get(rt.main) else { return Ok(()) };
+        let visible = |visibility: Visibility| !package.explicit || visibility.is_visible();
+        let passed = Passed { plain: self.passed.clone(), tunnel: Rc::new(self.tunnel.clone()) };
+        let dynamic = Dynamic { output_uri: self.output_uri.as_deref().map(Rc::from), ..Dynamic::default() };
+        let mut cx = Cx { focus: None, dynamic: Rc::new(dynamic) };
+        let initial = QName::with_prefix(Some("xsl"), Some(XSL), "initial-template");
+        let start = match &self.start {
+            Start::Default if selection.is_none() => &Start::Template(initial),
+            Start::Default => &Start::Mode(package.default_mode.clone()),
+            other => other,
+        };
+        match start {
+            Start::Template(name) => {
+                let found = package.templates.get(name).filter(|(_, v)| visible(*v));
+                let index = found.and_then(|(symbol, _)| program.template_symbols.get(*symbol));
+                let index = index.copied().ok_or_else(|| {
+                    Error::new("XTDE0040", format!("there is no template '{}' to start with", name.lexical()))
+                })?;
+                let item = match &selection {
+                    Some(items) => items.first().cloned(),
+                    None => rt.global_item.borrow().clone(),
+                };
+                cx.focus = item.map(Focus::on);
+                let missing = program
+                    .templates
+                    .get(index)
+                    .into_iter()
+                    .flat_map(|t| &t.params)
+                    .find(|p| p.required && !p.tunnel && !passed.plain.iter().any(|(n, _)| *n == p.name));
+                if let Some(param) = missing {
+                    let message = format!("there is no value for the parameter ${}", param.name.lexical());
+                    return Err(Error::new("XTDE0700", message));
+                }
+                rt.call_template(index, passed, &cx, out)
+            }
+            Start::Function(name, arguments) => {
+                let found = package.functions.get(&(name.clone(), arguments.len())).filter(|(_, v)| v.is_visible());
+                let symbol = found.map(|(symbol, _)| *symbol).ok_or_else(|| {
+                    let name = format!("{}#{}", name.lexical(), arguments.len());
+                    Error::new("XTDE0041", format!("there is no function {name} to start with"))
+                })?;
+                // The arguments are converted as in a call from an expression.
+                let index = program.function_symbols.get(symbol).copied().unwrap_or(usize::MAX);
+                let params = program.functions.get(index).map(|f| f.params.as_slice()).unwrap_or_default();
+                let arguments = arguments
+                    .iter()
+                    .zip(params)
+                    .map(|(value, ty)| rt.convert(value.clone(), ty, "XPTY0004"))
+                    .collect::<Result<Vec<_>>>()?;
+                let value = rt.call_function(symbol, &arguments)?;
+                out.sequence(&value, rt.budget())
+            }
+            Start::Default => Ok(()),
+            Start::Mode(name) => {
+                let Some(selection) = selection else {
+                    return Err(Error::new("XTDE0044", "the transformation has no initial match selection"));
+                };
+                let eligible = |index: &usize| {
+                    let mode = program.modes.get(*index);
+                    *name == package.default_mode
+                        || mode
+                            .is_some_and(|m| if m.declared { m.visibility.is_visible() } else { !m.rules.is_empty() })
+                };
+                let mode = match package.modes.get(name) {
+                    // This mode is always there, with the built-in rules.
+                    Some(mode) if name.is_none() => Some(*mode),
+                    Some(mode) => Some(*mode).filter(eligible),
+                    None => None,
+                };
+                let mode = mode.ok_or_else(|| {
+                    let name = name.as_ref().map(QName::lexical).unwrap_or_else(|| "#unnamed".to_owned());
+                    Error::new("XTDE0045", format!("there is no mode '{name}' to start with"))
+                })?;
+                // §18.2.2: the mode says which accumulators the documents have.
+                if let Some(mode) = program.modes.get(mode) {
+                    for node in selection.iter().filter_map(Item::as_node) {
+                        rt.accumulators.borrow_mut().restrict(node, &mode.accumulators);
+                    }
+                }
+                rt.apply(&selection, mode, &passed, &cx, out)
+            }
+        }
+    }
+}
+
+/// What a transformation left behind, whether it succeeded or not.
+#[derive(Debug)]
+pub struct Outcome {
+    result: Result<Results>,
+    messages: Vec<Message>,
+    warnings: Vec<String>,
+    steps: u64,
+}
+
+impl Outcome {
+    /// The steps that it took (see [`WorkBudget`]).
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// The messages of `xsl:message` and of failed assertions, in order.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// What is suspicious about the transformation, but not an error.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// The results.
+    ///
+    /// # Errors
+    ///
+    /// The error that ended the transformation.
+    pub fn into_result(self) -> Result<Results> {
+        self.result
+    }
+
+    /// The results, without giving up the messages.
+    ///
+    /// # Errors
+    ///
+    /// The error that ended the transformation.
+    pub fn result(&self) -> std::result::Result<&Results, &Error> {
+        self.result.as_ref()
+    }
+}
+
+/// The results of a transformation.
+#[derive(Clone, Debug)]
+pub struct Results {
+    principal: ResultTree,
+    others: Vec<ResultTree>,
+    is_absent: bool,
+}
+
+impl Results {
+    /// The principal result.
+    pub fn principal(&self) -> &ResultTree {
+        &self.principal
+    }
+
+    /// Whether there is no principal result: it is empty, and
+    /// `xsl:result-document` has written others (§25.1).
+    pub fn principal_is_absent(&self) -> bool {
+        self.is_absent
+    }
+
+    /// The results of `xsl:result-document` with other URIs.
+    pub fn secondary(&self) -> &[ResultTree] {
+        &self.others
+    }
+}
+
+/// A message of `xsl:message` or `xsl:assert`.
+#[derive(Clone, Debug)]
+pub struct Message {
+    content: Node,
+    code: Option<QName>,
+    terminate: bool,
+}
+
+impl Message {
+    /// The content, a document node.
+    pub fn content(&self) -> &Node {
+        &self.content
+    }
+
+    /// The error code of the message.
+    pub fn code(&self) -> Option<&QName> {
+        self.code.as_ref()
+    }
+
+    /// Whether the message ended the transformation, unless the error was
+    /// caught.
+    pub fn is_terminating(&self) -> bool {
+        self.terminate
+    }
+}
+
+impl From<MessageRecord> for Message {
+    fn from(record: MessageRecord) -> Self {
+        Self { content: record.content, code: record.code, terminate: record.terminate }
+    }
+}

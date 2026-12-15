@@ -1,0 +1,998 @@
+//! Executing instructions.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use pegnix_xdm::chars::{is_ncname, trim_xml_whitespace};
+use pegnix_xdm::node::Axis;
+use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Origin, QName, Result, Sequence, XdmMap, namespaces};
+
+use super::tree::{CopyMode, Out, Tree, copy_alone};
+use super::{Cx, Dynamic, Frame, MessageRecord, Runtime, is_fatal};
+use crate::ir::*;
+use crate::tree::expand;
+
+const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+
+/// How a sequence constructor ended.
+pub(crate) enum Flow {
+    Normal,
+    /// `xsl:next-iteration` with its parameters.
+    Next(Vec<(QName, Sequence)>),
+    /// `xsl:break`
+    Break,
+}
+
+impl Runtime {
+    /// Executes a sequence constructor.
+    pub fn exec(self: &Rc<Self>, body: &[Instr], cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<Flow> {
+        self.check_stack()?;
+        self.budget().spend(body.len() as u64)?;
+        let mut place = None;
+        self.exec_all(body, cx, frame, out, &mut place).map_err(|e| match place {
+            Some(place) => e.with_origin(place),
+            None => e,
+        })
+    }
+
+    /// The instructions of [`Runtime::exec`]. `place` is where the last one
+    /// is.
+    #[inline(always)]
+    fn exec_all<'b>(
+        self: &Rc<Self>,
+        body: &'b [Instr],
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+        place: &mut Option<&'b Arc<Origin>>,
+    ) -> Result<Flow> {
+        for instruction in body {
+            match instruction {
+                Instr::At(origin) => *place = Some(origin),
+                Instr::Text(text) => out.text(text, None)?,
+                Instr::EmptyString => out.item(&Item::Atomic(AtomicValue::string("")), self.budget())?,
+                Instr::Sequence(xp) => {
+                    let value = self.eval(xp, cx, frame)?;
+                    out.sequence(&value, self.budget())?;
+                }
+                Instr::Variable(variable) => {
+                    let value = match self.value(&variable.1, cx, frame) {
+                        // A circularity is none if nothing needs the value.
+                        Err(e) if e.is("XTDE0640") && !variable.2.load(Ordering::Relaxed) => Sequence::empty(),
+                        value => value?,
+                    };
+                    if let Some(place) = frame.get_mut(variable.0) {
+                        *place = value;
+                    }
+                }
+                Instr::Choose(branches) => {
+                    if let Some(branch) = self.choose(branches, cx, frame)? {
+                        match self.exec(branch, cx, frame, out)? {
+                            Flow::Normal => {}
+                            other => return Ok(other),
+                        }
+                    }
+                }
+                Instr::Block(body) => {
+                    self.exec(body, cx, frame, out)?;
+                }
+                Instr::NextIteration(params) => return Ok(Flow::Next(self.passed(params, cx, frame)?.plain)),
+                Instr::Break(content) => {
+                    let value = self.content(content, cx, frame)?;
+                    out.sequence(&value, self.budget())?;
+                    return Ok(Flow::Break);
+                }
+                Instr::Try(instruction) => match self.try_catch(instruction, *place, cx, frame, out)? {
+                    Flow::Normal => {}
+                    other => return Ok(other),
+                },
+                Instr::Failure(error) => return Err(error.clone()),
+                other => self.instruction(other, cx, frame, out)?,
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
+    fn choose<'b>(
+        self: &Rc<Self>,
+        branches: &'b [(Option<Xp>, Body)],
+        cx: &Cx,
+        frame: &Frame,
+    ) -> Result<Option<&'b Body>> {
+        for (test, body) in branches {
+            let chosen = match test {
+                Some(test) => self.test(test, cx, frame)?,
+                None => true,
+            };
+            if chosen {
+                return Ok(Some(body));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Instructions that always go on with the next one.
+    fn instruction(self: &Rc<Self>, instruction: &Instr, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        match instruction {
+            Instr::TextTemplate(avt) => {
+                let text = self.avt(avt, cx, frame)?;
+                out.text(&text, None)
+            }
+            Instr::ValueOf(i) => self.value_of(i, cx, frame, out),
+            Instr::LiteralElement(i) => self.literal_element(i, cx, frame, out),
+            Instr::Element(i) => self.element(i, cx, frame, out),
+            Instr::Attribute(i) => self.attribute(i, cx, frame, out),
+            Instr::Namespace(i) => self.namespace(&i.0, &i.1, cx, frame, out),
+            Instr::Comment(content) => self.comment(content, cx, frame, out),
+            Instr::ProcessingInstruction(i) => self.processing_instruction(&i.0, &i.1, cx, frame, out),
+            Instr::Document(i) => self.document(&i.0, &i.1, (i.2.as_deref().map(str::to_owned), None), cx, frame, out),
+            Instr::Copy(i) => self.copy(i, cx, frame, out),
+            Instr::CopyOf(i) => self.copy_of(i, cx, frame, out),
+            Instr::ApplyTemplates(i) => self.apply_templates(i, cx, frame, out),
+            Instr::ApplyImports(i) => {
+                let passed = self.passed(&i.0, cx, frame)?;
+                self.next_rule(passed, true, &cx.for_call(i.1), out)
+            }
+            Instr::NextMatch(i) => {
+                let passed = self.passed(&i.0, cx, frame)?;
+                self.next_rule(passed, false, &cx.for_call(i.1), out)
+            }
+            Instr::CallTemplate(i) => {
+                let passed = self.passed(&i.1, cx, frame)?;
+                let index = self.program.template_symbols.get(i.0).copied().unwrap_or(usize::MAX);
+                self.call_template(index, passed, &cx.for_call(i.2), out)
+            }
+            Instr::ForEach(i) => self.for_each(i, cx, frame, out),
+            Instr::ForEachGroup(i) => self.for_each_group(i, cx, frame, out),
+            Instr::Iterate(i) => self.iterate(i, cx, frame, out),
+            Instr::Number(i) => self.number(i, cx, frame, out),
+            Instr::PerformSort(i) => {
+                let value = self.content(&i.0, cx, frame)?;
+                let sorted = self.sort(value, &i.1, cx, frame)?;
+                out.sequence(&sorted, self.budget())
+            }
+            Instr::AnalyzeString(i) => self.analyze_string(i, cx, frame, out),
+            Instr::Message(message) => self.message(message, "XTMM9000", false, cx, frame),
+            Instr::Assert(i) => {
+                if self.assertions && !self.holds(&i.test, cx, frame)? {
+                    return self.message(&i.message, "XTMM9001", true, cx, frame);
+                }
+                Ok(())
+            }
+            Instr::ResultDocument(i) => self.result_document(i, cx, frame),
+            Instr::Evaluate(i) => self.evaluate(i, cx, frame, out),
+            Instr::SourceDocument(i) => self.source_document(i, cx, frame, out),
+            Instr::Merge(i) => self.merge(i, cx, frame, out),
+            Instr::Map(body) => self.map(body, cx, frame, out),
+            Instr::MapEntry(i) => self.map_entry(&i.0, &i.1, cx, frame, out),
+            Instr::WherePopulated(body) => {
+                let value = self.body(body, cx, frame)?;
+                for item in value.iter().filter(|i| is_populated(i)) {
+                    out.item(item, self.budget())?;
+                }
+                Ok(())
+            }
+            Instr::Conditional(parts) => self.conditional(parts, cx, frame, out),
+            _ => Ok(()),
+        }
+    }
+
+    /// An error in the test of an assertion makes it fail (§23.2).
+    fn holds(self: &Rc<Self>, test: &Xp, cx: &Cx, frame: &Frame) -> Result<bool> {
+        match self.test(test, cx, frame) {
+            Err(e) if is_fatal(&e) => Err(e),
+            other => Ok(other.unwrap_or(false)),
+        }
+    }
+
+    /// The string for a node with simple content (§5.7.2).
+    pub fn simple(self: &Rc<Self>, value: &Sequence, separator: &str) -> Result<String> {
+        let mut out = String::new();
+        let mut first = true;
+        // Adjacent text nodes are one.
+        let mut after_text = false;
+        for item in value.iter() {
+            if let Item::Node(node) = item {
+                if node.kind() == NodeKind::Text {
+                    let text = node.string_value_within(self.budget())?;
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if !after_text && !first {
+                        out.push_str(separator);
+                    }
+                    out.push_str(&text);
+                    after_text = true;
+                    first = false;
+                    continue;
+                }
+            }
+            after_text = false;
+            for atom in self.atomize(&Sequence::one(item.clone()))? {
+                if !first {
+                    out.push_str(separator);
+                }
+                first = false;
+                let text = atom.string_value();
+                self.budget().spend_text(text.len())?;
+                out.push_str(&text);
+            }
+        }
+        self.xpath.limits.check_string_length(out.len())?;
+        Ok(out)
+    }
+
+    /// The string of `select` or of a sequence constructor; the items of
+    /// the first are separated by spaces unless there is another separator.
+    fn simple_content(
+        self: &Rc<Self>,
+        content: &Content,
+        separator: Option<&str>,
+        cx: &Cx,
+        frame: &mut Frame,
+    ) -> Result<String> {
+        let default = if matches!(content, Content::Select(_)) { " " } else { "" };
+        let value = self.content(content, cx, frame)?;
+        self.simple(&value, separator.unwrap_or(default))
+    }
+
+    fn value_of(self: &Rc<Self>, i: &ValueOf, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let separator = self.optional_avt(&i.separator, cx, frame)?;
+        let text = if i.first && matches!(i.content, Content::Select(_)) {
+            let value = self.content(&i.content, cx, frame)?;
+            let atoms = self.atomize(&value.first().cloned().map(Sequence::one).unwrap_or_default())?;
+            atoms.first().map(AtomicValue::string_value).unwrap_or_default()
+        } else {
+            self.simple_content(&i.content, separator.as_deref(), cx, frame)?
+        };
+        out.text(&text, None)
+    }
+
+    /// Constructs an element: in the tree that is being written, or on its
+    /// own if it is an item or has to be validated.
+    pub(super) fn construct(
+        self: &Rc<Self>,
+        name: &QName,
+        inherit: bool,
+        validate: &Validate,
+        base: Option<&str>,
+        out: &mut Out,
+        content: &mut dyn FnMut(&mut Out) -> Result<()>,
+    ) -> Result<()> {
+        let preserve = matches!(validate.how, Validation::Preserve);
+        let direct = matches!(validate.how, Validation::Preserve | Validation::Strip);
+        if direct && matches!(out, Out::Tree(_)) {
+            if let Out::Tree(tree) = out {
+                tree.start(name, inherit, preserve)?;
+            }
+            content(out)?;
+            if let Out::Tree(tree) = out {
+                tree.end()?;
+            }
+            return Ok(());
+        }
+        let mut tree = Tree::new(base, false);
+        tree.start(name, inherit, preserve || !direct)?;
+        let mut own = Out::Tree(Box::new(tree));
+        content(&mut own)?;
+        if let Out::Tree(tree) = &mut own {
+            tree.end()?;
+        }
+        let Out::Tree(tree) = own else { return Ok(()) };
+        let node = tree.finish()?;
+        let node = if direct { node } else { self.validate(&node, validate)? };
+        out.item(&Item::Node(node), self.budget())
+    }
+
+    #[inline(never)]
+    fn literal_element(self: &Rc<Self>, i: &LiteralElement, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        self.construct(&i.name, i.inherit, &i.validate, i.base.as_deref(), out, &mut |out| {
+            for (prefix, uri) in &i.namespaces {
+                // The default namespace of another vocabulary.
+                if prefix.is_none() && i.name.namespace().is_none() {
+                    continue;
+                }
+                out.namespace(prefix.as_deref(), uri)?;
+            }
+            self.attribute_sets(&i.sets, cx, out)?;
+            for (name, value) in &i.attributes {
+                let value = self.avt(value, cx, frame)?;
+                out.attribute(name, &value, None, None)?;
+            }
+            self.exec(&i.body, cx, frame, out).map(|_| ())
+        })
+    }
+
+    /// The name for `xsl:element` and `xsl:attribute`.
+    fn computed_name(
+        self: &Rc<Self>,
+        name: &ComputedName,
+        codes: [&'static str; 3],
+        default: bool,
+        cx: &Cx,
+        frame: &Frame,
+    ) -> Result<QName> {
+        let [invalid, undeclared, namespace] = codes;
+        let text = self.avt(&name.name, cx, frame)?;
+        let text = trim_xml_whitespace(&text);
+        let uri = self.optional_avt(&name.namespace, cx, frame)?;
+        if let Some(uri) = &uri {
+            if **uri == *XMLNS || !pegnix_xdm::uri::is_valid_reference(uri) {
+                return Err(Error::new(namespace, format!("'{uri}' cannot be a namespace")));
+            }
+        }
+        if let (Some(uri), false) = (&uri, text.starts_with("Q{")) {
+            let (prefix, local) = match text.split_once(':') {
+                Some((prefix, local)) => (Some(prefix), local),
+                None => (None, text),
+            };
+            if !is_ncname(local) || prefix.is_some_and(|p| !is_ncname(p)) {
+                return Err(Error::new(invalid, format!("'{text}' is not a name")));
+            }
+            if uri.is_empty() {
+                return Ok(QName::local(local));
+            }
+            // Prefixes that mean something else are replaced later.
+            let prefix = prefix.filter(|p| *p != "xmlns" && (*p == "xml") == (**uri == *namespaces::XML));
+            return Ok(QName::with_prefix(prefix, Some(uri), local));
+        }
+        let found = expand(text, invalid, &|prefix| match prefix {
+            "xml" => Some(namespaces::XML.to_owned()),
+            _ => name.namespaces.get(prefix).filter(|u| !u.is_empty()).cloned(),
+        });
+        let found = found.map_err(|e| {
+            let unbound = text.split_once(':').is_some_and(|(p, l)| is_ncname(p) && is_ncname(l));
+            if unbound && !text.starts_with("Q{") { Error::new(undeclared, e.message()) } else { e }
+        })?;
+        if found.namespace() == Some(XMLNS) {
+            return Err(Error::new(namespace, format!("'{XMLNS}' cannot be a namespace")));
+        }
+        if found.namespace().is_none() && default && !text.starts_with("Q{") {
+            if let Some(uri) = name.namespaces.get("").filter(|u| !u.is_empty()) {
+                return Ok(QName::new(Some(uri), found.local_name()));
+            }
+        }
+        Ok(found)
+    }
+
+    #[inline(never)]
+    fn element(self: &Rc<Self>, i: &Element, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let name = self.computed_name(&i.name, ["XTDE0820", "XTDE0830", "XTDE0835"], true, cx, frame)?;
+        self.construct(&name, i.inherit, &i.validate, i.base.as_deref(), out, &mut |out| {
+            self.attribute_sets(&i.sets, cx, out)?;
+            self.exec(&i.body, cx, frame, out).map(|_| ())
+        })
+    }
+
+    /// Writes the attributes of attribute sets (§10.2).
+    fn attribute_sets(self: &Rc<Self>, sets: &[usize], cx: &Cx, out: &mut Out) -> Result<()> {
+        self.sets_within(sets, &mut Vec::new(), cx, out)
+    }
+
+    /// `users` are the sets that use these.
+    fn sets_within(self: &Rc<Self>, sets: &[usize], users: &mut Vec<usize>, cx: &Cx, out: &mut Out) -> Result<()> {
+        if sets.is_empty() {
+            return Ok(());
+        }
+        self.check_stack()?;
+        let program = Arc::clone(&self.program);
+        for symbol in sets {
+            let index = program.set_symbols.get(*symbol).copied().unwrap_or(usize::MAX);
+            let Some(set) = program.sets.get(index) else { continue };
+            if users.contains(symbol) {
+                let message = format!("the attribute set '{}' uses itself", set.name.lexical());
+                return Err(Error::new("XTDE0640", message));
+            }
+            users.push(*symbol);
+            for (used, body) in &set.parts {
+                self.sets_within(used, users, cx, out)?;
+                let mut frame = vec![Sequence::empty(); set.slots];
+                self.exec(body, cx, &mut frame, out)?;
+            }
+            users.pop();
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn attribute(self: &Rc<Self>, i: &Attribute, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let name = self.computed_name(&i.name, ["XTDE0850", "XTDE0860", "XTDE0865"], false, cx, frame)?;
+        if name.is(None, "xmlns") && i.name.namespace.is_none() {
+            return Err(Error::new("XTDE0855", "the name of an attribute cannot be xmlns"));
+        }
+        let separator = self.optional_avt(&i.separator, cx, frame)?;
+        let value = if i.compatible && separator.is_none() && matches!(i.content, Content::Select(_)) {
+            let value = self.content(&i.content, cx, frame)?;
+            self.simple(&value.first().cloned().map(Sequence::one).unwrap_or_default(), " ")?
+        } else {
+            self.simple_content(&i.content, separator.as_deref(), cx, frame)?
+        };
+        let (value, ty) = self.validate_attribute(&name, &value, &i.validate)?;
+        out.attribute(&name, &value, ty.as_ref(), None)
+    }
+
+    fn namespace(
+        self: &Rc<Self>,
+        name: &Avt,
+        content: &Content,
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<()> {
+        let prefix = self.avt(name, cx, frame)?;
+        let prefix = trim_xml_whitespace(&prefix).to_owned();
+        if !prefix.is_empty() && !is_ncname(&prefix) || prefix == "xmlns" {
+            return Err(Error::new("XTDE0920", format!("'{prefix}' cannot be a namespace prefix")));
+        }
+        let uri = self.simple_content(content, Some(" "), cx, frame)?;
+        if (prefix == "xml") != (uri == namespaces::XML) {
+            return Err(Error::new("XTDE0925", "only the prefix xml can have the namespace of XML"));
+        }
+        if uri.is_empty() {
+            return Err(Error::new("XTDE0930", "the URI of the namespace is empty"));
+        }
+        if uri == XMLNS {
+            return Err(Error::new("XTDE0905", format!("'{uri}' cannot be a namespace")));
+        }
+        out.namespace(Some(prefix.as_str()).filter(|p| !p.is_empty()), &uri)
+    }
+
+    fn comment(self: &Rc<Self>, content: &Content, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let text = self.simple_content(content, Some(" "), cx, frame)?;
+        // Hyphens are separated by spaces (§11.6).
+        let mut safe = String::with_capacity(text.len());
+        for c in text.chars() {
+            if c == '-' && safe.ends_with('-') {
+                safe.push(' ');
+            }
+            safe.push(c);
+        }
+        if safe.ends_with('-') {
+            safe.push(' ');
+        }
+        out.comment(&safe, None)
+    }
+
+    fn processing_instruction(
+        self: &Rc<Self>,
+        name: &Avt,
+        content: &Content,
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<()> {
+        let name = self.avt(name, cx, frame)?;
+        let name = trim_xml_whitespace(&name);
+        if !is_ncname(name) || name.eq_ignore_ascii_case("xml") {
+            return Err(Error::new("XTDE0890", format!("'{name}' cannot be the name of a processing instruction")));
+        }
+        let text = self.simple_content(content, Some(" "), cx, frame)?;
+        let text = text.trim_start_matches(pegnix_xdm::chars::is_xml_whitespace).replace("?>", "? >");
+        out.processing_instruction(name, &text, None)
+    }
+
+    fn document(
+        self: &Rc<Self>,
+        body: &Body,
+        validate: &Validate,
+        (base, original): (Option<String>, Option<&Node>),
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<()> {
+        let mut own = Out::document(base.as_deref());
+        if let (Out::Tree(tree), Some(original)) = (&mut own, original) {
+            tree.copy_entities(original);
+        }
+        if let (Out::Tree(tree), Validation::Strip) = (&mut own, &validate.how) {
+            tree.strip_types();
+        }
+        self.exec(body, cx, frame, &mut own)?;
+        for item in own.finish()?.iter() {
+            let Item::Node(node) = item else { continue };
+            let node = self.validate(node, validate)?;
+            out.item(&Item::Node(node), self.budget())?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn copy(self: &Rc<Self>, i: &Copy, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let selected;
+        let (item, cx) = match &i.select {
+            None => match cx.item() {
+                Some(item) => (item.clone(), cx),
+                None => return Err(Error::new("XTTE0945", "there is no context item to be copied")),
+            },
+            Some(select) => {
+                let value = self.eval(select, cx, frame)?;
+                let item = match value.as_slice() {
+                    [] => return Ok(()),
+                    [item] => item.clone(),
+                    _ => return Err(Error::new("XTTE3180", "more than one item is selected")),
+                };
+                selected = cx.without_rule().focused(item.clone(), 1, 1);
+                (item, &selected)
+            }
+        };
+        let Item::Node(node) = &item else { return out.item(&item, self.budget()) };
+        match node.kind() {
+            NodeKind::Document => {
+                let source = (node.base_uri(), Some(node));
+                self.document(&i.body, &i.validate, source, cx, frame, out)
+            }
+            NodeKind::Element => {
+                let Some(name) = node.name() else { return Ok(()) };
+                let base = node.base_uri();
+                self.construct(name, i.inherit, &i.validate, base.as_deref(), out, &mut |out| {
+                    if i.namespaces {
+                        for (prefix, uri) in node.in_scope_namespaces() {
+                            out.namespace(prefix.as_deref(), &uri)?;
+                        }
+                    }
+                    self.attribute_sets(&i.sets, cx, out)?;
+                    self.exec(&i.body, cx, frame, out).map(|_| ())
+                })
+            }
+            _ => self.copy_node(node, i.namespaces, i.inherit, &i.validate, i.base.as_deref(), out),
+        }
+    }
+
+    /// A deep copy of a node.
+    pub fn copy_node(
+        self: &Rc<Self>,
+        node: &Node,
+        namespaces: bool,
+        inherit: bool,
+        validate: &Validate,
+        base: Option<&str>,
+        out: &mut Out,
+    ) -> Result<()> {
+        let is_tree = matches!(node.kind(), NodeKind::Document | NodeKind::Element);
+        let validated = matches!(validate.how, Validation::Strict | Validation::Lax | Validation::Type(_));
+        let mode = CopyMode { namespaces, inherit, strip: !matches!(validate.how, Validation::Preserve) };
+        if !mode.strip && !namespaces && super::validate::is_namespace_sensitive(node, self.budget())? {
+            return Err(Error::new("XTTE0950", "the node has names that need its namespaces"));
+        }
+        if !mode.strip && node.kind() == NodeKind::Attribute && super::validate::has_name_value(node) {
+            return Err(Error::new("XTTE0950", "the attribute has names that need the namespaces of its element"));
+        }
+        if validated && is_tree {
+            let copy = copy_alone(node, &CopyMode { strip: true, ..mode }, base, self.budget())?;
+            let copy = self.validate(&copy, validate)?;
+            return out.item(&Item::Node(copy), self.budget());
+        }
+        if validated && node.kind() == NodeKind::Attribute {
+            let Some(name) = node.name() else { return Ok(()) };
+            let value = node.string_value();
+            let (value, ty) = match &validate.how {
+                Validation::Type(ty) if !ty.is_simple() => {
+                    return Err(Error::new("XTTE1535", "an attribute cannot have a complex type"));
+                }
+                _ => self.validate_attribute(name, &value, validate)?,
+            };
+            return out.attribute(name, &value, ty.as_ref(), base);
+        }
+        match out {
+            Out::Tree(tree) => tree.copy(node, &mode, self.budget()),
+            Out::Items(items) => {
+                items.push(Item::Node(copy_alone(node, &mode, base, self.budget())?));
+                Ok(())
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn copy_of(self: &Rc<Self>, i: &CopyOf, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let value = self.eval(&i.select, cx, frame)?;
+        self.budget().spend_items(value.len())?;
+        for item in value.iter() {
+            let Item::Node(node) = item else {
+                out.item(item, self.budget())?;
+                continue;
+            };
+            let before = if let Out::Items(items) = out { items.len() } else { 0 };
+            self.copy_node(node, i.namespaces, true, &i.validate, i.base.as_deref(), out)?;
+            if i.accumulators {
+                if let Out::Items(items) = out {
+                    for copy in items.iter().skip(before).filter_map(Item::as_node) {
+                        self.accumulators.borrow_mut().keep(node, copy);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn for_each(self: &Rc<Self>, i: &ForEach, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let value = self.eval(&i.select, cx, frame)?;
+        let value = self.sort(value, &i.sort, cx, frame)?;
+        let mut cx = cx.without_rule();
+        let size = value.len();
+        for (index, item) in value.iter().enumerate() {
+            cx = cx.focused(item.clone(), index + 1, size);
+            self.exec(&i.body, &cx, frame, out)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn iterate(self: &Rc<Self>, i: &Iterate, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let value = self.eval(&i.select, cx, frame)?;
+        for param in &i.params {
+            let default = self.value(&param.value, cx, frame)?;
+            if let Some(place) = frame.get_mut(param.slot) {
+                *place = default;
+            }
+        }
+        let mut inner = cx.without_rule();
+        let size = value.len();
+        for (index, item) in value.iter().enumerate() {
+            inner = inner.focused(item.clone(), index + 1, size);
+            let given = match self.exec(&i.body, &inner, frame, out)? {
+                Flow::Normal => continue,
+                Flow::Break => return Ok(()),
+                Flow::Next(given) => given,
+            };
+            for (name, value) in given {
+                let Some(param) = i.params.iter().find(|p| p.name == name) else { continue };
+                let value = match &param.ty {
+                    Some(ty) => self.convert(value, ty, "XTTE0590")?,
+                    None => value,
+                };
+                if let Some(place) = frame.get_mut(param.slot) {
+                    *place = value;
+                }
+            }
+        }
+        if let Some(completion) = &i.completion {
+            let outer = Cx { focus: None, dynamic: Rc::clone(&inner.dynamic) };
+            let value = self.content(completion, &outer, frame)?;
+            out.sequence(&value, self.budget())?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn analyze_string(self: &Rc<Self>, i: &AnalyzeString, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let value = self.eval(&i.select, cx, frame)?;
+        let input = match self.atomize(&value)?.as_slice() {
+            [] => return Ok(()),
+            [one]
+                if matches!(
+                    one.plain(),
+                    AtomicValue::String(..) | AtomicValue::UntypedAtomic(_) | AtomicValue::AnyUri(_)
+                ) =>
+            {
+                one.string_value()
+            }
+            _ => return Err(Error::new("XPTY0004", "xsl:analyze-string needs a single string")),
+        };
+        let regex = self.avt(&i.regex, cx, frame)?;
+        let flags = self.optional_avt(&i.flags, cx, frame)?.unwrap_or_else(|| Arc::from(""));
+        let found = pegnix_functions::find_matches(&input, &regex, &flags, self.budget());
+        let (matches, rest) = found.map_err(|e| {
+            let code = match e.code().local_name() {
+                "FORX0001" => "XTDE1145",
+                "FORX0002" => "XTDE1140",
+                _ => return e,
+            };
+            Error::new(code, e.message())
+        })?;
+        let mut parts: Vec<(String, Option<Rc<Vec<String>>>)> = Vec::new();
+        for found in matches {
+            if !found.before.is_empty() {
+                parts.push((found.before, None));
+            }
+            let text = found.groups.first().cloned().unwrap_or_default();
+            parts.push((text, Some(Rc::new(found.groups))));
+        }
+        if !rest.is_empty() {
+            parts.push((rest, None));
+        }
+        let size = parts.len();
+        let outer = cx.without_rule();
+        for (index, (text, groups)) in parts.into_iter().enumerate() {
+            let body = if groups.is_some() { &i.matching } else { &i.other };
+            let Some(body) = body else { continue };
+            let item = Item::Atomic(AtomicValue::string(text));
+            let groups = groups.or_else(|| Some(Rc::new(Vec::new())));
+            let cx = outer.with(Dynamic { regex: groups, ..(*outer.dynamic).clone() }).focused(item, index + 1, size);
+            self.exec(body, &cx, frame, out)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn message(self: &Rc<Self>, i: &Message, default: &str, assertion: bool, cx: &Cx, frame: &mut Frame) -> Result<()> {
+        let cx = cx.temporary();
+        let mut own = Out::document(i.base.as_deref());
+        for content in &i.content {
+            // Errors in the message do not end the transformation (§23.1).
+            let written = match content {
+                Content::Select(xp) => self.eval(xp, &cx, frame).and_then(|v| own.sequence(&v, self.budget())),
+                Content::Body(body) => self.exec(body, &cx, frame, &mut own).map(|_| ()),
+            };
+            match written {
+                Err(e) if is_fatal(&e) => return Err(e),
+                Err(e) => {
+                    let text = format!("[{}: {}]", e.code().lexical(), e.message());
+                    own = Out::document(i.base.as_deref());
+                    own.text(&text, None)?;
+                    break;
+                }
+                Ok(()) => {}
+            }
+        }
+        let content = own.finish()?.first().and_then(Item::as_node).cloned();
+        let Some(content) = content else { return Ok(()) };
+        let terminate = match self.optional_avt(&i.terminate, &cx, frame)? {
+            None => assertion,
+            Some(value) => crate::syntax::boolean(&value)
+                .ok_or_else(|| Error::new("XTDE0030", format!("'{value}' is not permitted for terminate")))?,
+        };
+        let mut code = None;
+        if let Some(name) = self.optional_avt(&i.code, &cx, frame)? {
+            // An invalid name is ignored (§23.1).
+            code = expand(&name, "XTDE0290", &|prefix| i.namespaces.get(prefix).cloned()).ok();
+        }
+        let code = code.unwrap_or_else(|| QName::with_prefix(Some("err"), Some(namespaces::ERR), default));
+        let text = content.string_value();
+        self.messages.borrow_mut().push(MessageRecord {
+            content: content.clone(),
+            code: Some(code.clone()),
+            terminate,
+        });
+        if terminate {
+            let text = if text.is_empty() { "the stylesheet ended the transformation".to_owned() } else { text };
+            let value = Sequence::one(Item::Node(content));
+            return Err(Error::custom(code, text).with_value(value));
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn try_catch(
+        self: &Rc<Self>,
+        i: &Try,
+        place: Option<&Arc<Origin>>,
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<Flow> {
+        let results = self.results.borrow().len();
+        let mut own = Out::items();
+        let attempt = match &i.content {
+            Content::Select(xp) => {
+                self.eval(xp, cx, frame).and_then(|v| own.sequence(&v, self.budget())).map(|()| Flow::Normal)
+            }
+            Content::Body(body) => self.exec(body, cx, frame, &mut own),
+        };
+        let error = match attempt {
+            Ok(flow) => {
+                out.sequence(&own.finish()?, self.budget())?;
+                return Ok(flow);
+            }
+            Err(error) if is_fatal(&error) => return Err(error),
+            Err(error) => error,
+        };
+        // Errors in global variables belong to the stylesheet as a whole.
+        if self
+            .failed_global
+            .borrow()
+            .as_ref()
+            .is_some_and(|e| e.code() == error.code() && e.message() == error.message())
+        {
+            return Err(error);
+        }
+        let Some(catch) = i.catches.iter().find(|c| catches(c, error.code())) else { return Err(error) };
+        let wrote = !matches!(&own, Out::Items(items) if items.is_empty());
+        if !i.rollback && wrote && !cx.dynamic.temporary {
+            let message = format!("what was written before the error cannot be undone ({})", error.message());
+            return Err(Error::new("XTDE3530", message));
+        }
+        // Results that are complete stay, the others are undone.
+        let mut number = 0;
+        self.results.borrow_mut().retain(|r| {
+            number += 1;
+            number <= results || r.complete
+        });
+        let atom = |value: AtomicValue| Sequence::one(Item::Atomic(value));
+        let origin = error.origin().or(place.map(|p| &**p));
+        let module = origin.and_then(|o| o.module.as_deref());
+        let module = module.map(|m| atom(AtomicValue::string(m))).unwrap_or_default();
+        let line = origin.and_then(|o| o.line).map(|l| atom(AtomicValue::integer(i64::from(l))));
+        let values = [
+            atom(AtomicValue::QName(error.code().clone())),
+            atom(AtomicValue::string(error.message())),
+            error.value().cloned().unwrap_or_default(),
+            module,
+            line.unwrap_or_default(),
+            // Expressions do not know their column in the module.
+            Sequence::empty(),
+        ];
+        for (slot, value) in catch.slots.iter().zip(values) {
+            if let Some(place) = frame.get_mut(*slot) {
+                *place = value;
+            }
+        }
+        match &catch.content {
+            Content::Select(xp) => {
+                let value = self.eval(xp, cx, frame)?;
+                out.sequence(&value, self.budget())?;
+                Ok(Flow::Normal)
+            }
+            Content::Body(body) => self.exec(body, cx, frame, out),
+        }
+    }
+
+    fn map(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let value = self.body(body, cx, frame)?;
+        let mut map = XdmMap::new();
+        for item in value.iter() {
+            let Item::Map(entries) = item else {
+                return Err(Error::new("XTTE3375", format!("xsl:map contains {}", item.describe())));
+            };
+            for (key, value) in entries.entries() {
+                self.budget().spend(1)?;
+                if !map.insert_new(key.clone(), value.clone()) {
+                    let message = format!("the key {} occurs twice", key.string_value());
+                    return Err(Error::new("XTDE3365", message));
+                }
+            }
+        }
+        out.item(&Item::Map(map), self.budget())
+    }
+
+    fn map_entry(
+        self: &Rc<Self>,
+        key: &Xp,
+        content: &Content,
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<()> {
+        let key = self.eval(key, cx, frame)?;
+        let [key] =
+            self.atomize(&key)?.try_into().map_err(|_| Error::new("XPTY0004", "a key must be a single value"))?;
+        let value = self.content(content, cx, frame)?;
+        let mut map = XdmMap::new();
+        map.insert(key, value);
+        out.item(&Item::Map(map), self.budget())
+    }
+
+    /// A sequence constructor with `xsl:on-empty` or `xsl:on-non-empty`
+    /// (§8.4).
+    #[inline(never)]
+    fn conditional(self: &Rc<Self>, parts: &[Conditional], cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let mut values = Vec::with_capacity(parts.len());
+        for part in parts {
+            values.push(match part {
+                Conditional::Always(instruction) => {
+                    let mut own = Out::items();
+                    self.exec(std::slice::from_ref(instruction), cx, frame, &mut own)?;
+                    own.finish()?
+                }
+                _ => Sequence::empty(),
+            });
+        }
+        let empty = values.iter().all(|v| v.iter().all(is_vacuous));
+        // What xsl:on-empty yields takes the place of all else.
+        let replaced = empty && parts.iter().any(|p| matches!(p, Conditional::OnEmpty(_)));
+        for (part, value) in parts.iter().zip(values) {
+            match part {
+                Conditional::Always(_) if replaced => {}
+                Conditional::Always(_) => {
+                    // Constructed nodes are only there for this purpose.
+                    out.sequence(&value, self.budget())?;
+                }
+                Conditional::OnEmpty(content) if empty => {
+                    let value = self.content(content, cx, frame)?;
+                    out.sequence(&value, self.budget())?;
+                }
+                Conditional::OnNonEmpty(content) if !empty => {
+                    let value = self.content(content, cx, frame)?;
+                    out.sequence(&value, self.budget())?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn source_document(self: &Rc<Self>, i: &SourceDocument, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let href = self.avt(&i.href, cx, frame)?;
+        let node = self.read_document(&href, i.base.as_deref(), i.package, &i.validate)?;
+        self.accumulators.borrow_mut().restrict(&node, &i.accumulators);
+        let cx = cx.without_rule().focused(Item::Node(node), 1, 1);
+        self.exec(&i.body, &cx, frame, out).map(|_| ())
+    }
+
+    /// Reads a document as `fn:doc` does, with validation.
+    pub fn read_document(
+        self: &Rc<Self>,
+        href: &str,
+        base: Option<&str>,
+        package: usize,
+        validate: &Validate,
+    ) -> Result<Node> {
+        let href = trim_xml_whitespace(href);
+        if !pegnix_xdm::uri::is_valid_reference(href) {
+            return Err(Error::new("FODC0005", format!("'{href}' is not a valid URI reference")));
+        }
+        let absolute = match base {
+            Some(base) if !pegnix_xdm::uri::is_absolute(href) => pegnix_xdm::uri::resolve(base, href)
+                .ok_or_else(|| Error::new("FODC0002", format!("'{href}' cannot be resolved")))?,
+            _ => href.to_owned(),
+        };
+        let (uri, fragment) = match absolute.split_once('#') {
+            Some((uri, fragment)) => (uri.to_owned(), Some(fragment.to_owned())),
+            None => (absolute, None),
+        };
+        let node = crate::loader::read_document(&self.xpath.resources, &uri, self.budget())?;
+        let node = match validate.how {
+            Validation::Strict | Validation::Lax | Validation::Type(_) => self.validate(&node, validate)?,
+            _ => node,
+        };
+        let node = self.strip(node, package)?;
+        Ok(match fragment {
+            Some(id) => crate::loader::find_by_id(&node, &id)
+                .ok_or_else(|| Error::new("XTDE1160", format!("there is no element with the ID '{id}'")))?,
+            None => node,
+        })
+    }
+}
+
+fn catches(catch: &Catch, code: &QName) -> bool {
+    catch.errors.is_empty()
+        || catch.errors.iter().any(|test| match test {
+            ErrorTest::Any => true,
+            ErrorTest::Name(name) => name == code,
+            ErrorTest::Namespace(uri) => uri.as_deref() == code.namespace(),
+            ErrorTest::Local(local) => **local == *code.local_name(),
+        })
+}
+
+/// The members of an array, also of those within it.
+fn flattened(item: &Item) -> Vec<Item> {
+    let mut out = Vec::new();
+    let mut open = vec![item.clone()];
+    while let Some(item) = open.pop() {
+        match &item {
+            Item::Array(array) => open.extend(array.members().iter().flat_map(|m| m.iter().cloned())),
+            _ => out.push(item),
+        }
+    }
+    out
+}
+
+/// Whether an item adds nothing to the content of a node (§8.4.2).
+fn is_vacuous(item: &Item) -> bool {
+    match item {
+        Item::Atomic(value) => value.string_value().is_empty(),
+        Item::Node(node) => match node.kind() {
+            NodeKind::Text => node.string_value().is_empty(),
+            NodeKind::Document => !node.has_children(),
+            _ => false,
+        },
+        Item::Array(_) => flattened(item).iter().all(is_vacuous),
+        _ => false,
+    }
+}
+
+/// Whether `xsl:where-populated` keeps an item (§8.4.1).
+fn is_populated(item: &Item) -> bool {
+    match item {
+        Item::Atomic(value) => !value.string_value().is_empty(),
+        Item::Node(node) => match node.kind() {
+            NodeKind::Document | NodeKind::Element => node.has_children(),
+            _ => node.axis(Axis::SelfAxis).any(|n| !n.string_value().is_empty()),
+        },
+        Item::Map(map) => !map.is_empty(),
+        Item::Array(_) => flattened(item).iter().any(is_populated),
+        Item::Function(_) => true,
+    }
+}

@@ -100,6 +100,7 @@
 mod document;
 mod schema;
 mod xpath;
+pub mod xslt;
 
 pub use document::{Document, DtdValidation};
 pub use pegnix_functions::{DecimalFormat, Resources, UNICODE_VERSION};

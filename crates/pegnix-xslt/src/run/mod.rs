@@ -1,0 +1,632 @@
+//! Executing stylesheets: the dynamic context, variables, functions and
+//! templates. Instructions are in `exec.rs`.
+
+pub(crate) mod accumulate;
+mod evaluate;
+mod exec;
+mod group;
+pub(crate) mod keys;
+mod merge;
+mod number;
+pub(crate) mod pattern;
+mod rules;
+pub(crate) mod tree;
+pub(crate) mod validate;
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use pegnix_functions::{FunctionContext, Transformer, convert_argument};
+use pegnix_xdm::types::SequenceType;
+use pegnix_xdm::{AtomicValue, Error, ErrorCategory, Item, Node, QName, Result, Sequence, WorkBudget};
+use pegnix_xpath::{Focus, Host, ProgramContext};
+
+use crate::home::{HomeCell, Nested};
+use crate::ir::*;
+use crate::loader::is_limit;
+use crate::output::OutputChange;
+use crate::output::ResultTree;
+use tree::Out;
+
+/// Tunnel parameters.
+pub(crate) type Tunnel = Rc<HashMap<QName, Sequence>>;
+
+/// The rule whose template is being executed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CurrentRule {
+    pub mode: usize,
+    /// The place in the rules of the mode; the number of rules stands for
+    /// the built-in one.
+    pub index: usize,
+}
+
+/// The parts of the dynamic context that XSLT adds (§5.3.4).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Dynamic {
+    pub rule: Option<CurrentRule>,
+    pub mode: Option<usize>,
+    pub group: Option<Sequence>,
+    pub group_key: Option<Sequence>,
+    /// The items of the current merge group, by source.
+    pub merge_group: Option<Rc<MergeGroup>>,
+    pub merge_key: Option<Sequence>,
+    /// The groups of the last matching substring.
+    pub regex: Option<Rc<Vec<String>>>,
+    pub output_uri: Option<Rc<str>>,
+    /// Whether `xsl:result-document` is not permitted.
+    pub temporary: bool,
+    pub tunnel: Tunnel,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct MergeGroup {
+    pub sources: Vec<(Option<Arc<str>>, Sequence)>,
+}
+
+/// The dynamic context of an instruction.
+#[derive(Clone, Default)]
+pub(crate) struct Cx {
+    pub focus: Option<Focus>,
+    pub dynamic: Rc<Dynamic>,
+}
+
+impl Cx {
+    pub fn item(&self) -> Option<&Item> {
+        self.focus.as_ref().map(|f| &f.item)
+    }
+
+    /// The context for values that are not output.
+    pub fn temporary(&self) -> Cx {
+        if self.dynamic.temporary {
+            return self.clone();
+        }
+        let dynamic = Dynamic { temporary: true, ..(*self.dynamic).clone() };
+        Cx { focus: self.focus.clone(), dynamic: Rc::new(dynamic) }
+    }
+
+    /// The context without current template rule.
+    pub fn without_rule(&self) -> Cx {
+        if self.dynamic.rule.is_none() {
+            return self.clone();
+        }
+        Cx { focus: self.focus.clone(), dynamic: Rc::new(Dynamic { rule: None, ..(*self.dynamic).clone() }) }
+    }
+
+    /// The context for what an instruction calls. One in a streamable
+    /// construct does not pass on the current group.
+    pub fn for_call(&self, streamable: bool) -> Cx {
+        if !streamable || self.dynamic.group.is_none() && self.dynamic.group_key.is_none() {
+            return self.clone();
+        }
+        self.with(Dynamic { group: None, group_key: None, ..(*self.dynamic).clone() })
+    }
+
+    pub fn focused(&self, item: Item, position: usize, size: usize) -> Cx {
+        Cx { focus: Some(Focus { item, position, size }), dynamic: Rc::clone(&self.dynamic) }
+    }
+
+    pub fn with(&self, dynamic: Dynamic) -> Cx {
+        Cx { focus: self.focus.clone(), dynamic: Rc::new(dynamic) }
+    }
+}
+
+/// The variables of a component being executed.
+pub(crate) type Frame = [Sequence];
+
+/// Parameters of a call.
+#[derive(Clone, Default)]
+pub(crate) struct Passed {
+    pub plain: Vec<(QName, Sequence)>,
+    pub tunnel: Tunnel,
+}
+
+#[derive(Clone)]
+enum GlobalState {
+    New,
+    /// Its value is being computed.
+    Busy,
+    Done(Sequence),
+}
+
+/// A message of `xsl:message`.
+#[derive(Clone, Debug)]
+pub(crate) struct MessageRecord {
+    pub content: Node,
+    pub code: Option<QName>,
+    pub terminate: bool,
+}
+
+/// The state of a transformation.
+pub(crate) struct Runtime {
+    pub program: Arc<Program>,
+    /// The package of the stylesheet itself.
+    pub main: usize,
+    pub xpath: ProgramContext,
+    pub parameters: HashMap<QName, Sequence>,
+    pub global_item: RefCell<Option<Item>>,
+    /// The URI of the principal result.
+    pub output_base: Option<String>,
+    pub evaluate_enabled: bool,
+    pub assertions: bool,
+    /// Whether all results become trees, or none.
+    pub build_trees: Option<bool>,
+    /// For the principal result.
+    pub output_change: Option<OutputChange>,
+    pub transformer: Arc<crate::function::TransformFunction>,
+    /// The context of the expression being evaluated, for the functions of
+    /// XSLT.
+    pub current: RefCell<Rc<Dynamic>>,
+    /// The package of the expression being evaluated.
+    package: Cell<usize>,
+    globals: RefCell<Vec<GlobalState>>,
+    /// The last error in a global variable.
+    pub failed_global: RefCell<Option<Error>>,
+    /// A context where everything is absent.
+    blank: Rc<Dynamic>,
+    counted: RefCell<number::Counted>,
+    pub keys: RefCell<keys::Indexes>,
+    pub accumulators: RefCell<accumulate::Computed>,
+    calls: RefCell<HashMap<(usize, Vec<keys::Atom>), Sequence>>,
+    pub messages: RefCell<Vec<MessageRecord>>,
+    pub warnings: RefCell<Vec<String>>,
+    pub results: RefCell<Vec<ResultTree>>,
+    /// The URIs of documents that were read.
+    pub read: RefCell<std::collections::HashSet<String>>,
+    /// Documents without some of their whitespace, by package.
+    pub prepared_documents: RefCell<HashMap<(usize, u64, u32), Node>>,
+    /// For functions that leave the transformation.
+    pub home: HomeCell,
+}
+
+impl Host for Runtime {
+    fn state(self: Rc<Self>) -> Rc<dyn Any> {
+        self
+    }
+
+    fn transformer(&self, given: Option<Arc<dyn Transformer>>) -> Option<Arc<dyn Transformer>> {
+        let own = || Arc::clone(&self.transformer) as Arc<dyn Transformer>;
+        Some(Arc::new(Nested { inner: given.unwrap_or_else(own) }))
+    }
+
+    fn begin_call(&self) -> Rc<dyn Any> {
+        self.current.replace(Rc::clone(&self.blank))
+    }
+
+    fn end_call(&self, state: Rc<dyn Any>) {
+        if let Ok(state) = state.downcast() {
+            self.current.replace(state);
+        }
+    }
+
+    fn prepare_document(&self, document: Node) -> Result<Node> {
+        if let Some(uri) = document.document_uri() {
+            self.read.borrow_mut().insert(uri.to_owned());
+            if self.results.borrow().iter().any(|r| r.uri() == Some(uri)) {
+                return Err(Error::new("XTDE1500", "a document that was written cannot be read"));
+            }
+        }
+        self.strip(document, self.package.get())
+    }
+}
+
+/// What is needed to start a transformation.
+pub(crate) struct Setup {
+    pub program: Arc<Program>,
+    pub main: usize,
+    pub xpath: ProgramContext,
+    pub parameters: HashMap<QName, Sequence>,
+    pub output_base: Option<String>,
+    pub evaluate_enabled: bool,
+    pub assertions: bool,
+    pub build_trees: Option<bool>,
+    pub output_change: Option<OutputChange>,
+    pub transformer: Arc<crate::function::TransformFunction>,
+}
+
+impl Runtime {
+    pub fn new(setup: Setup) -> Rc<Self> {
+        let globals = vec![GlobalState::New; setup.program.globals.len()];
+        Rc::new(Self {
+            program: setup.program,
+            main: setup.main,
+            xpath: setup.xpath,
+            parameters: setup.parameters,
+            global_item: RefCell::default(),
+            output_base: setup.output_base,
+            evaluate_enabled: setup.evaluate_enabled,
+            assertions: setup.assertions,
+            build_trees: setup.build_trees,
+            output_change: setup.output_change,
+            transformer: setup.transformer,
+            current: RefCell::default(),
+            package: Cell::new(setup.main),
+            globals: RefCell::new(globals),
+            failed_global: RefCell::default(),
+            blank: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }),
+            counted: RefCell::default(),
+            keys: RefCell::default(),
+            accumulators: RefCell::default(),
+            calls: RefCell::default(),
+            messages: RefCell::default(),
+            warnings: RefCell::default(),
+            results: RefCell::default(),
+            read: RefCell::default(),
+            prepared_documents: RefCell::default(),
+            home: HomeCell::new(),
+        })
+    }
+
+    pub fn budget(&self) -> &WorkBudget {
+        &self.xpath.budget
+    }
+
+    pub fn check_stack(&self) -> Result<()> {
+        if self.xpath.guard.exhausted() {
+            return Err(Error::dynamic_limit("templates or functions call each other too deeply"));
+        }
+        Ok(())
+    }
+
+    /// Evaluates an expression.
+    pub fn eval(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame) -> Result<Sequence> {
+        self.eval_for(xp, cx, frame, cx.item())
+    }
+
+    /// Evaluates an expression where `fn:current` is `initial`.
+    pub fn eval_for(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
+        let (expression, variables, package) = match xp {
+            Xp::Failure(error) => return Err(error.clone()),
+            Xp::Expression(expression, variables, package) => (expression, variables, *package),
+        };
+        if let Some(value) = expression.constant() {
+            return Ok(value.clone());
+        }
+        let host: Rc<dyn Host> = Rc::clone(self) as Rc<dyn Host>;
+        let previous = self.current.replace(Rc::clone(&cx.dynamic));
+        let package = self.package.replace(package);
+        let result =
+            expression.evaluate_hosted(&self.xpath, &host, cx.focus.as_ref(), initial, &|index| match variables
+                .get(index)
+            {
+                Some(VarRef::Local(slot)) => Ok(frame.get(*slot).cloned().unwrap_or_default()),
+                Some(VarRef::Global(symbol)) => self.global(*symbol),
+                None => Ok(Sequence::empty()),
+            });
+        self.current.replace(previous);
+        self.package.set(package);
+        result
+    }
+
+    /// The effective boolean value of an expression.
+    pub fn test(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame) -> Result<bool> {
+        self.eval(xp, cx, frame)?.effective_boolean_value()
+    }
+
+    pub fn atomize(&self, value: &Sequence) -> Result<Vec<AtomicValue>> {
+        value.atomize_within(self.budget(), self.xpath.limits.max_sequence_length)
+    }
+
+    /// The effective value of an attribute value template.
+    pub fn avt(self: &Rc<Self>, avt: &Avt, cx: &Cx, frame: &Frame) -> Result<Arc<str>> {
+        let parts = match avt {
+            Avt::Fixed(text) => return Ok(Arc::clone(text)),
+            Avt::Parts(parts) => parts,
+        };
+        let mut out = String::new();
+        for part in parts {
+            match part {
+                AvtPart::Text(text) => out.push_str(text),
+                AvtPart::Expression(xp, first) => {
+                    let mut value = self.eval(xp, cx, frame)?;
+                    if *first && value.len() > 1 {
+                        value = value.first().cloned().map(Sequence::one).unwrap_or_default();
+                    }
+                    out.push_str(&self.simple(&value, " ")?);
+                }
+            }
+        }
+        Ok(Arc::from(out))
+    }
+
+    pub fn optional_avt(self: &Rc<Self>, avt: &Option<Avt>, cx: &Cx, frame: &Frame) -> Result<Option<Arc<str>>> {
+        avt.as_ref().map(|a| self.avt(a, cx, frame)).transpose()
+    }
+
+    /// Applies the function conversion rules; `code` is that of the error.
+    pub fn convert(&self, value: Sequence, ty: &SequenceType, code: &str) -> Result<Sequence> {
+        convert_argument(value, ty, &self.xpath.limits, self.budget())
+            .map_err(|e| if e.is("XPTY0004") || e.is("FORG0001") { Error::new(code, e.message()) } else { e })
+    }
+
+    /// The items that a sequence constructor yields.
+    pub fn body(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame) -> Result<Sequence> {
+        if let [Instr::Sequence(xp)] = body.as_slice() {
+            return self.eval(xp, cx, frame);
+        }
+        let mut out = Out::items();
+        self.exec(body, cx, frame, &mut out)?;
+        out.finish()
+    }
+
+    pub fn content(self: &Rc<Self>, content: &Content, cx: &Cx, frame: &mut Frame) -> Result<Sequence> {
+        match content {
+            Content::Select(xp) => self.eval(xp, cx, frame),
+            Content::Body(body) => self.body(body, cx, frame),
+        }
+    }
+
+    /// The value of a variable or parameter (§9.3).
+    pub fn value(self: &Rc<Self>, value: &Value, cx: &Cx, frame: &mut Frame) -> Result<Sequence> {
+        let result = match &value.content {
+            Content::Select(xp) => self.eval(xp, cx, frame)?,
+            Content::Body(body) => {
+                let cx = cx.temporary();
+                if value.tree {
+                    let mut out = Out::document(value.base.as_deref());
+                    self.exec(body, &cx, frame, &mut out)?;
+                    out.finish()?
+                } else {
+                    self.body(body, &cx, frame)?
+                }
+            }
+        };
+        match &value.ty {
+            Some(ty) => self.convert(result, ty, value.code),
+            None => Ok(result),
+        }
+    }
+
+    /// The value of a global variable, by its symbol.
+    pub fn global(self: &Rc<Self>, symbol: usize) -> Result<Sequence> {
+        let index = self.program.global_symbols.get(symbol).copied().unwrap_or(usize::MAX);
+        let state = self.globals.borrow().get(index).cloned();
+        match state {
+            Some(GlobalState::Done(value)) => return Ok(value),
+            Some(GlobalState::New) => {}
+            Some(GlobalState::Busy) | None => {
+                let name = self.program.globals.get(index).map(|g| g.name.lexical()).unwrap_or_default();
+                return Err(Error::new("XTDE0640", format!("the value of ${name} depends on itself")));
+            }
+        }
+        self.set_global(index, GlobalState::Busy);
+        let value = self.compute_global(index);
+        if let Err(error) = &value {
+            self.failed_global.replace(Some(error.clone()));
+        }
+        let state = match &value {
+            Ok(value) => GlobalState::Done(value.clone()),
+            Err(_) => GlobalState::New,
+        };
+        self.set_global(index, state);
+        value
+    }
+
+    fn set_global(&self, index: usize, state: GlobalState) {
+        if let Some(place) = self.globals.borrow_mut().get_mut(index) {
+            *place = state;
+        }
+    }
+
+    #[inline(never)]
+    fn compute_global(self: &Rc<Self>, index: usize) -> Result<Sequence> {
+        self.check_stack()?;
+        let program = Arc::clone(&self.program);
+        let Some(global) = program.globals.get(index) else { return Ok(Sequence::empty()) };
+        if let Some(value) = &global.fixed {
+            return Ok(value.clone());
+        }
+        if global.is_param && global.package == self.main {
+            if let Some(value) = self.parameters.get(&global.name) {
+                return match &global.value.ty {
+                    Some(ty) => self.convert(value.clone(), ty, "XTTE0590"),
+                    None => Ok(value.clone()),
+                };
+            }
+        }
+        if global.required {
+            let message = format!("there is no value for the parameter ${}", global.name.lexical());
+            return Err(Error::new("XTDE0050", message));
+        }
+        // Only the top-level package sees the global context item.
+        let item = if global.package == self.main { self.global_item.borrow().clone() } else { None };
+        let cx = Cx { focus: item.map(Focus::on), dynamic: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }) };
+        let mut frame = vec![Sequence::empty(); global.slots];
+        self.value(&global.value, &cx, &mut frame)
+    }
+
+    /// Parameters without which the transformation cannot start.
+    pub fn check_parameters(self: &Rc<Self>) -> Result<()> {
+        let Some(package) = self.program.packages.get(self.main) else { return Ok(()) };
+        let mut symbols: Vec<usize> = package.variables.values().map(|(symbol, _)| *symbol).collect();
+        symbols.sort_unstable();
+        for symbol in &symbols {
+            let index = self.program.global_symbols.get(*symbol).copied().unwrap_or(usize::MAX);
+            // Those of used packages count when they are needed.
+            let own = |g: &&Global| g.is_param && g.package == self.main;
+            let Some(global) = self.program.globals.get(index).filter(own) else { continue };
+            if global.required && global.fixed.is_none() && !self.parameters.contains_key(&global.name) {
+                let message = format!("there is no value for the parameter ${}", global.name.lexical());
+                return Err(Error::new("XTDE0050", message));
+            }
+            if self.parameters.contains_key(&global.name) {
+                self.global(*symbol)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls a stylesheet function (§10.3).
+    #[inline(never)]
+    pub fn call_function(self: &Rc<Self>, symbol: usize, args: &[Sequence]) -> Result<Sequence> {
+        self.check_stack()?;
+        self.budget().spend(1)?;
+        let index = self.program.function_symbols.get(symbol).copied();
+        self.call_implementation(index.unwrap_or(usize::MAX), args)
+    }
+
+    /// Calls a function that was looked up in a package.
+    pub fn call_found(self: &Rc<Self>, symbol: usize, package: usize, args: &[Sequence]) -> Result<Sequence> {
+        self.check_stack()?;
+        self.budget().spend(1)?;
+        let index = self.program.packages.get(package).and_then(|p| p.implementations.get(&symbol).copied());
+        self.call_implementation(index.unwrap_or(usize::MAX), args)
+    }
+
+    fn call_implementation(self: &Rc<Self>, index: usize, args: &[Sequence]) -> Result<Sequence> {
+        let program = Arc::clone(&self.program);
+        let Some(function) = program.functions.get(index) else {
+            return Err(Error::new("XPST0017", "the function has no implementation"));
+        };
+        let key = if function.cache { keys::call_key(args) } else { None };
+        if let Some(key) = &key {
+            if let Some(value) = self.calls.borrow().get(&(index, key.clone())) {
+                return Ok(value.clone());
+            }
+        }
+        let mut frame = vec![Sequence::empty(); function.slots.max(args.len())];
+        for ((place, arg), ty) in frame.iter_mut().zip(args).zip(&function.params) {
+            *place = self.convert(arg.clone(), ty, "XPTY0004")?;
+        }
+        let cx = Cx { focus: None, dynamic: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }) };
+        let mut value = self.body(&function.body, &cx, &mut frame)?;
+        if let Some(ty) = &function.ty {
+            value = self.convert(value, ty, "XTTE0780")?;
+        }
+        if let Some(key) = key {
+            self.calls.borrow_mut().insert((index, key), value.clone());
+        }
+        Ok(value)
+    }
+
+    /// Executes a template (§10.1) and writes its result.
+    #[inline(never)]
+    pub fn call_template(self: &Rc<Self>, index: usize, passed: Passed, cx: &Cx, out: &mut Out) -> Result<()> {
+        self.check_stack()?;
+        self.budget().spend(1)?;
+        let program = Arc::clone(&self.program);
+        let Some(template) = program.templates.get(index) else {
+            return Err(Error::new("XTDE0040", "the template has no implementation"));
+        };
+        if template.is_abstract {
+            return Err(Error::new("XTDE3052", "the template is abstract"));
+        }
+        let mut cx = Cx { focus: cx.focus.clone(), dynamic: Rc::clone(&cx.dynamic) };
+        if !Rc::ptr_eq(&cx.dynamic.tunnel, &passed.tunnel) || cx.dynamic.merge_key.is_some() {
+            let tunnel = Rc::clone(&passed.tunnel);
+            cx = cx.with(Dynamic { tunnel, merge_group: None, merge_key: None, ..(*cx.dynamic).clone() });
+        }
+        self.context_item(template, &mut cx)?;
+        let mut frame = vec![Sequence::empty(); template.slots];
+        self.bind(template, &passed, &cx, &mut frame)?;
+        drop(passed);
+        let Some(ty) = &template.ty else {
+            self.exec(&template.body, &cx, &mut frame, out)?;
+            return Ok(());
+        };
+        let value = self.body(&template.body, &cx, &mut frame)?;
+        let value = self.convert(value, ty, "XTTE0505")?;
+        out.sequence(&value, self.budget())
+    }
+
+    /// `xsl:context-item` (§10.1.1)
+    fn context_item(&self, template: &Template, cx: &mut Cx) -> Result<()> {
+        let context = &template.context;
+        if context.usage == Usage::Absent {
+            cx.focus = None;
+            return Ok(());
+        }
+        let Some(item) = cx.item() else {
+            if context.usage == Usage::Required {
+                return Err(Error::new("XTTE3090", "the template needs a context item"));
+            }
+            return Ok(());
+        };
+        if let Some(ty) = &context.ty {
+            if !ty.matches_within(&Sequence::one(item.clone()), self.budget())? {
+                return Err(Error::new("XTTE0590", format!("the context item is not of the type {ty}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the parameters of a template their values.
+    fn bind(self: &Rc<Self>, template: &Template, passed: &Passed, cx: &Cx, frame: &mut Frame) -> Result<()> {
+        for param in &template.params {
+            let given = if param.tunnel {
+                passed.tunnel.get(&param.name)
+            } else {
+                passed.plain.iter().find(|(n, _)| *n == param.name).map(|(_, v)| v)
+            };
+            let value = match (given, &param.ty) {
+                (Some(value), Some(ty)) => self.convert(value.clone(), ty, "XTTE0590")?,
+                (Some(value), None) => value.clone(),
+                (None, _) if param.required => {
+                    let message = format!("there is no value for the parameter ${}", param.name.lexical());
+                    return Err(Error::new("XTDE0700", message));
+                }
+                (None, _) => self.value(&param.value, cx, frame)?,
+            };
+            if let Some(place) = frame.get_mut(param.slot) {
+                *place = value;
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluates `xsl:with-param` elements.
+    pub fn passed(self: &Rc<Self>, params: &[WithParam], cx: &Cx, frame: &mut Frame) -> Result<Passed> {
+        let mut plain = Vec::new();
+        let mut tunnel = Rc::clone(&cx.dynamic.tunnel);
+        for param in params {
+            let value = self.value(&param.value, cx, frame)?;
+            if param.tunnel {
+                Rc::make_mut(&mut tunnel).insert(param.name.clone(), value);
+            } else {
+                plain.push((param.name.clone(), value));
+            }
+        }
+        Ok(Passed { plain, tunnel })
+    }
+
+    pub fn warn(&self, message: String) {
+        let mut warnings = self.warnings.borrow_mut();
+        if warnings.len() < 1000 {
+            warnings.push(message);
+        }
+    }
+
+    /// Removes whitespace from a source document (§4.4.2).
+    pub fn strip(&self, document: Node, package: usize) -> Result<Node> {
+        let number = package;
+        let Some(package) = self.program.packages.get(package) else { return Ok(document) };
+        if package.spaces.is_empty() && !(package.strip_types && document.document().is_typed()) {
+            return Ok(document);
+        }
+        let (tree, node, _) = document.identity();
+        if let Some(done) = self.prepared_documents.borrow().get(&(number, tree, node)) {
+            return Ok(done.clone());
+        }
+        let stripped = crate::space::strip(&document, &package.spaces, package.strip_types, self.budget())?;
+        self.prepared_documents.borrow_mut().insert((number, tree, node), stripped.clone());
+        let (tree, node, _) = stripped.identity();
+        self.prepared_documents.borrow_mut().insert((number, tree, node), stripped.clone());
+        Ok(stripped)
+    }
+}
+
+/// The transformation that a function belongs to.
+pub(crate) fn runtime(context: &dyn FunctionContext) -> Result<Rc<Runtime>> {
+    context
+        .host()
+        .and_then(|host| host.downcast::<Runtime>().ok())
+        .ok_or_else(|| Error::new("XPST0017", "the function is only available in a transformation"))
+}
+
+/// Whether a handler of errors must pass on this one.
+pub(crate) fn is_fatal(error: &Error) -> bool {
+    // A circularity is not an error of a single expression.
+    is_limit(error) || error.category() == ErrorCategory::Limit || error.is("XTDE0640")
+}

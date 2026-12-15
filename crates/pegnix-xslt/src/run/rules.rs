@@ -1,0 +1,279 @@
+//! Template rules (§6): finding the rule for an item, built-in rules,
+//! `xsl:apply-templates`, `xsl:apply-imports` and `xsl:next-match`.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use pegnix_xdm::node::Axis;
+use pegnix_xdm::{Error, Item, Node, NodeKind, Result, Sequence};
+
+use super::tree::Out;
+use super::{CurrentRule, Cx, Dynamic, Frame, Passed, Runtime};
+use crate::ir::*;
+
+/// Which rules are considered.
+#[derive(Clone, Copy)]
+enum Range {
+    All,
+    /// Those after the current one.
+    After(usize),
+    /// Those of imported modules.
+    Imported(usize),
+}
+
+impl Runtime {
+    #[inline(never)]
+    pub(super) fn apply_templates(
+        self: &Rc<Self>,
+        i: &ApplyTemplates,
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<()> {
+        let mode = match i.mode {
+            ModeRef::Named(mode) => mode,
+            ModeRef::Current => self.current_mode(cx),
+        };
+        let value = match &i.select {
+            Some(select) => self.eval(select, cx, frame)?,
+            None => match cx.item() {
+                Some(Item::Node(node)) => node.children().map(Item::Node).collect(),
+                Some(_) => return Err(Error::new("XTTE0510", "the context item is not a node")),
+                None => return Err(Error::new("XTTE0510", "there is no context item")),
+            },
+        };
+        let value = self.sort(value, &i.sort, cx, frame)?;
+        let passed = self.passed(&i.params, cx, frame)?;
+        self.apply(&value, mode, &passed, &cx.for_call(i.streamable), out)
+    }
+
+    fn current_mode(&self, cx: &Cx) -> usize {
+        cx.dynamic.mode.unwrap_or_else(|| {
+            let modes = self.program.packages.get(self.main).map(|p| &p.modes);
+            modes.and_then(|m| m.get(&None)).copied().unwrap_or_default()
+        })
+    }
+
+    /// Applies templates to all items of a sequence.
+    pub fn apply(
+        self: &Rc<Self>,
+        items: &Sequence,
+        mode: usize,
+        passed: &Passed,
+        cx: &Cx,
+        out: &mut Out,
+    ) -> Result<()> {
+        self.check_stack()?;
+        self.budget().spend_items(items.len())?;
+        let size = items.len();
+        for (index, item) in items.iter().enumerate() {
+            self.check_typed(item, mode)?;
+            let rule = self.find_rule(item, mode, Range::All)?;
+            let cx = cx.focused(item.clone(), index + 1, size);
+            self.run_rule(rule, mode, passed.clone(), &cx, out)?;
+        }
+        Ok(())
+    }
+
+    /// `xsl:next-match` and `xsl:apply-imports`
+    #[inline(never)]
+    pub(super) fn next_rule(self: &Rc<Self>, passed: Passed, imports: bool, cx: &Cx, out: &mut Out) -> Result<()> {
+        let name = if imports { "xsl:apply-imports" } else { "xsl:next-match" };
+        let Some(rule) = cx.dynamic.rule else {
+            return Err(Error::new("XTDE0560", format!("{name} is evaluated outside of a template rule")));
+        };
+        let Some(item) = cx.item().cloned() else {
+            return Err(Error::new("XTDE0560", format!("{name} is evaluated without context item")));
+        };
+        let range = if imports { Range::Imported(rule.index) } else { Range::After(rule.index) };
+        let found = self.find_rule(&item, rule.mode, range)?;
+        self.run_rule(found, rule.mode, passed, cx, out)
+    }
+
+    /// `typed` of `xsl:mode` (§6.6.3)
+    fn check_typed(&self, item: &Item, mode: usize) -> Result<()> {
+        let typed = self.program.modes.get(mode).map_or(Typed::Unspecified, |m| m.typed);
+        if typed == Typed::Unspecified {
+            return Ok(());
+        }
+        let Item::Node(node) = item else { return Ok(()) };
+        let element = match node.kind() {
+            NodeKind::Element | NodeKind::Attribute => node.clone(),
+            _ => return Ok(()),
+        };
+        let is_typed = element.document().is_typed()
+            && element
+                .type_annotation()
+                .is_some_and(|t| !matches!(t.describe().as_str(), "xs:untyped" | "xs:untypedAtomic"));
+        match typed {
+            Typed::Forbidden if is_typed => Err(Error::new("XTTE3110", "the mode does not permit nodes with a type")),
+            Typed::Required | Typed::Strict | Typed::Lax if !is_typed => {
+                Err(Error::new("XTTE3100", "the mode does not permit nodes without type"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The best rule for an item, as its place in the rules of the mode.
+    fn find_rule(self: &Rc<Self>, item: &Item, mode: usize, range: Range) -> Result<Option<usize>> {
+        let program = Arc::clone(&self.program);
+        let Some(mode) = program.modes.get(mode) else { return Ok(None) };
+        let named: &[usize] = match item {
+            Item::Node(node) if node.kind() == NodeKind::Element => {
+                node.name().and_then(|n| mode.by_name.get(n)).map(Vec::as_slice).unwrap_or_default()
+            }
+            _ => &[],
+        };
+        let (mut a, mut b) = (named.iter().copied().peekable(), mode.general.iter().copied().peekable());
+        let bounds = match range {
+            Range::Imported(index) => mode.rules.get(index).map(|r| (r.lowest, r.precedence)),
+            _ => None,
+        };
+        let mut best: Option<usize> = None;
+        loop {
+            let next = match (a.peek(), b.peek()) {
+                (Some(x), Some(y)) if x < y => a.next(),
+                (Some(_), None) => a.next(),
+                (_, Some(_)) => b.next(),
+                (None, None) => break,
+            };
+            let Some(index) = next else { break };
+            let Some(rule) = mode.rules.get(index) else { continue };
+            match range {
+                Range::All => {}
+                Range::After(current) if index <= current => continue,
+                Range::After(_) => {}
+                Range::Imported(_) => match bounds {
+                    Some((lowest, precedence)) if (lowest..precedence).contains(&rule.precedence) => {}
+                    _ => continue,
+                },
+            }
+            if let Some(found) = best.and_then(|b| mode.rules.get(b)) {
+                // Only looks for rules that are just as good.
+                if rule.precedence != found.precedence || rule.priority != found.priority {
+                    break;
+                }
+                if rule.template == found.template || !self.matches(&rule.pattern, item, &[])? {
+                    continue;
+                }
+                let name = mode.name.as_ref().map(|n| n.lexical()).unwrap_or_else(|| "#unnamed".to_owned());
+                let message = format!("several rules of the mode {name} match {}", item.describe());
+                if mode.fail_on_multiple {
+                    return Err(Error::new("XTDE0540", message));
+                }
+                self.warn(message);
+                break;
+            }
+            if self.matches(&rule.pattern, item, &[])? {
+                best = Some(index);
+                if !mode.fail_on_multiple && !mode.warn_multiple {
+                    break;
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// Executes a rule, or the built-in one.
+    fn run_rule(
+        self: &Rc<Self>,
+        rule: Option<usize>,
+        mode: usize,
+        passed: Passed,
+        cx: &Cx,
+        out: &mut Out,
+    ) -> Result<()> {
+        let program = Arc::clone(&self.program);
+        let Some(current) = program.modes.get(mode) else { return Ok(()) };
+        let index = rule.unwrap_or(current.rules.len());
+        let dynamic = Dynamic {
+            rule: Some(CurrentRule { mode, index }),
+            mode: Some(mode),
+            tunnel: Rc::clone(&passed.tunnel),
+            ..(*cx.dynamic).clone()
+        };
+        let cx = cx.with(dynamic);
+        match rule.and_then(|r| current.rules.get(r)) {
+            Some(rule) => self.call_template(rule.template, passed, &cx, out),
+            None => self.built_in(current, mode, passed, &cx, out),
+        }
+    }
+
+    /// The built-in rules (§6.7).
+    #[inline(never)]
+    fn built_in(self: &Rc<Self>, declared: &Mode, mode: usize, passed: Passed, cx: &Cx, out: &mut Out) -> Result<()> {
+        let Some(item) = cx.item().cloned() else { return Ok(()) };
+        if declared.warn_no_match {
+            self.warn(format!("no rule matches {}", item.describe()));
+        }
+        let children = |node: &Node| -> Sequence { node.children().map(Item::Node).collect() };
+        match (declared.no_match, &item) {
+            (NoMatch::Fail, _) => {
+                let name = declared.name.as_ref().map(|n| n.lexical()).unwrap_or_else(|| "#unnamed".to_owned());
+                Err(Error::new("XTDE0555", format!("no rule of the mode {name} matches {}", item.describe())))
+            }
+            (NoMatch::DeepCopy, Item::Node(node)) => self.copy_node(node, true, true, &PRESERVE, None, out),
+            (NoMatch::DeepCopy, _) => out.item(&item, self.budget()),
+            (NoMatch::ShallowCopy, Item::Node(node)) => self.shallow_copy(node, mode, &passed, cx, out),
+            (NoMatch::ShallowCopy, _) => out.item(&item, self.budget()),
+            (NoMatch::DeepSkip, Item::Node(node)) if node.kind() == NodeKind::Document => {
+                self.apply(&children(node), mode, &passed, cx, out)
+            }
+            (NoMatch::DeepSkip, _) => Ok(()),
+            (how, Item::Node(node)) => match node.kind() {
+                NodeKind::Document | NodeKind::Element => {
+                    if how == NoMatch::ShallowSkip {
+                        let attributes: Sequence = node.axis(Axis::Attribute).map(Item::Node).collect();
+                        self.apply(&attributes, mode, &passed, cx, out)?;
+                    }
+                    self.apply(&children(node), mode, &passed, cx, out)
+                }
+                NodeKind::Text | NodeKind::Attribute if how == NoMatch::TextOnlyCopy => {
+                    out.text(&node.string_value(), None)
+                }
+                _ => Ok(()),
+            },
+            (NoMatch::TextOnlyCopy | NoMatch::ShallowSkip, Item::Array(array)) => {
+                for member in array.members() {
+                    self.apply(member, mode, &passed, cx, out)?;
+                }
+                Ok(())
+            }
+            (NoMatch::TextOnlyCopy, Item::Atomic(value)) => out.text(&value.string_value(), None),
+            _ => Ok(()),
+        }
+    }
+
+    fn shallow_copy(self: &Rc<Self>, node: &Node, mode: usize, passed: &Passed, cx: &Cx, out: &mut Out) -> Result<()> {
+        let content = |out: &mut Out| -> Result<()> {
+            let attributes: Sequence = node.axis(Axis::Attribute).map(Item::Node).collect();
+            self.apply(&attributes, mode, passed, cx, out)?;
+            let children: Sequence = node.children().map(Item::Node).collect();
+            self.apply(&children, mode, passed, cx, out)
+        };
+        match node.kind() {
+            NodeKind::Element => {
+                let Some(name) = node.name() else { return Ok(()) };
+                let base = node.base_uri();
+                self.construct(name, true, &PRESERVE, base.as_deref(), out, &mut |out| {
+                    for (prefix, uri) in node.in_scope_namespaces() {
+                        out.namespace(prefix.as_deref(), &uri)?;
+                    }
+                    content(out)
+                })
+            }
+            NodeKind::Document => {
+                if let Out::Tree(_) = out {
+                    return content(out);
+                }
+                let mut own = Out::document(node.base_uri().as_deref());
+                content(&mut own)?;
+                out.sequence(&own.finish()?, self.budget())
+            }
+            _ => self.copy_node(node, true, true, &PRESERVE, None, out),
+        }
+    }
+}
+
+/// Built-in rules keep the types of what they copy.
+static PRESERVE: Validate = Validate { how: Validation::Preserve, schema: None };

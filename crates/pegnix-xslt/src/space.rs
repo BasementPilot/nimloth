@@ -1,0 +1,192 @@
+//! Removing whitespace and types from source documents (§4.4).
+
+use pegnix_xdm::chars::is_xml_whitespace;
+use pegnix_xdm::node::Axis;
+use pegnix_xdm::{DocumentBuilder, Node, NodeHandle, NodeKind, Result, WorkBudget, namespaces};
+
+use crate::ir::SpaceRule;
+
+/// Whether whitespace in an element is removed. Without a matching rule it
+/// is kept.
+fn strips(element: &Node, rules: &[SpaceRule]) -> bool {
+    let Some(name) = element.name() else { return false };
+    let matching = rules.iter().filter(|r| r.test.matches(name));
+    matching.max_by_key(|r| (r.precedence, r.test.priority())).is_some_and(|r| r.strip)
+}
+
+/// Whether the text of a typed element is its value.
+fn has_simple_content(element: &Node) -> bool {
+    element.type_annotation().is_some_and(|ty| {
+        let is_untyped = matches!(ty.describe().as_str(), "xs:untyped" | "xs:anyType");
+        !is_untyped && ty.text_type().is_some()
+    })
+}
+
+/// What matters to the children of an element.
+struct Open {
+    node: Node,
+    handle: NodeHandle,
+    strip: bool,
+    preserve: bool,
+    /// Whether an assertion could see the whitespace in the element.
+    asserted: bool,
+    entity: Option<String>,
+}
+
+/// A copy of the tree without whitespace that the stylesheet does not want,
+/// and without types if `strip_types` is set. The node is the root.
+pub(crate) fn strip(root: &Node, rules: &[SpaceRule], strip_types: bool, budget: &WorkBudget) -> Result<Node> {
+    let document = root.document();
+    let mut builder = DocumentBuilder::new();
+    if root.kind() != NodeKind::Document {
+        builder.parentless();
+    }
+    if let Some(uri) = document.document_uri() {
+        builder.set_document_uri(uri);
+    }
+    if let Some(uri) = document.base_uri() {
+        builder.set_base_uri(uri);
+    }
+    for name in document.unparsed_entities() {
+        if let Some(entity) = document.unparsed_entity(name) {
+            builder.unparsed_entity(name, entity.clone());
+        }
+    }
+    let typed = document.is_typed() && !strip_types;
+    let mut open: Vec<Open> = Vec::new();
+    for node in root.axis_within(Axis::DescendantOrSelf, budget)? {
+        budget.spend(1)?;
+        if node.kind() == NodeKind::Document {
+            continue;
+        }
+        let parent = node.parent();
+        while open.last().is_some_and(|o| Some(&o.node) != parent.as_ref()) {
+            open.pop();
+            builder.end_element()?;
+        }
+        match node.kind() {
+            NodeKind::Text => {
+                let text = node.string_value();
+                budget.spend_text(text.len())?;
+                let removed = open.last().is_some_and(|o| o.strip && !o.preserve);
+                if !removed || !text.chars().all(is_xml_whitespace) {
+                    builder.text(&text);
+                }
+            }
+            NodeKind::Comment => builder.comment(&node.string_value())?,
+            NodeKind::ProcessingInstruction => {
+                let target = node.name().map(|n| n.local_name().to_owned()).unwrap_or_default();
+                builder.processing_instruction(&target, &node.string_value())?;
+                let outer = open.last().and_then(|o| o.entity.as_deref());
+                if let Some(base) = node.entity_base_uri().filter(|b| Some(*b) != outer) {
+                    let handle = builder.last_node();
+                    builder.set_node_base_uri(handle, base);
+                }
+            }
+            NodeKind::Element => {
+                let outer = open.last();
+                let element = copy_element(&mut builder, node, outer, typed, budget)?;
+                let asserted = open.last().is_some_and(|o| o.asserted)
+                    || typed && element.node.type_annotation().is_some_and(|t| t.asserted);
+                let strip = strips(&element.node, rules) && !asserted && !(typed && has_simple_content(&element.node));
+                open.push(Open { strip, asserted, ..element });
+            }
+            NodeKind::Document | NodeKind::Attribute | NodeKind::Namespace => {}
+        }
+    }
+    for _ in open {
+        builder.end_element()?;
+    }
+    Ok(builder.finish()?.root())
+}
+
+/// Opens the copy of an element with its attributes.
+fn copy_element(
+    builder: &mut DocumentBuilder,
+    node: Node,
+    outer: Option<&Open>,
+    typed: bool,
+    budget: &WorkBudget,
+) -> Result<Open> {
+    let name = node.name().cloned().unwrap_or_else(|| pegnix_xdm::QName::local(""));
+    builder.start_element(name, &node.namespace_declarations())?;
+    let handle = builder.last_node();
+    let entity = node.entity_base_uri().map(str::to_owned);
+    if let Some(base) = entity.as_deref().filter(|b| Some(*b) != outer.and_then(|o| o.entity.as_deref())) {
+        builder.set_node_base_uri(handle, base);
+    }
+    if let Some(ty) = node.type_annotation().filter(|_| typed) {
+        builder.annotate(handle, &ty, node.is_nilled());
+    }
+    if node.is_id() {
+        builder.mark_id(handle, outer.map_or(handle, |o| o.handle), node.string_value().trim());
+    }
+    if node.is_idrefs() {
+        builder.mark_idrefs(handle);
+    }
+    for attribute in node.attributes() {
+        let Some(name) = attribute.name() else { continue };
+        let value = attribute.string_value();
+        budget.spend_text(value.len())?;
+        builder.attribute(name.clone(), &value)?;
+        let place = builder.last_node();
+        if let Some(ty) = attribute.type_annotation().filter(|_| typed) {
+            builder.annotate(place, &ty, false);
+        }
+        if attribute.is_id() {
+            builder.mark_id(place, handle, value.trim());
+        }
+        if attribute.is_idrefs() {
+            builder.mark_idrefs(place);
+        }
+    }
+    let space = node.attribute(Some(namespaces::XML), "space").map(|a| a.string_value());
+    let preserve = match space.as_deref() {
+        Some("preserve") => true,
+        Some("default") => false,
+        _ => outer.is_some_and(|o| o.preserve),
+    };
+    Ok(Open { node, handle, strip: false, preserve, asserted: false, entity })
+}
+
+/// The node in `copy`, the result of [`strip`], that stands for `node`.
+/// `None` if it was removed.
+pub(crate) fn counterpart(node: &Node, copy: &Node) -> Option<Node> {
+    let Some(mut top) = node.parent() else { return Some(copy.clone()) };
+    let mut path = vec![node.clone()];
+    while let Some(next) = top.parent() {
+        path.push(top);
+        top = next;
+    }
+    let mut place = copy.clone();
+    for step in path.into_iter().rev() {
+        place = match step.kind() {
+            NodeKind::Attribute => {
+                let name = step.name()?;
+                place.attribute(name.namespace(), name.local_name())?
+            }
+            NodeKind::Namespace => place.axis(Axis::Namespace).find(|n| n.name() == step.name())?,
+            kind => {
+                // Whitespace is the only thing that is missing. A text node
+                // of whitespace that is still there comes after the same
+                // other nodes.
+                let counts = |n: &Node| n.kind() != NodeKind::Text || !is_blank(n);
+                let before = step.axis(Axis::PrecedingSibling).filter(counts).count();
+                if counts(&step) {
+                    place.children().filter(counts).nth(before)?
+                } else {
+                    let next = match before {
+                        0 => place.children().next()?,
+                        n => place.children().filter(counts).nth(n - 1)?.axis(Axis::FollowingSibling).next()?,
+                    };
+                    Some(next).filter(|n| n.kind() == kind && is_blank(n))?
+                }
+            }
+        };
+    }
+    Some(place)
+}
+
+fn is_blank(node: &Node) -> bool {
+    node.string_value().chars().all(is_xml_whitespace)
+}

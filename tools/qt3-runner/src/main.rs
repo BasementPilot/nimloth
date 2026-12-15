@@ -121,6 +121,7 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
     let mut resources = pegnix::Resources::new();
     resources.allow_file_access(true);
     resources.set_entity_resolver(entities::resolver());
+    resources.set_transformer(Some(std::sync::Arc::new(pegnix::xslt::TransformFunction::new())));
     let base = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED");
     let absolute = |uri: &str| -> String {
         if pegnix::uri::is_absolute(uri) {

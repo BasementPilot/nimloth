@@ -1,0 +1,124 @@
+# Failures of the W3C XSLT 3.0 test suite with a known reason. They count as
+# failures of their own kind; only others make the runner fail. A reason
+# starts with `=`; the lines after it name the tests.
+
+= The expected result has other whitespace than the stylesheet produces; the suite was recorded with a comparison that ignores it.
+as-1303
+as-1304
+attribute-set-1508
+attribute-set-1509
+function-1701
+use-package-170
+use-package-171
+use-package-172
+use-package-173
+id-003
+id-036
+for-each-group-085
+number-4501
+accumulator-054
+type-0114
+type-functions-0401
+namespace-2606
+on-non-empty-004
+on-non-empty-005
+validation-0201
+
+= XSLT 3.0: which prefix a processor generates for a name is implementation-dependent.
+attribute-0004
+analyze-string-097a
+
+= Serialization 3.1 §7.4.11 and §7: where indentation goes, and the meta element, are up to the serializer.
+output-0102c
+output-0103c
+
+= XSLT 3.0 [ERR XTDE0450]: a result tree is built before it is serialized, and a map in it is this error. The tests expect a processor that serializes the items themselves.
+output-0710
+output-0711
+output-0712
+
+= XSD 1.1 Part 2 §5.4 permits processors without a limit for years. The tests assume that none supports them.
+date-094e
+date-094f
+date-095e
+date-095f
+
+= F&O 3.1 §9.8.4.4: the names of the halves of a day are implementation-defined.
+date-064
+
+= The rules of Unicode CLDR for German ordinal numbers write the whole number as one word.
+number-0813
+number-0828
+
+= F&O 3.1 §6.1 [ERR FORG0002]: a reference with a space is not valid by RFC 3986 or RFC 3987.
+type-functions-0304
+
+= XSLT 3.0 [ERR XTTE1540]: the code for a value that is not valid against the type attribute; XTTE1555 is for the constraints of whole documents.
+validation-0006
+
+= XSLT 3.0 [ERR XTTE1515]: the code for validation="lax"; XTTE1510 is that for validation="strict".
+validation-1702
+
+= XSLT 3.0 [ERR XTTE1512]: there is no declaration of the element.
+import-schema-137
+
+= The schema for stylesheets only belongs to the environment of the test; the stylesheet does not import it.
+catalog-005
+
+= The expected code XXXX9999 does not exist.
+import-schema-203
+
+= XSLT 3.0 [ERR XTDE1450]: an unknown instruction with forwards-compatible behaviour is an error only when it is evaluated.
+error-0010bb
+
+= XSLT 3.0 [ERR XTDE0050]: the code for a stylesheet parameter without its value; XTDE0700 is for template parameters.
+error-0610d
+static-012
+
+= XSLT 3.0 [ERR XTTE0590]: the code for a value of a parameter that cannot be converted.
+static-013
+
+= XSLT 3.0: without a visibility the component of an xsl:package is private, so the transformation cannot start there.
+accumulator-038
+
+= XSLT 3.0: without use-accumulators the accumulators do not apply to the documents of the mode, nor to copies of their nodes.
+accumulator-073
+
+= The test needs access to the network.
+error-1160a
+evaluate-048
+
+= XSLT 3.0 [ERR XTDE3160]: the code of XSLT for an expression that is not valid, not that of XPath.
+evaluate-042
+
+= XSLT 3.0 [ERR XTSE3120] and [ERR XTSE0090]: the more specific codes.
+iterate-023
+iterate-024
+
+= XSLT 3.0 [ERR XTSE0020]: the attribute has a value that is not permitted.
+package-200
+package-021err
+package-022err
+
+= F&O 3.1 §14.6.3: which collections there are is implementation-defined. The URI has a query in the format of another processor, as the test itself says.
+merge-097
+
+= The stylesheet only knows certain processors, and ends with a message for others.
+docbook-001
+
+= XML 1.0 does not permit the characters that the JSON text would need to have in XML.
+xml-to-json-D015
+xml-to-json-D017
+xml-to-json-D018
+
+= XSLT 3.0 §9.11: attribute sets that use themselves are the dynamic error XTDE0640; XTSE0720 is that of XSLT 2.0.
+error-0720a
+error-0720b
+error-0720c
+error-0720d
+
+= XSLT 3.0 [ERR XTTE0590]: the code also for default values of parameters; XTTE0600 is that of XSLT 2.0.
+error-0600a
+
+= XSLT 3.0 [ERR XTSE0085]: the code for a reserved namespace in extension-element-prefixes; XTSE0800 is that of XSLT 2.0.
+extension-functions-0105
