@@ -1,4 +1,4 @@
-//! A dependency-free XML 1.0 parser and serializer for Pegnix.
+//! A dependency-free XML parser and serializer for Pegnix.
 //!
 //! * [`parse_document`] / [`parse_str`] build an XDM [`Document`];
 //! * [`parse_events`] streams parse events into any [`Sink`], so the parser
@@ -6,12 +6,13 @@
 //! * [`serialize_node`] writes a node back as XML.
 //!
 //! Supported: XML declarations, UTF-8, UTF-16 (LE/BE, with or without BOM),
-//! ISO-8859-1 and US-ASCII; elements, attributes, namespaces (Namespaces in
-//! XML 1.0), character data, CDATA sections, comments, processing
+//! UTF-32 and encodings with one byte for a character; elements, attributes,
+//! namespaces, character data, CDATA sections, comments, processing
 //! instructions, character and entity references; line-ending and
 //! attribute-value normalization; full well-formedness checking; document
 //! type declarations with general and parameter entities, conditional
-//! sections and attribute defaults. The parser does not validate.
+//! sections and attribute defaults; XML 1.0 and 1.1. [`validate_document`]
+//! also checks a document against its document type definition.
 //!
 //! Security: external entities and external DTD subsets are only read through
 //! a [`ResourceResolver`] that the host supplies, entity expansion is bounded
@@ -22,6 +23,7 @@
 
 mod decode;
 mod dtd;
+mod encodings;
 mod options;
 mod output;
 mod parser;
@@ -32,6 +34,7 @@ mod sink;
 use pegnix_xdm::{Document, Result, WorkBudget};
 
 pub use dtd::{DtdValidation, validate_document, validate_document_within};
+pub use encodings::{decode_single_byte, decode_utf32};
 pub use options::ParseOptions;
 pub use output::{
     Method, Normalization, OutputParams, indent_json, serialize_sequence, serialize_sequence_within, serialize_to_bytes,

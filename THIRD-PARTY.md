@@ -17,6 +17,9 @@ Repository 49) are generated from data files of Unicode, Inc.
 Copyright (c) 1991-2026 Unicode, Inc. Unicode License V3:
 [LICENSES/Unicode-3.0.txt](LICENSES/Unicode-3.0.txt)
 
+The tables in `crates/pegnix-xml/src/encodings.rs` follow the mapping files of
+Unicode, Inc. for ISO 8859 and other character sets, under the same license.
+
 ## W3C schemas
 
 These files include material copied from or derived from W3C documents, changed

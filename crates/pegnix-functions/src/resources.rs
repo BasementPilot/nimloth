@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
 use pegnix_xdm::{Document, Error, Item, Result, WorkBudget};
-use pegnix_xml::{ParseOptions, ResourceResolver};
+use pegnix_xml::{ParseOptions, ResourceResolver, decode_single_byte, decode_utf32};
 
 use crate::builtins::resources::must_pass;
 
@@ -181,7 +181,7 @@ impl Resources {
 
 /// Decodes a text resource (F&O 3.1 §14.6.5): `encoding` is used if given;
 /// otherwise a byte order mark, then UTF-8. Supported encodings are UTF-8,
-/// UTF-16 (LE/BE), ISO-8859-1 and US-ASCII. Undecodable octets raise
+/// UTF-16, UTF-32 and those of [`decode_single_byte`]. Undecodable octets raise
 /// `FOUT1190`, or `FOUT1200` when the encoding had to be assumed;
 /// characters that XML does not permit raise `FOUT1190`.
 pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
@@ -209,14 +209,18 @@ pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String
                 .collect();
             String::from_utf16(&units).map_err(|_| bad("the resource is not valid UTF-16"))?
         }
-        "ISO-8859-1" | "LATIN1" | "ISO-LATIN-1" => bytes.iter().map(|b| char::from(*b)).collect(),
-        "US-ASCII" | "ASCII" => {
-            if bytes.iter().any(|b| *b > 0x7F) {
-                return Err(bad("the resource is not valid US-ASCII"));
-            }
-            bytes.iter().map(|b| char::from(*b)).collect()
+        name @ ("UTF-32" | "UTF-32BE" | "UTF-32LE") => {
+            let (bytes, big_endian) = match bytes {
+                [0x00, 0x00, 0xFE, 0xFF, rest @ ..] if name != "UTF-32LE" => (rest, true),
+                [0xFF, 0xFE, 0x00, 0x00, rest @ ..] if name != "UTF-32BE" => (rest, false),
+                _ => (bytes, name != "UTF-32LE"),
+            };
+            decode_utf32(bytes, big_endian).map_err(|_| bad("the resource is not valid UTF-32"))?
         }
-        other => return Err(bad(&format!("unsupported encoding {other}"))),
+        other => match decode_single_byte(other, bytes) {
+            Some(text) => text.map_err(|_| bad(&format!("the resource is not valid {other}")))?,
+            None => return Err(bad(&format!("unsupported encoding {other}"))),
+        },
     };
     if let Some(c) = text.chars().find(|c| !pegnix_xdm::chars::is_xml_char(*c)) {
         return Err(Error::new(
@@ -237,6 +241,10 @@ mod tests {
         assert_eq!(decode_text(b"\xFF\xFEa\x00", None).unwrap(), "a");
         assert_eq!(decode_text(b"\xE9", Some("iso-8859-1")).unwrap(), "\u{e9}");
         assert!(decode_text(b"\xE9", None).unwrap_err().is("FOUT1200"));
+        assert_eq!(decode_text(b"\x80", Some("windows-1252")).unwrap(), "\u{20AC}");
+        assert!(decode_text(b"\x81", Some("windows-1252")).unwrap_err().is("FOUT1190"));
+        assert_eq!(decode_text(b"\xFF\xFE\0\0a\0\0\0", Some("utf-32")).unwrap(), "a");
+        assert_eq!(decode_text(b"\0\0\0a", Some("utf-32")).unwrap(), "a");
         // An explicit encoding wins over a byte order mark.
         assert!(decode_text(b"\xFF\xFEa\x00", Some("utf-8")).unwrap_err().is("FOUT1190"));
         assert_eq!(decode_text(b"\xFF\xFEa\x00", Some("utf-16")).unwrap(), "a");

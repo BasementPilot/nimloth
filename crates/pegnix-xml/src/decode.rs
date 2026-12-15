@@ -4,6 +4,8 @@
 use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace, is_xml11_char, is_xml11_restricted_char};
 use pegnix_xdm::{Error, Location, PegnixCode, Result};
 
+use crate::encodings::{decode_single_byte, decode_utf32};
+
 fn malformed(message: impl Into<String>) -> Error {
     Error::pegnix(PegnixCode::MalformedXml, message)
 }
@@ -11,7 +13,14 @@ fn malformed(message: impl Into<String>) -> Error {
 /// Decodes raw bytes to a string, honoring byte order marks and the
 /// encoding declaration. The result does not contain the mark.
 pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
+    const UTF32_BE: &[&str] = &["UTF-32", "UTF-32BE", "ISO-10646-UCS-4"];
+    const UTF32_LE: &[&str] = &["UTF-32", "UTF-32LE", "ISO-10646-UCS-4"];
     let (text, names): (String, &[&str]) = match bytes {
+        // Before UTF-16, whose mark is the beginning of that of UTF-32.
+        [0x00, 0x00, 0xFE, 0xFF, rest @ ..] => (utf32(rest, true)?, UTF32_BE),
+        [0xFF, 0xFE, 0x00, 0x00, rest @ ..] => (utf32(rest, false)?, UTF32_LE),
+        [0x00, 0x00, 0x00, 0x3C, ..] => (utf32(bytes, true)?, UTF32_BE),
+        [0x3C, 0x00, 0x00, 0x00, ..] => (utf32(bytes, false)?, UTF32_LE),
         [0xEF, 0xBB, 0xBF, rest @ ..] => (utf8(rest)?, &["UTF-8", "UTF8"]),
         [0xFE, 0xFF, rest @ ..] => (utf16(rest, true)?, &["UTF-16", "UTF-16BE", "ISO-10646-UCS-2"]),
         [0xFF, 0xFE, rest @ ..] => (utf16(rest, false)?, &["UTF-16", "UTF-16LE", "ISO-10646-UCS-2"]),
@@ -32,16 +41,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
 fn decode_declared(bytes: &[u8]) -> Result<String> {
     match declared_encoding(bytes)?.as_deref() {
         None | Some("UTF-8" | "UTF8") => utf8(bytes),
-        Some("ISO-8859-1" | "LATIN1" | "ISO_8859-1" | "L1") => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
-        Some("US-ASCII" | "ASCII") => {
-            if let Some(i) = bytes.iter().position(|b| !b.is_ascii()) {
-                return Err(malformed(format!("non-ASCII byte at offset {i} in a US-ASCII document")));
-            }
-            utf8(bytes)
+        // Text in one of these does not begin like text of this encoding.
+        Some(name @ ("UTF-16" | "UTF-16BE" | "UTF-16LE" | "UTF-32" | "UTF-32BE" | "UTF-32LE")) => {
+            Err(malformed(format!("the declared encoding '{name}' is not that of the document")))
         }
-        Some("UTF-16") => Err(malformed("a UTF-16 document must start with a byte order mark")),
-        Some(other) => Err(Error::unsupported(format!("unsupported encoding '{other}'"))),
+        Some(name) => match decode_single_byte(name, bytes) {
+            Some(text) => text.map_err(|i| malformed(format!("the byte at offset {i} is no character in {name}"))),
+            None => Err(Error::unsupported(format!("unsupported encoding '{name}'"))),
+        },
     }
+}
+
+fn utf32(bytes: &[u8], big_endian: bool) -> Result<String> {
+    decode_utf32(bytes, big_endian).map_err(|i| malformed(format!("invalid UTF-32 at byte offset {i}")))
 }
 
 fn utf8(bytes: &[u8]) -> Result<String> {
@@ -180,6 +192,23 @@ mod tests {
             decode(b"<?xml version='1.0' encoding='ISO-8859-1'?><a>\xE4</a>").unwrap(),
             "<?xml version='1.0' encoding='ISO-8859-1'?><a>\u{e4}</a>"
         );
+        assert_eq!(
+            decode(b"<?xml version='1.0' encoding='Windows-1252'?><a>\x80</a>").unwrap(),
+            "<?xml version='1.0' encoding='Windows-1252'?><a>\u{20AC}</a>"
+        );
+        // UTF-32 with and without a mark, in both orders.
+        for big in [true, false] {
+            let encode = |text: &str| -> Vec<u8> {
+                let unit = |c: char| if big { u32::from(c).to_be_bytes() } else { u32::from(c).to_le_bytes() };
+                text.chars().flat_map(unit).collect()
+            };
+            let name = if big { "UTF-32BE" } else { "utf-32le" };
+            let text = format!("<?xml version='1.0' encoding='{name}'?><a>\u{1F600}</a>");
+            assert_eq!(decode(&encode(&text)).unwrap(), text);
+            assert_eq!(decode(&encode("\u{FEFF}<a/>")).unwrap(), "<a/>");
+            assert!(decode(&encode("\u{FEFF}<?xml version='1.0' encoding='UTF-16'?><a/>")).is_err());
+            assert!(decode(&encode("<a/>")[..15]).is_err());
+        }
         // Only the first mark is one.
         assert_eq!(decode(b"\xFF\xFE\xFF\xFEa\x00").unwrap(), "\u{FEFF}a");
         let code = |bytes: &[u8]| decode(bytes).unwrap_err().code().local_name().to_owned();
@@ -187,6 +216,9 @@ mod tests {
         assert!(decode(b"\xEF\xBB\xBF<?xml version='1.0' encoding='utf-8'?><a/>").is_ok());
         assert_eq!(code(b"<?xml version='1.0' encoding='UTF:8'?><a/>"), "PGNX0003");
         assert_eq!(code(b"<?xml version='1.0' encoding=' UTF-8'?><a/>"), "PGNX0003");
+        assert_eq!(code(b"<?xml version='1.0' encoding='windows-1252'?><a>\x81</a>"), "PGNX0003");
+        assert_eq!(code(b"<?xml version='1.0' encoding='UTF-16LE'?><a/>"), "PGNX0003");
+        assert_eq!(code(b"<?xml version='1.0' encoding='Shift_JIS'?><a/>"), "PGNX0002");
         assert!(decode(b"<a>\xFF</a>").is_err());
         assert!(decode(b"<?xml version='1.0' encoding='EBCDIC'?><a/>").is_err());
         // A processing instruction, and a long declaration.

@@ -4,6 +4,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (encodings)
+- Documents, entities and `fn:unparsed-text` can be in UTF-32, ISO-8859-2 to 16,
+  windows-874, windows-1250 to 1258, KOI8-R, KOI8-U, TIS-620 and the code pages
+  437, 850, 852 and 866.
+
 ### Added (serialization)
 - `normalization-form` with the value `fully-normalized` (`SERE0012` if a text or
   a name begins with a composing character).

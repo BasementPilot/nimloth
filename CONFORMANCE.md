@@ -100,7 +100,8 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 |---|---|---|---|
 | A parameter entity that contains the end of a declaration (or the start of a conditional section) and more text after it | `PGNX0002` | No: well-formed, but not valid | F1 |
 | References to undeclared entities, where that is only a validity error, without validation | `PGNX0002`, as there is no text to put in place (ADR 0015) | No: such a document is well-formed (XML 1.0 §4.1) | E |
-| Encodings of documents other than UTF-8, UTF-16, ISO-8859-1 and US-ASCII | `PGNX0002` | Yes, XML 1.0 §4.3.3 | F2 |
+| Documents in EBCDIC and in encodings with several bytes for a character, such as Shift_JIS, EUC-JP and GB18030 | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | F2 |
+| Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than German, English, French, Italian and Spanish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | F3 |
 | A defaulted `xs:QName` or `xs:NOTATION` value whose prefix means something else in the document | `PGNX0002` in validation | Left open by XSD 1.1 | F4 |
 | Identity constraints and assertions of documents that are invalid otherwise | Not evaluated; their violations are missing from the list | The verdict is right | F5 |
@@ -314,6 +315,9 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Strings made by functions (`codepoints-to-string`, `json-to-xml` and so on)
   and string literals can have the characters of XML 1.0. Controls only get into
   values through XML 1.1 documents, and writing them as XML 1.0 raises SERE0006.
+- Documents and text resources can be in UTF-8, UTF-16, UTF-32, US-ASCII, all parts
+  of ISO 8859, windows-874 and 1250 to 1258, KOI8-R, KOI8-U, TIS-620 and the code
+  pages 437, 850, 852 and 866. Bytes without a character are an error.
 - XML limits raise `pgnx:PGNX0001`: depth 4096, 100,000 entity expansions,
   16 MiB expanded text, entity nesting 32.
 - Entities referenced but only declarable in an unread external DTD subset

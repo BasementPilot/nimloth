@@ -44,6 +44,7 @@ vectors, but the first items are computed without the rest, ADR 0021).
 - References to undeclared entities raise an error without validation, as Pegnix
   never drops them silently (ADR 0015).
 - Case mappings have the Unicode version of the Rust standard library.
+- Output has the encodings that every XML processor can read, and ISO-8859-1.
 - The Static Typing Feature is optional, and limits protect the host.
 - `fn:transform` and `fn:load-xquery-module` come with an XSLT or XQuery
   processor, which are projects of their own.
@@ -59,7 +60,7 @@ vectors, but the first items are computed without the rest, ADR 0021).
 | # | Limitation | Remark |
 |---|---|---|
 | F1 | A parameter entity with the end of a declaration and more text after it raises `PGNX0002` | The parser expands a declaration before it reads it; the rest of the entity has to be read afterwards. Documents like that are not valid |
-| F2 | Documents in other encodings than UTF-8, UTF-16, ISO-8859-1 and US-ASCII | windows-125x, ISO-8859-x and UTF-32 are small. Asian ones need tables, and so data files |
+| F2 | Documents in Shift_JIS, EUC-JP, GB18030 and the like | Needs large tables, and so data files from the maintainer. All encodings with one byte for a character are done |
 | F3 | Other languages in `format-*` | With the CLDR files in `target/` and `tools/unicode-gen`. The maintainer chooses the languages |
 | F4 | Defaulted QNames whose prefix means something else in the document | XSD 1.1 does not say what to do. Another prefix could be chosen for the value |
 | F5 | Identity constraints and assertions only for documents that are valid otherwise | Could list more violations at once; the verdict does not change |
