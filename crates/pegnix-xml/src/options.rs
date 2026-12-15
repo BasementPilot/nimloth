@@ -3,15 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use pegnix_xdm::Result;
-
-/// Resolves and loads external resources (reserved for future use by
-/// external entities and `fn:doc`). Pegnix never accesses external
-/// resources unless the host supplies a resolver.
-pub trait ResourceResolver: Send + Sync {
-    /// Loads the resource identified by `uri`, relative to `base`.
-    fn load(&self, base: Option<&str>, uri: &str) -> Result<Vec<u8>>;
-}
+use crate::resolver::ResourceResolver;
 
 /// Options controlling parsing and its resource limits.
 #[derive(Clone)]
@@ -20,7 +12,8 @@ pub struct ParseOptions {
     pub max_depth: usize,
     /// Maximum number of entity references expanded in one document.
     pub max_entity_expansions: usize,
-    /// Maximum total size (bytes) of expanded entity replacement text.
+    /// Maximum total size (bytes) of expanded entity replacement text,
+    /// including external entities and DTDs.
     pub max_expanded_bytes: usize,
     /// Maximum nesting of entity references within entity references.
     pub max_entity_nesting: usize,
@@ -29,8 +22,8 @@ pub struct ParseOptions {
     /// Base URI of the document node when it differs from the document
     /// URI (for example `fn:parse-xml`, which has no document URI).
     pub base_uri: Option<String>,
-    /// Resolver for external resources. Unused for now: external entities
-    /// and external DTD subsets are never loaded.
+    /// Loads external entities and external DTD subsets. Without it, which
+    /// is the default, they are never loaded.
     pub resolver: Option<Arc<dyn ResourceResolver>>,
 }
 

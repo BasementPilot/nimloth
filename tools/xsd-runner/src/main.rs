@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+mod entities;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -99,7 +101,7 @@ fn href(node: &Node) -> String {
 }
 
 fn load(path: &Path) -> Result<Node, String> {
-    let document = Document::from_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let document = entities::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let element = document.root().children().find(|c| c.name().is_some());
     element.ok_or_else(|| format!("{}: no document element", path.display()))
 }
@@ -158,9 +160,9 @@ fn collect_parts(path: &Path, parts: &mut HashSet<PathBuf>) {
 fn read_schema(paths: &[PathBuf]) -> Result<Schema, Outcome> {
     let options = ParseOptions { document_uri: Some(XLINK_LOCATION.to_owned()), ..ParseOptions::default() };
     let xlink = Document::parse_bytes(include_bytes!("xlink.xsd"), &options).map_err(|e| Outcome::of_error(&e))?;
-    let mut builder = Schema::builder().allow_file_access().available(&xlink);
+    let mut builder = Schema::builder().allow_file_access_with(entities::options()).available(&xlink);
     for path in paths {
-        let document = Document::from_file(path).map_err(|e| of_parse_error(path, &e))?;
+        let document = entities::read(path).map_err(|e| of_parse_error(path, &e))?;
         builder = builder.schema(&document);
     }
     builder.build().map_err(|e| Outcome::of_error(&e))
@@ -207,7 +209,7 @@ fn hinted_documents(document: &Document, path: &Path, known: &[PathBuf]) -> Vec<
 }
 
 fn validate(schema: &Schema, known: &[PathBuf], path: &Path) -> Outcome {
-    let document = match Document::from_file(path) {
+    let document = match entities::read(path) {
         Ok(document) => document,
         Err(e) => return of_parse_error(path, &e),
     };
@@ -357,6 +359,7 @@ fn parse_args() -> Result<Options, String> {
 }
 
 fn run_all(options: &Options) -> Result<(Vec<TestResult>, Vec<String>), String> {
+    let _ = entities::allow(&options.root);
     let suite = load(&options.root.join("suite.xml"))?;
     let mut sets: Vec<PathBuf> = children(&suite, "testSetRef").map(|r| options.root.join(href(&r))).collect();
     // Start the largest sets first.

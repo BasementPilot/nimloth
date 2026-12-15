@@ -8,9 +8,13 @@
 //! are visible only when the host supplies them.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
 use pegnix_xdm::{Document, Error, Item, Result};
+use pegnix_xml::{ParseOptions, ResourceResolver};
+
+use crate::builtins::resources::must_pass;
 
 /// The resources of a dynamic context.
 #[derive(Clone, Default)]
@@ -21,6 +25,7 @@ pub struct Resources {
     uri_collections: HashMap<Option<String>, Vec<String>>,
     file_access: bool,
     environment: Vec<(String, String)>,
+    entity_resolver: Option<Arc<dyn ResourceResolver>>,
 }
 
 impl std::fmt::Debug for Resources {
@@ -64,6 +69,18 @@ impl Resources {
     /// Allows `file:` URIs to be read from the file system.
     pub fn allow_file_access(&mut self, allow: bool) {
         self.file_access = allow;
+    }
+
+    /// Lets documents that `fn:doc`, `fn:collection` and `fn:parse-xml`
+    /// parse refer to external entities and DTDs, which `resolver` loads.
+    /// Without it they are never loaded, even with file access.
+    pub fn set_entity_resolver(&mut self, resolver: Option<Arc<dyn ResourceResolver>>) {
+        self.entity_resolver = resolver;
+    }
+
+    /// The options for parsing a document.
+    pub(crate) fn parse_options(&self) -> ParseOptions {
+        ParseOptions { resolver: self.entity_resolver.clone(), ..ParseOptions::default() }
     }
 
     /// Sets the environment variables visible to
@@ -124,12 +141,11 @@ impl Resources {
             let parsed = std::fs::read(format!("{dir}{name}"))
                 .map_err(|e| Error::new("FODC0002", format!("cannot read {name}: {e}")))
                 .and_then(|bytes| {
-                    let options = pegnix_xml::ParseOptions {
-                        document_uri: Some(file_uri),
-                        ..pegnix_xml::ParseOptions::default()
-                    };
-                    pegnix_xml::parse_document(&bytes, &options)
-                        .map_err(|e| Error::new("FODC0002", format!("{name} is not well-formed XML: {}", e.message())))
+                    let options = ParseOptions { document_uri: Some(file_uri), ..self.parse_options() };
+                    pegnix_xml::parse_document(&bytes, &options).map_err(|e| match must_pass(&e) {
+                        true => e,
+                        false => Error::new("FODC0002", format!("cannot parse {name}: {}", e.message())),
+                    })
                 });
             match parsed {
                 Ok(d) => items.push(Item::Node(d.root())),

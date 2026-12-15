@@ -294,7 +294,9 @@ impl Validator<'_> {
             NodeKind::Comment => self.builder.comment(&node.string_value()),
             NodeKind::ProcessingInstruction => {
                 let target = node.name().map(|n| n.local_name().to_owned()).unwrap_or_default();
-                self.builder.processing_instruction(&target, &node.string_value())
+                self.builder.processing_instruction(&target, &node.string_value())?;
+                copy_entity_base(&mut self.builder, node);
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -527,6 +529,7 @@ impl Validator<'_> {
 
     fn open_skipped(&mut self, node: &Node, name: QName, inherited: Inherited) -> Result<Frame> {
         self.builder.start_element(name, &node.namespace_declarations())?;
+        copy_entity_base(&mut self.builder, node);
         let handle = self.builder.last_node();
         for a in node.attributes() {
             if let Some(name) = a.name() {
@@ -586,6 +589,7 @@ impl Validator<'_> {
         let mut declarations: Vec<(Option<&str>, &str)> = node.namespace_declarations();
         declarations.extend(scope[known..].iter().map(|(p, u)| (p.as_deref(), u.as_str())));
         self.builder.start_element(name, &declarations)?;
+        copy_entity_base(&mut self.builder, node);
         let handle = self.builder.last_node();
         self.builder.annotate(handle, &def.xdm, nilled);
 
@@ -872,6 +876,13 @@ fn unresolvable_default(name: &QName) -> Error {
     ))
 }
 
+/// Keeps the base URI of nodes that come from an external entity.
+fn copy_entity_base(builder: &mut DocumentBuilder, node: &Node) {
+    if let Some(uri) = node.entity_base_uri() {
+        builder.set_node_base_uri(builder.last_node(), uri);
+    }
+}
+
 fn decl_name(node: &Node) -> QName {
     node.name().cloned().unwrap_or_else(|| QName::local("element"))
 }
@@ -1151,6 +1162,7 @@ fn copy_typed(element: &Node, budget: &WorkBudget) -> Result<Document> {
                 node.namespace_declarations()
             };
             builder.start_element(decl_name(&node), &declarations)?;
+            copy_entity_base(&mut builder, &node);
             let handle = builder.last_node();
             if is_root {
                 builder.annotate(handle, &SchemaType::any_type(), false);

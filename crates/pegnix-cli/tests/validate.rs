@@ -133,3 +133,32 @@ fn step_limits() {
         assert!(status == 2 && error.contains("positive number"), "{wrong}: {status} {error}");
     }
 }
+
+#[test]
+fn external_entities() {
+    let files = Files::new("cli-entities");
+    let parts = files.0.join("parts");
+    std::fs::create_dir_all(&parts).unwrap();
+    std::fs::write(parts.join("n.xml"), "<n>7</n>").unwrap();
+    std::fs::write(parts.join("x.dtd"), "<!ENTITY small 'small'><!ATTLIST r a CDATA 'b'>").unwrap();
+    let document = "<!DOCTYPE r [<!ENTITY n SYSTEM 'parts/n.xml'><!ENTITY o SYSTEM 'ok.xml'>]><r>&n;</r>";
+    std::fs::write(files.0.join("e.xml"), document).unwrap();
+    let schema = "<!DOCTYPE xs:schema SYSTEM 'parts/x.dtd'><xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>\
+                  <xs:include schemaLocation='t.xsd'/><xs:element name='n' type='&small;'/></xs:schema>";
+    std::fs::write(files.0.join("e.xsd"), schema).unwrap();
+    // Only on request, and only from the directory.
+    let (status, _, error) = files.run("xpath string(/) e.xml", "");
+    assert!(status != 0 && error.contains("PGNX0002"), "{error}");
+    let (status, out, error) = files.run("xpath --entities parts string(/) e.xml", "");
+    assert_eq!((status, out.trim(), error.as_str()), (0, "7", ""));
+    assert_eq!(files.run("xpath --entities parts string(/) -", document).1.trim(), "7");
+    assert_eq!(files.run("xpath --entities parts doc('e.xml')//n/string()", "").1.trim(), "7");
+    let (status, _, error) = files.run("xpath --entities parts /r -", &document.replace("&n;", "&o;"));
+    assert!(status != 0 && error.contains("PGNX0004"), "{error}");
+    let (status, _, error) = files.run("xpath --entities none 1", "");
+    assert!(status != 0 && error.contains("PGNX0004"), "{error}");
+    assert_ne!(files.run("validate -s e.xsd parts/n.xml", "").0, 0);
+    assert_eq!(files.run("validate -s e.xsd --entities parts parts/n.xml", "").1, "parts/n.xml: valid\n");
+    assert_ne!(files.run("validate -s s.xsd e.xml", "").0, 0);
+    assert_eq!(files.run("validate -s s.xsd --entities parts e.xml", "").1, "e.xml: valid\n");
+}

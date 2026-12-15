@@ -29,6 +29,7 @@ pub struct DocumentBuilder {
     accepting_attributes: bool,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
+    entity_bases: Vec<(u32, Arc<str>)>,
     ids: HashMap<Arc<str>, u32>,
     element_ids: HashMap<Arc<str>, u32>,
     idrefs: Vec<u32>,
@@ -78,6 +79,7 @@ impl DocumentBuilder {
             accepting_attributes: false,
             document_uri: None,
             base_uri: None,
+            entity_bases: Vec::new(),
             ids: HashMap::new(),
             element_ids: HashMap::new(),
             idrefs: Vec::new(),
@@ -109,6 +111,15 @@ impl DocumentBuilder {
     /// Sets the base URI.
     pub fn set_base_uri(&mut self, uri: &str) {
         self.base_uri = Some(Arc::from(uri));
+    }
+
+    /// Sets the base URI of an element or processing instruction that comes
+    /// from another resource than its parent (an external entity). It
+    /// applies to the descendants, too, and `xml:base` is relative to it.
+    pub fn set_node_base_uri(&mut self, node: NodeHandle, uri: &str) {
+        // Nodes of the same entity share the string.
+        let shared = self.entity_bases.last().filter(|(_, last)| **last == *uri).map(|(_, last)| Arc::clone(last));
+        self.entity_bases.push((node.0, shared.unwrap_or_else(|| Arc::from(uri))));
     }
 
     fn intern(&mut self, name: QName) -> u32 {
@@ -265,8 +276,8 @@ impl DocumentBuilder {
         Ok(())
     }
 
-    /// The handle of the element or attribute added last, for
-    /// [`DocumentBuilder::annotate`].
+    /// The handle of the node added last (not of text, which is added
+    /// later).
     pub fn last_node(&self) -> NodeHandle {
         NodeHandle(self.nodes.len().saturating_sub(1) as u32)
     }
@@ -330,6 +341,7 @@ impl DocumentBuilder {
         }
         // Elements are recognized as ID references when they end.
         self.idrefs.sort_unstable();
+        self.entity_bases.sort_by_key(|(node, _)| *node);
         let base_uri = self.base_uri.or_else(|| self.document_uri.clone());
         Ok(Document::from_data(DocumentData {
             id: next_document_id(),
@@ -339,6 +351,7 @@ impl DocumentBuilder {
             namespaces: self.namespaces,
             document_uri: self.document_uri,
             base_uri,
+            entity_bases: self.entity_bases,
             ids: self.ids,
             element_ids: self.element_ids,
             idrefs: self.idrefs,

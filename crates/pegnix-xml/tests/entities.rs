@@ -1,0 +1,407 @@
+//! External entities, the external DTD subset and parameter entities.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use pegnix_xdm::{Document, Error, Node, NodeKind, PegnixCode, Result};
+use pegnix_xml::{FileResolver, ParseOptions, ResourceResolver, parse_str, serialize_node};
+
+/// Entities in memory; everything else stays unread.
+#[derive(Default)]
+struct Memory {
+    files: HashMap<String, Vec<u8>>,
+    public_ids: Mutex<Vec<String>>,
+    loads: AtomicUsize,
+}
+
+impl ResourceResolver for Memory {
+    fn load(&self, uri: &str, public_id: Option<&str>) -> Result<Option<Vec<u8>>> {
+        self.loads.fetch_add(1, Ordering::Relaxed);
+        self.public_ids.lock().unwrap().extend(public_id.map(str::to_owned));
+        if uri.contains("forbidden") {
+            return Err(Error::pegnix(PegnixCode::Resource, "forbidden"));
+        }
+        Ok(self.files.get(uri).cloned())
+    }
+}
+
+const BASE: &str = "http://example.org/doc/main.xml";
+
+fn memory(files: &[(&str, &str)]) -> Arc<Memory> {
+    let files = files.iter().map(|(name, text)| (format!("http://example.org/{name}"), text.as_bytes().to_vec()));
+    Arc::new(Memory { files: files.collect(), ..Memory::default() })
+}
+
+fn options(resolver: Arc<Memory>) -> ParseOptions {
+    ParseOptions { document_uri: Some(BASE.to_owned()), resolver: Some(resolver), ..ParseOptions::default() }
+}
+
+fn parse(text: &str, files: &[(&str, &str)]) -> Result<Document> {
+    parse_str(text, &options(memory(files)))
+}
+
+/// The document element as XML.
+#[track_caller]
+fn gives(text: &str, files: &[(&str, &str)], expected: &str) {
+    let d = parse(text, files).unwrap_or_else(|e| panic!("{text}: {e}"));
+    assert_eq!(serialize_node(&element(&d)), expected, "{text}");
+}
+
+#[track_caller]
+fn fails(text: &str, files: &[(&str, &str)], code: &str) -> Error {
+    match parse(text, files) {
+        Ok(d) => panic!("{text} gives {}", serialize_node(&d.root())),
+        Err(e) => {
+            assert_eq!(e.code().local_name(), code, "{text}: {e}");
+            e
+        }
+    }
+}
+
+fn element(d: &Document) -> Node {
+    d.root().children().find(|n| n.kind() == NodeKind::Element).unwrap()
+}
+
+#[test]
+fn general_entities() {
+    let files = [
+        ("doc/a.xml", "<?xml version='1.0' encoding='UTF-8'?>\n<b>1</b>text<?p d?><b/>"),
+        ("doc/b.xml", "<?xml encoding='utf-8'?>&c;-&c;"),
+        ("c.xml", "x"),
+    ];
+    let dtd = "<!DOCTYPE r [<!ENTITY a SYSTEM 'a.xml'><!ENTITY b PUBLIC ' -//X \n Y ' \"b.xml\"><!ENTITY c SYSTEM '/c.xml'>]>";
+    gives(&format!("{dtd}<r>&a;</r>"), &files, "<r>\n<b>1</b>text<?p d?><b/></r>");
+    gives(&format!("{dtd}<r>&b;&b;</r>"), &files, "<r>x-xx-x</r>");
+    // Each is loaded once, with its normalized public identifier.
+    let resolver = memory(&files);
+    parse_str(&format!("{dtd}<r>&b;&b;</r>"), &options(Arc::clone(&resolver))).unwrap();
+    assert_eq!(resolver.loads.load(Ordering::Relaxed), 2);
+    assert_eq!(*resolver.public_ids.lock().unwrap(), ["-//X Y"]);
+    // Entities that nothing refers to are not loaded.
+    let resolver = memory(&[]);
+    parse_str(&format!("{dtd}<r/>"), &options(Arc::clone(&resolver))).unwrap();
+    assert_eq!(resolver.loads.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn general_entity_errors() {
+    let dtd = "<!DOCTYPE r [<!ENTITY a SYSTEM 'a'><!ENTITY i '&a;'><!ENTITY u SYSTEM 'a' NDATA n>]>";
+    let content = format!("{dtd}<r>&a;</r>");
+    // §4.3.2: the text must be well-formed by itself.
+    for text in [
+        "<b>",
+        "</r><r>",
+        "</b>",
+        "&a;",
+        "&i;",
+        "&undeclared;",
+        "<!DOCTYPE r>",
+        "<![CDATA[",
+        "<!--",
+        "<p:b/>",
+        "\u{1}",
+        "<?xml version='1.0'?>",
+        "<?xml version='1.0' encoding='utf-8' standalone='yes'?>",
+        "<?xml encoding='utf-8' version='1.0'?>",
+        " <?xml encoding='utf-8'?>",
+    ] {
+        fails(&content, &[("doc/a", text)], "PGNX0003");
+    }
+    // WFC: No External Entity References, also indirectly.
+    fails(&format!("{dtd}<r x='&a;'/>"), &[("doc/a", "x")], "PGNX0003");
+    fails(&format!("{dtd}<r x='&i;'/>"), &[("doc/a", "x")], "PGNX0003");
+    fails(&format!("{dtd}<r>&u;</r>"), &[("doc/a", "x")], "PGNX0003");
+    fails(&content, &[], "PGNX0002");
+    fails("<!DOCTYPE r [<!ENTITY a SYSTEM 'forbidden'>]><r>&a;</r>", &[], "PGNX0004");
+    fails(&content, &[("doc/a", "<?xml encoding='EBCDIC'?>")], "PGNX0002");
+    let e = fails(&content, &[("doc/a", "<?xml encoding='utf-8'\n?>\n<b>\n <c x=1/></b>")], "PGNX0003");
+    assert!(e.message().contains("in 'http://example.org/doc/a', line 4, column 7"), "{e}");
+    assert_eq!(e.location().unwrap().line, 1);
+}
+
+#[test]
+fn without_a_resolver() {
+    let parse = |s: &str| parse_str(s, &ParseOptions::default());
+    assert!(parse("<!DOCTYPE r SYSTEM 'x.dtd'><r/>").is_ok());
+    let code = |s: &str| parse(s).unwrap_err().code().local_name().to_owned();
+    assert_eq!(code("<!DOCTYPE r SYSTEM 'x.dtd'><r>&a;</r>"), "PGNX0002");
+    assert_eq!(code("<!DOCTYPE r [<!ENTITY % p SYSTEM 'x'>%p;]><r>&a;</r>"), "PGNX0002");
+    assert_eq!(code("<!DOCTYPE r [<!ENTITY a SYSTEM 'x'>]><r>&a;</r>"), "PGNX0002");
+    // With standalone='yes' the DTD cannot declare what is used (§4.1).
+    assert_eq!(code("<?xml version='1.0' standalone='yes'?><!DOCTYPE r SYSTEM 'x.dtd'><r>&a;</r>"), "PGNX0003");
+    // §5.1: what follows an unread parameter entity does not count, since
+    // it could contain the first and binding declaration.
+    let d = parse("<!DOCTYPE r [<!ATTLIST r a CDATA '1'><!ENTITY % p SYSTEM 'x'>%p;<!ATTLIST r b CDATA '1'>]><r/>");
+    assert_eq!(serialize_node(&d.unwrap().root()), "<r a=\"1\"/>");
+    assert_eq!(code("<!DOCTYPE r [<!ENTITY % p SYSTEM 'x'>%p;<!ENTITY a 'x'>]><r>&a;</r>"), "PGNX0002");
+    let d = parse(
+        "<?xml version='1.0' standalone='yes'?><!DOCTYPE r [<!ENTITY % p SYSTEM 'x'>%p;<!ENTITY a 'x'>]><r>&a;</r>",
+    );
+    assert_eq!(d.unwrap().root().string_value(), "x");
+}
+
+#[test]
+fn external_subset() {
+    let dtd = "<?xml version='1.0' encoding='utf-8'?>
+        <!-- c --> <?p?>
+        <!ELEMENT r ANY>
+        <!ENTITY a 'external'>
+        <!ENTITY b 'b'>
+        <!ATTLIST r x CDATA 'external' y NMTOKENS ' 1  2 '>";
+    let files = [("doc/r.dtd", dtd)];
+    gives("<!DOCTYPE r SYSTEM 'r.dtd'><r>&a;&b;</r>", &files, "<r x=\"external\" y=\"1 2\">externalb</r>");
+    // The internal subset takes precedence.
+    gives(
+        "<!DOCTYPE r SYSTEM 'r.dtd' [<!ENTITY a 'internal'><!ATTLIST r x CDATA 'internal'>]><r>&a;&b;</r>",
+        &files,
+        "<r x=\"internal\" y=\"1 2\">internalb</r>",
+    );
+    gives("<!DOCTYPE r SYSTEM 'missing'><r/>", &files, "<r/>");
+    fails("<!DOCTYPE r SYSTEM 'r.dtd'><r>&c;</r>", &files, "PGNX0003");
+    fails("<?xml version='1.0' standalone='yes'?><!DOCTYPE r SYSTEM 'r.dtd'><r>&a;</r>", &files, "PGNX0003");
+    for bad in ["<r/>", "text", "]", "<!ENTITY a 'x'", "<!ELEMENT", "&a;", "%a", "]]>", "<!DOCTYPE r>", "<![CDATA[x]]>"]
+    {
+        fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", bad)], "PGNX0003");
+    }
+    let e = fails("<!DOCTYPE r\nSYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", "\n <!ENTITY>")], "PGNX0003");
+    assert!(e.message().contains("doc/r.dtd', line 2"), "{e}");
+    assert_eq!(e.location().unwrap().line, 2);
+}
+
+#[test]
+fn parameter_entities() {
+    // XML 1.0 Appendix D, the last example.
+    gives(
+        "<?xml version='1.0'?>
+<!DOCTYPE test [
+<!ELEMENT test (#PCDATA) >
+<!ENTITY % xx '&#37;zz;'>
+<!ENTITY % zz '&#60;!ENTITY tricky \"error-prone\" >' >
+%xx;
+]>
+<test>This sample shows a &tricky; method.</test>",
+        &[],
+        "<test>This sample shows a error-prone method.</test>",
+    );
+    // §4.5: references within entity values.
+    let e1 = "<!ENTITY % pub    \"&#xc9;ditions Gallimard\" >
+<!ENTITY   rights \"All rights reserved\" >
+<!ENTITY   book   \"La Peste: Albert Camus,
+&#xA9; 1947 %pub;. &rights;\" >";
+    gives(
+        "<!DOCTYPE r SYSTEM 'b.dtd'><r>&book;</r>",
+        &[("doc/b.dtd", e1)],
+        "<r>La Peste: Albert Camus,\n\u{a9} 1947 \u{c9}ditions Gallimard. All rights reserved</r>",
+    );
+    // Within declarations, where they are padded with spaces (§4.4.8), and
+    // as names, in lists and in values, where they are not.
+    let dtd = "<!ENTITY % name 'r'><!ENTITY % type 'CDATA'><!ENTITY % q \"it's\">
+        <!ENTITY % all 'x %type; \"1&#37;\" y CDATA #IMPLIED z (a|b) \"a\"'>
+        <!ATTLIST %name; %all;><!ATTLIST %name; w %type; '%q;'><!ENTITY e '[%q;]'>
+        <!ELEMENT %name; (#PCDATA|%name;)*>";
+    gives("<!DOCTYPE r SYSTEM 'b.dtd'><r>&e;</r>", &[("doc/b.dtd", dtd)], "<r x=\"1%\" z=\"a\" w=\"%q;\">[it's]</r>");
+    // External ones, relative to where they are declared.
+    let files = [
+        ("doc/b.dtd", "<!ENTITY % m SYSTEM '../mod/m.ent'>%m;<!ENTITY a 'too late'>"),
+        ("mod/m.ent", "<!ENTITY % n SYSTEM 'n.ent'>%n;<!ENTITY g SYSTEM 'g.xml'>"),
+        ("mod/n.ent", "<!ENTITY a 'n'>"),
+        ("mod/g.xml", "<g/>"),
+    ];
+    gives("<!DOCTYPE r SYSTEM 'b.dtd'><r>&a;&g;</r>", &files, "<r>n<g/></r>");
+    gives(
+        "<!DOCTYPE r [<!ENTITY % m SYSTEM '../mod/m.ent'><!ENTITY a 'first'>%m;]><r>&a;&g;</r>",
+        &files,
+        "<r>first<g/></r>",
+    );
+    // The namespaces of names: both kinds can have the same name.
+    gives("<!DOCTYPE r [<!ENTITY % a '<!ENTITY a \"1\">'>%a;]><r>&a;</r>", &[], "<r>1</r>");
+}
+
+#[test]
+fn parameter_entity_errors() {
+    // WFC: PEs in Internal Subset.
+    fails("<!DOCTYPE r [<!ENTITY % a 'CDATA'><!ATTLIST r x %a; '1'>]><r/>", &[], "PGNX0003");
+    fails("<!DOCTYPE r [<!ENTITY % a 'x'><!ENTITY b '%a;'>]><r/>", &[], "PGNX0003");
+    fails("<!DOCTYPE r [<!ENTITY b '100%'>]><r/>", &[], "PGNX0003");
+    // WFC: No Recursion.
+    fails("<!DOCTYPE r [<!ENTITY % a '&#37;a;'>%a;]><r/>", &[], "PGNX0003");
+    fails("<!DOCTYPE r [<!ENTITY % a '&#37;b;'><!ENTITY % b '&#37;a;'>%a;]><r/>", &[], "PGNX0003");
+    let own = [("doc/r.dtd", "<!ENTITY % a SYSTEM 'r.dtd'>%a;")];
+    fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &own, "PGNX0003");
+    // WFC: PE Between Declarations.
+    for text in ["<!ENTITY a", "'x'>", "]>", "<r/>", "x", "<![INCLUDE[]]>"] {
+        let text = text.replace('\'', "\"");
+        fails(&format!("<!DOCTYPE r [<!ENTITY % a '{text}'>%a;]><r/>"), &[], "PGNX0003");
+    }
+    for text in ["% a;", "%;", "%a"] {
+        fails(&format!("<!DOCTYPE r [<!ENTITY % a ''>{text}]><r/>"), &[], "PGNX0003");
+    }
+    // A general entity is none.
+    fails("<!DOCTYPE r [<!ENTITY a '<!ENTITY b \"\">'>%a;]><r>&b;</r>", &[], "PGNX0002");
+    // Only a validity error, but not supported.
+    let files = [("doc/r.dtd", "<!ENTITY % a 'ANY>'><!ELEMENT r %a;")];
+    fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &files, "PGNX0002");
+    let files = [("doc/r.dtd", "<!ENTITY % a 'r x'><!ATTLIST %a; CDATA>")];
+    fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &files, "PGNX0003");
+}
+
+#[test]
+fn unread_parts_never_give_wrong_values() {
+    let subset = "<!DOCTYPE r SYSTEM 'r.dtd'>";
+    // The value of `a` depends on something unread.
+    let files = [("doc/r.dtd", "<!ENTITY % p SYSTEM 'gone'><!ENTITY a 'x%p;y'><!ENTITY b 'b'>")];
+    fails(&format!("{subset}<r>&a;</r>"), &files, "PGNX0002");
+    fails(&format!("{subset}<r>&b;</r>"), &files, "PGNX0002");
+    gives(&format!("{subset}<r/>"), &files, "<r/>");
+    let files = [("doc/r.dtd", "<!ENTITY % p SYSTEM 'gone'><!ATTLIST r a %p; b CDATA '1'>")];
+    gives(&format!("{subset}<r/>"), &files, "<r/>");
+    let files = [("doc/r.dtd", "<!ENTITY % p SYSTEM 'gone'><![%p;[<!ENTITY a 'x'>]]>")];
+    fails(&format!("{subset}<r>&a;</r>"), &files, "PGNX0002");
+    let files = [("doc/r.dtd", "<!ENTITY % q '%p;'><!ENTITY % p ''>%q;")];
+    gives(&format!("{subset}<r/>"), &files, "<r/>");
+}
+
+#[test]
+fn conditional_sections() {
+    let dtd = "<!ENTITY % draft 'INCLUDE'><!ENTITY % final ' IGNORE '>
+        <![%draft;[<!ENTITY a 'draft'><![ IGNORE [<!ENTITY b 'no'> ]] ]> <![ junk ]]> ' ]]><!ENTITY b 'yes'>]]>
+        <![%final;[<!ENTITY a 'final'>]]>
+        <!ENTITY a 'neither'><![INCLUDE[]]><![IGNORE[]]>";
+    gives("<!DOCTYPE r SYSTEM 'r.dtd'><r>&a;&b;</r>", &[("doc/r.dtd", dtd)], "<r>draftyes</r>");
+    gives(
+        "<!DOCTYPE r SYSTEM 'r.dtd' [<!ENTITY % draft 'IGNORE'><!ENTITY % final 'INCLUDE'><!ENTITY b '-'>]><r>&a;&b;</r>",
+        &[("doc/r.dtd", dtd)],
+        "<r>final-</r>",
+    );
+    for bad in [
+        "<![INCLUDE[",
+        "<![IGNORE[ ]]",
+        "<![IGNORE[ <![ ]]>",
+        "<![OTHER[]]>",
+        "<![INCLUDE]]>",
+        "<![INCLUDE[]]>]]>",
+        "<![INCLUDE[<!ENTITY a 'x']]>",
+        "<![[]]>",
+    ] {
+        fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", bad)], "PGNX0003");
+    }
+    // Not in the internal subset.
+    fails("<!DOCTYPE r [<![INCLUDE[]]>]><r/>", &[], "PGNX0003");
+}
+
+#[test]
+fn base_uris() {
+    let files = [
+        ("a/a.xml", "<a><i xml:base='s/'/><?p?></a><?q?>&b;&i;<!--c-->"),
+        ("a/b/b.xml", "<b xml:base='../x'/>"),
+        ("doc/s.xml", "<s/>"),
+    ];
+    let d = parse(
+        "<!DOCTYPE r [<!ENTITY a SYSTEM '../a/a.xml'><!ENTITY b SYSTEM '/a/b/b.xml'><!ENTITY i '<i/>'>]>\
+         <r xml:base='http://other.org/'>&a;<n/><?o?>&i;</r>",
+        &files,
+    )
+    .unwrap();
+    let r = element(&d);
+    let base: Vec<(String, String)> = r
+        .axis(pegnix_xdm::node::Axis::Descendant)
+        .map(|n| {
+            let name = n.name().map_or_else(|| "-".to_owned(), |n| n.local_name().to_owned());
+            (name, n.base_uri().unwrap().replace("http://example.org/", ""))
+        })
+        .collect();
+    let expected = [
+        ("a", "a/a.xml"),
+        ("i", "a/s/"),
+        ("p", "a/a.xml"),
+        ("q", "a/a.xml"),
+        ("b", "a/x"),
+        ("i", "a/a.xml"),
+        ("-", "http://other.org/"),
+        ("n", "http://other.org/"),
+        ("o", "http://other.org/"),
+        ("i", "http://other.org/"),
+    ];
+    let expected: Vec<(String, String)> = expected.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect();
+    assert_eq!(base, expected);
+}
+
+#[test]
+fn limits() {
+    // Entities count with their full size each time.
+    let big = "x".repeat(1 << 20);
+    let text = format!("<!DOCTYPE r [<!ENTITY a SYSTEM 'a'>]><r>{}</r>", "&a;".repeat(20));
+    fails(&text, &[("doc/a", &big)], "PGNX0001");
+    let small = ParseOptions { max_expanded_bytes: 1000, ..options(memory(&[("doc/a", &big)])) };
+    let e = parse_str("<!DOCTYPE r SYSTEM 'a'><r/>", &small).unwrap_err();
+    assert_eq!(e.code().local_name(), "PGNX0001");
+    // Parameter entities that double in size, in values and declarations.
+    for (first, reference) in [("x", "'%p{};%p{};'"), ("ANY ", "'%p{}; %p{};'")] {
+        let mut dtd = format!("<!ENTITY % p0 '{first}'>");
+        for i in 1..60 {
+            let value = reference.replace("{}", &(i - 1).to_string());
+            dtd.push_str(&format!("<!ENTITY % p{i} {value}>"));
+        }
+        fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", &dtd)], "PGNX0001");
+    }
+    let mut dtd = String::from("<!ENTITY % p0 ''>");
+    for i in 1..60 {
+        dtd.push_str(&format!("<!ENTITY % p{i} '&#37;p{0};&#37;p{0};'>", i - 1));
+    }
+    for depth in [30, 59] {
+        let text = format!("<!DOCTYPE r [{dtd}%p{depth};]><r/>");
+        assert_eq!(parse_str(&text, &ParseOptions::default()).unwrap_err().code().local_name(), "PGNX0001");
+    }
+    // Chains of entities.
+    let files: Vec<(String, String)> = (0..100).map(|i| (format!("doc/{i}"), format!("<e>&e{};</e>", i + 1))).collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let dtd: String = (0..101).map(|i| format!("<!ENTITY e{i} SYSTEM '{i}'>")).collect();
+    fails(&format!("<!DOCTYPE r [{dtd}]><r>&e0;</r>"), &files, "PGNX0001");
+}
+
+#[test]
+fn files() {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("entities");
+    let inner = directory.join("inner space");
+    std::fs::create_dir_all(inner.join("sub")).unwrap();
+    std::fs::write(directory.join("secret.txt"), "secret").unwrap();
+    std::fs::write(inner.join("sub/e.xml"), "<e/>").unwrap();
+    std::fs::write(inner.join("d.dtd"), "<!ENTITY e SYSTEM 'sub/e.xml'>").unwrap();
+    let uri = pegnix_xdm::uri::file_path_to_uri(&inner.join("main.xml").display().to_string());
+    let resolver: Arc<dyn ResourceResolver> = Arc::new(FileResolver::new(&inner).unwrap());
+    let options = ParseOptions { document_uri: Some(uri), resolver: Some(resolver), ..ParseOptions::default() };
+    let d = parse_str("<!DOCTYPE r SYSTEM 'd.dtd'><r>&e;</r>", &options).unwrap();
+    assert_eq!(serialize_node(&d.root()), "<r><e/></r>");
+    let entity = |id: &str| {
+        parse_str(&format!("<!DOCTYPE r [<!ENTITY e SYSTEM '{id}'>]><r>&e;</r>"), &options)
+            .unwrap_err()
+            .message()
+            .replace(id, "")
+            .rsplit("': ")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    // Existing and missing files outside cannot be told apart.
+    let refused = "there is no such file in the permitted directory";
+    for outside in
+        ["../secret.txt", "../missing", "sub/../../secret.txt", "%2E%2E/secret.txt", "..%5Csecret.txt", "sub"]
+    {
+        assert_eq!(entity(outside), refused, "{outside}");
+    }
+    let absolute = pegnix_xdm::uri::file_path_to_uri(&directory.join("secret.txt").display().to_string());
+    assert_eq!(entity(&absolute), refused);
+    assert_eq!(entity("file://server/share/x"), refused);
+    // Other schemes stay unread.
+    let remote = "<!DOCTYPE r [<!ENTITY e SYSTEM 'http://example.org/'>]><r>&e;</r>";
+    assert_eq!(parse_str(remote, &options).unwrap_err().code().local_name(), "PGNX0002");
+    let small = FileResolver::new(&inner).unwrap().max_bytes(3);
+    let small = ParseOptions { resolver: Some(Arc::new(small)), ..options.clone() };
+    let e = parse_str("<!DOCTYPE r [<!ENTITY e SYSTEM 'sub/e.xml'>]><r>&e;</r>", &small).unwrap_err();
+    assert_eq!(e.code().local_name(), "PGNX0001");
+    assert_eq!(FileResolver::new(directory.join("none")).unwrap_err().code().local_name(), "PGNX0004");
+    assert_eq!(FileResolver::new(directory.join("secret.txt")).unwrap_err().code().local_name(), "PGNX0004");
+}

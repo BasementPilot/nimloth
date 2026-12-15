@@ -113,7 +113,10 @@ pub use pegnix_xdm::{
 };
 pub use pegnix_xdm::{CancellationToken, WorkBudget};
 pub use pegnix_xdm::{FunctionItem, XdmArray, XdmMap};
-pub use pegnix_xml::{Method, OutputParams, ParseOptions, serialize_adaptive, serialize_node, serialize_sequence};
+pub use pegnix_xml::{
+    FileResolver, Method, OutputParams, ParseOptions, ResourceResolver, serialize_adaptive, serialize_node,
+    serialize_sequence,
+};
 pub use pegnix_xpath::EvaluationLimits;
 pub use pegnix_xsd::{RootMode, ValidationOptions, Violation};
 pub use schema::{Schema, SchemaBuilder, Validation};

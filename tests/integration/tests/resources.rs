@@ -99,3 +99,61 @@ fn environment_variables() {
     // Hidden unless the host exposes them.
     assert_eq!(run("count(available-environment-variables())", Resources::new()).unwrap(), "0");
 }
+
+/// Serves `e.xml` next to the base URI and refuses `no.xml`.
+struct Entities;
+
+impl pegnix::ResourceResolver for Entities {
+    fn load(&self, uri: &str, _: Option<&str>) -> pegnix::Result<Option<Vec<u8>>> {
+        match uri {
+            "http://example.org/base/e.xml" => Ok(Some(b"<e><f/></e>".to_vec())),
+            "http://example.org/base/no.xml" => {
+                Err(pegnix::Error::pegnix(pegnix::PegnixCode::Resource, "not permitted"))
+            }
+            "http://example.org/base/big.xml" => Err(pegnix::Error::limit("too large")),
+            _ => Ok(None),
+        }
+    }
+}
+
+#[test]
+fn external_entities() {
+    let text = |name: &str| format!("<!DOCTYPE r [<!ENTITY e SYSTEM \"{name}\">]><r>&e;</r>");
+    let with = |resolver: bool| {
+        let mut r = sample();
+        for name in ["e.xml", "no.xml", "big.xml", "other.xml"] {
+            r.add_text(&format!("http://example.org/base/doc-{name}"), text(name).into_bytes());
+        }
+        if resolver {
+            r.set_entity_resolver(Some(Arc::new(Entities)));
+        }
+        r
+    };
+    assert_eq!(run("count(doc('doc-e.xml')//f)", with(true)).unwrap(), "1");
+    assert_eq!(run("doc('doc-e.xml')//f/base-uri()", with(true)).unwrap(), "http://example.org/base/e.xml");
+    let parse = |name: &str| format!("count(parse-xml('{}')//f)", text(name));
+    assert_eq!(run(&parse("e.xml"), with(true)).unwrap(), "1");
+    let failure = |expression: &str, resolver: bool| code(&run(expression, with(resolver)).unwrap_err());
+    for name in ["e.xml", "no.xml"] {
+        assert_eq!(failure(&format!("doc('doc-{name}')"), false), "PGNX0002");
+        assert_eq!(failure(&parse(name), false), "PGNX0002");
+    }
+    assert_eq!(failure("doc('doc-no.xml')", true), "FODC0002");
+    assert_eq!(failure(&parse("no.xml"), true), "FODC0006");
+    assert_eq!(failure("doc('doc-big.xml')", true), "PGNX0001");
+    assert_eq!(failure("doc('doc-other.xml')", true), "PGNX0002");
+    // A validated document keeps the base URIs.
+    let xsd = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r'/></xs:schema>";
+    let schema = pegnix::Schema::builder().schema(&Document::parse(xsd).unwrap()).build().unwrap();
+    let options = pegnix::ParseOptions {
+        document_uri: Some("http://example.org/base/r.xml".into()),
+        resolver: Some(Arc::new(Entities)),
+        ..pegnix::ParseOptions::default()
+    };
+    let document = Document::parse_with(&text("e.xml"), &options).unwrap();
+    let validated = schema.validate(&document).unwrap();
+    let bases = XPath::compile("string-join(//*/base-uri(), ' ')").unwrap();
+    let bases = bases.context().document(&validated).evaluate().unwrap();
+    let expected = "http://example.org/base/r.xml http://example.org/base/e.xml http://example.org/base/e.xml";
+    assert_eq!(bases.iter().next().unwrap().string_value().unwrap(), expected);
+}

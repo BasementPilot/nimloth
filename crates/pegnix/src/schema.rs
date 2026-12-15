@@ -130,7 +130,14 @@ impl SchemaBuilder {
     /// replaces a resolver set with [`SchemaBuilder::resolver`].
     #[must_use]
     pub fn allow_file_access(self) -> Self {
-        self.resolver(|uri| {
+        self.allow_file_access_with(ParseOptions::default())
+    }
+
+    /// Like [`SchemaBuilder::allow_file_access`], with options for parsing
+    /// the schema documents, such as a resolver for external entities.
+    #[must_use]
+    pub fn allow_file_access_with(self, options: ParseOptions) -> Self {
+        self.resolver(move |uri| {
             let path = file_uri_to_path(uri)?;
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
@@ -139,7 +146,7 @@ impl SchemaBuilder {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
                 Err(e) => return Some(Err(Error::pegnix(PegnixCode::Resource, format!("cannot read {path}: {e}")))),
             };
-            let options = ParseOptions { document_uri: Some(uri.to_owned()), ..ParseOptions::default() };
+            let options = ParseOptions { document_uri: Some(uri.to_owned()), ..options.clone() };
             Some(Document::parse_bytes(&bytes, &options))
         })
     }

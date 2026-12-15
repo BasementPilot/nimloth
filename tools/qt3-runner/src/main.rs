@@ -14,6 +14,7 @@
 mod assertions;
 mod catalog;
 mod dependencies;
+mod entities;
 mod environment;
 
 use std::collections::{BTreeMap, HashMap};
@@ -119,6 +120,7 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
         EvaluationLimits { max_sequence_length: 2_000_000, max_string_length: 64 << 20, ..EvaluationLimits::default() };
     let mut resources = pegnix::Resources::new();
     resources.allow_file_access(true);
+    resources.set_entity_resolver(entities::resolver());
     let base = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED");
     let absolute = |uri: &str| -> String {
         if pegnix::uri::is_absolute(uri) {
@@ -286,6 +288,7 @@ impl Runner {
 
 fn run(options: Options) -> Result<(), String> {
     let catalog_path = options.root.join("catalog.xml");
+    let _ = entities::allow(&options.root);
     let catalog = catalog::load(&catalog_path).map_err(|e| {
         format!("{e}\nThe QT3 suite is expected in {} (see tests/conformance/README.md)", options.root.display())
     })?;

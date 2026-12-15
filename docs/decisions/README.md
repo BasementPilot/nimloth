@@ -16,3 +16,4 @@
 | [0012](0012-opt-in-resources.md) | External resources are opt-in |
 | [0013](0013-schemas-behind-a-trait.md) | Schemas behind a trait in the data model |
 | [0014](0014-work-budget.md) | A budget of steps instead of a clock |
+| [0015](0015-external-entities.md) | External entities through a resolver of the host |

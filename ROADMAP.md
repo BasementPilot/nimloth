@@ -21,7 +21,9 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] XML 1.0 parser: declarations, encodings (UTF-8/16, Latin-1, ASCII), CDATA,
       comments, PIs, references, line-ending and attribute normalization
 - [x] Namespaces in XML well-formedness
-- [x] Internal DTD subset: general entities, ATTLIST defaults (no parameter entities)
+- [x] Internal DTD subset: general entities, ATTLIST defaults
+- [x] External entities and DTDs through a resolver; parameter entities;
+      conditional sections
 - [x] Security limits: entity expansion count/size/nesting, element depth
 - [x] Arena document storage, stable node identity, document order
 - [x] All axes except `namespace` (optional; raises XPST0010)
@@ -71,7 +73,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] First full run recorded in CONFORMANCE.md
 - [x] `assert-xml` with prefix checking (`ignore-prefixes`), assertion files;
       `serialization-matches`, `assert-serialization(-error)` via `fn:serialize`
-- [x] Systematic failure resolution (0 failures; 10 unsupported)
+- [x] Systematic failure resolution (0 failures; 9 unsupported)
 - [x] Runner support for `<resource>`, `<collection>`, `<collation>`, `<decimal-format>`
 
 ## Milestone 8 — Optimization and stabilization

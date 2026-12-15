@@ -53,7 +53,7 @@ impl DocumentCache {
     fn get(&mut self, path: &Path) -> Result<Document, String> {
         self.documents
             .entry(path.to_path_buf())
-            .or_insert_with(|| Document::from_file(path).map_err(|e| e.to_string()))
+            .or_insert_with(|| crate::entities::read(path).map_err(|e| e.to_string()))
             .clone()
     }
 }
@@ -67,14 +67,14 @@ fn evaluate_select(select: &str) -> Result<Sequence, String> {
 /// The schema that the `<schema>` elements of an environment describe.
 /// Those without a file name a namespace that the processor knows.
 fn load_schema(node: &Node, directory: &Path) -> Result<Option<Schema>, String> {
-    let mut builder = Schema::builder().allow_file_access();
+    let mut builder = Schema::builder().allow_file_access_with(crate::entities::options());
     let mut any = false;
     for schema in children(node, "schema") {
         if attr(&schema, "xsd-version").is_some_and(|v| v == "1.0") {
             return Err("schema for XSD 1.0 processors only".to_owned());
         }
         let document = match attr(&schema, "file") {
-            Some(file) => Document::from_file(directory.join(&file)).map_err(|e| format!("schema {file}: {e}"))?,
+            Some(file) => crate::entities::read(&directory.join(&file)).map_err(|e| format!("schema {file}: {e}"))?,
             None => {
                 let uri = attr(&schema, "uri").unwrap_or_default();
                 let import = format!(
@@ -190,6 +190,7 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
             let base = crate::file_uri(&directory.join("environment"));
             let mut resources = pegnix::Resources::new();
             resources.allow_file_access(true);
+            resources.set_entity_resolver(crate::entities::resolver());
             let result = XPath::builder()
                 .base_uri(&base)
                 .compile(&query.string_value())

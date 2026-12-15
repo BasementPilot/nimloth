@@ -4,6 +4,27 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (external entities)
+- External general entities, external DTD subsets and external parameter
+  entities, loaded through `ParseOptions::resolver`; still never loaded
+  without one. `FileResolver` reads files below one directory.
+- Parameter entities and conditional sections in DTDs.
+- `Document::from_file_with`, `Resources::set_entity_resolver`,
+  `SchemaBuilder::allow_file_access_with`, and `--entities DIR` for
+  `pegnix xpath` and `pegnix validate`.
+- Nodes from external entities have the URI of the entity as base URI
+  (`Node::entity_base_uri`).
+
+### Changed (external entities)
+- `ResourceResolver::load` gets the resolved URI and the public identifier
+  and can decline an entity. The trait was not used before.
+
+### Fixed (external entities)
+- `fn:collection` no longer reports unsupported features and exceeded limits
+  in documents as `FODC0002`.
+- The number of steps of an evaluation no longer depends on whether a regular
+  expression was used before.
+
 ### Added (step limit and cancellation)
 - `EvaluationLimits::max_steps` and `ValidationOptions::max_steps` bound the
   work of evaluations and validations (`err:XPDY0130`); unlimited by default.

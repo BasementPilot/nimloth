@@ -90,7 +90,8 @@ Put specification references in comments where behaviour is subtle.
 - Error codes and `Error` type: `crates/pegnix-xdm/src/error.rs`
 - Atomic types, casting, comparison, arithmetic: `crates/pegnix-xdm/src/atomic/`
 - Node store and axes: `crates/pegnix-xdm/src/node/`
-- XML parser: `crates/pegnix-xml/src/parser/`
+- XML parser: `crates/pegnix-xml/src/parser/` (DTDs: `dtd.rs`); external
+  entities: `crates/pegnix-xml/src/resolver.rs` (ADR 0015)
 - Built-in functions: `crates/pegnix-functions/src/builtins/` (register in `mod.rs`;
   list of all spec function names in `known.rs`)
 - XPath grammar: `crates/pegnix-xpath/src/parser/`; IR/compiler: `src/compile/`;

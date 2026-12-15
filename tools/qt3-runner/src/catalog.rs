@@ -36,7 +36,7 @@ pub struct Loaded {
 
 /// Loads an XML catalog file.
 pub fn load(path: &Path) -> Result<Loaded, String> {
-    let doc = Document::from_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let doc = crate::entities::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let element = document_element(&doc).ok_or_else(|| format!("{}: no document element", path.display()))?;
     let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
     Ok(Loaded { element, directory })

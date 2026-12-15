@@ -6,7 +6,7 @@ use pegnix::{RootMode, ValidationOptions};
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema};
+use crate::input::{load, load_schema, options as parse_options};
 
 pub(crate) const HELP: &str = "\
 Validate documents against an XML Schema (XSD 1.1).
@@ -19,6 +19,8 @@ includes or imports are read from the file system, never from the network.
 
 OPTIONS:
     -s, --schema XSD      A schema document; may be repeated
+        --entities DIR    Let documents and schemas refer to external entities
+                          and DTDs in files below the directory DIR
         --lax             Accept document elements that the schema does
                           not declare, and validate what it does declare
         --max-errors N    Stop after N violations per document (default 100)
@@ -37,6 +39,7 @@ EXIT STATUS:
 
 const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
+    Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--max-errors", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--lax", aliases: &[], takes_value: false },
@@ -61,12 +64,17 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     }
     let mut schemas = Vec::new();
     let mut options = ValidationOptions::default();
+    let mut entities = None;
     if flag("--lax") {
         options.root = RootMode::Lax;
     }
     for (option, value) in &parsed.options {
         if option == "--schema" {
             schemas.push(value.as_str());
+            continue;
+        }
+        if option == "--entities" {
+            entities = Some(value.as_str());
             continue;
         }
         if option == "--max-steps" {
@@ -87,7 +95,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     if schemas.iter().copied().chain(parsed.positionals.iter().map(String::as_str)).filter(|p| *p == "-").count() > 1 {
         return usage_error(stderr, "standard input can only be read once");
     }
-    let schema = match load_schema(schemas) {
+    let schema = parse_options(entities).and_then(|p| Ok((load_schema(schemas, &p)?, p)));
+    let (schema, parsing) = match schema {
         Ok(s) => s,
         Err(e) => {
             let _ = writeln!(stderr, "error: {e}");
@@ -96,7 +105,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     };
     let mut status = Status::Success;
     for path in &parsed.positionals {
-        match load(path).and_then(|d| schema.assess(&d, &options)) {
+        match load(path, &parsing).and_then(|d| schema.assess(&d, &options)) {
             Ok(validation) if validation.is_valid() => {
                 if !flag("--quiet") {
                     let _ = writeln!(stdout, "{path}: valid");

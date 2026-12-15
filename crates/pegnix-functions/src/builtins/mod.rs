@@ -17,7 +17,7 @@ mod node;
 mod numeric;
 mod qname;
 mod regex;
-mod resources;
+pub(crate) mod resources;
 mod sequence;
 mod serialize;
 mod string;

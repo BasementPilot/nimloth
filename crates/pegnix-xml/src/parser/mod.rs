@@ -11,16 +11,72 @@ mod dtd;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use pegnix_xdm::chars::is_xml_char;
+use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace};
 use pegnix_xdm::{Error, Location, PegnixCode, Result, namespaces};
 
+use crate::decode;
 use crate::options::ParseOptions;
 use crate::sink::Sink;
-use cursor::Cursor;
+use cursor::{Cursor, Origin};
 
-pub(crate) enum Entity {
+/// An entity declaration.
+#[derive(Clone)]
+pub(crate) struct Entity {
+    content: EntityContent,
+    /// Whether the declaration is in the external subset or in an external
+    /// parameter entity.
+    external_markup: bool,
+}
+
+#[derive(Clone)]
+pub(crate) enum EntityContent {
     Internal(Rc<str>),
-    External { unparsed: bool },
+    Parsed(ExternalId),
+    Unparsed,
+    /// The value refers to a parameter entity that was not read.
+    Unknown,
+}
+
+/// The identifiers of an external entity.
+#[derive(Clone)]
+pub(crate) struct ExternalId {
+    /// The system identifier, resolved if possible.
+    uri: Rc<str>,
+    public: Option<Rc<str>>,
+}
+
+/// The replacement text of an entity.
+#[derive(Clone)]
+pub(crate) struct Expansion {
+    text: Rc<str>,
+    origin: Origin,
+}
+
+impl Expansion {
+    fn cursor(&self) -> Cursor<'_> {
+        Cursor::new(&self.text, self.origin.clone())
+    }
+
+    /// The URI if this is an external entity.
+    fn uri(&self) -> Option<Rc<str>> {
+        match &self.origin {
+            Origin::External { uri, .. } => Some(Rc::clone(uri)),
+            _ => None,
+        }
+    }
+}
+
+/// Where the parser is inside of external entities.
+#[derive(Clone)]
+pub(crate) struct Place {
+    /// The URI that relative system identifiers are resolved against.
+    base: Option<Rc<str>>,
+    /// Whether this is the external DTD subset or an external parameter
+    /// entity (also within internal ones that these refer to).
+    external_markup: bool,
+    /// The number of elements open around the innermost external general
+    /// entity.
+    entity_floor: Option<usize>,
 }
 
 pub(crate) struct AttributeDefault {
@@ -35,16 +91,24 @@ pub(crate) struct Parser<'a> {
     sink: &'a mut dyn Sink,
     main_text: &'a str,
     entities: HashMap<String, Entity>,
+    parameter_entities: HashMap<String, Entity>,
+    /// External entities by URI; `None` for those that stay unread.
+    loaded: HashMap<Rc<str>, Option<Expansion>>,
+    place: Place,
+    standalone: bool,
     attribute_defaults: HashMap<String, Vec<AttributeDefault>>,
     declared_attributes: std::collections::HashSet<(String, String)>,
     /// Prefixes declared by each open element (for scope exit).
     scopes: Vec<Vec<Option<String>>>,
     /// Current binding stack per prefix (`None` = default namespace).
     bindings: HashMap<Option<String>, Vec<String>>,
-    /// Whether the DTD has an external subset or parameter-entity
-    /// references, in which case undeclared entities are not a
-    /// well-formedness error (XML 1.0 §4.1, WFC: Entity Declared).
-    external_declarations: bool,
+    /// Whether a part of the DTD was not read. Then undeclared entities
+    /// are not a well-formedness error (XML 1.0 §4.1, WFC: Entity
+    /// Declared).
+    unread: bool,
+    /// Whether the rest of the DTD must be ignored, since declarations in an
+    /// unread parameter entity could precede it (§5.1).
+    ignoring: bool,
     /// Raw names of the open elements.
     open: Vec<String>,
     /// Elements below this depth may not be closed (inside an entity).
@@ -63,11 +127,20 @@ pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink) -> 
         sink,
         main_text: text,
         entities: HashMap::new(),
+        parameter_entities: HashMap::new(),
+        loaded: HashMap::new(),
+        place: Place {
+            base: options.base_uri.as_deref().or(options.document_uri.as_deref()).map(Rc::from),
+            external_markup: false,
+            entity_floor: None,
+        },
+        standalone: false,
         attribute_defaults: HashMap::new(),
         declared_attributes: std::collections::HashSet::new(),
         scopes: Vec::new(),
         bindings: HashMap::new(),
-        external_declarations: false,
+        unread: false,
+        ignoring: false,
         open: Vec::new(),
         floor: 0,
         entity_stack: Vec::new(),
@@ -75,13 +148,22 @@ pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink) -> 
         expanded_bytes: 0,
         reference_position: None,
     };
-    let mut c = Cursor::new(text, true);
+    let mut c = Cursor::new(text, Origin::Main);
     parser.document(&mut c)
 }
 
 impl Parser<'_> {
     pub(crate) fn error(&self, c: &Cursor<'_>, message: impl Into<String>) -> Error {
-        let position = if c.is_main { Some(c.pos) } else { self.reference_position };
+        let position = if c.is_main() { Some(c.pos) } else { self.reference_position };
+        let mut message = message.into();
+        match &c.origin {
+            Origin::External { uri, skipped_lines } => {
+                let Location { line, column } = pegnix_xdm::Span::new(c.pos, c.pos).location(c.text);
+                message.push_str(&format!(" (in '{uri}', line {}, column {column})", line + skipped_lines));
+            }
+            Origin::Expanded(uri) => message.push_str(&format!(" (in '{uri}')")),
+            Origin::Main | Origin::Internal => {}
+        }
         let error = Error::pegnix(PegnixCode::MalformedXml, message);
         match position {
             Some(p) => {
@@ -96,7 +178,7 @@ impl Parser<'_> {
     /// `document ::= prolog element Misc*`
     fn document(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         if c.starts_with("<?xml") && c.rest()[5..].starts_with(|ch: char| ch.is_ascii_whitespace()) {
-            self.xml_declaration(c)?;
+            self.xml_declaration(c, false)?;
         }
         self.misc(c)?;
         if c.starts_with("<!DOCTYPE") {
@@ -142,8 +224,9 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    /// `XMLDecl ::= '<?xml' VersionInfo EncodingDecl? SDDecl? S? '?>'`
-    fn xml_declaration(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+    /// `XMLDecl ::= '<?xml' VersionInfo EncodingDecl? SDDecl? S? '?>'`, or
+    /// `TextDecl ::= '<?xml' VersionInfo? EncodingDecl S? '?>'`
+    fn xml_declaration(&mut self, c: &mut Cursor<'_>, text_declaration: bool) -> Result<()> {
         c.eat("<?xml");
         let mut seen_version = false;
         let mut order = 0;
@@ -173,15 +256,22 @@ impl Parser<'_> {
                     value.starts_with(|ch: char| ch.is_ascii_alphabetic())
                         && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
                 ),
-                "standalone" => (2, value == "yes" || value == "no"),
+                "standalone" if !text_declaration => {
+                    self.standalone = value == "yes";
+                    (2, value == "yes" || value == "no")
+                }
                 _ => return Err(self.error(c, format!("unexpected '{name}' in the XML declaration"))),
             };
-            if !valid || rank < order || (rank == 0 && order > 0) || (rank > 0 && !seen_version) {
+            if !valid || rank < order || (rank == 0 && order > 0) || (rank > 0 && !seen_version && !text_declaration) {
                 return Err(self.error(c, format!("invalid {name} in the XML declaration")));
             }
             order = rank + 1;
         }
-        if !seen_version {
+        if text_declaration {
+            if order < 2 {
+                return Err(self.error(c, "the text declaration requires an encoding"));
+            }
+        } else if !seen_version {
             return Err(self.error(c, "the XML declaration requires a version"));
         }
         Ok(())
@@ -240,26 +330,35 @@ impl Parser<'_> {
         Ok(name)
     }
 
+    /// Starts the expansion of a general entity.
+    pub(crate) fn begin_expansion(&mut self, c: &Cursor<'_>, name: &str, in_attribute: bool) -> Result<Expansion> {
+        let declaration = self.entities.get(name).filter(|e| !(self.standalone && e.external_markup)).cloned();
+        match declaration.map(|e| e.content) {
+            Some(EntityContent::Internal(text)) => self.enter(c, name, Expansion { text, origin: Origin::Internal }),
+            Some(EntityContent::Unparsed) => Err(self.error(c, format!("reference to unparsed entity '{name}'"))),
+            Some(EntityContent::Parsed(_)) if in_attribute => {
+                Err(self.error(c, format!("reference to external entity '{name}' in an attribute value")))
+            }
+            Some(EntityContent::Parsed(id)) => match self.load(&id)? {
+                Some(expansion) => self.enter(c, name, expansion),
+                None => Err(Error::unsupported(format!(
+                    "external entity '{name}' is not loaded: that takes a resolver that provides '{}'",
+                    id.uri
+                ))),
+            },
+            Some(EntityContent::Unknown) => Err(Error::unsupported(format!(
+                "the value of entity '{name}' refers to an external entity that is not loaded"
+            ))),
+            None if self.unread && !self.standalone => Err(Error::unsupported(format!(
+                "entity '{name}' is not declared, or in a part of the DTD that is not loaded: that takes a resolver"
+            ))),
+            None => Err(self.error(c, format!("undeclared entity '{name}'"))),
+        }
+    }
+
     /// Records an entity expansion against the configured limits and
-    /// checks for recursion. Returns the replacement text.
-    pub(crate) fn begin_expansion(&mut self, c: &Cursor<'_>, name: &str) -> Result<Rc<str>> {
-        let text = match self.entities.get(name) {
-            Some(Entity::Internal(text)) => text.clone(),
-            Some(Entity::External { unparsed: true }) => {
-                return Err(self.error(c, format!("reference to unparsed entity '{name}'")));
-            }
-            Some(Entity::External { unparsed: false }) => {
-                return Err(Error::unsupported(format!(
-                    "external entity '{name}' is not loaded (external entities are disabled)"
-                )));
-            }
-            None if self.external_declarations => {
-                return Err(Error::unsupported(format!(
-                    "entity '{name}' is not declared in the internal subset; external DTD subsets are not loaded"
-                )));
-            }
-            None => return Err(self.error(c, format!("undeclared entity '{name}'"))),
-        };
+    /// checks for recursion.
+    pub(crate) fn enter(&mut self, c: &Cursor<'_>, name: &str, expansion: Expansion) -> Result<Expansion> {
         if self.entity_stack.iter().any(|e| e == name) {
             return Err(self.error(c, format!("recursive reference to entity '{name}'")));
         }
@@ -267,16 +366,51 @@ impl Parser<'_> {
             return Err(Error::limit("entity references are nested too deeply"));
         }
         self.expansions += 1;
-        self.expanded_bytes += text.len();
+        self.expanded_bytes += expansion.text.len();
         if self.expansions > self.options.max_entity_expansions || self.expanded_bytes > self.options.max_expanded_bytes
         {
             return Err(Error::limit("entity expansion limit exceeded"));
         }
-        if c.is_main {
+        if c.is_main() {
             self.reference_position = Some(c.pos);
         }
         self.entity_stack.push(name.to_owned());
-        Ok(text)
+        Ok(expansion)
+    }
+
+    /// Reads an external entity, once per URI. `None` if it stays unread.
+    pub(crate) fn load(&mut self, id: &ExternalId) -> Result<Option<Expansion>> {
+        let Some(resolver) = &self.options.resolver else { return Ok(None) };
+        if let Some(known) = self.loaded.get(&id.uri) {
+            return Ok(known.clone());
+        }
+        let loaded = match resolver.load(&id.uri, id.public.as_deref())? {
+            Some(bytes) if bytes.len() > self.options.max_expanded_bytes => {
+                return Err(Error::limit("entity expansion limit exceeded"));
+            }
+            Some(bytes) => Some(self.external_text(&bytes, &id.uri)?),
+            None => None,
+        };
+        self.loaded.insert(Rc::clone(&id.uri), loaded.clone());
+        Ok(loaded)
+    }
+
+    /// `extParsedEnt ::= TextDecl? content` (§4.3.2); the same for DTDs.
+    fn external_text(&mut self, bytes: &[u8], uri: &Rc<str>) -> Result<Expansion> {
+        let text = decode::decode(bytes).and_then(|t| decode::prepare(&t)).map_err(|e| {
+            let position = e.location().map(|l| format!(", line {}, column {}", l.line, l.column)).unwrap_or_default();
+            let message = format!("{} (in '{uri}'{position})", e.message());
+            match e.code().local_name() {
+                "PGNX0002" => Error::unsupported(message),
+                _ => Error::pegnix(PegnixCode::MalformedXml, message),
+            }
+        })?;
+        let mut c = Cursor::new(&text, Origin::External { uri: Rc::clone(uri), skipped_lines: 0 });
+        if c.starts_with("<?xml") && c.rest()[5..].starts_with(is_xml_whitespace) {
+            self.xml_declaration(&mut c, true)?;
+        }
+        let skipped_lines = text[..c.pos].matches('\n').count();
+        Ok(Expansion { text: Rc::from(c.rest()), origin: Origin::External { uri: Rc::clone(uri), skipped_lines } })
     }
 
     pub(crate) fn end_expansion(&mut self) {

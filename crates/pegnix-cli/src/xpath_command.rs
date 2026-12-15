@@ -6,7 +6,7 @@ use pegnix::{AtomicValue, ErrorCategory, Item, NodeKind, Sequence, XPath, serial
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema};
+use crate::input::{load, load_schema, options, working_directory};
 
 pub(crate) const HELP: &str = "\
 Evaluate an XPath 3.1 expression.
@@ -23,6 +23,8 @@ OPTIONS:
                                  (as xs:untypedAtomic)
     -s, --schema XSD             Validate FILE against this schema and use its
                                  types in the expression; may be repeated
+        --entities DIR           Let documents refer to external entities and
+                                 DTDs in files below the directory DIR
         --max-steps N            Give up after N evaluation steps (by default
                                  there is no limit)
         --explain                Print the compiled expression tree
@@ -42,6 +44,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--namespace", aliases: &["-n"], takes_value: true },
     Spec { name: "--var", aliases: &["-v"], takes_value: true },
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
+    Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--explain", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
@@ -89,16 +92,19 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     let mut builder = XPath::builder().stack_budget(STACK_BUDGET);
     // Relative URIs (fn:doc, fn:unparsed-text) resolve against the
     // working directory.
-    if let Ok(dir) = std::env::current_dir() {
-        let mut base = pegnix::uri::file_path_to_uri(&dir.display().to_string());
-        base.push('/');
+    if let Some(base) = working_directory() {
         builder = builder.base_uri(&base);
     }
+    let entities = parsed.options.iter().rev().find(|(name, _)| name == "--entities").map(|(_, path)| path.as_str());
+    let parsing = match options(entities) {
+        Ok(p) => p,
+        Err(e) => return report(stderr, &e),
+    };
     let schemas: Vec<&str> =
         parsed.options.iter().filter(|(name, _)| name == "--schema").map(|(_, path)| path.as_str()).collect();
     let schema = match schemas.is_empty() {
         true => None,
-        false => match load_schema(schemas) {
+        false => match load_schema(schemas, &parsing) {
             Ok(s) => Some(s),
             Err(e) => return report(stderr, &e),
         },
@@ -108,7 +114,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     }
     let mut variables = Vec::new();
     let mut max_steps = u64::MAX;
-    for (option, value) in parsed.options.iter().filter(|(name, _)| name != "--schema") {
+    for (option, value) in parsed.options.iter().filter(|(name, _)| name != "--schema" && name != "--entities") {
         if option == "--max-steps" {
             match parse_steps(value) {
                 Ok(n) => max_steps = n,
@@ -143,7 +149,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
 
     let document = match input {
         None => None,
-        Some(path) => match load(path).and_then(|d| match &schema {
+        Some(path) => match load(path, &parsing).and_then(|d| match &schema {
             Some(s) => s.validate(&d),
             None => Ok(d),
         }) {
@@ -162,6 +168,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     let mut resources = pegnix::Resources::new();
     resources.allow_file_access(true);
     resources.expose_process_environment();
+    resources.set_entity_resolver(parsing.resolver.clone());
     let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources));
     if let Some(d) = &document {
         evaluation = evaluation.document(d);

@@ -31,12 +31,34 @@ impl Document {
     /// Reads and parses a file. The document URI is the file's absolute
     /// `file:` URI.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Document> {
+        Self::from_file_with(path, &ParseOptions::default())
+    }
+
+    /// Reads and parses a file with explicit options. The document URI is
+    /// the file's absolute `file:` URI unless the options state one.
+    ///
+    /// External entities are loaded only with a resolver:
+    ///
+    /// ```no_run
+    /// use std::sync::Arc;
+    /// use pegnix::{Document, FileResolver, ParseOptions};
+    ///
+    /// // Entities and DTDs may come from this directory and nowhere else.
+    /// let resolver = Arc::new(FileResolver::new("books")?);
+    /// let options = ParseOptions { resolver: Some(resolver), ..ParseOptions::default() };
+    /// let book = Document::from_file_with("books/book.xml", &options)?;
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    pub fn from_file_with(path: impl AsRef<Path>, options: &ParseOptions) -> Result<Document> {
         let path = path.as_ref();
         let bytes = std::fs::read(path)
             .map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot read {}: {e}", path.display())))?;
+        if options.document_uri.is_some() {
+            return Self::parse_bytes(&bytes, options);
+        }
         let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let uri = pegnix_xdm::uri::file_path_to_uri(&absolute.display().to_string());
-        let options = ParseOptions { document_uri: Some(uri), ..ParseOptions::default() };
+        let options = ParseOptions { document_uri: Some(uri), ..options.clone() };
         Self::parse_bytes(&bytes, &options)
     }
 

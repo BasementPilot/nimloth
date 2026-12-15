@@ -10,18 +10,19 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 22,101 |
+| Passed | 22,102 |
 | Failed | 0 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 10 |
+| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 9 |
 | Not applicable (XQuery-only, optional features, other spec versions) | 9,710 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,101 of 22,111).
+Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,102 of 22,111).
 
 The unsupported tests: 8 format dates in IANA time zones (`America/New_York`,
 `Europe/Paris`; Pegnix has no time zone database and raises `PGNX0002`),
-1 needs external parsed entities, which Pegnix never loads, and 1 needs the
-namespace axis, which XPath 3.1 allows to be missing.
+and 1 needs the namespace axis, which XPath 3.1 allows to be missing. The
+runner lets documents load external entities and DTDs from the suite's
+directory.
 
 Tests that depend on a schema feature (`schemaImport`, `schemaValidation`,
 `schemaAware`, `typedData`) run with the schemas and the typed documents of
@@ -83,9 +84,9 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 | F&O §10 | QName functions | Done | functions | — |
 | F&O §6 | `resolve-uri`, `encode-for-uri`, `iri-to-uri`, `escape-html-uri` | Done | functions, misc_functions | — |
 | F&O §13 | Node functions incl. `path`, `generate-id`, `id`, `idref`, `element-with-id`, `nilled` | Done | integration, misc_functions | IDs from `xml:id`, DTD `ID`/`IDREF(S)` declarations and schema types |
-| F&O §14 | Sequence and aggregate functions, `doc`, `doc-available`, `collection`, `uri-collection`, `unparsed-text` family, `parse-xml`, `parse-xml-fragment`, `serialize` | Done | functions, resources, serialize | Resources are opt-in (`Resources`); external entities never loaded |
+| F&O §14 | Sequence and aggregate functions, `doc`, `doc-available`, `collection`, `uri-collection`, `unparsed-text` family, `parse-xml`, `parse-xml-fragment`, `serialize` | Done | functions, resources, serialize | Resources are opt-in (`Resources`), external entities separately |
 | F&O §16 | Context functions incl. environment variables and `default-language` | Done | functions, resources | Environment variables only when the host exposes them |
-| XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | No parameter entities; external entities/DTD never loaded |
+| XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default); no validation against DTDs. Not run against the W3C XML test suite |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
@@ -226,7 +227,12 @@ Dynamic errors (such as division by zero) are never raised statically.
 - XML limits raise `pgnx:PGNX0001`: depth 4096, 100,000 entity expansions,
   16 MiB expanded text, entity nesting 32.
 - Entities referenced but only declarable in an unread external DTD subset
-  raise `pgnx:PGNX0002` (not a well-formedness error, XML 1.0 §4.1).
+  or parameter entity raise `pgnx:PGNX0002` (not a well-formedness error, XML
+  1.0 §4.1), as do external entities that the resolver does not provide.
+- Undeclared entities raise `pgnx:PGNX0003` once the whole DTD was read, also
+  where XML 1.0 only calls for a validity error (ADR 0015).
+- A parameter entity that contains the end of a declaration which starts
+  outside of it raises `pgnx:PGNX0002` (a validity error in XML 1.0).
 - `Document::from_file` assigns the file's absolute `file:` URI as document URI.
 
 ## Decisions requiring verification

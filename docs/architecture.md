@@ -134,8 +134,9 @@ of the innermost failing expression and compute line/column from the source.
 - Parsing: `pegnix_xml::parse_events` with a custom `Sink`.
 - Resources: `Resources` (pegnix-functions) carries host-registered
   documents, text resources, collections, file access and environment
-  variables into the dynamic context (ADR 0012). The `ResourceResolver`
-  trait of `pegnix-xml` stays reserved for external entities.
+  variables into the dynamic context (ADR 0012). External
+  entities and DTDs of documents come from a `ResourceResolver` in
+  `ParseOptions`, or from that of the `Resources` (ADR 0015).
 
 ## Function library internals (pegnix-functions)
 

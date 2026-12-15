@@ -70,6 +70,9 @@ pub(crate) struct DocumentData {
     pub namespaces: Vec<NamespaceDecl>,
     pub document_uri: Option<Arc<str>>,
     pub base_uri: Option<Arc<str>>,
+    /// Elements and processing instructions at the top level of external
+    /// entities, with the URIs of these; sorted by node.
+    pub entity_bases: Vec<(u32, Arc<str>)>,
     /// ID values and the elements that own them (first occurrence wins).
     pub ids: std::collections::HashMap<Arc<str>, u32>,
     /// The first element whose own content is the ID.

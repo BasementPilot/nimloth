@@ -33,6 +33,12 @@ pub trait Sink {
     fn comment(&mut self, text: &str) -> Result<()>;
     /// A processing instruction.
     fn processing_instruction(&mut self, target: &str, data: &str) -> Result<()>;
+    /// The element or processing instruction of the next event is at the top
+    /// level of an external entity with this URI, which is its base URI.
+    fn entity_base_uri(&mut self, uri: &str) -> Result<()> {
+        let _ = uri;
+        Ok(())
+    }
     /// An unparsed entity declared in the DTD.
     fn unparsed_entity(&mut self, name: &str) -> Result<()> {
         let _ = name;
@@ -43,6 +49,8 @@ pub trait Sink {
 /// Builds an XDM document.
 pub(crate) struct TreeSink {
     builder: DocumentBuilder,
+    /// The base URI of the next node.
+    entity_base: Option<String>,
 }
 
 impl TreeSink {
@@ -54,7 +62,14 @@ impl TreeSink {
         if let Some(uri) = &options.base_uri {
             builder.set_base_uri(uri);
         }
-        Self { builder }
+        Self { builder, entity_base: None }
+    }
+
+    fn apply_entity_base(&mut self) {
+        if let Some(uri) = self.entity_base.take() {
+            let node = self.builder.last_node();
+            self.builder.set_node_base_uri(node, &uri);
+        }
     }
 
     pub(crate) fn finish(self) -> Result<Document> {
@@ -70,6 +85,7 @@ impl Sink for TreeSink {
         attributes: Vec<Attribute>,
     ) -> Result<()> {
         self.builder.start_element(name, namespaces)?;
+        self.apply_entity_base();
         for a in attributes {
             self.builder.typed_attribute(a.name, &a.value, a.ty)?;
         }
@@ -90,7 +106,14 @@ impl Sink for TreeSink {
     }
 
     fn processing_instruction(&mut self, target: &str, data: &str) -> Result<()> {
-        self.builder.processing_instruction(target, data)
+        self.builder.processing_instruction(target, data)?;
+        self.apply_entity_base();
+        Ok(())
+    }
+
+    fn entity_base_uri(&mut self, uri: &str) -> Result<()> {
+        self.entity_base = Some(uri.to_owned());
+        Ok(())
     }
 
     fn unparsed_entity(&mut self, name: &str) -> Result<()> {

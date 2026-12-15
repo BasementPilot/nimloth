@@ -3,7 +3,7 @@
 //! `fn:unparsed-text` and friends, `fn:json-doc`, `fn:parse-xml`,
 //! `fn:parse-xml-fragment` and the environment variable functions.
 
-use pegnix_xdm::{AtomicValue, DocumentBuilder, Error, Item, Node, NodeKind, Result, Sequence, uri};
+use pegnix_xdm::{AtomicValue, DocumentBuilder, Error, ErrorCategory, Item, Node, NodeKind, Result, Sequence, uri};
 use pegnix_xml::ParseOptions;
 
 use super::Registrar;
@@ -76,12 +76,12 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
     } else {
         let bytes = resources.bytes(&absolute).ok_or_else(not_found)?.map_err(|e| Error::new("FODC0002", e))?;
         ctx.budget().spend_text(bytes.len())?;
-        let options = ParseOptions { document_uri: Some(absolute.clone()), ..ParseOptions::default() };
+        let options = ParseOptions { document_uri: Some(absolute.clone()), ..resources.parse_options() };
         let document = pegnix_xml::parse_document(&bytes, &options).map_err(|e| {
-            if is_unsupported(&e) {
+            if must_pass(&e) {
                 e
             } else {
-                Error::new("FODC0002", format!("'{absolute}' is not well-formed XML: {}", e.message()))
+                Error::new("FODC0002", format!("cannot parse '{absolute}': {}", e.message()))
             }
         })?;
         document.root()
@@ -192,23 +192,24 @@ fn fn_json_doc(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
 /// Whether an error reports an unsupported feature (such as external
 /// entities) or an exceeded limit, which must not be disguised as a parse
 /// error.
-fn is_unsupported(e: &Error) -> bool {
-    matches!(e.code().local_name(), "PGNX0001" | "PGNX0002" | "XPDY0130")
+pub(crate) fn must_pass(e: &Error) -> bool {
+    matches!(e.category(), ErrorCategory::Unsupported | ErrorCategory::Limit)
 }
 
 fn parse_error(e: &Error) -> Error {
-    if is_unsupported(e) {
+    if must_pass(e) {
         return e.clone();
     }
     let position = e.location().map(|l| format!(" (XML line {}, column {})", l.line, l.column)).unwrap_or_default();
-    Error::new("FODC0006", format!("the string is not well-formed XML: {}{position}", e.message()))
+    Error::new("FODC0006", format!("cannot parse the string as XML: {}{position}", e.message()))
 }
 
 fn fn_parse_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let Some(text) = opt_string(&a[0]) else {
         return Ok(Sequence::empty());
     };
-    let options = ParseOptions { base_uri: ctx.static_base_uri().map(str::to_owned), ..ParseOptions::default() };
+    let options = ctx.resources().map(|r| r.parse_options()).unwrap_or_default();
+    let options = ParseOptions { base_uri: ctx.static_base_uri().map(str::to_owned), ..options };
     let document = pegnix_xml::parse_str(&text, &options).map_err(|e| parse_error(&e))?;
     Ok(Sequence::from(Item::Node(document.root())))
 }

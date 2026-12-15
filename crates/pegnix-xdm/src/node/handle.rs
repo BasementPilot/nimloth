@@ -305,7 +305,8 @@ impl Node {
     }
 
     /// The base URI (`dm:base-uri`, XML Base): the document's base URI,
-    /// adjusted by `xml:base` attributes on the element and its ancestors.
+    /// adjusted by `xml:base` attributes on the element and its ancestors
+    /// and by the URIs of the external entities they come from.
     /// Relative `xml:base` values are resolved against the parent's base
     /// URI; when no absolute base is known the relative value is kept.
     pub fn base_uri(&self) -> Option<String> {
@@ -313,6 +314,9 @@ impl Node {
             NodeKind::Element => Some(self.clone()),
             NodeKind::Document => return self.doc.base_uri().map(str::to_owned),
             NodeKind::Namespace => return None,
+            NodeKind::ProcessingInstruction if self.entity_base_uri().is_some() => {
+                return self.entity_base_uri().map(str::to_owned);
+            }
             _ => self.parent(),
         };
         let Some(element) = element else {
@@ -321,6 +325,7 @@ impl Node {
         // Collect xml:base values from the element up to the root, then
         // resolve them outermost first (iteratively: documents may be deep).
         let mut values = Vec::new();
+        let mut base = self.doc.base_uri().map(str::to_owned);
         let mut current = Some(element);
         while let Some(e) = current {
             if e.kind() != NodeKind::Element {
@@ -329,9 +334,12 @@ impl Node {
             if let Some(attr) = e.attribute(Some(namespaces::XML), "base") {
                 values.push(attr.string_value());
             }
+            if let Some(uri) = e.entity_base_uri() {
+                base = Some(uri.to_owned());
+                break;
+            }
             current = e.parent();
         }
-        let mut base = self.doc.base_uri().map(str::to_owned);
         for value in values.into_iter().rev() {
             base = match base.as_deref().and_then(|b| crate::uri::resolve(b, &value)) {
                 Some(resolved) => Some(resolved),
@@ -339,6 +347,14 @@ impl Node {
             };
         }
         base
+    }
+
+    /// The URI of the external entity that this element or processing
+    /// instruction is at the top level of; `None` for all other nodes.
+    pub fn entity_base_uri(&self) -> Option<&str> {
+        let bases = &self.doc.data.entity_bases;
+        let i = bases.binary_search_by_key(&self.id, |(node, _)| *node).ok()?;
+        bases.get(i).map(|(_, uri)| &**uri)
     }
 
     /// The document URI of a document node.

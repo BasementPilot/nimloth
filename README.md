@@ -11,8 +11,8 @@ XQuery 3.1 and WebAssembly support are planned on the same foundations.
 
 > **Status:** early development (0.1.0). The XPath 3.1 language and the
 > F&O 3.1 function library are implemented; every applicable QT3 test passes
-> except 10 that need a time zone database, external entities or the
-> namespace axis (reported as unsupported). XML Schema 1.1 is implemented
+> except 9 that need a time zone database or the namespace axis
+> (reported as unsupported). XML Schema 1.1 is implemented
 > and passes 99.4 % of the applicable tests of the W3C XSD test suite; the
 > reason for every other result is documented. Unsupported features fail
 > with the explicit error `pgnx:PGNX0002`. Pegnix does **not** claim

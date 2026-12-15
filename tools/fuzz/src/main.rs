@@ -13,11 +13,12 @@ mod schema;
 mod steps;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pegnix::{
-    Document, Error, ErrorCategory, Evaluation, EvaluationLimits, ParseOptions, Sequence, WorkBudget, XPath,
-    serialize_adaptive,
+    Document, Error, ErrorCategory, Evaluation, EvaluationLimits, ParseOptions, ResourceResolver, Sequence, WorkBudget,
+    XPath, serialize_adaptive,
 };
 
 /// xorshift64* pseudo-random generator.
@@ -45,6 +46,68 @@ const XML_SEEDS: &[&str] = &[
     "<!DOCTYPE a [<!ENTITY e 'v<b/>'><!ATTLIST a d CDATA 'x'>]><a>&e;&#65;&#x42;</a>",
     "<r><s id='1'><t>one</t></s><s id='2'/></r>",
 ];
+
+/// External DTD subsets and entities, for [`Fuzzed`].
+const DTD_SEEDS: &[&str] = &[
+    "<?xml encoding='utf-8'?><!ENTITY % n 'a'><!ENTITY % t 'CDATA'><!ATTLIST %n; y %t; 'd' z (p|q) 'p'><!ENTITY e 'x%n;'>",
+    "<!ENTITY % i 'INCLUDE'><![%i;[<!ENTITY e '<b/>'><![IGNORE[<!ENTITY f ''><![ ]]>]]>]]><!ENTITY f '&e;&e;'>",
+    "<!ENTITY % m SYSTEM 'm'>%m;<!ENTITY e SYSTEM 'e'><!ENTITY % p '&#37;m;'>%p;<!ELEMENT a (%m;|b)*>",
+    "<b xml:base='x'>t&f;</b><?p d?>&f;",
+];
+
+const DTD_FRAGMENTS: &[&str] = &[
+    "%",
+    "%n;",
+    "%m;",
+    "%p;",
+    "%i;",
+    "&#37;",
+    "&e;",
+    "&f;",
+    "<![",
+    "INCLUDE",
+    "IGNORE",
+    "[",
+    "]]>",
+    "'",
+    "\"",
+    ">",
+    "<!ENTITY ",
+    "% ",
+    "SYSTEM 'm'",
+    "PUBLIC '-' 'e'",
+    "<!ATTLIST a ",
+    "<!--",
+    "-->",
+    "<?xml encoding='utf-8'?>",
+    " ",
+];
+
+/// Gives the same text for every external entity.
+struct Fuzzed(String);
+
+impl ResourceResolver for Fuzzed {
+    fn load(&self, _: &str, _: Option<&str>) -> pegnix::Result<Option<Vec<u8>>> {
+        Ok(Some(self.0.clone().into_bytes()))
+    }
+}
+
+/// A document that refers to external entities, all with the text `entity`.
+fn parse_with_entity(entity: &str, options: &ParseOptions) {
+    let resolver: Arc<dyn ResourceResolver> = Arc::new(Fuzzed(entity.to_owned()));
+    let options = ParseOptions { resolver: Some(resolver), ..options.clone() };
+    for document in [
+        "<!DOCTYPE a SYSTEM 'd'><a>&e;&f;</a>",
+        "<!DOCTYPE a [<!ENTITY % n SYSTEM 'n'><!ENTITY f 'f'>%n;]><a x='&f;'>&e;</a>",
+        "<!DOCTYPE a [<!ENTITY e SYSTEM 'e'><!ENTITY f 'f'>]><a>&e;</a>",
+    ] {
+        let Ok(document) = Document::parse_with(document, &options) else { continue };
+        // What was parsed can be written and read again.
+        let text = pegnix::serialize_node(&document.root());
+        assert!(Document::parse(&text).is_ok(), "{text}");
+        document.root().children().for_each(|n| drop(n.base_uri()));
+    }
+}
 
 const XML_FRAGMENTS: &[&str] = &[
     "<",
@@ -376,7 +439,10 @@ fn run(iterations: usize, seed: u64) -> usize {
     let options = ParseOptions { max_entity_expansions: 1000, max_expanded_bytes: 1 << 20, ..Default::default() };
     let slow = Duration::from_millis(500);
     for i in 0..iterations {
-        let (kind, input) = if i % 2 == 0 {
+        let (kind, input) = if i % 8 == 0 {
+            let seed_dtd = DTD_SEEDS[rng.below(DTD_SEEDS.len())];
+            ("entity", mutate(&mut rng, seed_dtd, DTD_FRAGMENTS))
+        } else if i % 2 == 0 {
             let seed_doc = XML_SEEDS[rng.below(XML_SEEDS.len())];
             ("xml", mutate(&mut rng, seed_doc, XML_FRAGMENTS))
         } else if rng.below(2) == 0 {
@@ -391,10 +457,14 @@ fn run(iterations: usize, seed: u64) -> usize {
                 let _ = Document::parse_with(&input, &options);
                 let _ = Document::parse_bytes(input.as_bytes(), &options);
                 Ok::<(), String>(())
+            } else if kind == "entity" {
+                parse_with_entity(&input, &options);
+                Ok(())
             } else if let Ok(expr) = XPath::compile(&input) {
                 let _ = expr.explain();
-                // What depends on the time differs between two runs.
-                if !input.contains("current-") {
+                // What depends on the time or on chance differs between two
+                // runs.
+                if !input.contains("current-") && !input.contains("random-number") {
                     let position = rng.next();
                     check_steps(|| expr.context().limits(limits.clone()), position)?;
                     if let Some(doc) = docs.first() {

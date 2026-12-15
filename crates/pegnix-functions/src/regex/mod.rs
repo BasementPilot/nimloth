@@ -146,6 +146,9 @@ impl Regex {
             .ok()
             .and_then(|c| c.iter().find(|(p, f, _)| p == pattern && f == flags).map(|(_, _, r)| Arc::clone(r)));
         if let Some(r) = cached {
+            // As if it were compiled: the number of steps must not depend
+            // on what ran before.
+            budget.spend_items(r.program.insts.len())?;
             return Ok(r);
         }
         let regex = Arc::new(Self::compile(pattern, flags)?);

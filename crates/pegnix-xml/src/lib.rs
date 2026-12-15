@@ -9,13 +9,14 @@
 //! ISO-8859-1 and US-ASCII; elements, attributes, namespaces (Namespaces in
 //! XML 1.0), character data, CDATA sections, comments, processing
 //! instructions, character and entity references; line-ending and
-//! attribute-value normalization; full well-formedness checking; internal
-//! DTD subsets with internal general entities and attribute defaults.
+//! attribute-value normalization; full well-formedness checking; document
+//! type declarations with general and parameter entities, conditional
+//! sections and attribute defaults. The parser does not validate.
 //!
-//! Security: external entities and external DTD subsets are never fetched,
-//! entity expansion is bounded (count and size), element nesting depth is
-//! bounded, and malformed input yields an error — never a panic. See
-//! [`ParseOptions`].
+//! Security: external entities and external DTD subsets are only read through
+//! a [`ResourceResolver`] that the host supplies, entity expansion is bounded
+//! (count and size), element nesting depth is bounded, and malformed input
+//! yields an error — never a panic. See [`ParseOptions`].
 
 #![forbid(unsafe_code)]
 
@@ -23,13 +24,15 @@ mod decode;
 mod options;
 mod output;
 mod parser;
+mod resolver;
 mod serialize;
 mod sink;
 
 use pegnix_xdm::{Document, Result};
 
-pub use options::{ParseOptions, ResourceResolver};
+pub use options::ParseOptions;
 pub use output::{Method, OutputParams, indent_json, serialize_sequence, serialize_sequence_within};
+pub use resolver::{FileResolver, ResourceResolver};
 pub use serialize::{serialize_adaptive, serialize_node};
 pub use sink::{Attribute, Sink};
 

@@ -24,7 +24,7 @@ All crates forbid `unsafe` and have no third-party dependencies.
 | Reading schema documents | off | `Schema::from_file`, `SchemaBuilder::allow_file_access`, or a resolver |
 | Locations in documents (`xsi:schemaLocation`) | never followed | – |
 | Environment variables | hidden | `Resources::set_environment_variables`, `expose_process_environment` |
-| External XML entities, external DTD subsets | never loaded (`PGNX0002`) | – |
+| External XML entities, external DTD subsets | never loaded (`PGNX0002`) | `ParseOptions::resolver`, `Resources::set_entity_resolver`, `--entities DIR` |
 | `fn:transform`, `fn:load-xquery-module` | not available | – |
 
 File access is all or nothing: it covers every file the process can read, not
@@ -33,6 +33,15 @@ and texts with `Resources` instead. `file:` URIs with a host name and paths
 that Windows would treat as a network share or device (`//server/share`,
 also percent-encoded) are rejected, so a file access cannot become a network
 access.
+
+External entities are separate from file access. Documents choose their
+identifiers, so for documents from others use `FileResolver` with a directory
+that holds nothing else: whoever sees the parsed document sees the text of
+the entities. It refuses files outside of the directory, also through `..` or
+symbolic links, without telling whether they exist, and reads at most 16 MiB
+per file. It checks the path before it opens the file, so nobody untrusted
+should be able to change the directory. A resolver of your own must do its
+own checks, and should not access the network for documents from others.
 
 The command line tool enables file access and exposes the environment: it is
 meant for expressions written by its user.
@@ -43,7 +52,7 @@ meant for expressions written by its user.
 |---|---|---|
 | Stack use of parsing, compiling, evaluating | 512 KiB, measured (configurable) | `PGNX0001`, `XPDY0130` |
 | Evaluation depth, sequence length, string length | 512; 50,000,000; 1 GiB (configurable) | `XPDY0130` |
-| XML nesting, entity expansions, expanded text | 4096; 100,000; 16 MiB (configurable) | `PGNX0001` |
+| XML nesting, entity expansions, expanded text with external entities and DTDs | 4096; 100,000; 16 MiB (configurable) | `PGNX0001` |
 | Regular expression nesting, program size | 200; 2^20 instructions | `XPDY0130` |
 | Regular expression matching | 300 million steps per input string, summed over all matches | `XPDY0130` |
 | Integer and decimal size | 2^20 bits | `FOAR0002`, `FOCA0003` |

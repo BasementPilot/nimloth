@@ -25,7 +25,7 @@ empty: every resource function reports the resource as unavailable
 
 Documents loaded by `fn:doc` are cached per evaluation, so repeated calls
 return the same node (F&O §14.6.1 stability). External entities in parsed
-documents are never loaded (`PGNX0002`).
+documents are a separate choice (ADR 0015).
 
 ## Consequences
 

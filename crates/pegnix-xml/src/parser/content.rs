@@ -6,7 +6,7 @@ use pegnix_xdm::chars::{is_ncname, is_xml_whitespace};
 use pegnix_xdm::{Error, QName, Result, namespaces};
 
 use super::cursor::Cursor;
-use super::{Parser, predefined_entity};
+use super::{Parser, Place, predefined_entity};
 use crate::sink::Attribute;
 
 impl Parser<'_> {
@@ -38,6 +38,7 @@ impl Parser<'_> {
             self.sink.text(text)
         } else if c.starts_with("<?") {
             let (target, data) = self.processing_instruction(c)?;
+            self.announce_entity()?;
             self.sink.processing_instruction(&target, &data)
         } else if c.starts_with("<!") {
             Err(self.error(c, "unexpected markup declaration in content"))
@@ -47,6 +48,15 @@ impl Parser<'_> {
             self.content_reference(c)
         } else {
             self.char_data(c)
+        }
+    }
+
+    /// Tells the sink the base URI of a node at the top of an external
+    /// entity.
+    fn announce_entity(&mut self) -> Result<()> {
+        match &self.place.base {
+            Some(uri) if self.place.entity_floor == Some(self.open.len()) => self.sink.entity_base_uri(uri),
+            _ => Ok(()),
         }
     }
 
@@ -73,10 +83,14 @@ impl Parser<'_> {
         if let Some(text) = predefined_entity(name) {
             return self.sink.text(text);
         }
-        let text = self.begin_expansion(c, name)?;
+        let expansion = self.begin_expansion(c, name, false)?;
         let saved_floor = self.floor;
         self.floor = self.open.len();
-        let mut inner = Cursor::new(&text, false);
+        let saved_place = expansion.uri().map(|uri| {
+            let place = Place { base: Some(uri), entity_floor: Some(self.floor), external_markup: false };
+            std::mem::replace(&mut self.place, place)
+        });
+        let mut inner = expansion.cursor();
         let result = (|| {
             while !inner.at_end() {
                 self.content_item(&mut inner)?;
@@ -87,6 +101,9 @@ impl Parser<'_> {
             Ok(())
         })();
         self.floor = saved_floor;
+        if let Some(place) = saved_place {
+            self.place = place;
+        }
         self.end_expansion();
         result
     }
@@ -205,6 +222,7 @@ impl Parser<'_> {
             resolved.push(Attribute { name: qname, value, ty });
         }
         let decls: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), u.as_str())).collect();
+        self.announce_entity()?;
         self.sink.start_element(element, &decls, resolved)
     }
 
@@ -263,8 +281,8 @@ impl Parser<'_> {
                     value.push_str(text);
                     return Ok(());
                 }
-                let text = self.begin_expansion(c, name)?;
-                let mut inner = Cursor::new(&text, false);
+                let expansion = self.begin_expansion(c, name, true)?;
+                let mut inner = expansion.cursor();
                 let result = (|| {
                     while !inner.at_end() {
                         self.attribute_text_item(&mut inner, value)?;
@@ -287,7 +305,7 @@ impl Parser<'_> {
     }
 
     /// Adds defaulted attributes and normalizes non-CDATA values according
-    /// to the internal DTD subset.
+    /// to the DTD.
     fn apply_attribute_defaults(&self, element: &str, attributes: &mut Vec<(String, String)>) {
         let Some(defaults) = self.attribute_defaults.get(element) else {
             return;

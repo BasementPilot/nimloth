@@ -296,3 +296,15 @@ fn schemas_with_expensive_values_are_refused() {
     assert!(e.category() == ErrorCategory::Limit, "{e}");
     assert!(start.elapsed() < Duration::from_secs(60), "took {:?}", start.elapsed());
 }
+
+#[test]
+fn steps_do_not_depend_on_earlier_evaluations() {
+    // Compiled regular expressions are kept for later evaluations.
+    let expression = XPath::compile("matches('abc', 'steps-(a|b|c){2,9}[x-z]+')").unwrap();
+    let spent = || {
+        let budget = WorkBudget::unlimited();
+        expression.context().evaluate_within(&budget).unwrap();
+        budget.spent()
+    };
+    assert_eq!(spent(), spent());
+}

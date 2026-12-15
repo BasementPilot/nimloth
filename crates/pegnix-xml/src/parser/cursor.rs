@@ -1,18 +1,38 @@
 //! A position within some input text.
 
+use std::rc::Rc;
+
 use pegnix_xdm::chars::{is_name_char, is_name_start_char, is_xml_whitespace};
+
+/// Where the text of a cursor comes from, for error messages.
+#[derive(Clone)]
+pub(crate) enum Origin {
+    /// The document entity.
+    Main,
+    /// The replacement text of an internal entity.
+    Internal,
+    /// An external entity after its text declaration.
+    External { uri: Rc<str>, skipped_lines: usize },
+    /// A declaration of an external entity after the expansion of
+    /// parameter entities.
+    Expanded(Rc<str>),
+}
 
 /// A cursor over the main document or over entity replacement text.
 pub(crate) struct Cursor<'s> {
     pub text: &'s str,
     pub pos: usize,
-    /// Whether this is the main document (positions map to line/column).
-    pub is_main: bool,
+    pub origin: Origin,
 }
 
 impl<'s> Cursor<'s> {
-    pub fn new(text: &'s str, is_main: bool) -> Self {
-        Self { text, pos: 0, is_main }
+    pub fn new(text: &'s str, origin: Origin) -> Self {
+        Self { text, pos: 0, origin }
+    }
+
+    /// Whether this is the main document (positions map to line/column).
+    pub fn is_main(&self) -> bool {
+        matches!(self.origin, Origin::Main)
     }
 
     pub fn rest(&self) -> &'s str {
