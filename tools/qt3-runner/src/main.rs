@@ -101,6 +101,9 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
     if let Some(uri) = &env.static_base_uri {
         builder = builder.base_uri(uri);
     }
+    for (name, format) in &env.decimal_formats {
+        builder = builder.decimal_format(name.as_deref(), format.clone())?;
+    }
     let compiled = builder.compile(expression)?;
     let limits =
         EvaluationLimits { max_sequence_length: 2_000_000, max_string_length: 64 << 20, ..EvaluationLimits::default() };

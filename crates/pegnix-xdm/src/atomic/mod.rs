@@ -21,7 +21,7 @@ mod value;
 pub use arith::{ArithmeticOp, arithmetic, negate};
 pub use cast::{cast, cast_from_str, cast_string_to_qname};
 pub use compare::{ComparisonOp, compare, value_compare, values_equal_for_grouping};
-pub use datetime::{DateTime, days_in_month, format_timezone, is_leap};
+pub use datetime::{DateTime, civil_from_days, days_from_civil, days_in_month, format_timezone, is_leap};
 pub use decimal::{Decimal, DecimalParseError, RoundingMode};
 pub use duration::Duration;
 pub use format::{format_double, format_float, parse_double_lexical};

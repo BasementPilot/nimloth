@@ -14,12 +14,19 @@ use std::sync::OnceLock;
 pub use tables::UNICODE_VERSION;
 
 /// The general category of `c` as a two-letter name such as `"Lu"`.
-#[cfg(test)]
 pub(crate) fn general_category(c: char) -> &'static str {
     let cp = u32::from(c);
     let i = tables::GENERAL_CATEGORY.partition_point(|(start, _)| *start <= cp);
     let index = i.checked_sub(1).and_then(|i| tables::GENERAL_CATEGORY.get(i)).map_or(29, |e| usize::from(e.1));
     tables::CATEGORY_NAMES.get(index).copied().unwrap_or("Cn")
+}
+
+/// Whether `c` is a decimal digit (general category Nd).
+pub(crate) fn is_decimal_digit(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_digit();
+    }
+    general_category(c) == "Nd"
 }
 
 /// Code point ranges (inclusive) whose general category is one of

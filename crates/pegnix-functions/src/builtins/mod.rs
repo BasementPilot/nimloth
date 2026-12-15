@@ -7,6 +7,7 @@ mod boolean;
 mod context;
 mod datetime;
 mod error;
+mod format;
 mod hof;
 mod maps;
 mod math;
@@ -36,6 +37,7 @@ pub(crate) fn register_all(library: &mut FunctionLibrary) -> Vec<String> {
     datetime::register(&mut r);
     datetime::register_parse_ietf_date(&mut r);
     error::register(&mut r);
+    format::register(&mut r);
     hof::register(&mut r);
     maps::register(&mut r);
     arrays::register(&mut r);

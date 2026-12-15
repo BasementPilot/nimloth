@@ -1,0 +1,469 @@
+//! Numbering sequences for `fn:format-integer` (F&O 3.1 §4.6) and the
+//! numeric components of `fn:format-date` and friends (§9.8).
+
+use pegnix_xdm::{Error, Result};
+
+use crate::unicode;
+
+pub(crate) fn picture_error(message: impl Into<String>) -> Error {
+    Error::new("FODF1310", message.into())
+}
+
+/// Letter case of words output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WordCase {
+    Lower,
+    Upper,
+    Title,
+}
+
+/// A decimal digit pattern such as `#,##0`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DigitPattern {
+    /// The zero digit of the digit family.
+    pub(crate) zero: char,
+    /// Number of mandatory digits.
+    pub(crate) mandatory: usize,
+    /// Number of digit positions (mandatory and optional).
+    pub(crate) width: usize,
+    /// Grouping separators as (position counted from the right, character).
+    pub(crate) separators: Vec<(usize, char)>,
+}
+
+/// A primary format token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Numbering {
+    Decimal(DigitPattern),
+    /// Bijective numbering over an alphabet: `a`..`z`, `aa`, `ab`...
+    Alphabetic(&'static [char]),
+    /// Consecutive symbols for 1..=`limit` (circled digits and similar).
+    Symbols {
+        first: char,
+        limit: u32,
+    },
+    Roman {
+        upper: bool,
+    },
+    Words(WordCase),
+}
+
+const LATIN_LOWER: [char; 26] = [
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w',
+    'x', 'y', 'z',
+];
+const LATIN_UPPER: [char; 26] = [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W',
+    'X', 'Y', 'Z',
+];
+const GREEK_LOWER: [char; 24] = [
+    'α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'π', 'ρ', 'σ', 'τ', 'υ', 'φ', 'χ', 'ψ',
+    'ω',
+];
+const GREEK_UPPER: [char; 24] = [
+    'Α', 'Β', 'Γ', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ', 'Υ', 'Φ', 'Χ', 'Ψ',
+    'Ω',
+];
+
+/// The zero of the decimal digit family containing `c`, if `c` is a
+/// decimal digit (general category Nd).
+pub(crate) fn digit_zero(c: char) -> Option<char> {
+    if !unicode::is_decimal_digit(c) {
+        return None;
+    }
+    // Decimal digits come in contiguous runs of whole families (0..9),
+    // so the offset within the run modulo ten is the digit value.
+    let mut start = u32::from(c);
+    while start > 0 && char::from_u32(start - 1).is_some_and(unicode::is_decimal_digit) {
+        start -= 1;
+    }
+    char::from_u32(u32::from(c) - (u32::from(c) - start) % 10)
+}
+
+/// Whether the token is a decimal digit pattern (it contains a digit).
+fn contains_digit(token: &str) -> bool {
+    token.chars().any(unicode::is_decimal_digit)
+}
+
+/// Parses a decimal-digit-pattern (§4.6.1 rules for the primary token).
+pub(crate) fn digit_pattern(token: &str) -> Result<DigitPattern> {
+    let mut zero: Option<char> = None;
+    let mut mandatory = 0;
+    let mut width = 0;
+    let mut seen_mandatory = false;
+    let mut separators = Vec::new();
+    let mut last_was_separator = true;
+    let chars: Vec<char> = token.chars().collect();
+    for c in &chars {
+        if *c == '#' {
+            if seen_mandatory {
+                return Err(picture_error("an optional digit sign cannot follow a mandatory digit"));
+            }
+            width += 1;
+            last_was_separator = false;
+        } else if let Some(z) = digit_zero(*c) {
+            if zero.is_some_and(|existing| existing != z) {
+                return Err(picture_error("digits in a picture must come from the same digit family"));
+            }
+            zero = Some(z);
+            seen_mandatory = true;
+            mandatory += 1;
+            width += 1;
+            last_was_separator = false;
+        } else if c.is_alphanumeric() {
+            return Err(picture_error(format!("invalid character '{c}' in a decimal digit pattern")));
+        } else {
+            if last_was_separator {
+                return Err(picture_error("grouping separators must be between digits"));
+            }
+            separators.push((width, *c));
+            last_was_separator = true;
+        }
+    }
+    if last_was_separator {
+        return Err(picture_error("a decimal digit pattern cannot end with a grouping separator"));
+    }
+    let zero = zero.ok_or_else(|| picture_error("a decimal digit pattern needs a mandatory digit"))?;
+    // Convert positions to distances from the right end.
+    let separators = separators.into_iter().map(|(p, c)| (width - p, c)).collect();
+    Ok(DigitPattern { zero, mandatory, width, separators })
+}
+
+/// Parses a primary format token; unknown tokens fall back to `1`.
+pub(crate) fn primary_token(token: &str) -> Result<Numbering> {
+    if token.is_empty() {
+        return Err(picture_error("the primary format token is empty"));
+    }
+    if contains_digit(token) {
+        return Ok(Numbering::Decimal(digit_pattern(token)?));
+    }
+    let numbering = match token {
+        "a" => Numbering::Alphabetic(&LATIN_LOWER),
+        "A" => Numbering::Alphabetic(&LATIN_UPPER),
+        "α" => Numbering::Alphabetic(&GREEK_LOWER),
+        "Α" => Numbering::Alphabetic(&GREEK_UPPER),
+        "i" => Numbering::Roman { upper: false },
+        "I" => Numbering::Roman { upper: true },
+        "w" => Numbering::Words(WordCase::Lower),
+        "W" => Numbering::Words(WordCase::Upper),
+        "Ww" => Numbering::Words(WordCase::Title),
+        // Circled, parenthesized and full-stop digits 1..20.
+        "\u{2460}" | "\u{2474}" | "\u{2488}" => {
+            Numbering::Symbols { first: token.chars().next().unwrap_or('1'), limit: 20 }
+        }
+        _ => Numbering::Decimal(DigitPattern { zero: '0', mandatory: 1, width: 1, separators: Vec::new() }),
+    };
+    Ok(numbering)
+}
+
+/// Formats the decimal digits `digits` (ASCII) with a digit pattern.
+pub(crate) fn format_digits(digits: &str, pattern: &DigitPattern) -> String {
+    let mut digits: Vec<char> = digits.chars().collect();
+    while digits.len() < pattern.mandatory {
+        digits.insert(0, '0');
+    }
+    let zero = u32::from(pattern.zero);
+    let mapped: Vec<char> =
+        digits.iter().map(|d| char::from_u32(zero + d.to_digit(10).unwrap_or(0)).unwrap_or(*d)).collect();
+    // Regular grouping (§4.6.1): one separator character at every multiple
+    // of the smallest position within the pattern.
+    let regular = match pattern.separators.iter().map(|(p, _)| *p).min() {
+        Some(g) if g > 0 => {
+            let ch = pattern.separators[0].1;
+            let regular = pattern.separators.iter().all(|(p, c)| p % g == 0 && *c == ch)
+                && (1..)
+                    .map(|k| k * g)
+                    .take_while(|p| *p < pattern.width)
+                    .all(|p| pattern.separators.iter().any(|(q, _)| *q == p));
+            regular.then_some((g, ch))
+        }
+        _ => None,
+    };
+    let n = mapped.len();
+    let mut out = String::with_capacity(n * 2);
+    for (i, c) in mapped.iter().enumerate() {
+        let from_right = n - i;
+        if i > 0 {
+            let separator = match regular {
+                Some((g, ch)) if from_right % g == 0 => Some(ch),
+                Some(_) => None,
+                None => pattern.separators.iter().find(|(p, _)| *p == from_right).map(|(_, c)| *c),
+            };
+            if let Some(s) = separator {
+                out.push(s);
+            }
+        }
+        out.push(*c);
+    }
+    out
+}
+
+fn alphabetic(mut n: u128, alphabet: &[char]) -> String {
+    let base = alphabet.len() as u128;
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push(alphabet[(n % base) as usize]);
+        n /= base;
+    }
+    out.iter().rev().collect()
+}
+
+fn roman(mut n: u128, upper: bool) -> String {
+    const TABLE: [(u128, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut out = String::new();
+    for (value, symbol) in TABLE {
+        while n >= value {
+            out.push_str(symbol);
+            n -= value;
+        }
+    }
+    if upper { out.to_uppercase() } else { out }
+}
+
+const ONES: [&str; 20] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+];
+const TENS: [&str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const SCALES: [&str; 7] = ["", "thousand", "million", "billion", "trillion", "quadrillion", "quintillion"];
+
+fn below_thousand(n: u128, out: &mut Vec<String>) {
+    let (h, rest) = (n / 100, n % 100);
+    if h > 0 {
+        out.push(ONES[h as usize].to_owned());
+        out.push("hundred".to_owned());
+    }
+    if rest >= 20 {
+        let t = TENS[(rest / 10) as usize];
+        out.push(if rest % 10 == 0 { t.to_owned() } else { format!("{t}-{}", ONES[(rest % 10) as usize]) });
+    } else if rest > 0 {
+        out.push(ONES[rest as usize].to_owned());
+    }
+}
+
+/// English cardinal words, or `None` if the number is too large.
+fn cardinal_words(n: u128) -> Option<Vec<String>> {
+    if n == 0 {
+        return Some(vec!["zero".to_owned()]);
+    }
+    let mut groups = Vec::new();
+    let mut m = n;
+    while m > 0 {
+        groups.push(m % 1000);
+        m /= 1000;
+    }
+    if groups.len() > SCALES.len() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (i, g) in groups.iter().enumerate().rev() {
+        if *g == 0 {
+            continue;
+        }
+        below_thousand(*g, &mut out);
+        if i > 0 {
+            out.push(SCALES[i].to_owned());
+        }
+    }
+    Some(out)
+}
+
+fn ordinal_word(word: &str) -> String {
+    // The last hyphenated part carries the ordinal ending.
+    if let Some((head, tail)) = word.rsplit_once('-') {
+        return format!("{head}-{}", ordinal_word(tail));
+    }
+    match word {
+        "one" => "first".to_owned(),
+        "two" => "second".to_owned(),
+        "three" => "third".to_owned(),
+        "five" => "fifth".to_owned(),
+        "eight" => "eighth".to_owned(),
+        "nine" => "ninth".to_owned(),
+        "twelve" => "twelfth".to_owned(),
+        w if w.ends_with('y') => format!("{}ieth", &w[..w.len() - 1]),
+        w => format!("{w}th"),
+    }
+}
+
+fn capitalize(word: &str) -> String {
+    word.split('-')
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(c) => c.to_uppercase().chain(chars).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// English words for `n`.
+pub(crate) fn words(n: u128, ordinal: bool, case: WordCase) -> Option<String> {
+    let mut words = cardinal_words(n)?;
+    if ordinal {
+        if let Some(last) = words.last_mut() {
+            *last = ordinal_word(last);
+        }
+    }
+    let joined = match case {
+        WordCase::Lower => words.join(" "),
+        WordCase::Upper => words.join(" ").to_uppercase(),
+        WordCase::Title => words.iter().map(|w| capitalize(w)).collect::<Vec<_>>().join(" "),
+    };
+    Some(joined)
+}
+
+/// The English ordinal suffix for a number written in digits.
+pub(crate) fn ordinal_suffix(n: u128) -> &'static str {
+    match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    }
+}
+
+/// Formats a non-negative number given by its decimal digits. Sequences
+/// that cannot represent the number fall back to plain decimal digits.
+pub(crate) fn format_unsigned(digits: &str, numbering: &Numbering, ordinal: bool) -> String {
+    let value: Option<u128> = digits.parse().ok();
+    let fallback = || {
+        let mut s = digits.to_owned();
+        if ordinal {
+            s.push_str(value.map_or("th", ordinal_suffix));
+        }
+        s
+    };
+    match numbering {
+        Numbering::Decimal(pattern) => {
+            let mut s = format_digits(digits, pattern);
+            if ordinal {
+                s.push_str(value.map_or("th", ordinal_suffix));
+            }
+            s
+        }
+        Numbering::Alphabetic(alphabet) => match value {
+            Some(v) if v > 0 => alphabetic(v, alphabet),
+            _ => fallback(),
+        },
+        Numbering::Symbols { first, limit } => match value {
+            Some(v) if v >= 1 && v <= u128::from(*limit) => {
+                char::from_u32(u32::from(*first) + v as u32 - 1).map_or_else(fallback, String::from)
+            }
+            _ => fallback(),
+        },
+        Numbering::Roman { upper } => match value {
+            Some(v) if (1..5000).contains(&v) => roman(v, *upper),
+            _ => fallback(),
+        },
+        Numbering::Words(case) => value.and_then(|v| words(v, ordinal, *case)).unwrap_or_else(fallback),
+    }
+}
+
+/// A format modifier: `^([co](\(.+\))?)?[at]?$` (§4.6.1). Returns whether
+/// the ordinal form was requested.
+pub(crate) fn format_modifier(modifier: &str) -> Result<bool> {
+    let bad = || picture_error(format!("invalid format modifier '{modifier}'"));
+    let mut rest = modifier;
+    let mut ordinal = false;
+    if let Some(r) = rest.strip_prefix('o').or_else(|| rest.strip_prefix('c')) {
+        ordinal = rest.starts_with('o');
+        rest = r;
+        if let Some(r) = rest.strip_prefix('(') {
+            let close = r.rfind(')').ok_or_else(bad)?;
+            if close == 0 {
+                return Err(bad());
+            }
+            rest = &r[close + 1..];
+        }
+    }
+    match rest {
+        "" | "a" | "t" => Ok(ordinal),
+        _ => Err(bad()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fmt(n: &str, token: &str) -> String {
+        format_unsigned(n, &primary_token(token).unwrap(), false)
+    }
+
+    #[test]
+    fn digit_patterns() {
+        assert_eq!(fmt("1500000", "#,##0"), "1,500,000");
+        assert_eq!(fmt("123456789", "0,0,00,0"), "12345,6,78,9");
+        assert_eq!(fmt("123456789", "00,00,00"), "1,23,45,67,89");
+        assert_eq!(fmt("123456789", "000,00,00"), "12345,67,89");
+        assert_eq!(fmt("602347826", "#(000)000-000"), "602)347-826");
+        assert_eq!(fmt("12345678901", "# 000"), "12 345 678 901");
+        assert_eq!(fmt("5", "001"), "005");
+        assert!(digit_pattern("0#").is_err());
+        assert!(digit_pattern("0,000,").is_err());
+        assert!(digit_pattern(",123").is_err());
+        assert!(digit_pattern("0,,0").is_err());
+        assert!(digit_pattern("1\u{661}").is_err());
+        assert_eq!(fmt("12", "\u{661}"), "\u{661}\u{662}");
+    }
+
+    #[test]
+    fn sequences() {
+        assert_eq!(fmt("28", "a"), "ab");
+        assert_eq!(fmt("1999", "I"), "MCMXCIX");
+        assert_eq!(fmt("123", "w"), "one hundred twenty-three");
+        assert_eq!(fmt("0", "Ww"), "Zero");
+        assert_eq!(format_unsigned("100", &primary_token("w").unwrap(), true), "one hundredth");
+        assert_eq!(format_unsigned("21", &primary_token("Ww").unwrap(), true), "Twenty-First");
+        assert_eq!(format_unsigned("12", &primary_token("1").unwrap(), true), "12th");
+        assert_eq!(format_unsigned("22", &primary_token("1").unwrap(), true), "22nd");
+        assert_eq!(fmt("3", "\u{2460}"), "\u{2462}");
+    }
+
+    #[test]
+    fn modifiers() {
+        assert!(format_modifier("o").unwrap());
+        assert!(format_modifier("o(-er)").unwrap());
+        assert!(!format_modifier("c").unwrap());
+        assert!(!format_modifier("t").unwrap());
+        assert!(format_modifier("o(-er)z").is_err());
+        assert!(format_modifier("o(").is_err());
+        assert!(format_modifier("o()").is_err());
+    }
+}

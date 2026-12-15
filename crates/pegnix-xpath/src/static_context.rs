@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use pegnix_functions::FunctionLibrary;
+use pegnix_functions::{DecimalFormat, FunctionLibrary};
 use pegnix_xdm::chars::is_ncname;
 use pegnix_xdm::{Error, PegnixCode, QName, Result, namespaces};
 
@@ -22,6 +22,7 @@ pub struct StaticContext {
     functions: Arc<FunctionLibrary>,
     base_uri: Option<String>,
     max_stack_bytes: usize,
+    decimal_formats: HashMap<Option<QName>, DecimalFormat>,
 }
 
 impl Default for StaticContext {
@@ -47,6 +48,7 @@ impl Default for StaticContext {
             functions: FunctionLibrary::standard(),
             base_uri: None,
             max_stack_bytes: pegnix_xdm::stack::DEFAULT_STACK_BUDGET,
+            decimal_formats: HashMap::new(),
         }
     }
 }
@@ -149,5 +151,16 @@ impl StaticContext {
     /// The static base URI.
     pub fn base_uri(&self) -> Option<&str> {
         self.base_uri.as_deref()
+    }
+
+    /// Declares a decimal format for `fn:format-number`: `None` replaces
+    /// the default (unnamed) decimal format.
+    pub fn set_decimal_format(&mut self, name: Option<QName>, format: DecimalFormat) {
+        self.decimal_formats.insert(name, format);
+    }
+
+    /// The decimal formats declared with [`StaticContext::set_decimal_format`].
+    pub fn decimal_formats(&self) -> &HashMap<Option<QName>, DecimalFormat> {
+        &self.decimal_formats
     }
 }

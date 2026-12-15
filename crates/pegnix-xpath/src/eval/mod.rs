@@ -42,6 +42,8 @@ pub(crate) struct Environment<'a> {
     pub current_date_time: &'a pegnix_xdm::atomic::DateTime,
     /// The function library (for `fn:function-lookup`).
     pub functions: &'a pegnix_functions::FunctionLibrary,
+    /// Decimal formats for `fn:format-number`.
+    pub decimal_formats: &'a HashMap<Option<pegnix_xdm::QName>, pegnix_functions::DecimalFormat>,
 }
 
 pub(crate) struct Evaluator<'a> {
@@ -66,6 +68,7 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
         implicit_timezone: 0,
         current_date_time: &epoch,
         functions: context.functions(),
+        decimal_formats: context.decimal_formats(),
     };
     Evaluator::new(&env, 0).eval(ir, None)
 }

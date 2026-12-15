@@ -79,6 +79,19 @@ pub trait FunctionContext {
     /// Looks up a function by name and arity for `fn:function-lookup`;
     /// `None` when no such function exists.
     fn lookup_function(&mut self, name: &pegnix_xdm::QName, arity: usize) -> Result<Option<Item>>;
+    /// The namespace URI bound to `prefix` in the static context.
+    fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
+        let _ = prefix;
+        None
+    }
+    /// The decimal format with the given name (`None` for the default
+    /// decimal format) from the static context.
+    fn decimal_format(&self, name: Option<&pegnix_xdm::QName>) -> Option<crate::DecimalFormat> {
+        match name {
+            None => Some(crate::DecimalFormat::default()),
+            Some(_) => None,
+        }
+    }
 }
 
 /// Returns the context item or raises `XPDY0002`.

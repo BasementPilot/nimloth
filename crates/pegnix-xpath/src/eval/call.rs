@@ -56,6 +56,18 @@ impl FunctionContext for CallContext<'_, '_> {
     fn lookup_function(&mut self, name: &QName, arity: usize) -> Result<Option<Item>> {
         self.eval.lookup_function(name, arity, self.focus)
     }
+
+    fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
+        self.eval.env.namespaces.get(prefix).map(String::as_str)
+    }
+
+    fn decimal_format(&self, name: Option<&QName>) -> Option<pegnix_functions::DecimalFormat> {
+        match self.eval.env.decimal_formats.get(&name.cloned()) {
+            Some(f) => Some(f.clone()),
+            None if name.is_none() => Some(pegnix_functions::DecimalFormat::default()),
+            None => None,
+        }
+    }
 }
 
 impl Evaluator<'_> {

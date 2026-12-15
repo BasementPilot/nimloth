@@ -94,6 +94,18 @@ impl XPathBuilder {
         self
     }
 
+    /// Declares a decimal format for `fn:format-number`. `name` is `None`
+    /// for the default decimal format, or a name (`name`, `prefix:name`
+    /// or `Q{uri}name`).
+    pub fn decimal_format(mut self, name: Option<&str>, format: crate::DecimalFormat) -> Result<Self> {
+        let name = match name {
+            Some(n) => Some(parse_name(n, self.context.namespaces())?),
+            None => None,
+        };
+        self.context.set_decimal_format(name, format);
+        Ok(self)
+    }
+
     /// Compiles the expression.
     pub fn compile(self, source: &str) -> Result<Expression> {
         let compiled = pegnix_xpath::compile(source, &self.context)?;

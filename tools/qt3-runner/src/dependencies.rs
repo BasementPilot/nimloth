@@ -42,12 +42,11 @@ pub fn check(node: &Node) -> Result<(), Reason> {
             "unicode-normalization-form" => matches!(value.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD"),
             // Tests pinned to an older Unicode version do not apply.
             "unicode-version" => pegnix::UNICODE_VERSION.starts_with(&format!("{value}.")),
-            "limits"
-            | "calendar"
-            | "format-integer-sequence"
-            | "collection-stability"
-            | "directory-as-collection-uri"
-            | "sax-dtd" => false,
+            // Sequences Pegnix provides (others fall back to decimal digits).
+            "format-integer-sequence" => {
+                matches!(value.as_str(), "\u{661}" | "\u{2460}" | "\u{2474}" | "\u{2488}" | "\u{391}" | "\u{3B1}")
+            }
+            "limits" | "calendar" | "collection-stability" | "directory-as-collection-uri" | "sax-dtd" => false,
             _ => true,
         };
         if supported != satisfied {

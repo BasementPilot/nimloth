@@ -1,0 +1,105 @@
+//! `fn:format-integer`, `fn:format-number` (F&O 3.1 §4.6, §4.7) and the
+//! date/time formatting functions (§9.8).
+
+use pegnix_xdm::{AtomicValue, Error, QName, Result, Sequence};
+
+use super::Registrar;
+use super::util::{opt_atomic, opt_string, string_arg, string_result};
+use crate::context::FunctionContext;
+use crate::format::datetime::{self, Kind};
+use crate::format::number::format_number;
+use crate::format::numbering::{format_modifier, format_unsigned, primary_token};
+
+pub(super) fn register(r: &mut Registrar<'_>) {
+    r.add("format-integer", &["xs:integer?", "xs:string"], "xs:string", fn_format_integer);
+    r.add("format-integer", &["xs:integer?", "xs:string", "xs:string?"], "xs:string", fn_format_integer);
+    r.add_context("format-number", &["xs:numeric?", "xs:string"], "xs:string", fn_format_number);
+    r.add_context("format-number", &["xs:numeric?", "xs:string", "xs:string?"], "xs:string", fn_format_number);
+    for (name, ty, kind) in [
+        ("format-dateTime", "xs:dateTime?", Kind::DateTime),
+        ("format-date", "xs:date?", Kind::Date),
+        ("format-time", "xs:time?", Kind::Time),
+    ] {
+        let f: crate::NativeFunction = match kind {
+            Kind::DateTime => |c, a| fn_format_date_time(c, a, Kind::DateTime),
+            Kind::Date => |c, a| fn_format_date_time(c, a, Kind::Date),
+            Kind::Time => |c, a| fn_format_date_time(c, a, Kind::Time),
+        };
+        r.add(name, &[ty, "xs:string"], "xs:string?", f);
+        r.add(name, &[ty, "xs:string", "xs:string?", "xs:string?", "xs:string?"], "xs:string?", f);
+    }
+}
+
+fn fn_format_integer(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
+    let picture = string_arg(&a[1]);
+    // The last semicolon separates the primary token from the modifier.
+    let (primary, modifier) = match picture.rfind(';') {
+        Some(i) => (&picture[..i], &picture[i + 1..]),
+        None => (picture.as_str(), ""),
+    };
+    let numbering = primary_token(primary)?;
+    let ordinal = format_modifier(modifier)?;
+    let Some(AtomicValue::Integer(value, _)) = opt_atomic(&a[0]) else {
+        return string_result(ctx, String::new());
+    };
+    let text = value.to_string();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, text.as_str()),
+    };
+    let mut out = format_unsigned(digits, &numbering, ordinal);
+    if negative {
+        out.insert(0, '-');
+    }
+    string_result(ctx, out)
+}
+
+/// Resolves a decimal format name: an EQName or a lexical QName whose
+/// prefix is bound in the static context (§4.7.2).
+fn decimal_format_name(ctx: &dyn FunctionContext, name: &str) -> Result<QName> {
+    let unknown = || Error::new("FODF1280", format!("unknown decimal format '{name}'"));
+    let name = name.trim();
+    if let Some(rest) = name.strip_prefix("Q{") {
+        let (uri, local) = rest.split_once('}').ok_or_else(unknown)?;
+        if !pegnix_xdm::chars::is_ncname(local) {
+            return Err(unknown());
+        }
+        return Ok(QName::new(if uri.is_empty() { None } else { Some(uri) }, local));
+    }
+    match name.split_once(':') {
+        Some((prefix, local)) => {
+            if !pegnix_xdm::chars::is_ncname(prefix) || !pegnix_xdm::chars::is_ncname(local) {
+                return Err(unknown());
+            }
+            let uri = ctx.resolve_prefix(prefix).ok_or_else(unknown)?;
+            Ok(QName::with_prefix(Some(prefix), Some(uri), local))
+        }
+        None if pegnix_xdm::chars::is_ncname(name) => Ok(QName::local(name)),
+        None => Err(unknown()),
+    }
+}
+
+fn fn_format_number(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
+    let format = match a.get(2).and_then(opt_string) {
+        Some(name) => {
+            let qname = decimal_format_name(ctx, &name)?;
+            ctx.decimal_format(Some(&qname))
+                .ok_or_else(|| Error::new("FODF1280", format!("unknown decimal format '{name}'")))?
+        }
+        None => ctx.decimal_format(None).unwrap_or_default(),
+    };
+    let result = format_number(opt_atomic(&a[0]), &string_arg(&a[1]), &format)?;
+    string_result(ctx, result)
+}
+
+fn fn_format_date_time(ctx: &mut dyn FunctionContext, a: &[Sequence], kind: Kind) -> Result<Sequence> {
+    let picture = string_arg(&a[1]);
+    let language = a.get(2).and_then(opt_string);
+    let calendar = a.get(3).and_then(opt_string);
+    let place = a.get(4).and_then(opt_string);
+    let Some(AtomicValue::DateTime(value, _)) = opt_atomic(&a[0]) else {
+        return Ok(Sequence::empty());
+    };
+    let out = datetime::format(value, kind, &picture, language.as_deref(), calendar.as_deref(), place.as_deref())?;
+    string_result(ctx, out)
+}

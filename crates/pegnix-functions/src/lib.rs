@@ -16,6 +16,7 @@
 mod builtins;
 mod context;
 mod conversion;
+mod format;
 mod known;
 mod library;
 mod regex;
@@ -24,6 +25,7 @@ mod unicode;
 
 pub use context::{EvaluationLimits, FunctionContext};
 pub use conversion::{CoercedFunction, convert_argument};
+pub use format::DecimalFormat;
 pub use known::is_specified_function;
 pub use library::{FunctionDefinition, FunctionLibrary, NativeFunction};
 pub use signature::{FunctionSignature, parse_sequence_type};
