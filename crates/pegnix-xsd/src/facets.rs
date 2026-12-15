@@ -337,7 +337,7 @@ impl SimpleType for Facets {
                 return e;
             }
             let shown: String = text.chars().take(60).collect();
-            Error::new("FORG0001", format!("'{shown}' is not a valid {}: {}", ty.describe(), e.message()))
+            Error::new("FORG0001", format!("'{shown}' is not valid for {}: {}", ty.describe(), e.message()))
         })
     }
 
@@ -357,7 +357,8 @@ impl SimpleType for Facets {
 pub(crate) fn is_applicable(facet: &str, primitive: AtomicType) -> bool {
     use AtomicType::*;
     match facet {
-        "pattern" | "enumeration" | "whiteSpace" | "assertion" => true,
+        "pattern" | "whiteSpace" | "assertion" => true,
+        "enumeration" => primitive != Boolean,
         "length" | "minLength" | "maxLength" => {
             matches!(primitive, String | AnyUri | HexBinary | Base64Binary | QName | Notation)
         }

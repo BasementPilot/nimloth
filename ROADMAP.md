@@ -71,7 +71,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] First full run recorded in CONFORMANCE.md
 - [x] `assert-xml` with prefix checking (`ignore-prefixes`), assertion files;
       `serialization-matches`, `assert-serialization(-error)` via `fn:serialize`
-- [x] Systematic failure resolution (0 failures; 151 unsupported)
+- [x] Systematic failure resolution (0 failures; 10 unsupported)
 - [x] Runner support for `<resource>`, `<collection>`, `<collation>`, `<decimal-format>`
 
 ## Milestone 8 — Optimization and stabilization
@@ -87,5 +87,15 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Specification review of M6 (F&O 3.1, Serialization 3.1)
 - [x] API review, diagnostics polish, security review (docs/security.md)
 
+## Milestone 9 — XML Schema 1.1
+- [x] Typed trees and user-defined types in the data model and XPath
+- [x] Schema reader: include, import, redefine, override, `vc:`
+- [x] Components and their constraints, content models, UPA, restriction
+- [x] Validator: typed copies, identity constraints, assertions, alternatives
+- [x] Facade (`Schema`), `pegnix validate`, `pegnix xpath --schema`
+- [x] Schema-aware QT3 tests; schema fuzzer with an independent oracle
+- [ ] Run the W3C XSD test suite (needs a decision to download it)
+- [ ] Components of the schema for schemas (`xs:schema` as a type library)
+
 ## Future
-XSLT 3.0 · XQuery 3.1 · XML Schema · WebAssembly · `pegnix xslt|xquery|validate`
+XSLT 3.0 · XQuery 3.1 · WebAssembly · `pegnix xslt|xquery`

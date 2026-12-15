@@ -10,6 +10,7 @@ Authoritative sources (not vendored; consult online):
 | Serialization 3.1 | https://www.w3.org/TR/xslt-xquery-serialization-31/ |
 | XML 1.0 (5th ed.) | https://www.w3.org/TR/xml/ |
 | Namespaces in XML 1.0 | https://www.w3.org/TR/xml-names/ |
+| XSD 1.1 Part 1 | https://www.w3.org/TR/xmlschema11-1/ |
 | XSD 1.1 Part 2 | https://www.w3.org/TR/xmlschema11-2/ |
 | QT3 test suite | https://github.com/w3c/qt3tests |
 

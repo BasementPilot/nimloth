@@ -241,7 +241,7 @@ impl SchemaType {
                         decided => return decided,
                     }
                 }
-                Err(Error::new("FORG0001", format!("'{text}' is not a valid {}", self.describe())))
+                Err(Error::new("FORG0001", format!("'{text}' is not valid for {}", self.describe())))
             }
             Variety::Complex(_) => Err(Error::new("XPTY0004", format!("{} is not a simple type", self.describe()))),
         }
@@ -275,7 +275,7 @@ impl SchemaType {
                     return match &self.simple {
                         Some(s) if !s.check_value(&plain) => Err(Error::new(
                             "FORG0001",
-                            format!("{} is not a valid {}", plain.string_value(), self.describe()),
+                            format!("{} is not valid for {}", plain.string_value(), self.describe()),
                         )),
                         _ => Ok(vec![plain.annotate(self)]),
                     };
@@ -299,7 +299,7 @@ impl SchemaType {
                         Err(e) => last = Some(e),
                     }
                 }
-                let invalid = || Error::new("FORG0001", format!("{value} is not a valid {}", self.describe()));
+                let invalid = || Error::new("FORG0001", format!("{value} is not valid for {}", self.describe()));
                 Err(last.filter(|e| members.len() == 1 || e.is("XPTY0004")).unwrap_or_else(invalid))
             }
             Variety::List(_) => Err(Error::new(

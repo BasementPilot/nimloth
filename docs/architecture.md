@@ -9,7 +9,9 @@ pegnix-xdm  ◄── pegnix-xml
     │                 ▲
     └──────────── pegnix-xpath
                       ▲
-pegnix (facade: xdm + xml + functions + xpath)
+                  pegnix-xsd
+                      ▲
+pegnix (facade: xdm + xml + functions + xpath + xsd)
     ▲
 pegnix-cli, tools/qt3-runner, tools/bench, tests/integration
 ```
@@ -22,7 +24,8 @@ No cycles. Lower crates never depend on language crates.
 | `pegnix-xml` | Decoding, well-formedness, namespaces, DTD subset (incl. ID types), `Sink` events, serialization (all string methods) | XPath |
 | `pegnix-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, `Resources`, collations, regex engine, Unicode tables, JSON parser, picture formatting, built-ins | Any expression syntax |
 | `pegnix-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator | File I/O |
-| `pegnix` | Ergonomic API | — |
+| `pegnix-xsd` | Schema documents, components, content models, validation | File I/O (asks a resolver) |
+| `pegnix` | Ergonomic API, file access for schemas | — |
 
 ## Data model
 
@@ -78,6 +81,28 @@ behind a checked API so it can become arbitrary precision without API change.
 Axis steps collect nodes in axis order, apply predicates (so reverse-axis
 positions count from the context node), then return document order. `E1/E2`
 sorts and deduplicates node results and rejects mixed node/atomic results.
+
+## XML Schema
+
+The data model knows types only as `SchemaType` (name, base, variety, and a
+trait object for parsing and facets) and schemas only as the trait
+`SchemaComponents`; XPath and the function library depend on nothing else
+(ADR 0013). `pegnix-xsd` implements both in four stages:
+
+1. `loader` — collects schema documents through a resolver, applies `vc:`
+   attributes, chameleon inclusion, `redefine` and `override`, and indexes the
+   global definitions.
+2. `syntax` — checks each document against the grammar of schema documents.
+3. `build` — turns definitions into components on demand, then checks the
+   constraints that involve finished components (`build/check.rs`).
+4. `validate` — walks the document iteratively, builds the typed copy, then
+   checks identity constraints and assertions on it.
+
+`content` compiles a particle to a small program. The state of a match is a
+set of positions with counter values, so occurrence bounds are never
+unrolled; models without counters use precomputed position sets. Unique
+Particle Attribution and Content Type Restricts explore the same states under
+a work budget.
 
 ## Stack safety
 

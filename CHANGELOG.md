@@ -4,6 +4,22 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (milestone 9: XML Schema 1.1)
+- New crate `pegnix-xsd`; `pegnix::Schema` reads schemas (`parse`,
+  `from_file`, `builder`) and validates documents (`validate`, `assess`).
+- `pegnix validate --schema XSD FILE...` and `pegnix xpath --schema XSD`.
+- `XPathBuilder::schema`: user-defined types, `schema-element()`,
+  `schema-attribute()`, typed values of validated documents, and
+  `json-to-xml` with `validate`.
+- Error codes `PGNX0006` (schema not valid) and `PGNX0007` (document not
+  valid).
+- The type `xs:numeric`.
+
+### Fixed
+- `castable as` raises the errors of atomizing its operand.
+- `element-with-id` returns the parent of an element whose content is an ID,
+  and `id` that element itself.
+
 ### Security (milestone 8)
 - docs/security.md: threat model, limits, and what is left to the host.
 - `file:` URIs with a host or a network/device path are rejected.

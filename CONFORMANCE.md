@@ -10,19 +10,25 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 21,860 |
+| Passed | 22,101 |
 | Failed | 0 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 151 |
-| Not applicable (XQuery-only, optional features, other spec versions) | 9,810 |
+| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 10 |
+| Not applicable (XQuery-only, optional features, other spec versions) | 9,710 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 99.3%.
+Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,101 of 22,111).
 
-The unsupported tests: 142 need schema-aware processing (`<schema>`
-environments; XML Schema is a future milestone), 8 format dates in IANA time
-zones (`America/New_York`, `Europe/Paris`; Pegnix has no time zone database
-and raises `PGNX0002`), 1 needs external parsed entities, which Pegnix never
-loads.
+The unsupported tests: 8 format dates in IANA time zones (`America/New_York`,
+`Europe/Paris`; Pegnix has no time zone database and raises `PGNX0002`),
+1 needs external parsed entities, which Pegnix never loads, and 1 needs the
+namespace axis, which XPath 3.1 allows to be missing.
+
+Tests that depend on a schema feature (`schemaImport`, `schemaValidation`,
+`schemaAware`, `typedData`) run with the schemas and the typed documents of
+their environment; tests that require such a feature to be *absent* run
+without one, because using a schema is the host's choice for each expression.
+One QT3 schema (`substitution.xsd`) is marked as valid for XSD 1.0 only and is
+treated that way: XSD 1.1 rejects it (e-props-correct.4).
 
 UCA collation tests pass through the fallback collation that F&O 3.1
 §5.3.4 permits (see "Collations" below), not through an exact DUCET
@@ -62,11 +68,11 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 | XPath §3.8 | Logical expressions | Done | xpath | — |
 | XPath §3.10–3.12 | for, let, map (!), some/every | Done | xpath | — |
 | XPath §3.13 | if | Done | xpath | — |
-| XPath §3.14 | instance of, cast, castable, treat | Done | xpath | User-defined (schema) types n/a |
+| XPath §3.14 | instance of, cast, castable, treat, `schema-element`, `schema-attribute`, user-defined types | Done | xpath, schemas | — |
 | XPath §3.11 | Maps and arrays, lookup and unary lookup | Done | function_items | — |
 | XPath §3.16 | Arrow operator (static and dynamic specifiers) | Done | xpath, function_items | — |
 | F&O §16.2, §16.3, §17 | Higher-order functions, `map:` and `array:` functions, `fn:sort`, `fn:apply`, `random-number-generator` | Done | function_items, misc_functions | — |
-| XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration | Untyped only (not schema-aware) |
+| XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration, schemas | Typed trees come from validation; untyped otherwise |
 | XDM | Atomic types | Done | xdm, datetime | All XSD 1.1 built-in primitive and derived atomic types; list types in casts; NOTATION abstract |
 | F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | English names only (other languages output `[Language: en]`); Gregorian calendar only (`[Calendar: AD]`); IANA place names raise PGNX0002 |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
@@ -76,15 +82,54 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 | F&O §7 | Boolean functions | Done | functions | — |
 | F&O §10 | QName functions | Done | functions | — |
 | F&O §6 | `resolve-uri`, `encode-for-uri`, `iri-to-uri`, `escape-html-uri` | Done | functions, misc_functions | — |
-| F&O §13 | Node functions incl. `path`, `generate-id`, `id`, `idref`, `element-with-id`, `nilled` | Done | integration, misc_functions | IDs from `xml:id` and DTD `ID`/`IDREF(S)` declarations (no schema types) |
+| F&O §13 | Node functions incl. `path`, `generate-id`, `id`, `idref`, `element-with-id`, `nilled` | Done | integration, misc_functions | IDs from `xml:id`, DTD `ID`/`IDREF(S)` declarations and schema types |
 | F&O §14 | Sequence and aggregate functions, `doc`, `doc-available`, `collection`, `uri-collection`, `unparsed-text` family, `parse-xml`, `parse-xml-fragment`, `serialize` | Done | functions, resources, serialize | Resources are opt-in (`Resources`); external entities never loaded |
 | F&O §16 | Context functions incl. environment variables and `default-language` | Done | functions, resources | Environment variables only when the host exposes them |
 | XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | No parameter entities; external entities/DTD never loaded |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
-| F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` raises FOJS0004 (not schema-aware) |
+| F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
 | Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored); XHTML namespace-prefix normalization for version 5.0 not applied |
+
+## XML Schema 1.1
+
+The whole of Structures and Datatypes is implemented except for the points
+below. **The W3C XSD test suite has not been run**, so there is no measured
+conformance figure. What was checked: our own tests (cases derived from the
+specification), the QT3 tests that need schemas, all QT3 catalog
+files against `catalog-schema.xsd`, and a fuzzer that compares validity,
+Unique Particle Attribution and Content Type Restricts with an independent
+automaton.
+
+| Spec section | Feature | Status | Known limitations |
+|---|---|---|---|
+| Part 1 §4.2 | `include` (with chameleon), `import`, `redefine`, `override`, conditional inclusion (`vc:`) | Done | Documents come from the host, `Schema::from_file` or registered documents; a location that cannot be found is only an error if components are missing |
+| Part 1 §3.2–3.10 | Elements, attributes, complex and simple types, groups, wildcards (`notNamespace`, `notQName`), open content, `defaultAttributes`, all-group extensions, local `targetNamespace` | Done | `cos-ct-extends.1.5` is checked through its consequences for attributes and element types |
+| Part 1 §3.3.4 | `xsi:type`, `xsi:nil`, defaults, fixed values, substitution groups, ID/IDREF | Done | `xsi:schemaLocation` is never followed |
+| Part 1 §3.11 | `unique`, `key`, `keyref` | Done | — |
+| Part 1 §3.12, §3.13 | Type alternatives, assertions, inherited attributes | Done | Full XPath 3.1; only built-in types in scope; no access to other documents |
+| Part 1 §3.14–3.16 | Notations, annotations | Done | Annotations are checked, but not available to the host |
+| Part 2 | Built-in types, all facets including `assertion` and `explicitTimezone` | Done | — |
+
+- The schema for schema documents is built in as a grammar, not as
+  components: a schema that refers to elements of the XSD namespace
+  (such as `schema-for-xslt30.xsd`) is rejected with `src-resolve`.
+- The components for the results of `fn:analyze-string` and `fn:json-to-xml`
+  are built in; importing their namespace is enough.
+- Validation starts at the document element, which needs a global
+  declaration (`RootMode::Strict`) or may lack one (`RootMode::Lax`).
+- Identity constraints and assertions are only evaluated for documents that
+  are valid otherwise.
+- A defaulted `xs:QName` or `xs:NOTATION` attribute whose prefix is not bound
+  in the document raises `PGNX0002`.
+- An `xs:assert` without `test` is an error, as is the circular
+  substitution group that XSD 1.0 already forbade.
+- Limits (`PGNX0001`): 1,000 derivation steps, 200 nested schema documents,
+  100,000 particles in a group, 10,000 members of a union, 1,000,000
+  substitution group memberships, 20,000 simultaneous counter states, and a
+  budget for the static checks of content models. Very large occurrence
+  bounds in restrictions (above about 100,000) exceed the last one.
 
 ## Static analysis
 
@@ -141,7 +186,8 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Statically known namespaces: xml, xs, xsi, fn, math, map, array, err.
 - Pegnix error namespace `urn:pegnix:errors`: PGNX0001 limit exceeded,
   PGNX0002 unsupported, PGNX0003 malformed XML, PGNX0004 resource error,
-  PGNX0005 invalid API argument.
+  PGNX0005 invalid API argument, PGNX0006 invalid schema, PGNX0007 document
+  not valid against the schema.
 - Evaluation limits raise `err:XPDY0130` (with a `pgnx:PGNX0001` cause):
   depth 512, sequence length 50,000,000, string length 1 GiB, stack budget 512 KiB.
 - Compilation limits raise `pgnx:PGNX0001`: stack budget 512 KiB (configurable

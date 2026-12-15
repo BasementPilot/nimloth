@@ -318,7 +318,7 @@ impl Builder {
             out.enumeration = Some(Arc::new(e));
         }
         if let Some(node) = nodes.first() {
-            check_consistency(&out, &seen, node)?;
+            check_consistency(&out, base, &seen, node)?;
         }
         Ok(out)
     }
@@ -409,12 +409,14 @@ fn is_list_item(ty: &SchemaType) -> bool {
 }
 
 /// Constraints between facets (§4.3.1.4, §4.3.2.4, §4.3.7–10, §4.3.12).
-fn check_consistency(f: &Facets, own: &HashSet<String>, node: &Node) -> Result<()> {
+fn check_consistency(f: &Facets, base: &Facets, own: &HashSet<String>, node: &Node) -> Result<()> {
     let error = |rule: &str, message: &str| Err(schema_error(rule, message, node));
     let value = |x: &Option<Facet<u64>>| x.as_ref().map(|f| f.value);
     let (length, min, max) = (value(&f.length), value(&f.min_length), value(&f.max_length));
-    if own.contains("length") && (own.contains("minLength") || own.contains("maxLength")) {
-        return error("length-minLength-maxLength", "length cannot be combined with minLength or maxLength");
+    // Only values from before length was given can be combined with it.
+    let inherited = (value(&base.min_length), value(&base.max_length));
+    if length.is_some() && ((min.is_some() && min != inherited.0) || (max.is_some() && max != inherited.1)) {
+        return error("length-minLength-maxLength", "length cannot be combined with a new minLength or maxLength");
     }
     if length.is_some_and(|l| min.is_some_and(|m| m > l) || max.is_some_and(|m| m < l)) {
         return error("length-minLength-maxLength", "length is not between minLength and maxLength");

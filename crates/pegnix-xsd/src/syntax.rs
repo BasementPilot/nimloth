@@ -414,9 +414,9 @@ fn check_children(node: &Node) -> Result<()> {
         }
     }
     if !compiled_model(&model)?.matches(&children)? {
-        let names: Vec<String> = schema_children(node).iter().map(local).collect();
-        let message =
-            format!("the children of {} are not in the required form (found: {})", local(node), names.join(", "));
+        let names: Vec<String> = node.children().filter(|c| c.name().is_some()).map(|c| local(&c)).collect();
+        let found = if names.is_empty() { "nothing".to_owned() } else { names.join(", ") };
+        let message = format!("the children of {} are not in the required form (found: {found})", local(node));
         return Err(schema_error("s4s-elt-must-match", message, node));
     }
     Ok(())

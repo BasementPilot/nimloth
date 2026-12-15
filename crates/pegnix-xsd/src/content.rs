@@ -629,12 +629,19 @@ impl Model {
     }
 }
 
+/// A representative name for messages.
+fn shown(name: &QName) -> String {
+    if name.local_name() == FRESH { "an arbitrary element".to_owned() } else { name.readable() }
+}
+
+/// Stands for all names that are not mentioned: NCNames cannot start with a
+/// digit, so it never clashes.
+const FRESH: &str = "0";
+
 /// A finite set of names that the wildcards and declarations of the models
 /// cannot distinguish any further: every other name behaves like one of
 /// these.
 fn representative_names(schema: &Components, models: [&Model; 2]) -> Vec<QName> {
-    // NCNames cannot start with a digit, so these never clash.
-    const FRESH: &str = "0";
     let mut names: HashSet<QName> = HashSet::new();
     let mut namespaces: HashSet<Namespace> = HashSet::from([None, Some(Arc::from(FRESH))]);
     let mut defined = false;
@@ -701,8 +708,7 @@ pub(crate) fn check_restriction(
                 continue;
             }
             let Some((next_b, bound_b)) = base.step(schema, &b, name, work)? else {
-                let name = if name.local_name() == "0" { "an arbitrary element".to_owned() } else { name.readable() };
-                return Ok(Some(format!("the base type does not allow {name} here")));
+                return Ok(Some(format!("the base type does not allow {} here", shown(name))));
             };
             let problem = match (binding(schema, &bound_d, name), binding(schema, &bound_b, name)) {
                 (_, Binding::Keyword(Process::Skip)) => None,
@@ -723,7 +729,7 @@ pub(crate) fn check_restriction(
                 }
             };
             if let Some(problem) = problem {
-                return Ok(Some(format!("{} is less constrained than in the base type: {problem}", name.readable())));
+                return Ok(Some(format!("{} is less constrained than in the base type: {problem}", shown(name))));
             }
             let next = (next_d, next_b);
             if seen.insert(next.clone()) {

@@ -6,9 +6,10 @@ conversation. Keep it accurate.
 ## Mission
 
 Build Pegnix: a production-grade, standards-compliant XML platform in pure Rust.
-Current focus: **XPath 3.1** and its foundations (XDM, XML parsing, F&O).
-Future (do not implement prematurely): XSLT 3.0, XQuery 3.1, XML Schema, WASM.
-Reserved crate names: `pegnix-xslt`, `pegnix-xquery`, `pegnix-xsd`, `pegnix-wasm`
+Current focus: **XPath 3.1** with its foundations (XDM, XML parsing, F&O) and
+**XML Schema 1.1**.
+Future (do not implement prematurely): XSLT 3.0, XQuery 3.1, WASM.
+Reserved crate names: `pegnix-xslt`, `pegnix-xquery`, `pegnix-wasm`
 (do not create placeholder crates).
 
 ## Non-negotiable rules
@@ -39,13 +40,14 @@ Reserved crate names: `pegnix-xslt`, `pegnix-xquery`, `pegnix-xsd`, `pegnix-wasm
 - F&O 3.1: https://www.w3.org/TR/xpath-functions-31/
 - Serialization 3.1: https://www.w3.org/TR/xslt-xquery-serialization-31/
 - XML 1.0: https://www.w3.org/TR/xml/  — Namespaces: https://www.w3.org/TR/xml-names/
+- XSD 1.1 Structures: https://www.w3.org/TR/xmlschema11-1/
 - XSD 1.1 Datatypes: https://www.w3.org/TR/xmlschema11-2/
 - QT3 tests: https://github.com/w3c/qt3tests
 
 ## Architecture in one paragraph
 
 `pegnix-xdm` (no deps) ← `pegnix-xml`, `pegnix-functions` ← `pegnix-xpath` ←
-`pegnix` (facade) ← `pegnix-cli`, tools. XDM is language-neutral. Functions get
+`pegnix-xsd` ← `pegnix` (facade) ← `pegnix-cli`, tools. XDM is language-neutral. Functions get
 the dynamic context through the `FunctionContext` trait. XPath pipeline:
 lexer → parser (names resolved against the static context) → AST → compiler
 (variables → slots, functions → registry, constant folding) → IR →
@@ -62,7 +64,8 @@ After each meaningful increment:
 5. Dependency check (rule 1)
 6. Run QT3 when behaviour changed: `cargo run --release -p qt3-runner`
    and the fuzzer after parser/evaluator changes:
-   `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems)
+   `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
+   after schema changes also `-- schema 60000 <seed>`
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
 7. Update ROADMAP.md, docs/implementation-plan.md and CHANGELOG.md
 
@@ -89,5 +92,10 @@ Put specification references in comments where behaviour is subtle.
 - Collations: `crates/pegnix-functions/src/collation.rs`; resources:
   `crates/pegnix-functions/src/resources.rs`; serializer:
   `crates/pegnix-xml/src/output.rs`
+- XML Schema: `crates/pegnix-xsd/src/`: `loader.rs` (documents, include/import/
+  redefine/override), `syntax.rs` (schema for schemas), `build/` (components and
+  their constraints), `content.rs` (content models, UPA, restriction),
+  `facets.rs`, `identity.rs`, `assertion.rs`, `validate.rs`. The data model only
+  knows `SchemaType` and the `SchemaComponents` trait (`pegnix-xdm/src/schema.rs`)
 - Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`
