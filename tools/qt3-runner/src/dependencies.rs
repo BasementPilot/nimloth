@@ -9,13 +9,9 @@ pub type Reason = String;
 
 /// Optional features Pegnix does not provide (QT3 feature names).
 const UNSUPPORTED_FEATURES: &[&str] = &[
-    "schemaImport",
-    "schemaValidation",
-    "schemaAware",
     "staticTyping",
     "namespace-axis",
     "xpath-1.0-compatibility",
-    "typedData",
     "fn-transform-XSLT",
     "fn-transform-XSLT30",
     "fn-load-xquery-module",
@@ -23,6 +19,20 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "remote_http",
     "olderSchemaVersion",
 ];
+
+/// Features Pegnix provides when an expression is compiled with a schema.
+/// Without one it behaves as a processor that is not schema-aware, so both
+/// kinds of tests apply.
+const SCHEMA_FEATURES: &[&str] = &["schemaImport", "schemaValidation", "schemaAware", "typedData"];
+
+/// Whether the dependencies ask for a processor with (`Some(true)`) or
+/// without (`Some(false)`) schema awareness.
+pub fn schema_awareness(node: &Node) -> Option<bool> {
+    children(node, "dependency")
+        .filter(|d| attr(d, "value").is_some_and(|v| SCHEMA_FEATURES.contains(&v.as_str())))
+        .map(|d| attr(&d, "satisfied").is_none_or(|s| s != "false"))
+        .last()
+}
 
 /// Checks the dependencies of a test case or test set.
 pub fn check(node: &Node) -> Result<(), Reason> {
@@ -32,6 +42,7 @@ pub fn check(node: &Node) -> Result<(), Reason> {
         let satisfied = attr(&dep, "satisfied").is_none_or(|s| s != "false");
         let supported = match kind.as_str() {
             "spec" => value.split_whitespace().any(spec_applies),
+            "feature" if SCHEMA_FEATURES.contains(&value.as_str()) => satisfied,
             "feature" => !UNSUPPORTED_FEATURES.contains(&value.as_str()),
             "xml-version" => value.split_whitespace().any(|v| v.starts_with("1.0")),
             "xsd-version" => value == "1.1",

@@ -30,6 +30,7 @@ pub struct DocumentBuilder {
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
     ids: HashMap<Arc<str>, u32>,
+    element_ids: HashMap<Arc<str>, u32>,
     idrefs: Vec<u32>,
     id_attributes: std::collections::HashSet<u32>,
     typed: Option<Box<super::document::TypedTree>>,
@@ -78,6 +79,7 @@ impl DocumentBuilder {
             document_uri: None,
             base_uri: None,
             ids: HashMap::new(),
+            element_ids: HashMap::new(),
             idrefs: Vec::new(),
             id_attributes: std::collections::HashSet::new(),
             typed: None,
@@ -288,10 +290,13 @@ impl DocumentBuilder {
         }
     }
 
-    /// Records that a node is an ID with the given value: `fn:id` finds
-    /// `owner`, the element that carries the identifier.
+    /// Records that a node is an ID with the given value. `owner` is the
+    /// element it identifies: the parent of the attribute or element.
     pub fn mark_id(&mut self, node: NodeHandle, owner: NodeHandle, id: &str) {
         self.ids.entry(Arc::from(id)).or_insert(owner.0);
+        if self.nodes.get(node.0 as usize).is_some_and(|n| n.kind == NodeKind::Element) {
+            self.element_ids.entry(Arc::from(id)).or_insert(node.0);
+        }
         self.id_attributes.insert(node.0);
     }
 
@@ -335,6 +340,7 @@ impl DocumentBuilder {
             document_uri: self.document_uri,
             base_uri,
             ids: self.ids,
+            element_ids: self.element_ids,
             idrefs: self.idrefs,
             id_attributes: self.id_attributes,
             typed: self.typed,

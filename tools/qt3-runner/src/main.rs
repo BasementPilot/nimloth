@@ -111,6 +111,9 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
     for (name, format) in &env.decimal_formats {
         builder = builder.decimal_format(name.as_deref(), format.clone())?;
     }
+    if let Some(schema) = &env.schema {
+        builder = builder.schema(schema);
+    }
     let compiled = builder.compile(expression)?;
     let limits =
         EvaluationLimits { max_sequence_length: 2_000_000, max_string_length: 64 << 20, ..EvaluationLimits::default() };
@@ -170,6 +173,8 @@ struct Runner {
     verbose: bool,
     /// The URI of the test set file being run: the default static base URI.
     current_base: Option<String>,
+    /// For tests that need a schema-aware processor but no declarations.
+    empty_schema: Option<pegnix::Schema>,
 }
 
 impl Runner {
@@ -196,6 +201,7 @@ impl Runner {
         test_case: &Node,
         local: &HashMap<String, Environment>,
         directory: &Path,
+        set_awareness: Option<bool>,
     ) -> Totals {
         let mut totals = Totals::default();
         let name = attr(test_case, "name").unwrap_or_default();
@@ -209,6 +215,11 @@ impl Runner {
         let mut env = self.environment(test_case, local, directory);
         if env.static_base_uri.is_none() {
             env.static_base_uri.clone_from(&self.current_base);
+        }
+        match dependencies::schema_awareness(test_case).or(set_awareness) {
+            Some(true) if env.schema.is_none() => env.schema.clone_from(&self.empty_schema),
+            Some(false) => env.schema = None,
+            _ => {}
         }
         let expression = match child(test_case, "test") {
             Some(t) => match attr(&t, "file") {
@@ -257,6 +268,7 @@ impl Runner {
             totals.not_applicable += cases.len();
             return Ok((set, totals));
         }
+        let awareness = dependencies::schema_awareness(&loaded.element);
         let mut local = HashMap::new();
         for env in children(&loaded.element, "environment") {
             if let Some(name) = attr(&env, "name") {
@@ -265,7 +277,7 @@ impl Runner {
             }
         }
         for case in &cases {
-            let t = self.run_test_case(&set, case, &local, &loaded.directory);
+            let t = self.run_test_case(&set, case, &local, &loaded.directory, awareness);
             totals.add(t);
         }
         Ok((set, totals))
@@ -284,6 +296,7 @@ fn run(options: Options) -> Result<(), String> {
         unsupported: BTreeMap::new(),
         verbose: options.verbose,
         current_base: None,
+        empty_schema: pegnix::Schema::parse("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'/>").ok(),
     };
     for env in children(&catalog.element, "environment") {
         if let Some(name) = attr(&env, "name") {

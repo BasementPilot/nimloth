@@ -8,7 +8,7 @@ use pegnix_functions::SchemaPattern;
 use pegnix_xdm::atomic::{DateTime, Decimal, Duration, compare, days_from_civil};
 use pegnix_xdm::chars::{collapse_whitespace, is_xml_whitespace, replace_whitespace};
 use pegnix_xdm::schema::{Resolver, SimpleType, Variety};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, Result, SchemaType};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Result, SchemaType};
 
 use crate::assertion::Assertion;
 
@@ -292,10 +292,19 @@ impl Facets {
 
     fn parse_text(&self, ty: &Arc<SchemaType>, text: &str, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>> {
         if let Variety::Union(members) = &ty.variety {
-            let (member, values) = members
-                .iter()
-                .find_map(|m| m.parse(text, resolve).ok().map(|v| (m, v)))
-                .ok_or_else(|| Error::new("FORG0001", "it is not valid for any member type of the union"))?;
+            let mut found = None;
+            for member in members {
+                match member.parse(text, resolve) {
+                    Ok(values) => {
+                        found = Some((member, values));
+                        break;
+                    }
+                    Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            let (member, values) =
+                found.ok_or_else(|| Error::new("FORG0001", "it is not valid for any member type of the union"))?;
             self.check_patterns(&member.normalize(text, resolve))?;
             self.check_values(&ty.variety, &values)?;
             return Ok(values);

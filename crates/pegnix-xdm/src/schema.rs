@@ -12,8 +12,9 @@ use std::sync::{Arc, OnceLock};
 
 use crate::atomic::{AtomicType, AtomicValue, cast, cast_from_str, cast_string_to_qname};
 use crate::chars::{collapse_whitespace, is_xml_whitespace, replace_whitespace};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCategory, Result};
 use crate::namespaces;
+use crate::node::Document;
 use crate::qname::QName;
 
 /// Resolves a namespace prefix (`None`: the default namespace).
@@ -233,10 +234,15 @@ impl SchemaType {
                 }
                 Ok(out)
             }
-            Variety::Union(members) => members
-                .iter()
-                .find_map(|m| m.parse(text, resolve).ok())
-                .ok_or_else(|| Error::new("FORG0001", format!("'{text}' is not a valid {}", self.describe()))),
+            Variety::Union(members) => {
+                for member in members {
+                    match member.parse(text, resolve) {
+                        Err(e) if e.category() != ErrorCategory::Limit => {}
+                        decided => return decided,
+                    }
+                }
+                Err(Error::new("FORG0001", format!("'{text}' is not a valid {}", self.describe())))
+            }
             Variety::Complex(_) => Err(Error::new("XPTY0004", format!("{} is not a simple type", self.describe()))),
         }
     }
@@ -289,6 +295,7 @@ impl SchemaType {
                             Some(s) if !v.iter().all(|v| s.check_value(v)) => {}
                             _ => return Ok(v),
                         },
+                        Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
                         Err(e) => last = Some(e),
                     }
                 }
@@ -337,6 +344,9 @@ fn builtins() -> &'static HashMap<&'static str, Arc<SchemaType>> {
                 types.insert(name, SchemaType::plain(name, Some(any_simple.clone()), Variety::List(item)));
             }
         }
+        // xs:numeric is an extension of F&O 3.1 §1.6.3 to the types of XSD.
+        let members = ["decimal", "float", "double"].iter().filter_map(|n| types.get(n).cloned()).collect();
+        types.insert("numeric", SchemaType::plain("numeric", Some(any_simple.clone()), Variety::Union(members)));
         types.insert("anySimpleType", any_simple);
         types
     })
@@ -391,6 +401,16 @@ pub trait SchemaComponents: Send + Sync {
     fn element_declaration(&self, name: &QName) -> Option<Arc<ElementDeclaration>>;
     /// A global attribute declaration.
     fn attribute_declaration(&self, name: &QName) -> Option<Arc<AttributeDeclaration>>;
+    /// Validates a tree that a built-in function such as `fn:json-to-xml`
+    /// constructs against the schema for that function (F&O 3.1 appendix
+    /// C), and returns the typed copy.
+    ///
+    /// # Errors
+    ///
+    /// `pgnx:PGNX0002` if the implementation has no such schema.
+    fn validate_function_result(&self, _result: &Document) -> Result<Document> {
+        Err(Error::unsupported("typed results of functions"))
+    }
 }
 
 #[cfg(test)]
@@ -408,6 +428,7 @@ mod tests {
         assert!(!t("untyped").derives_from(&t("anySimpleType")));
         assert!(t("IDREFS").derives_from(&t("anySimpleType")));
         assert!(!t("IDREFS").derives_from(&t("anyAtomicType")));
+        assert!(t("int").derives_from(&t("numeric")) && !t("string").derives_from(&t("numeric")));
         assert!(t("int").is_generalized_atomic() && !t("NMTOKENS").is_generalized_atomic());
     }
 

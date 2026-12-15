@@ -12,6 +12,7 @@ pegnix-xdm.workspace = true
 pegnix-xml.workspace = true
 pegnix-xpath.workspace = true
 pegnix-functions.workspace = true
+pegnix-xsd.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,124 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:f="http://www.w3.org/2005/xpath-functions"
+           targetNamespace="http://www.w3.org/2005/xpath-functions" elementFormDefault="qualified">
+  <xs:annotation>
+    <xs:documentation>The components that XPath and XQuery Functions and Operators 3.1, appendix C,
+      defines for the results of fn:analyze-string (C.1) and fn:json-to-xml (C.2).</xs:documentation>
+  </xs:annotation>
+
+  <!-- C.2: the XML representation of JSON -->
+  <xs:element name="map" type="f:mapType">
+    <xs:unique name="unique-key"><xs:selector xpath="*"/><xs:field xpath="@key"/></xs:unique>
+  </xs:element>
+  <xs:element name="array" type="f:arrayType"/>
+  <xs:element name="string" type="f:stringType"/>
+  <xs:element name="number" type="f:numberType"/>
+  <xs:element name="boolean" type="f:booleanType"/>
+  <xs:element name="null" type="f:nullType"/>
+
+  <xs:attributeGroup name="key-group">
+    <xs:attribute name="key" type="xs:string"/>
+    <xs:attribute name="escaped-key" type="xs:boolean" default="false"/>
+  </xs:attributeGroup>
+
+  <xs:simpleType name="finiteNumberType">
+    <xs:restriction base="xs:double"><xs:minExclusive value="-INF"/><xs:maxExclusive value="INF"/></xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="nullType">
+    <xs:sequence/>
+    <xs:anyAttribute processContents="skip" namespace="##other"/>
+  </xs:complexType>
+  <xs:complexType name="booleanType">
+    <xs:simpleContent>
+      <xs:extension base="xs:boolean"><xs:anyAttribute processContents="skip" namespace="##other"/></xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="stringType">
+    <xs:simpleContent>
+      <xs:extension base="xs:string">
+        <xs:attribute name="escaped" type="xs:boolean" default="false"/>
+        <xs:anyAttribute processContents="skip" namespace="##other"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="numberType">
+    <xs:simpleContent>
+      <xs:extension base="f:finiteNumberType">
+        <xs:anyAttribute processContents="skip" namespace="##other"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="arrayType">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element ref="f:map"/>
+      <xs:element ref="f:array"/>
+      <xs:element ref="f:string"/>
+      <xs:element ref="f:number"/>
+      <xs:element ref="f:boolean"/>
+      <xs:element ref="f:null"/>
+    </xs:choice>
+    <xs:anyAttribute processContents="skip" namespace="##other"/>
+  </xs:complexType>
+  <xs:complexType name="mapType">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="map" type="f:mapWithinMapType">
+        <xs:unique name="unique-key-2"><xs:selector xpath="*"/><xs:field xpath="@key"/></xs:unique>
+      </xs:element>
+      <xs:element name="array" type="f:arrayWithinMapType"/>
+      <xs:element name="string" type="f:stringWithinMapType"/>
+      <xs:element name="number" type="f:numberWithinMapType"/>
+      <xs:element name="boolean" type="f:booleanWithinMapType"/>
+      <xs:element name="null" type="f:nullWithinMapType"/>
+    </xs:choice>
+    <xs:anyAttribute processContents="skip" namespace="##other"/>
+  </xs:complexType>
+
+  <xs:complexType name="mapWithinMapType">
+    <xs:complexContent>
+      <xs:extension base="f:mapType"><xs:attributeGroup ref="f:key-group"/></xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="arrayWithinMapType">
+    <xs:complexContent>
+      <xs:extension base="f:arrayType"><xs:attributeGroup ref="f:key-group"/></xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="stringWithinMapType">
+    <xs:simpleContent>
+      <xs:extension base="f:stringType"><xs:attributeGroup ref="f:key-group"/></xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="numberWithinMapType">
+    <xs:simpleContent>
+      <xs:extension base="f:numberType"><xs:attributeGroup ref="f:key-group"/></xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="booleanWithinMapType">
+    <xs:simpleContent>
+      <xs:extension base="f:booleanType"><xs:attributeGroup ref="f:key-group"/></xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:complexType name="nullWithinMapType">
+    <xs:attributeGroup ref="f:key-group"/>
+  </xs:complexType>
+
+  <!-- C.1: the result of fn:analyze-string -->
+  <xs:element name="analyze-string-result" type="f:analyze-string-result-type"/>
+  <xs:element name="match" type="f:match-type"/>
+  <xs:element name="non-match" type="xs:string"/>
+  <xs:element name="group" type="f:group-type"/>
+
+  <xs:complexType name="analyze-string-result-type" mixed="true">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element ref="f:match"/>
+      <xs:element ref="f:non-match"/>
+    </xs:choice>
+  </xs:complexType>
+  <xs:complexType name="match-type" mixed="true">
+    <xs:sequence><xs:element ref="f:group" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="group-type" mixed="true">
+    <xs:sequence><xs:element ref="f:group" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>
+    <xs:attribute name="nr" type="xs:positiveInteger"/>
+  </xs:complexType>
+</xs:schema>

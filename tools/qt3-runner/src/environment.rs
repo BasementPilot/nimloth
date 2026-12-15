@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pegnix::{Document, Item, Node, Sequence, XPath};
+use pegnix::{Document, Item, Node, RootMode, Schema, Sequence, ValidationOptions, XPath};
 
 use crate::catalog::{attr, children};
 
@@ -27,6 +27,8 @@ pub struct Environment {
     pub default_collation: Option<String>,
     /// Decimal formats as (EQName or `None` for the default, format).
     pub decimal_formats: Vec<(Option<String>, pegnix::DecimalFormat)>,
+    /// The in-scope schema definitions.
+    pub schema: Option<Schema>,
     /// Set when the environment needs a feature Pegnix lacks.
     pub unsupported: Option<String>,
 }
@@ -62,13 +64,55 @@ fn evaluate_select(select: &str) -> Result<Sequence, String> {
         .map_err(|e| format!("cannot evaluate environment expression '{select}': {e}"))
 }
 
+/// The schema that the `<schema>` elements of an environment describe.
+/// Those without a file name a namespace that the processor knows.
+fn load_schema(node: &Node, directory: &Path) -> Result<Option<Schema>, String> {
+    let mut builder = Schema::builder().allow_file_access();
+    let mut any = false;
+    for schema in children(node, "schema") {
+        if attr(&schema, "xsd-version").is_some_and(|v| v == "1.0") {
+            return Err("schema for XSD 1.0 processors only".to_owned());
+        }
+        let document = match attr(&schema, "file") {
+            Some(file) => Document::from_file(directory.join(&file)).map_err(|e| format!("schema {file}: {e}"))?,
+            None => {
+                let uri = attr(&schema, "uri").unwrap_or_default();
+                let import = format!(
+                    "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:import namespace='{uri}'/></xs:schema>"
+                );
+                Document::parse(&import).map_err(|e| e.to_string())?
+            }
+        };
+        builder = builder.schema(&document);
+        any = true;
+    }
+    if !any {
+        return Ok(None);
+    }
+    builder.build().map(Some).map_err(|e| format!("schema: {e}"))
+}
+
+/// Applies the `validation` attribute of a `<source>`.
+fn validated(env: &Environment, source: &Node, document: Document) -> Result<Document, String> {
+    let root = match attr(source, "validation").as_deref() {
+        Some("strict") => RootMode::Strict,
+        Some("lax") => RootMode::Lax,
+        _ => return Ok(document),
+    };
+    let schema = env.schema.as_ref().ok_or("validation without a schema")?;
+    let options = ValidationOptions { root, ..ValidationOptions::default() };
+    schema.assess(&document, &options).and_then(pegnix::Validation::into_document).map_err(|e| e.to_string())
+}
+
 /// Builds an environment from an `<environment>` element.
 pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environment {
     let mut env = Environment::default();
-    // Schema-aware processing is not supported.
-    if children(node, "schema").next().is_some() {
-        env.unsupported = Some("environment uses <schema>".to_owned());
-        return env;
+    match load_schema(node, directory) {
+        Ok(schema) => env.schema = schema,
+        Err(reason) => {
+            env.unsupported = Some(reason);
+            return env;
+        }
     }
     for source in children(node, "source") {
         let role = attr(&source, "role");
@@ -81,6 +125,13 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
             // Malformed documents only reachable through fn:doc are part
             // of error tests: fn:doc reads (and rejects) them itself.
             Err(_) if role.is_none() => continue,
+            Err(e) => {
+                env.unsupported = Some(format!("source {file}: {e}"));
+                return env;
+            }
+        };
+        let document = match validated(&env, &source, document) {
+            Ok(d) => d,
             Err(e) => {
                 env.unsupported = Some(format!("source {file}: {e}"));
                 return env;

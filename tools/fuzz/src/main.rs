@@ -2,9 +2,13 @@
 //! engine. Every input must either succeed or fail with an `Error`; a panic
 //! is a bug. Slow inputs are reported too.
 //!
-//! Usage: `cargo run --release -p pegnix-fuzz -- [ITERATIONS] [SEED]`
+//! Usage: `cargo run --release -p pegnix-fuzz -- [ITERATIONS] [SEED]`, or
+//! `-- schema [ITERATIONS] [SEED]` for XML Schema only (a run without it
+//! spends a tenth of the iterations there).
 
 #![forbid(unsafe_code)]
+
+mod schema;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
@@ -299,10 +303,17 @@ fn main() {
         probe(&kind, depth, stack);
         return;
     }
-    let mut args = first.into_iter().chain(args);
+    let only_schema = first.as_deref() == Some("schema");
+    let mut args = first.filter(|_| !only_schema).into_iter().chain(args);
     let iterations: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(200_000);
     let seed: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0x5EED_1234_ABCD);
-    let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(move || run(iterations, seed));
+    let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+        if only_schema {
+            schema::run(iterations, seed)
+        } else {
+            run(iterations, seed) + schema::run(iterations / 10, seed)
+        }
+    });
     match worker.map(|h| h.join()) {
         Ok(Ok(0)) => println!("no problems found"),
         Ok(Ok(n)) => {

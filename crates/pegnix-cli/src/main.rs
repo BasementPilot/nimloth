@@ -1,11 +1,14 @@
 //! The `pegnix` command-line tool.
 //!
-//! Exit codes: 0 success, 1 expression error (static, type or dynamic),
-//! 2 usage error, 3 input error (unreadable or malformed document).
+//! Exit codes: 0 success, 1 expression error (static, type or dynamic) or
+//! invalid document, 2 usage error, 3 input error (unreadable or malformed
+//! document, invalid schema).
 
 #![forbid(unsafe_code)]
 
 mod args;
+mod input;
+mod validate_command;
 mod xpath_command;
 
 use std::io::Write;
@@ -17,17 +20,19 @@ Born in Franconia. Forged in Rust.
 
 USAGE:
     pegnix xpath [OPTIONS] <EXPRESSION> [FILE | -]
+    pegnix validate --schema XSD [OPTIONS] [FILE | -]...
     pegnix help [COMMAND]
     pegnix --version
     pegnix --help
 
 COMMANDS:
     xpath       Evaluate an XPath 3.1 expression
+    validate    Validate documents against an XML Schema (XSD 1.1)
 
-Run 'pegnix help xpath' for the options of a command.";
+Run 'pegnix help COMMAND' for the options of a command.";
 
 /// Exit status categories.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Status {
     Success = 0,
     ExpressionError = 1,
@@ -56,6 +61,10 @@ fn run(arguments: Vec<String>) -> Status {
                 let _ = writeln!(stdout, "{}", xpath_command::HELP);
                 Status::Success
             }
+            Some("validate") => {
+                let _ = writeln!(stdout, "{}", validate_command::HELP);
+                Status::Success
+            }
             None => {
                 let _ = writeln!(stdout, "{USAGE}");
                 Status::Success
@@ -66,7 +75,8 @@ fn run(arguments: Vec<String>) -> Status {
             }
         },
         "xpath" => xpath_command::run(&arguments[1..], &mut stdout, &mut stderr),
-        "xslt" | "xquery" | "validate" => {
+        "validate" => validate_command::run(&arguments[1..], &mut stdout, &mut stderr),
+        "xslt" | "xquery" => {
             let _ = writeln!(stderr, "pegnix: the '{command}' command is planned but not available yet");
             Status::Usage
         }

@@ -237,17 +237,20 @@ fn tokens(arg: &Sequence) -> Result<Vec<String>> {
 /// `fn:id` and `fn:element-with-id` differ for elements whose own content is
 /// the ID: the former returns the element itself, the latter its parent.
 fn ids(arg: &Sequence, root: &Node, element_with_id: bool) -> Result<Sequence> {
-    let mut found: Vec<Node> = tokens(arg)?
-        .iter()
-        .filter_map(|t| {
-            let node = root.document().element_with_id(t)?;
-            if element_with_id && node.is_id() && node.string_value().trim_matches(is_whitespace) == t {
-                node.parent().filter(|p| p.kind() == NodeKind::Element)
-            } else {
-                Some(node)
-            }
-        })
-        .collect();
+    let document = root.document();
+    let mut found = Vec::new();
+    for t in tokens(arg)? {
+        let owner = document.element_with_id(&t);
+        if element_with_id {
+            found.extend(owner);
+            continue;
+        }
+        // An attribute of the owner, or an element with the ID as content;
+        // the first in document order if there are both.
+        let by_attribute =
+            owner.filter(|o| o.attributes().any(|a| a.is_id() && a.string_value().trim_matches(is_whitespace) == t));
+        found.extend([by_attribute, document.element_with_id_content(&t)].into_iter().flatten().min());
+    }
     found.sort();
     found.dedup();
     Ok(found.into_iter().map(Item::Node).collect())

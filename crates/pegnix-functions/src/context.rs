@@ -112,6 +112,10 @@ pub trait FunctionContext {
             Some(_) => None,
         }
     }
+    /// The in-scope schema definitions, if the host is schema-aware.
+    fn schema(&self) -> Option<&dyn pegnix_xdm::SchemaComponents> {
+        None
+    }
 }
 
 /// Returns the context item or raises `XPDY0002`.

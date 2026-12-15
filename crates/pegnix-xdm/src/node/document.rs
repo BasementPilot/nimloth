@@ -72,6 +72,8 @@ pub(crate) struct DocumentData {
     pub base_uri: Option<Arc<str>>,
     /// ID values and the elements that own them (first occurrence wins).
     pub ids: std::collections::HashMap<Arc<str>, u32>,
+    /// The first element whose own content is the ID.
+    pub element_ids: std::collections::HashMap<Arc<str>, u32>,
     /// Attribute nodes of type IDREF or IDREFS.
     pub idrefs: Vec<u32>,
     /// ID attribute nodes, and elements whose typed value is an ID.
@@ -124,13 +126,20 @@ impl Document {
         ((handle.0 as usize) < self.data.nodes.len()).then(|| Node::new(self.clone(), handle.0))
     }
 
-    /// The element with the ID `id` (from an `xml:id` attribute or an
-    /// attribute declared as `ID` in the DTD), if any.
+    /// The element that the ID `id` identifies: the parent of an `xml:id`
+    /// attribute, of an attribute declared as `ID` in the DTD, or of an
+    /// attribute or element with the schema type `xs:ID`.
     pub fn element_with_id(&self, id: &str) -> Option<Node> {
         self.data.ids.get(id).map(|i| Node::new(self.clone(), *i))
     }
 
-    /// The attributes of type IDREF or IDREFS, in document order.
+    /// The first element whose own typed value is the ID `id` (only in
+    /// validated documents). `fn:id` finds it as well.
+    pub fn element_with_id_content(&self, id: &str) -> Option<Node> {
+        self.data.element_ids.get(id).map(|i| Node::new(self.clone(), *i))
+    }
+
+    /// The nodes of type IDREF or IDREFS, in document order.
     pub fn idref_attributes(&self) -> Vec<Node> {
         self.data.idrefs.iter().map(|i| Node::new(self.clone(), *i)).collect()
     }

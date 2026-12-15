@@ -1,16 +1,18 @@
 //! Schema components (XSD 1.1 Part 1 §2.2, §3).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pegnix_xdm::schema::{AttributeDeclaration, ElementDeclaration};
-use pegnix_xdm::{AtomicValue, QName, SchemaComponents, SchemaType};
+use pegnix_xdm::{AtomicValue, Document, QName, Result, SchemaComponents, SchemaType};
 
 use crate::assertion::Assertion;
 use crate::content::Model;
 use crate::facets::{Facets, values_key};
 use crate::identity::Constraint;
+use crate::validate::{self, ValidationOptions};
 use crate::wildcard::Wildcard;
+use crate::{Schema, functions_document};
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),*) => {$(
@@ -391,5 +393,17 @@ impl SchemaComponents for Components {
 
     fn attribute_declaration(&self, name: &QName) -> Option<Arc<AttributeDeclaration>> {
         self.attribute_declarations.get(name).cloned()
+    }
+
+    fn validate_function_result(&self, result: &Document) -> Result<Document> {
+        let options = ValidationOptions::default();
+        let root = result.root().children().next().and_then(|n| n.name().cloned());
+        // The expression may refer to these types if the schema imports them.
+        if root.is_some_and(|name| self.element_names.contains_key(&name)) {
+            return validate::validate(self, result, &options)?.into_document();
+        }
+        static FUNCTIONS: OnceLock<Result<Schema>> = OnceLock::new();
+        let schema = FUNCTIONS.get_or_init(|| Schema::builder().schema(&functions_document()?).build());
+        schema.as_ref().map_err(Clone::clone)?.validate(result)
     }
 }

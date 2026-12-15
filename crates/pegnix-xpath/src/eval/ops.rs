@@ -2,7 +2,7 @@
 
 use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, negate};
 use pegnix_xdm::types::SequenceType;
-use pegnix_xdm::{AtomicType, AtomicValue, Error, QName, Result, Sequence};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, QName, Result, Sequence};
 
 use super::{Evaluator, Focus, compare, path, single_atomic};
 use crate::ast::CastTarget;
@@ -247,6 +247,12 @@ impl Evaluator<'_> {
 
     pub(super) fn castable(&mut self, expr: &Ir, target: &CastTarget, optional: bool, focus: Option<&Focus>) -> Value {
         let v = self.eval(expr, focus)?;
-        Ok(Sequence::from(self.cast(v, target, optional).is_ok()))
+        // Errors of the operand, atomization included, are not caught.
+        let v: Sequence = v.atomize()?.into_iter().map(Item::Atomic).collect();
+        match self.cast(v, target, optional) {
+            Ok(_) => Ok(Sequence::from(true)),
+            Err(e) if matches!(e.category(), ErrorCategory::Limit | ErrorCategory::Unsupported) => Err(e),
+            Err(_) => Ok(Sequence::from(false)),
+        }
     }
 }

@@ -94,6 +94,17 @@ impl XPathBuilder {
         self
     }
 
+    /// Makes the types and the element and attribute declarations of a
+    /// schema available to the expression (`schema-element(a)`,
+    /// `. instance of element(*, my:type)`, `my:type(...)`), and makes
+    /// `fn:analyze-string` and `fn:json-to-xml` with `validate` return
+    /// typed trees. Documents are not validated on their own: see
+    /// [`crate::Schema::validate`].
+    pub fn schema(mut self, schema: &crate::Schema) -> Self {
+        self.context.set_schema(Some(schema.components()));
+        self
+    }
+
     /// Declares a collation URI that stands for a supported collation
     /// (`target`: the codepoint, HTML ASCII case-insensitive or a UCA
     /// collation URI).

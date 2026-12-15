@@ -64,11 +64,41 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! Documents can be validated against an XML Schema, and expressions can
+//! use its types and declarations:
+//!
+//! ```
+//! use pegnix::{Document, Schema, XPath};
+//!
+//! # fn main() -> Result<(), pegnix::Error> {
+//! let schema = Schema::parse(
+//!     r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+//!          <xs:simpleType name="price">
+//!            <xs:restriction base="xs:decimal"><xs:minInclusive value="0"/></xs:restriction>
+//!          </xs:simpleType>
+//!          <xs:element name="prices">
+//!            <xs:complexType><xs:sequence>
+//!              <xs:element name="p" type="price" maxOccurs="unbounded"/>
+//!            </xs:sequence></xs:complexType>
+//!          </xs:element>
+//!        </xs:schema>"#,
+//! )?;
+//! let typed = schema.validate(&Document::parse("<prices><p>9.5</p><p>10</p></prices>")?)?;
+//! let expression = XPath::builder().schema(&schema).compile("max(//element(*, price))")?;
+//! assert_eq!(expression.evaluate(&typed)?.first().map(|i| i.string_value()).transpose()?.as_deref(), Some("10"));
+//!
+//! let invalid = schema.validate(&Document::parse("<prices><p>-1</p></prices>")?);
+//! assert_eq!(invalid.map_err(|e| e.code().local_name().to_owned()).err().as_deref(), Some("PGNX0007"));
+//! # Ok(())
+//! # }
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod document;
+mod schema;
 mod xpath;
 
 pub use document::Document;
@@ -84,6 +114,8 @@ pub use pegnix_xdm::{
 pub use pegnix_xdm::{FunctionItem, XdmArray, XdmMap};
 pub use pegnix_xml::{Method, OutputParams, ParseOptions, serialize_adaptive, serialize_node, serialize_sequence};
 pub use pegnix_xpath::EvaluationLimits;
+pub use pegnix_xsd::{RootMode, ValidationOptions, Violation};
+pub use schema::{Schema, SchemaBuilder, Validation};
 pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 
 /// The Pegnix version.

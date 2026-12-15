@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use pegnix_xdm::uri::file_uri_to_path;
 use pegnix_xdm::{Document, Error, Item, Result};
 
 /// The resources of a dynamic context.
@@ -95,7 +96,7 @@ impl Resources {
             return Some(Ok(b.clone()));
         }
         if self.file_access {
-            if let Some(path) = file_path(uri) {
+            if let Some(path) = file_uri_to_path(uri) {
                 return Some(std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}")));
             }
         }
@@ -109,7 +110,7 @@ impl Resources {
             return Some(Ok(items.clone()));
         }
         let uri = uri.filter(|u| self.file_access && u.ends_with('/'))?;
-        let dir = file_path(uri)?;
+        let dir = file_uri_to_path(uri)?;
         let entries = std::fs::read_dir(&dir).ok()?;
         let mut names: Vec<String> = entries
             .filter_map(|e| e.ok())
@@ -159,49 +160,6 @@ impl Resources {
     pub fn environment(&self) -> &[(String, String)] {
         &self.environment
     }
-}
-
-/// The file-system path of a `file:` URI (percent-decoded). Only local
-/// absolute paths are accepted: a host name, or a path that Windows would
-/// take for a network share or device (`//server/share`), would turn a
-/// file access into a network access.
-fn file_path(uri: &str) -> Option<String> {
-    let path = decode_file_path(uri)?;
-    let separator = |b: &u8| matches!(b, b'/' | b'\\');
-    let bytes = path.as_bytes();
-    if bytes.contains(&0) || (bytes.first().is_some_and(separator) && bytes.get(1).is_some_and(separator)) {
-        return None;
-    }
-    Some(path)
-}
-
-fn decode_file_path(uri: &str) -> Option<String> {
-    let rest = match uri.strip_prefix("file://") {
-        Some(rest) => rest.strip_prefix("localhost").filter(|r| r.starts_with('/')).unwrap_or(rest),
-        None => uri.strip_prefix("file:")?,
-    };
-    if !rest.starts_with('/') {
-        return None;
-    }
-    // `file:///C:/x` → `C:/x` on Windows; keep the leading slash elsewhere.
-    let rest = match rest.as_bytes() {
-        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => &rest[1..],
-        _ => rest,
-    };
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// Decodes a text resource (F&O 3.1 §14.6.5): `encoding` is used if given;
@@ -255,25 +213,6 @@ pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn file_paths() {
-        assert_eq!(file_path("file:///C:/a%20b/c.txt").as_deref(), Some("C:/a b/c.txt"));
-        assert_eq!(file_path("file:///tmp/x").as_deref(), Some("/tmp/x"));
-        assert_eq!(file_path("file:/tmp/x").as_deref(), Some("/tmp/x"));
-        assert_eq!(file_path("file://localhost/tmp/x").as_deref(), Some("/tmp/x"));
-        for rejected in [
-            "http://x/y",
-            "file://server/share/x",
-            "file:////server/share/x",
-            "file:///%5Cserver%5Cshare",
-            "file:///%2Fserver/share",
-            "file:relative",
-            "file:///tmp/x%00.txt",
-        ] {
-            assert_eq!(file_path(rejected), None, "{rejected}");
-        }
-    }
 
     #[test]
     fn decoding() {

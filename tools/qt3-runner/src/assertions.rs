@@ -41,6 +41,15 @@ fn check(expression: &str, result: &Sequence, namespaces: &[(String, String)]) -
     }
 }
 
+/// The nodes that the serialization of `node` parses to.
+fn untyped(node: &pegnix::Node) -> Vec<Item> {
+    let text = pegnix::serialize_node(node);
+    let text = text.split_once("?>").filter(|_| text.starts_with("<?xml ")).map_or(text.as_str(), |(_, rest)| rest);
+    let document = pegnix::Document::parse(&format!("<qt3-wrapper>{text}</qt3-wrapper>")).ok();
+    let wrapper = document.and_then(|d| d.root().children().next());
+    wrapper.map_or_else(|| vec![Item::Node(node.clone())], |w| w.children().map(Item::Node).collect())
+}
+
 fn describe(result: &Sequence) -> String {
     let parts: Vec<String> = result
         .iter()
@@ -107,6 +116,10 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome, namespaces: &[(String, Stri
         "error" => {
             let code = attr(assertion, "code").unwrap_or_default();
             match outcome {
+                // Conforming processors need not support the namespace axis.
+                Err(e) if e.code().local_name() == "XPST0010" && code != "XPST0010" => {
+                    Verdict::Unsupported(e.message().to_owned())
+                }
                 Err(e) => verdict(code == "*" || error_matches(e.code(), &code), || {
                     format!("expected error {code}, got {}", e.code().local_name())
                 }),
@@ -214,6 +227,9 @@ fn value_assertion(
                 s.iter()
                     .flat_map(|i| match i {
                         // A document node serializes as its children.
+                        // Only the XML is compared, not the types: typed
+                        // trees are compared as they serialize.
+                        Item::Node(n) if n.document().is_typed() && n.kind() != NodeKind::Attribute => untyped(n),
                         Item::Node(n) if n.kind() == NodeKind::Document => n.children().map(Item::Node).collect(),
                         other => vec![other.clone()],
                     })

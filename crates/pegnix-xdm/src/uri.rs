@@ -188,6 +188,49 @@ pub fn file_path_to_uri(path: &str) -> String {
     out
 }
 
+/// The file-system path of a `file:` URI (percent-decoded). Only local
+/// absolute paths are accepted: a host name, or a path that Windows would
+/// take for a network share or device (`//server/share`), would turn a
+/// file access into a network access.
+pub fn file_uri_to_path(uri: &str) -> Option<String> {
+    let path = decode_file_path(uri)?;
+    let separator = |b: &u8| matches!(b, b'/' | b'\\');
+    let bytes = path.as_bytes();
+    if bytes.contains(&0) || (bytes.first().is_some_and(separator) && bytes.get(1).is_some_and(separator)) {
+        return None;
+    }
+    Some(path)
+}
+
+fn decode_file_path(uri: &str) -> Option<String> {
+    let rest = match uri.strip_prefix("file://") {
+        Some(rest) => rest.strip_prefix("localhost").filter(|r| r.starts_with('/')).unwrap_or(rest),
+        None => uri.strip_prefix("file:")?,
+    };
+    if !rest.starts_with('/') {
+        return None;
+    }
+    // `file:///C:/x` → `C:/x` on Windows; keep the leading slash elsewhere.
+    let rest = match rest.as_bytes() {
+        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => &rest[1..],
+        _ => rest,
+    };
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +275,24 @@ mod tests {
         assert_eq!(file_path_to_uri("/tmp/x.xml"), "file:///tmp/x.xml");
         assert!(is_absolute("file:///x"));
         assert!(!is_absolute("a/b"));
+    }
+
+    #[test]
+    fn file_paths() {
+        assert_eq!(file_uri_to_path("file:///C:/a%20b/c.txt").as_deref(), Some("C:/a b/c.txt"));
+        assert_eq!(file_uri_to_path("file:///tmp/x").as_deref(), Some("/tmp/x"));
+        assert_eq!(file_uri_to_path("file:/tmp/x").as_deref(), Some("/tmp/x"));
+        assert_eq!(file_uri_to_path("file://localhost/tmp/x").as_deref(), Some("/tmp/x"));
+        for rejected in [
+            "http://x/y",
+            "file://server/share/x",
+            "file:////server/share/x",
+            "file:///%5Cserver%5Cshare",
+            "file:///%2Fserver/share",
+            "file:relative",
+            "file:///tmp/x%00.txt",
+        ] {
+            assert_eq!(file_uri_to_path(rejected), None, "{rejected}");
+        }
     }
 }

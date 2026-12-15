@@ -240,7 +240,11 @@ fn fn_analyze_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
         b.end_element()?;
     }
     b.end_element()?;
-    let doc = b.finish()?;
+    let mut doc = b.finish()?;
+    // A schema-aware processor returns a validated tree (F&O 3.1 §5.6.6).
+    if let Some(schema) = ctx.schema() {
+        doc = schema.validate_function_result(&doc)?;
+    }
     let element = doc.root().children().next().ok_or_else(|| Error::new("FOER0000", "empty analyze-string result"))?;
     Ok(Sequence::from(Item::Node(element)))
 }

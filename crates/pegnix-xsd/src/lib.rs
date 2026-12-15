@@ -45,7 +45,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use pegnix_xdm::{Document, NodeKind, Result, SchemaComponents};
+use pegnix_xdm::{Document, NodeKind, Result, SchemaComponents, namespaces};
 use pegnix_xml::{ParseOptions, parse_str};
 
 pub use validate::{RootMode, Validation, ValidationOptions, Violation};
@@ -118,6 +118,11 @@ impl Schema {
     }
 }
 
+/// The schema for the results of built-in functions (F&O 3.1 appendix C).
+fn functions_document() -> Result<Document> {
+    parse_str(include_str!("functions.xsd"), &ParseOptions::default())
+}
+
 /// Assembles a [`Schema`] from documents.
 #[derive(Default)]
 pub struct SchemaBuilder {
@@ -184,6 +189,10 @@ impl loader::Source for SchemaBuilder {
                     && r.attribute(None, "targetNamespace").map(|a| a.string_value()).as_deref() == namespace
             })
         };
-        self.available.iter().find(target).cloned()
+        let registered = self.available.iter().find(target).cloned();
+        match namespace {
+            Some(namespaces::FN) if registered.is_none() => functions_document().ok(),
+            _ => registered,
+        }
     }
 }

@@ -77,6 +77,10 @@ impl FunctionContext for CallContext<'_, '_> {
         self.eval.env.namespaces.get(prefix).map(String::as_str)
     }
 
+    fn schema(&self) -> Option<&dyn pegnix_xdm::SchemaComponents> {
+        self.eval.env.schema.map(std::convert::AsRef::as_ref)
+    }
+
     fn decimal_format(&self, name: Option<&QName>) -> Option<pegnix_functions::DecimalFormat> {
         match self.eval.env.decimal_formats.get(&name.cloned()) {
             Some(f) => Some(f.clone()),

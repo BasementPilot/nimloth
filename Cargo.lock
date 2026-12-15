@@ -10,6 +10,7 @@ dependencies = [
  "pegnix-xdm",
  "pegnix-xml",
  "pegnix-xpath",
+ "pegnix-xsd",
 ]
 
 [[package]]

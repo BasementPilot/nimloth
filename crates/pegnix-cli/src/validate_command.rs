@@ -1,0 +1,110 @@
+//! `pegnix validate`.
+
+use std::io::Write;
+
+use pegnix::{RootMode, ValidationOptions};
+
+use crate::Status;
+use crate::args::{Spec, parse};
+use crate::input::{load, load_schema};
+
+pub(crate) const HELP: &str = "\
+Validate documents against an XML Schema (XSD 1.1).
+
+USAGE:
+    pegnix validate --schema XSD [OPTIONS] [FILE | -]...
+
+Without FILE only the schema is checked. Schema documents that XSD
+includes or imports are read from the file system, never from the network.
+
+OPTIONS:
+    -s, --schema XSD      A schema document; may be repeated
+        --lax             Accept document elements that the schema does
+                          not declare, and validate what it does declare
+        --max-errors N    Stop after N violations per document (default 100)
+    -q, --quiet           Print nothing, only set the exit status
+    -h, --help            Print this help
+
+Each violation is printed on its own line as
+'FILE: RULE: MESSAGE (at PATH)', where RULE is the name of the violated
+rule in the XSD specification.
+
+EXIT STATUS:
+    0 valid, 1 not valid, 2 usage error, 3 input error (unreadable or
+    malformed document, or a schema that is not valid)";
+
+const SPECS: &[Spec] = &[
+    Spec { name: "--schema", aliases: &["-s"], takes_value: true },
+    Spec { name: "--max-errors", aliases: &[], takes_value: true },
+    Spec { name: "--lax", aliases: &[], takes_value: false },
+    Spec { name: "--quiet", aliases: &["-q"], takes_value: false },
+    Spec { name: "--help", aliases: &["-h"], takes_value: false },
+];
+
+fn usage_error(stderr: &mut dyn Write, message: &str) -> Status {
+    let _ = writeln!(stderr, "pegnix validate: {message}\nRun 'pegnix help validate' for usage.");
+    Status::Usage
+}
+
+pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> Status {
+    let parsed = match parse(arguments, SPECS) {
+        Ok(p) => p,
+        Err(message) => return usage_error(stderr, &message),
+    };
+    let flag = |name: &str| parsed.flags.iter().any(|f| f == name);
+    if flag("--help") {
+        let _ = writeln!(stdout, "{HELP}");
+        return Status::Success;
+    }
+    let mut schemas = Vec::new();
+    let mut options = ValidationOptions::default();
+    if flag("--lax") {
+        options.root = RootMode::Lax;
+    }
+    for (option, value) in &parsed.options {
+        if option == "--schema" {
+            schemas.push(value.as_str());
+            continue;
+        }
+        match value.parse() {
+            Ok(n) if n > 0 => options.max_violations = n,
+            _ => return usage_error(stderr, &format!("--max-errors expects a positive number, got '{value}'")),
+        }
+    }
+    if schemas.is_empty() {
+        return usage_error(stderr, "missing --schema");
+    }
+    if schemas.iter().copied().chain(parsed.positionals.iter().map(String::as_str)).filter(|p| *p == "-").count() > 1 {
+        return usage_error(stderr, "standard input can only be read once");
+    }
+    let schema = match load_schema(schemas) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(stderr, "error: {e}");
+            return Status::Input;
+        }
+    };
+    let mut status = Status::Success;
+    for path in &parsed.positionals {
+        match load(path).and_then(|d| schema.assess(&d, &options)) {
+            Ok(validation) if validation.is_valid() => {
+                if !flag("--quiet") {
+                    let _ = writeln!(stdout, "{path}: valid");
+                }
+            }
+            Ok(validation) => {
+                if !flag("--quiet") {
+                    for violation in validation.violations() {
+                        let _ = writeln!(stdout, "{path}: {violation}");
+                    }
+                }
+                status = status.max(Status::ExpressionError);
+            }
+            Err(e) => {
+                let _ = writeln!(stderr, "error: {path}: {e}");
+                status = Status::Input;
+            }
+        }
+    }
+    status
+}

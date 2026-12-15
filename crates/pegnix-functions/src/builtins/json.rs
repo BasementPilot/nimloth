@@ -63,6 +63,7 @@ struct JsonOptions {
     escape: bool,
     fallback: Option<Item>,
     duplicates: Duplicates,
+    validate: bool,
 }
 
 fn json_options(options: Option<&Sequence>, xml: bool) -> Result<JsonOptions> {
@@ -76,6 +77,7 @@ fn json_options(options: Option<&Sequence>, xml: bool) -> Result<JsonOptions> {
     let validate = if xml { bool_option(options, "validate", false)? } else { false };
     let duplicates = match string_option(options, "duplicates")?.as_deref() {
         None if xml && !validate => Duplicates::Retain,
+        None if xml => Duplicates::Reject,
         None => Duplicates::UseFirst,
         Some("reject") => Duplicates::Reject,
         Some("use-first") => Duplicates::UseFirst,
@@ -85,10 +87,7 @@ fn json_options(options: Option<&Sequence>, xml: bool) -> Result<JsonOptions> {
             return Err(Error::new("FOJS0005", format!("invalid value '{other}' for the 'duplicates' option")));
         }
     };
-    if validate {
-        return Err(Error::new("FOJS0004", "validation requires a schema-aware processor"));
-    }
-    Ok(JsonOptions { escape, fallback, duplicates })
+    Ok(JsonOptions { escape, fallback, duplicates, validate })
 }
 
 /// Renders a decoded JSON string according to the `escape` and `fallback`
@@ -220,6 +219,9 @@ fn fn_name(local: &str) -> QName {
 
 fn fn_json_to_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let options = json_options(a.get(1), true)?;
+    if options.validate && ctx.schema().is_none() {
+        return Err(Error::new("FOJS0004", "validation requires a schema (see XPathBuilder::schema)"));
+    }
     let Some(text) = opt_string(&a[0]) else {
         return Ok(Sequence::empty());
     };
@@ -290,7 +292,10 @@ fn fn_json_to_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
         }
         Ok(())
     })?;
-    let doc = b.finish()?;
+    let mut doc = b.finish()?;
+    if let (true, Some(schema)) = (options.validate, ctx.schema()) {
+        doc = schema.validate_function_result(&doc)?;
+    }
     Ok(Sequence::from(Item::Node(doc.root())))
 }
 

@@ -1,14 +1,12 @@
 //! `pegnix xpath`.
 
-use std::io::{Read, Write};
+use std::io::Write;
 
-use pegnix::{
-    AtomicValue, Document, ErrorCategory, Item, NodeKind, ParseOptions, Sequence, XPath, serialize_adaptive,
-    serialize_node,
-};
+use pegnix::{AtomicValue, ErrorCategory, Item, NodeKind, Sequence, XPath, serialize_adaptive, serialize_node};
 
 use crate::Status;
 use crate::args::{Spec, parse};
+use crate::input::{load, load_schema};
 
 pub(crate) const HELP: &str = "\
 Evaluate an XPath 3.1 expression.
@@ -23,6 +21,8 @@ OPTIONS:
     -n, --namespace PREFIX=URI   Declare a namespace prefix
     -v, --var NAME=VALUE         Bind external variable $NAME to VALUE
                                  (as xs:untypedAtomic)
+    -s, --schema XSD             Validate FILE against this schema and use its
+                                 types in the expression; may be repeated
         --explain                Print the compiled expression tree
     -h, --help                   Print this help
 
@@ -39,6 +39,7 @@ const STACK_BUDGET: usize = 64 * 1024 * 1024;
 const SPECS: &[Spec] = &[
     Spec { name: "--namespace", aliases: &["-n"], takes_value: true },
     Spec { name: "--var", aliases: &["-v"], takes_value: true },
+    Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--explain", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
@@ -52,7 +53,7 @@ fn report(stderr: &mut dyn Write, error: &pegnix::Error) -> Status {
     let _ = writeln!(stderr, "error: {error}");
     match error.category() {
         ErrorCategory::Input => Status::Input,
-        _ if error.code().local_name() == "PGNX0004" => Status::Input,
+        _ if matches!(error.code().local_name(), "PGNX0004" | "PGNX0006" | "PGNX0007") => Status::Input,
         _ => Status::ExpressionError,
     }
 }
@@ -82,8 +83,20 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         base.push('/');
         builder = builder.base_uri(&base);
     }
+    let schemas: Vec<&str> =
+        parsed.options.iter().filter(|(name, _)| name == "--schema").map(|(_, path)| path.as_str()).collect();
+    let schema = match schemas.is_empty() {
+        true => None,
+        false => match load_schema(schemas) {
+            Ok(s) => Some(s),
+            Err(e) => return report(stderr, &e),
+        },
+    };
+    if let Some(s) = &schema {
+        builder = builder.schema(s);
+    }
     let mut variables = Vec::new();
-    for (option, value) in &parsed.options {
+    for (option, value) in parsed.options.iter().filter(|(name, _)| name != "--schema") {
         let Some((name, value)) = value.split_once('=') else {
             return usage_error(stderr, &format!("{option} expects NAME=VALUE, got '{value}'"));
         };
@@ -111,7 +124,10 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
 
     let document = match input {
         None => None,
-        Some(path) => match load(path) {
+        Some(path) => match load(path).and_then(|d| match &schema {
+            Some(s) => s.validate(&d),
+            None => Ok(d),
+        }) {
             Ok(d) => Some(d),
             Err(e) => return report(stderr, &e),
         },
@@ -142,18 +158,6 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             Status::Success
         }
         Err(e) => report(stderr, &e),
-    }
-}
-
-fn load(path: &str) -> pegnix::Result<Document> {
-    if path == "-" {
-        let mut bytes = Vec::new();
-        std::io::stdin().read_to_end(&mut bytes).map_err(|e| {
-            pegnix::Error::pegnix(pegnix::PegnixCode::Resource, format!("cannot read standard input: {e}"))
-        })?;
-        Document::parse_bytes(&bytes, &ParseOptions::default())
-    } else {
-        Document::from_file(path)
     }
 }
 
