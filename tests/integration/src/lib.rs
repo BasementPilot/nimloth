@@ -31,6 +31,7 @@ pub fn eval(document: &Document, xpath: &str) -> Result<String> {
                 },
             },
             Item::Atomic(a) => a.string_value(),
+            other => other.describe(),
         })
         .collect::<Vec<_>>()
         .join(" "))

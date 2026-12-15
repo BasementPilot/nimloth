@@ -7,15 +7,21 @@
 
 mod explain;
 mod fold;
+mod functions;
 mod infer;
 pub(crate) mod ir;
 pub(crate) mod types;
 
 use pegnix_xdm::{AtomicType, AtomicValue, Error, QName, Result, Sequence, namespaces};
 
-use crate::ast::{BinaryOp, CastTarget, Expr, ExprKind};
+use crate::ast::{BinaryOp, Expr, ExprKind};
 use crate::static_context::StaticContext;
 pub(crate) use explain::explain;
+
+/// The constructor-function target for `xs:T` (shared with the evaluator).
+pub(crate) fn constructor_target(name: &QName) -> Option<crate::ast::CastTarget> {
+    Compiler::constructor_target(name)
+}
 use ir::{Ir, IrKind, NodeComparison, SetOp};
 
 /// Maximum depth of the expression tree accepted by the compiler.
@@ -32,16 +38,28 @@ pub(crate) struct Compiled {
 
 pub(crate) fn compile(expr: &Expr, context: &StaticContext) -> Result<Compiled> {
     let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
-    let mut compiler = Compiler { context, scopes: Vec::new(), slots: 0, externals: Vec::new(), depth: 0, guard };
+    let mut compiler = Compiler { context, frames: vec![Frame::default()], externals: Vec::new(), depth: 0, guard };
     let mut ir = compiler.compile(expr)?;
-    infer::annotate(&mut ir, compiler.slots, context.max_stack_bytes())?;
-    Ok(Compiled { ir, externals: compiler.externals, slots: compiler.slots })
+    let slots = compiler.frames.first().map_or(0, |f| f.next_slot);
+    infer::annotate(&mut ir, slots, context.max_stack_bytes())?;
+    Ok(Compiled { ir, externals: compiler.externals, slots })
+}
+
+/// The variables of one function body (the main expression is frame 0;
+/// each inline function opens a new frame).
+#[derive(Default)]
+struct Frame {
+    /// In-scope variables, innermost last, with their slots.
+    scopes: Vec<(QName, usize)>,
+    /// Outer variables used by this frame: name, how to read the value in
+    /// the enclosing frame, and the slot it is copied into.
+    captures: Vec<(QName, Ir, usize)>,
+    next_slot: usize,
 }
 
 struct Compiler<'a> {
     context: &'a StaticContext,
-    scopes: Vec<QName>,
-    slots: usize,
+    frames: Vec<Frame>,
     externals: Vec<QName>,
     depth: usize,
     guard: pegnix_xdm::stack::StackGuard,
@@ -62,13 +80,57 @@ impl Compiler<'_> {
         Ok(fold::fold(ir?, self.context))
     }
 
+    fn frame(&mut self) -> &mut Frame {
+        if self.frames.is_empty() {
+            self.frames.push(Frame::default());
+        }
+        let last = self.frames.len() - 1;
+        &mut self.frames[last]
+    }
+
+    /// Declares a variable in the current frame, returning its slot.
+    fn declare(&mut self, var: &QName) -> usize {
+        let frame = self.frame();
+        let slot = frame.next_slot;
+        frame.next_slot += 1;
+        frame.scopes.push((var.clone(), slot));
+        slot
+    }
+
     fn bind<T>(&mut self, var: &QName, f: impl FnOnce(&mut Self, usize) -> Result<T>) -> Result<T> {
-        self.scopes.push(var.clone());
-        let slot = self.scopes.len() - 1;
-        self.slots = self.slots.max(self.scopes.len());
+        let slot = self.declare(var);
         let result = f(self, slot);
-        self.scopes.pop();
+        self.frame().scopes.pop();
         result
+    }
+
+    fn push_frame(&mut self) {
+        self.frames.push(Frame::default());
+    }
+
+    fn pop_frame(&mut self) -> Frame {
+        self.frames.pop().unwrap_or_default()
+    }
+
+    /// Resolves a local variable as seen from frame `index`, capturing it
+    /// from enclosing frames as needed.
+    fn resolve_local(&mut self, name: &QName, index: usize) -> Option<IrKind> {
+        let frame = &self.frames[index];
+        if let Some((_, slot)) = frame.scopes.iter().rev().find(|(v, _)| v == name) {
+            return Some(IrKind::LocalVar { slot: *slot, name: name.clone() });
+        }
+        if let Some((_, _, slot)) = frame.captures.iter().find(|(v, _, _)| v == name) {
+            return Some(IrKind::LocalVar { slot: *slot, name: name.clone() });
+        }
+        if index == 0 {
+            return None;
+        }
+        let outer = self.resolve_local(name, index - 1)?;
+        let frame = &mut self.frames[index];
+        let slot = frame.next_slot;
+        frame.next_slot += 1;
+        frame.captures.push((name.clone(), Ir::new(outer, pegnix_xdm::Span::default()), slot));
+        Some(IrKind::LocalVar { slot, name: name.clone() })
     }
 
     /// Dispatches on the expression kind. The work is done in small helper
@@ -84,6 +146,14 @@ impl Compiler<'_> {
             | ExprKind::CastableAs { .. } => self.typed(expr)?,
             ExprKind::Filter { .. } | ExprKind::Path { .. } | ExprKind::SimpleMap { .. } => self.pair(expr)?,
             ExprKind::FunctionCall { name, args } => self.function_call(name, args)?,
+            ExprKind::NamedFunctionRef { .. }
+            | ExprKind::PartialCall { .. }
+            | ExprKind::DynamicCall { .. }
+            | ExprKind::InlineFunction { .. }
+            | ExprKind::MapConstructor(_)
+            | ExprKind::SquareArray(_)
+            | ExprKind::CurlyArray(_)
+            | ExprKind::Lookup { .. } => self.function_expr(expr)?,
             _ => self.other(expr)?,
         };
         Ok(Ir::new(kind, expr.span))
@@ -91,10 +161,10 @@ impl Compiler<'_> {
 
     fn other(&mut self, expr: &Expr) -> Result<IrKind> {
         Ok(match &expr.kind {
-            ExprKind::Integer(i) => IrKind::Const(Sequence::from(AtomicValue::integer(i.clone()))),
-            ExprKind::Decimal(d) => IrKind::Const(Sequence::from(AtomicValue::Decimal(d.clone()))),
-            ExprKind::Double(d) => IrKind::Const(Sequence::from(AtomicValue::Double(*d))),
-            ExprKind::String(s) => IrKind::Const(Sequence::from(AtomicValue::string(s.clone()))),
+            ExprKind::Integer(i) => IrKind::Const(Box::new(Sequence::from(AtomicValue::integer(i.clone())))),
+            ExprKind::Decimal(d) => IrKind::Const(Box::new(Sequence::from(AtomicValue::Decimal(d.clone())))),
+            ExprKind::Double(d) => IrKind::Const(Box::new(Sequence::from(AtomicValue::Double(*d)))),
+            ExprKind::String(s) => IrKind::Const(Box::new(Sequence::from(AtomicValue::string(s.clone())))),
             ExprKind::ContextItem => IrKind::ContextItem,
             ExprKind::Root => IrKind::Root,
             ExprKind::VarRef(name) => self.variable(name)?,
@@ -103,7 +173,7 @@ impl Compiler<'_> {
             }
             ExprKind::Step { axis, test, predicates } => IrKind::Step {
                 axis: *axis,
-                test: (**test).clone(),
+                test: test.clone(),
                 predicates: predicates.iter().map(|p| self.compile(p)).collect::<Result<_>>()?,
             },
             ExprKind::Unary { negate, operand } => {
@@ -175,9 +245,9 @@ impl Compiler<'_> {
     fn typed(&mut self, expr: &Expr) -> Result<IrKind> {
         Ok(match &expr.kind {
             ExprKind::InstanceOf { expr, ty } => {
-                IrKind::InstanceOf { expr: boxed(self.compile(expr)?), ty: (**ty).clone() }
+                IrKind::InstanceOf { expr: boxed(self.compile(expr)?), ty: ty.clone() }
             }
-            ExprKind::TreatAs { expr, ty } => IrKind::TreatAs { expr: boxed(self.compile(expr)?), ty: (**ty).clone() },
+            ExprKind::TreatAs { expr, ty } => IrKind::TreatAs { expr: boxed(self.compile(expr)?), ty: ty.clone() },
             ExprKind::CastAs { expr, target, optional } => {
                 IrKind::Cast { expr: boxed(self.compile(expr)?), target: *target, optional: *optional }
             }
@@ -189,8 +259,10 @@ impl Compiler<'_> {
     }
 
     fn variable(&mut self, name: &QName) -> Result<IrKind> {
-        if let Some(slot) = self.scopes.iter().rposition(|v| v == name) {
-            return Ok(IrKind::LocalVar { slot, name: name.clone() });
+        if !self.frames.is_empty() {
+            if let Some(kind) = self.resolve_local(name, self.frames.len() - 1) {
+                return Ok(kind);
+            }
         }
         if self.context.variables().contains(name) {
             let index = match self.externals.iter().position(|v| v == name) {
@@ -209,14 +281,7 @@ impl Compiler<'_> {
         // Constructor functions for atomic types (§3.18.1.1 of XPath 3.1,
         // F&O §18): xs:T($arg) is equivalent to `$arg cast as xs:T?`.
         if name.namespace() == Some(namespaces::XS) {
-            let target = match name.local_name() {
-                "numeric" => Some(CastTarget::Numeric),
-                "error" => Some(CastTarget::Error),
-                "NMTOKENS" => Some(CastTarget::List(AtomicType::NmToken)),
-                "IDREFS" => Some(CastTarget::List(AtomicType::IdRef)),
-                "ENTITIES" => Some(CastTarget::List(AtomicType::Entity)),
-                _ => AtomicType::from_qname(name).filter(|t| *t != AtomicType::AnyAtomic).map(CastTarget::Atomic),
-            };
+            let target = Self::constructor_target(name);
             if let Some(target) = target {
                 if args.len() != 1 {
                     return Err(Error::new(

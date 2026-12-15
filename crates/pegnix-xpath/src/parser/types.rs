@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use pegnix_xdm::chars::{collapse_whitespace, is_ncname};
-use pegnix_xdm::types::{ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};
+use pegnix_xdm::types::{FunctionTest, ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, Error, QName, Result, Span, namespaces};
 
 use super::Parser;
@@ -55,9 +55,7 @@ impl Parser<'_> {
                         self.expect_sym(Sym::RParen)?;
                         return Ok(ItemType::AnyItem);
                     }
-                    "function" | "map" | "array" => {
-                        return Err(self.unsupported("function, map and array types", span));
-                    }
+                    "function" | "map" | "array" => return self.function_type(&n),
                     k if super::path::KIND_TEST_NAMES.contains(&k) => return Ok(ItemType::Kind(self.kind_test()?)),
                     other => {
                         return Err(
@@ -75,6 +73,52 @@ impl Parser<'_> {
             return Ok(ItemType::NoValue(name));
         }
         Ok(ItemType::Atomic(atomic_type(&name, self.last_span())?))
+    }
+
+    /// `FunctionTest`, `MapTest` and `ArrayTest` (§2.5.5.7–9).
+    #[inline(never)]
+    fn function_type(&mut self, keyword: &str) -> Result<ItemType> {
+        self.advance();
+        self.expect_sym(Sym::LParen)?;
+        if self.eat_sym(Sym::Star) {
+            self.expect_sym(Sym::RParen)?;
+            return Ok(match keyword {
+                "function" => ItemType::AnyFunction,
+                "map" => ItemType::AnyMap,
+                _ => ItemType::AnyArray,
+            });
+        }
+        match keyword {
+            "function" => {
+                let mut params = Vec::new();
+                if !self.at_sym(Sym::RParen) {
+                    loop {
+                        params.push(self.sequence_type()?);
+                        if !self.eat_sym(Sym::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect_sym(Sym::RParen)?;
+                self.expect_keyword("as")?;
+                let result = self.sequence_type()?;
+                Ok(ItemType::TypedFunction(Box::new(FunctionTest { params, result })))
+            }
+            "map" => {
+                let span = self.span();
+                let name = self.eqname(NameKind::Element)?;
+                let key = atomic_type(&name, span)?;
+                self.expect_sym(Sym::Comma)?;
+                let value = self.sequence_type()?;
+                self.expect_sym(Sym::RParen)?;
+                Ok(ItemType::TypedMap(Box::new((key, value))))
+            }
+            _ => {
+                let member = self.sequence_type()?;
+                self.expect_sym(Sym::RParen)?;
+                Ok(ItemType::TypedArray(Box::new(member)))
+            }
+        }
     }
 
     /// `SingleType ::= SimpleTypeName "?"?`

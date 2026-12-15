@@ -99,9 +99,75 @@ pub enum BinaryOp {
     Except,
 }
 
+/// The key of a lookup (`?name`, `?1`, `?(expr)`, `?*`).
+#[derive(Clone, Debug)]
+pub enum KeySpecifier {
+    /// An NCName key: a string key for maps.
+    Name(Arc<str>),
+    /// An integer key.
+    Integer(Integer),
+    /// A parenthesized expression.
+    Expr(Box<Expr>),
+    /// `*`: all values.
+    Wildcard,
+}
+
+/// A parameter of an inline function.
+#[derive(Clone, Debug)]
+pub struct Param {
+    /// The parameter name.
+    pub name: QName,
+    /// The declared type (`item()*` when absent).
+    pub ty: Option<SequenceType>,
+}
+
 /// Expression kinds.
 #[derive(Clone, Debug)]
 pub enum ExprKind {
+    /// `name#arity`
+    NamedFunctionRef {
+        /// The function name.
+        name: Box<QName>,
+        /// The arity.
+        arity: usize,
+    },
+    /// `function($a as T) as R { body }`
+    InlineFunction {
+        /// Parameters.
+        params: Vec<Param>,
+        /// Declared result type.
+        result: Option<Box<SequenceType>>,
+        /// The body (an empty body is the empty sequence).
+        body: Box<Expr>,
+    },
+    /// `f(args)` where `f` is an expression; `None` arguments are `?`
+    /// placeholders (partial application).
+    DynamicCall {
+        /// The function expression.
+        function: Box<Expr>,
+        /// Arguments.
+        args: Vec<Option<Expr>>,
+    },
+    /// A static function call with `?` placeholders.
+    PartialCall {
+        /// The function name.
+        name: Box<QName>,
+        /// Arguments; `None` for placeholders.
+        args: Vec<Option<Expr>>,
+    },
+    /// `map { k : v, ... }`
+    MapConstructor(Vec<(Expr, Expr)>),
+    /// `[a, b]` (each expression is one member).
+    SquareArray(Vec<Expr>),
+    /// `array { e }` (each item of `e` is one member).
+    CurlyArray(Box<Expr>),
+    /// `base?key`; `None` base is the unary lookup on the context item.
+    Lookup {
+        /// The looked-up expression (`None` for unary lookup).
+        base: Option<Box<Expr>>,
+        /// The key.
+        key: KeySpecifier,
+    },
     /// Integer literal.
     Integer(Integer),
     /// Decimal literal.

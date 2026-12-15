@@ -11,7 +11,7 @@ use pegnix_xpath::{DynamicContext, StaticContext, compile};
 pub fn eval(source: &str) -> Result<String> {
     let expr = compile(source, &StaticContext::default())?;
     let result = expr.evaluate(&DynamicContext::new())?;
-    Ok(result.iter().map(Item::string_value).collect::<Vec<_>>().join(" "))
+    Ok(result.iter().map(|i| i.string_value().unwrap()).collect::<Vec<_>>().join(" "))
 }
 
 /// Renders each result item as `type:value`.
@@ -23,6 +23,7 @@ pub fn eval_typed(source: &str) -> Result<String> {
         .map(|i| match i {
             Item::Atomic(a) => format!("{}:{}", a.atomic_type().local_name(), a.string_value()),
             Item::Node(n) => format!("{}()", n.kind().name()),
+            other => other.describe(),
         })
         .collect::<Vec<_>>()
         .join(" "))

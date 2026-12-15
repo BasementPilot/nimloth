@@ -1,0 +1,476 @@
+//! Function items and dynamic function calls (XPath 3.1 §3.1.5).
+
+use std::any::Any;
+use std::sync::Arc;
+
+use pegnix_functions::{CoercedFunction, FunctionDefinition, convert_argument};
+use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, QName, Result, Sequence};
+
+use super::{Evaluator, Focus};
+use crate::ast::CastTarget;
+use crate::compile::ir::InlineFunctionDef;
+
+/// A reference to a built-in function (`fn:abs#1`). Focus-dependent
+/// functions carry the focus that was current when the reference was
+/// created.
+#[derive(Debug)]
+pub(crate) struct BuiltinFunction {
+    pub function: Arc<FunctionDefinition>,
+    pub arity: usize,
+    pub focus: Option<Focus>,
+}
+
+impl FunctionItem for BuiltinFunction {
+    fn name(&self) -> Option<QName> {
+        Some(self.function.name().clone())
+    }
+    fn arity(&self) -> usize {
+        self.arity
+    }
+    fn parameter_types(&self) -> Vec<SequenceType> {
+        let signature = self.function.signature();
+        (0..self.arity).map(|i| signature.param_type(i).cloned().unwrap_or_else(SequenceType::any)).collect()
+    }
+    fn return_type(&self) -> SequenceType {
+        self.function.signature().return_type.clone()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A constructor function such as `xs:integer#1`.
+#[derive(Debug)]
+pub(crate) struct ConstructorFunction {
+    pub name: QName,
+    pub target: CastTarget,
+}
+
+impl FunctionItem for ConstructorFunction {
+    fn name(&self) -> Option<QName> {
+        Some(self.name.clone())
+    }
+    fn arity(&self) -> usize {
+        1
+    }
+    fn parameter_types(&self) -> Vec<SequenceType> {
+        vec![SequenceType::atomic(AtomicType::AnyAtomic, Occurrence::Optional)]
+    }
+    fn return_type(&self) -> SequenceType {
+        match self.target {
+            CastTarget::Atomic(t) => SequenceType::atomic(t, Occurrence::Optional),
+            CastTarget::Numeric => SequenceType::new(ItemType::Numeric, Occurrence::Optional),
+            CastTarget::Error => SequenceType::EMPTY,
+            CastTarget::List(t) => SequenceType::atomic(t, Occurrence::ZeroOrMore),
+        }
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A closure created by an inline function expression: the compiled
+/// function and the values of the variables it captured.
+#[derive(Debug)]
+pub(crate) struct Closure {
+    pub def: Arc<InlineFunctionDef>,
+    pub captured: Vec<(usize, Sequence)>,
+}
+
+impl FunctionItem for Closure {
+    fn detach_items(&mut self) -> Vec<Item> {
+        self.captured.drain(..).flat_map(|(_, mut s)| s.take_items()).collect()
+    }
+    fn name(&self) -> Option<QName> {
+        None
+    }
+    fn arity(&self) -> usize {
+        self.def.params.len()
+    }
+    fn parameter_types(&self) -> Vec<SequenceType> {
+        self.def.params.clone()
+    }
+    fn return_type(&self) -> SequenceType {
+        self.def.result.clone()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The result of partial function application: `base` with some
+/// arguments fixed (`None` marks the remaining parameters, in order).
+#[derive(Debug)]
+pub(crate) struct PartialFunction {
+    pub base: Item,
+    pub bound: Vec<Option<Sequence>>,
+}
+
+impl FunctionItem for PartialFunction {
+    fn detach_items(&mut self) -> Vec<Item> {
+        let mut out = vec![std::mem::replace(&mut self.base, Item::Atomic(AtomicValue::Boolean(false)))];
+        for mut bound in self.bound.drain(..).flatten() {
+            out.extend(bound.take_items());
+        }
+        out
+    }
+    fn name(&self) -> Option<QName> {
+        None
+    }
+    fn arity(&self) -> usize {
+        self.bound.iter().filter(|b| b.is_none()).count()
+    }
+    fn parameter_types(&self) -> Vec<SequenceType> {
+        let all = parameter_types(&self.base);
+        self.bound
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.is_none())
+            .map(|(i, _)| all.get(i).cloned().unwrap_or_else(SequenceType::any))
+            .collect()
+    }
+    fn return_type(&self) -> SequenceType {
+        return_type(&self.base)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+// Nested closures and partial applications are torn down iteratively, so
+// that deeply nested values cannot overflow the stack when dropped.
+impl Drop for Closure {
+    fn drop(&mut self) {
+        pegnix_xdm::drop_items(self.detach_items());
+    }
+}
+
+impl Drop for PartialFunction {
+    fn drop(&mut self) {
+        pegnix_xdm::drop_items(self.detach_items());
+    }
+}
+
+/// The arity of a function item (maps and arrays have arity 1).
+pub(crate) fn arity(item: &Item) -> Option<usize> {
+    match item {
+        Item::Function(f) => Some(f.arity()),
+        Item::Map(_) | Item::Array(_) => Some(1),
+        _ => None,
+    }
+}
+
+fn parameter_types(item: &Item) -> Vec<SequenceType> {
+    match item {
+        Item::Function(f) => f.parameter_types(),
+        Item::Map(_) => vec![SequenceType::atomic(AtomicType::AnyAtomic, Occurrence::One)],
+        Item::Array(_) => vec![SequenceType::atomic(AtomicType::Integer, Occurrence::One)],
+        _ => Vec::new(),
+    }
+}
+
+fn return_type(item: &Item) -> SequenceType {
+    match item {
+        Item::Function(f) => f.return_type(),
+        _ => SequenceType::any(),
+    }
+}
+
+impl Evaluator<'_> {
+    /// Calls a function item with argument values (dynamic function call,
+    /// §3.1.5.1): checks the arity and dispatches on the kind of function.
+    pub(crate) fn call_item(&mut self, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {
+        // Calls through function items can nest without passing through
+        // `eval` (partial applications of partial applications), so they
+        // are bounded by the same depth and stack limits.
+        self.depth += 1;
+        let result = if self.depth > self.env.limits.max_depth || self.guard.exhausted() {
+            Err(Error::dynamic_limit("function calls are nested too deeply"))
+        } else {
+            self.call_item_inner(function, args)
+        };
+        self.depth -= 1;
+        result
+    }
+
+    fn call_item_inner(&mut self, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {
+        let Some(expected) = arity(function) else {
+            return Err(Error::new("XPTY0004", format!("{} is not a function", function.describe())));
+        };
+        if expected != args.len() {
+            return Err(Error::new(
+                "XPTY0004",
+                format!("{} called with {} argument(s)", function.describe(), args.len()),
+            ));
+        }
+        match function {
+            Item::Map(map) => {
+                let key = single_key(&args[0])?;
+                Ok(map.get(&key).cloned().unwrap_or_default())
+            }
+            Item::Array(array) => {
+                let position = array_index(&args[0])?;
+                array_member(array, &position).cloned()
+            }
+            Item::Function(f) => self.call_function_item(f.as_ref(), args),
+            _ => Err(Error::new("XPTY0004", "not a function")),
+        }
+    }
+
+    fn call_function_item(&mut self, f: &dyn FunctionItem, args: Vec<Sequence>) -> Result<Sequence> {
+        let any = f.as_any();
+        if let Some(builtin) = any.downcast_ref::<BuiltinFunction>() {
+            let values = Self::convert_arguments(&builtin.function, args, &[])?;
+            return self.invoke_builtin(&builtin.function, &values, builtin.focus.as_ref());
+        }
+        if let Some(closure) = any.downcast_ref::<Closure>() {
+            return self.call_closure(closure, args);
+        }
+        if let Some(constructor) = any.downcast_ref::<ConstructorFunction>() {
+            let value =
+                convert_argument(args.into_iter().next().unwrap_or_default(), &constructor.parameter_types()[0])?;
+            return self.cast(value, constructor.target, true);
+        }
+        if let Some(partial) = any.downcast_ref::<PartialFunction>() {
+            let mut supplied = args.into_iter();
+            let full =
+                partial.bound.iter().map(|b| b.clone().or_else(|| supplied.next()).unwrap_or_default()).collect();
+            return self.call_item(&partial.base, full);
+        }
+        if let Some(coerced) = any.downcast_ref::<CoercedFunction>() {
+            let converted = args
+                .into_iter()
+                .zip(&coerced.test.params)
+                .map(|(a, t)| convert_argument(a, t))
+                .collect::<Result<Vec<_>>>()?;
+            let result = self.call_item(&coerced.inner, converted)?;
+            return convert_argument(result, &coerced.test.result);
+        }
+        Err(Error::unsupported(format!("cannot call {f:?}")))
+    }
+
+    /// Runs a closure in a fresh variable frame with an absent focus.
+    fn call_closure(&mut self, closure: &Closure, args: Vec<Sequence>) -> Result<Sequence> {
+        let def = &closure.def;
+        let mut frame = vec![Sequence::empty(); def.slots.max(args.len())];
+        for (i, (value, ty)) in args.into_iter().zip(&def.params).enumerate() {
+            frame[i] = convert_argument(value, ty)?;
+        }
+        for (slot, value) in &closure.captured {
+            if let Some(cell) = frame.get_mut(*slot) {
+                *cell = value.clone();
+            }
+        }
+        let saved = std::mem::replace(&mut self.locals, frame);
+        let result = self.eval(&def.body, None);
+        self.locals = saved;
+        convert_argument(result?, &def.result)
+    }
+
+    /// `fn:function-lookup` (F&O §16.2.1): constructor functions and
+    /// library functions; focus-dependent ones capture `focus`. Functions
+    /// defined by the specification but not implemented yet raise
+    /// `pgnx:PGNX0002` instead of pretending not to exist.
+    pub(crate) fn lookup_function(&self, name: &QName, arity: usize, focus: Option<&Focus>) -> Result<Option<Item>> {
+        if let Some(target) = crate::compile::constructor_target(name) {
+            return Ok(
+                (arity == 1).then(|| Item::Function(Arc::new(ConstructorFunction { name: name.clone(), target })))
+            );
+        }
+        let Some(function) = self.env.functions.lookup(name, arity) else {
+            if !self.env.functions.contains_name(name) && pegnix_functions::is_specified_function(name) {
+                return Err(Error::unsupported(format!("the function {} is not implemented yet", name.eqname())));
+            }
+            return Ok(None);
+        };
+        let focus = if function.is_focus_dependent() { focus.cloned() } else { None };
+        Ok(Some(Item::Function(Arc::new(BuiltinFunction { function, arity, focus }))))
+    }
+}
+
+/// A map key: exactly one atomic value after atomization.
+pub(crate) fn single_key(arg: &Sequence) -> Result<AtomicValue> {
+    let mut atoms = arg.atomize()?;
+    if atoms.len() != 1 {
+        return Err(Error::new(
+            "XPTY0004",
+            format!("a map key must be a single atomic value, got {} items", atoms.len()),
+        ));
+    }
+    Ok(atoms.swap_remove(0))
+}
+
+/// An array position: a single integer.
+pub(crate) fn array_index(arg: &Sequence) -> Result<pegnix_xdm::Integer> {
+    let converted = convert_argument(arg.clone(), &SequenceType::atomic(AtomicType::Integer, Occurrence::One))?;
+    match converted.first().and_then(Item::as_atomic) {
+        Some(AtomicValue::Integer(i, _)) => Ok(i.clone()),
+        _ => Err(Error::new("XPTY0004", "an array index must be an xs:integer")),
+    }
+}
+
+/// The member at a 1-based position, or `FOAY0001`.
+pub(crate) fn array_member<'a>(
+    array: &'a pegnix_xdm::XdmArray,
+    position: &pegnix_xdm::Integer,
+) -> Result<&'a Sequence> {
+    position.to_usize().and_then(|p| array.get(p)).ok_or_else(|| {
+        Error::new("FOAY0001", format!("array index {position} is out of bounds (size {})", array.len()))
+    })
+}
+
+impl Evaluator<'_> {
+    /// Evaluates a function-related IR node.
+    pub(super) fn eval_function_kind(
+        &mut self,
+        ir: &crate::compile::ir::Ir,
+        focus: Option<&Focus>,
+    ) -> Result<Sequence> {
+        use crate::compile::ir::IrKind;
+        match &ir.kind {
+            IrKind::FocusFunctionRef { function, arity } => {
+                let item = BuiltinFunction { function: function.clone(), arity: *arity, focus: focus.cloned() };
+                Ok(Sequence::one(Item::Function(Arc::new(item))))
+            }
+            IrKind::InlineFunction { def, captures } => {
+                let mut captured = Vec::with_capacity(captures.len());
+                for (expr, slot) in captures {
+                    captured.push((*slot, self.eval(expr, focus)?));
+                }
+                Ok(Sequence::one(Item::Function(Arc::new(Closure { def: def.clone(), captured }))))
+            }
+            IrKind::DynamicCall { function, args } => {
+                let f = self.eval(function, focus)?;
+                let f = match f.as_slice() {
+                    [item] if item.is_function() => item.clone(),
+                    _ => {
+                        return Err(Error::new(
+                            "XPTY0004",
+                            format!("the target of a dynamic call must be a single function, got {} item(s)", f.len()),
+                        ));
+                    }
+                };
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(match arg {
+                        Some(a) => Some(self.eval(a, focus)?),
+                        None => None,
+                    });
+                }
+                if values.iter().any(Option::is_none) {
+                    if arity(&f) != Some(values.len()) {
+                        return Err(Error::new(
+                            "XPTY0004",
+                            format!("{} cannot be partially applied to {} arguments", f.describe(), values.len()),
+                        ));
+                    }
+                    return Ok(Sequence::one(Item::Function(Arc::new(PartialFunction { base: f, bound: values }))));
+                }
+                self.call_item(&f, values.into_iter().flatten().collect())
+            }
+            IrKind::MapConstructor(entries) => {
+                let mut map = pegnix_xdm::XdmMap::new();
+                for (k, v) in entries {
+                    let key = single_key(&self.eval(k, focus)?)?;
+                    let value = self.eval(v, focus)?;
+                    if !map.insert_new(key.clone(), value) {
+                        return Err(Error::new(
+                            "XQDY0137",
+                            format!("duplicate key {} in map constructor", key.string_value()),
+                        )
+                        .with_span(k.span));
+                    }
+                }
+                Ok(Sequence::one(Item::Map(map)))
+            }
+            IrKind::ArrayConstructor { square, members } => {
+                let members = if *square {
+                    members.iter().map(|m| self.eval(m, focus)).collect::<Result<Vec<_>>>()?
+                } else {
+                    let mut out = Vec::new();
+                    for m in members {
+                        out.extend(self.eval(m, focus)?.iter().cloned().map(Sequence::one));
+                    }
+                    out
+                };
+                self.check_length(members.len())?;
+                Ok(Sequence::one(Item::Array(pegnix_xdm::XdmArray::new(members))))
+            }
+            IrKind::Lookup { base, key } => {
+                let targets = match base {
+                    Some(b) => self.eval(b, focus)?,
+                    None => match focus {
+                        Some(f) => Sequence::one(f.item.clone()),
+                        None => return Err(Error::new("XPDY0002", "the context item for '?' is absent")),
+                    },
+                };
+                let keys = match key {
+                    crate::compile::ir::LookupKey::Expr(e) => Some(self.eval(e, focus)?.atomize()?),
+                    _ => None,
+                };
+                let mut out = Vec::new();
+                for target in targets.iter() {
+                    lookup(target, key, keys.as_deref(), &mut out)?;
+                    self.check_length(out.len())?;
+                }
+                Ok(Sequence::from_vec(out))
+            }
+            _ => Err(Error::new("XPST0003", "internal error: not a function expression")),
+        }
+    }
+}
+
+/// One step of a lookup (§3.11.3.1) on a single map or array.
+fn lookup(
+    target: &Item,
+    key: &crate::compile::ir::LookupKey,
+    keys: Option<&[AtomicValue]>,
+    out: &mut Vec<Item>,
+) -> Result<()> {
+    use crate::compile::ir::LookupKey;
+    match target {
+        Item::Map(map) => match key {
+            LookupKey::Wildcard => {
+                for (_, v) in map.entries() {
+                    out.extend(v.iter().cloned());
+                }
+            }
+            LookupKey::Name(n) => {
+                out.extend(map.get(&AtomicValue::string(n.clone())).into_iter().flat_map(|v| v.iter().cloned()))
+            }
+            LookupKey::Integer(i) => {
+                out.extend(map.get(&AtomicValue::integer(i.clone())).into_iter().flat_map(|v| v.iter().cloned()))
+            }
+            LookupKey::Expr(_) => {
+                for k in keys.unwrap_or_default() {
+                    out.extend(map.get(k).into_iter().flat_map(|v| v.iter().cloned()));
+                }
+            }
+        },
+        Item::Array(array) => match key {
+            LookupKey::Wildcard => {
+                for m in array.members() {
+                    out.extend(m.iter().cloned());
+                }
+            }
+            LookupKey::Name(_) => {
+                return Err(Error::new("XPTY0004", "an array lookup requires an integer key"));
+            }
+            LookupKey::Integer(i) => out.extend(array_member(array, i)?.iter().cloned()),
+            LookupKey::Expr(_) => {
+                for k in keys.unwrap_or_default() {
+                    let index = array_index(&Sequence::from(k.clone()))?;
+                    out.extend(array_member(array, &index)?.iter().cloned());
+                }
+            }
+        },
+        other => {
+            return Err(Error::new(
+                "XPTY0004",
+                format!("the lookup operator applies to maps and arrays, not {}", other.describe()),
+            ));
+        }
+    }
+    Ok(())
+}

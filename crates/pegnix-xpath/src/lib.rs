@@ -8,7 +8,7 @@
 //!
 //! let expr = compile("for $x in 1 to 3 return $x * $x", &StaticContext::default()).unwrap();
 //! let result = expr.evaluate(&DynamicContext::new()).unwrap();
-//! let values: Vec<String> = result.iter().map(|i| i.string_value()).collect();
+//! let values: Vec<String> = result.iter().map(|i| i.string_value().unwrap()).collect();
 //! assert_eq!(values, ["1", "4", "9"]);
 //! ```
 //!

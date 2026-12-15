@@ -35,6 +35,8 @@ pub(crate) enum ItemKind {
     Numeric,
     /// Atomic values of this type or a subtype.
     Atomic(AtomicType),
+    /// Function items, maps or arrays.
+    Function,
     /// No items at all (the empty sequence).
     Nothing,
 }
@@ -83,6 +85,7 @@ impl StaticType {
             let kind = match item {
                 Item::Atomic(a) => ItemKind::Atomic(a.atomic_type()),
                 Item::Node(n) => ItemKind::Node(n.kind()),
+                Item::Function(_) | Item::Map(_) | Item::Array(_) => ItemKind::Function,
             };
             ty = ty.concat(&StaticType::one(kind));
         }
@@ -100,6 +103,12 @@ impl StaticType {
             ItemType::Atomic(t) => ItemKind::Atomic(*t),
             ItemType::Numeric => ItemKind::Numeric,
             ItemType::NoValue(_) => return StaticType::empty(),
+            ItemType::AnyFunction
+            | ItemType::TypedFunction(_)
+            | ItemType::AnyMap
+            | ItemType::TypedMap(_)
+            | ItemType::AnyArray
+            | ItemType::TypedArray(_) => ItemKind::Function,
             ItemType::Kind(k) => match k {
                 KindTest::AnyNode => ItemKind::AnyNode,
                 KindTest::Document(_) => ItemKind::Node(NodeKind::Document),
@@ -159,7 +168,7 @@ impl StaticType {
     /// positional predicate).
     pub fn never_numeric(&self) -> bool {
         match &self.item {
-            ItemKind::AnyNode | ItemKind::Node(_) | ItemKind::Nothing => true,
+            ItemKind::AnyNode | ItemKind::Node(_) | ItemKind::Nothing | ItemKind::Function => true,
             ItemKind::Atomic(t) => !t.is_numeric() && *t != AtomicType::AnyAtomic,
             ItemKind::Any | ItemKind::AnyAtomic | ItemKind::Numeric => false,
         }
@@ -173,7 +182,7 @@ impl StaticType {
                 ItemKind::Atomic(AtomicType::String)
             }
             ItemKind::Node(_) => ItemKind::Atomic(AtomicType::UntypedAtomic),
-            ItemKind::AnyNode | ItemKind::Any => ItemKind::AnyAtomic,
+            ItemKind::AnyNode | ItemKind::Any | ItemKind::Function => ItemKind::AnyAtomic,
             other => other.clone(),
         };
         StaticType { item, ..self.clone() }
@@ -283,6 +292,7 @@ impl fmt::Display for StaticType {
             ItemKind::Node(NodeKind::Namespace) => "namespace-node()".to_owned(),
             ItemKind::Node(k) => format!("{}()", k.name()),
             ItemKind::AnyAtomic => "xs:anyAtomicType".to_owned(),
+            ItemKind::Function => "function(*)".to_owned(),
             ItemKind::Numeric => "xs:numeric".to_owned(),
             ItemKind::Atomic(t) => format!("xs:{}", t.local_name()),
         };

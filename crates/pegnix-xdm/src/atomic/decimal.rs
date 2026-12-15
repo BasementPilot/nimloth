@@ -165,6 +165,34 @@ impl Decimal {
         }
     }
 
+    /// The exact value of a finite double (every binary fraction has a
+    /// finite decimal expansion): `m × 2^-k = m × 5^k × 10^-k`.
+    pub fn from_f64_exact(v: f64) -> Option<Decimal> {
+        if !v.is_finite() {
+            return None;
+        }
+        if v == 0.0 {
+            return Some(Decimal::ZERO);
+        }
+        let bits = v.to_bits();
+        let negative = bits >> 63 == 1;
+        let exponent = ((bits >> 52) & 0x7ff) as i64;
+        let fraction = (bits & ((1 << 52) - 1)) as i128;
+        let (mantissa, exp) = if exponent == 0 { (fraction, -1074) } else { (fraction | (1 << 52), exponent - 1075) };
+        let m = Integer::from_i128(if negative { -mantissa } else { mantissa });
+        if exp >= 0 {
+            let factor = Integer::from_f64_integral(2f64.powi(exp as i32))?;
+            return Some(Decimal::normalized(m.checked_mul(&factor)?, 0));
+        }
+        let k = u32::try_from(-exp).ok()?;
+        let mut five = Integer::ONE;
+        let base = Integer::from_i128(5);
+        for _ in 0..k {
+            five = five.checked_mul(&base)?;
+        }
+        Some(Decimal::normalized(m.checked_mul(&five)?, k))
+    }
+
     /// The nearest double.
     pub fn to_f64(&self) -> f64 {
         self.to_string().parse().unwrap_or(f64::NAN)
@@ -420,6 +448,18 @@ mod tests {
         assert_eq!(d("0.0001").round(-5, RoundingMode::HalfUp).unwrap(), Decimal::ZERO);
         assert_eq!(d("-0.0001").round(0, RoundingMode::Floor).unwrap(), d("-1"));
         assert_eq!(d("0.0001").round(0, RoundingMode::Ceiling).unwrap(), d("1"));
+    }
+
+    #[test]
+    fn exact_doubles() {
+        assert_eq!(Decimal::from_f64_exact(0.5).unwrap(), d("0.5"));
+        assert_eq!(Decimal::from_f64_exact(-3.0).unwrap(), d("-3"));
+        assert_eq!(
+            Decimal::from_f64_exact(0.1).unwrap().to_string(),
+            "0.1000000000000000055511151231257827021181583404541015625"
+        );
+        assert!(Decimal::from_f64_exact(1.1).unwrap() != d("1.1"));
+        assert!(Decimal::from_f64_exact(f64::MIN_POSITIVE / 4.0).is_some());
     }
 
     #[test]

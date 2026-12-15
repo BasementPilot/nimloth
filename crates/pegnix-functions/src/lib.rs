@@ -21,7 +21,7 @@ mod library;
 mod signature;
 
 pub use context::{EvaluationLimits, FunctionContext};
-pub use conversion::convert_argument;
+pub use conversion::{CoercedFunction, convert_argument};
 pub use known::is_specified_function;
 pub use library::{FunctionDefinition, FunctionLibrary, NativeFunction};
 pub use signature::{FunctionSignature, parse_sequence_type};

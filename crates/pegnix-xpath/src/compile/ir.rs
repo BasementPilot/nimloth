@@ -41,19 +41,88 @@ pub(crate) enum SetOp {
     Except,
 }
 
+/// The key of a lookup.
+#[derive(Debug)]
+pub(crate) enum LookupKey {
+    Name(Arc<str>),
+    Integer(pegnix_xdm::Integer),
+    Expr(Box<Ir>),
+    Wildcard,
+}
+
+/// The compiled form of an inline function expression; shared by every
+/// closure created from it.
+#[derive(Debug)]
+pub(crate) struct InlineFunctionDef {
+    pub params: Vec<SequenceType>,
+    pub result: SequenceType,
+    pub body: Ir,
+    /// Local variable slots of the body's frame (parameters first).
+    pub slots: usize,
+}
+
 #[derive(Debug)]
 pub(crate) enum IrKind {
-    Const(Sequence),
-    LocalVar { slot: usize, name: pegnix_xdm::QName },
-    ExternalVar { index: usize, name: pegnix_xdm::QName },
+    /// A reference to a focus-dependent built-in function: the focus is
+    /// captured when the reference is evaluated.
+    FocusFunctionRef {
+        function: Arc<FunctionDefinition>,
+        arity: usize,
+    },
+    /// Creates a closure; `captures` are evaluated in the enclosing frame
+    /// and stored in the given slots of the function's frame.
+    InlineFunction {
+        def: Arc<InlineFunctionDef>,
+        captures: Vec<(Ir, usize)>,
+    },
+    /// Calls a function item; `None` arguments are placeholders.
+    DynamicCall {
+        function: Box<Ir>,
+        args: Vec<Option<Ir>>,
+    },
+    MapConstructor(Vec<(Ir, Ir)>),
+    ArrayConstructor {
+        square: bool,
+        members: Vec<Ir>,
+    },
+    /// `base?key`, or the unary lookup on the context item.
+    Lookup {
+        base: Option<Box<Ir>>,
+        key: LookupKey,
+    },
+    Const(Box<Sequence>),
+    LocalVar {
+        slot: usize,
+        name: pegnix_xdm::QName,
+    },
+    ExternalVar {
+        index: usize,
+        name: pegnix_xdm::QName,
+    },
     ContextItem,
     Root,
     Sequence(Vec<Ir>),
-    Call { function: Arc<FunctionDefinition>, args: Vec<Ir> },
-    Filter { base: Box<Ir>, predicate: Box<Ir> },
-    Step { axis: Axis, test: NodeTest, predicates: Vec<Ir> },
-    Path { lhs: Box<Ir>, rhs: Box<Ir> },
-    SimpleMap { lhs: Box<Ir>, rhs: Box<Ir> },
+    Call {
+        function: Arc<FunctionDefinition>,
+        args: Vec<Ir>,
+    },
+    Filter {
+        base: Box<Ir>,
+        predicate: Box<Ir>,
+    },
+    Step {
+        axis: Axis,
+        test: Box<NodeTest>,
+        predicates: Vec<Ir>,
+    },
+    Path {
+        lhs: Box<Ir>,
+        rhs: Box<Ir>,
+    },
+    SimpleMap {
+        lhs: Box<Ir>,
+        rhs: Box<Ir>,
+    },
     Or(Box<Ir>, Box<Ir>),
     And(Box<Ir>, Box<Ir>),
     GeneralCompare(ComparisonOp, Box<Ir>, Box<Ir>),
@@ -63,15 +132,49 @@ pub(crate) enum IrKind {
     Range(Box<Ir>, Box<Ir>),
     Arithmetic(ArithmeticOp, Box<Ir>, Box<Ir>),
     Set(SetOp, Box<Ir>, Box<Ir>),
-    Unary { negate: bool, operand: Box<Ir> },
-    If { condition: Box<Ir>, then_branch: Box<Ir>, else_branch: Box<Ir> },
-    For { slot: usize, input: Box<Ir>, body: Box<Ir> },
-    Let { slot: usize, value: Box<Ir>, body: Box<Ir> },
-    Quantified { every: bool, slot: usize, input: Box<Ir>, body: Box<Ir> },
-    InstanceOf { expr: Box<Ir>, ty: SequenceType },
-    TreatAs { expr: Box<Ir>, ty: SequenceType },
-    Cast { expr: Box<Ir>, target: CastTarget, optional: bool },
-    Castable { expr: Box<Ir>, target: CastTarget, optional: bool },
+    Unary {
+        negate: bool,
+        operand: Box<Ir>,
+    },
+    If {
+        condition: Box<Ir>,
+        then_branch: Box<Ir>,
+        else_branch: Box<Ir>,
+    },
+    For {
+        slot: usize,
+        input: Box<Ir>,
+        body: Box<Ir>,
+    },
+    Let {
+        slot: usize,
+        value: Box<Ir>,
+        body: Box<Ir>,
+    },
+    Quantified {
+        every: bool,
+        slot: usize,
+        input: Box<Ir>,
+        body: Box<Ir>,
+    },
+    InstanceOf {
+        expr: Box<Ir>,
+        ty: Box<SequenceType>,
+    },
+    TreatAs {
+        expr: Box<Ir>,
+        ty: Box<SequenceType>,
+    },
+    Cast {
+        expr: Box<Ir>,
+        target: CastTarget,
+        optional: bool,
+    },
+    Castable {
+        expr: Box<Ir>,
+        target: CastTarget,
+        optional: bool,
+    },
 }
 
 impl Ir {
@@ -83,7 +186,22 @@ impl Ir {
     pub fn children(&self) -> Vec<&Ir> {
         use IrKind::*;
         match &self.kind {
-            Const(_) | LocalVar { .. } | ExternalVar { .. } | ContextItem | Root => Vec::new(),
+            Const(_) | LocalVar { .. } | ExternalVar { .. } | ContextItem | Root | FocusFunctionRef { .. } => {
+                Vec::new()
+            }
+            // The function body runs in its own frame and focus; only the
+            // captured expressions belong to this frame.
+            InlineFunction { captures, .. } => captures.iter().map(|(ir, _)| ir).collect(),
+            DynamicCall { function, args } => std::iter::once(&**function).chain(args.iter().flatten()).collect(),
+            MapConstructor(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+            ArrayConstructor { members, .. } => members.iter().collect(),
+            Lookup { base, key } => {
+                let mut out: Vec<&Ir> = base.iter().map(|b| &**b).collect();
+                if let LookupKey::Expr(e) = key {
+                    out.push(e);
+                }
+                out
+            }
             Sequence(items) => items.iter().collect(),
             Call { args, .. } => args.iter().collect(),
             Step { predicates, .. } => predicates.iter().collect(),
@@ -108,7 +226,7 @@ impl Ir {
 
     pub fn as_const(&self) -> Option<&Sequence> {
         match &self.kind {
-            IrKind::Const(s) => Some(s),
+            IrKind::Const(s) => Some(&**s),
             _ => None,
         }
     }

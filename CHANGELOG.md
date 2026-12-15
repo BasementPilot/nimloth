@@ -4,6 +4,31 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (milestone 5)
+- Function items: named function references, inline functions with
+  closures (capture by value), dynamic function calls, partial application
+  with `?`, function coercion, dynamic arrow targets.
+- Maps and arrays: constructors (`map{}`, `[]`, `array{}`), lookups (`?key`,
+  `?*`, `?(expr)`, unary `?`), `op:same-key` semantics, function, map and
+  array sequence types with subtyping.
+- Functions: `for-each`, `filter`, `fold-left`, `fold-right`,
+  `for-each-pair`, `sort`, `apply`, `function-lookup`, `function-name`,
+  `function-arity`, and all `map:` and `array:` functions.
+- Adaptive serialization (`serialize_adaptive`), used by the CLI for maps,
+  arrays and functions.
+
+### Changed (milestone 5)
+- `Item::string_value` and atomization are fallible (FOTY0013/FOTY0014 for
+  function items); arrays atomize to their members.
+- Casting doubles/floats to decimals yields the exact binary value.
+
+### Fixed (milestone 5)
+- Deeply nested arrays, maps and closures are created, compared, printed
+  and dropped without recursion; nested function-item calls are bounded by
+  the evaluation limits.
+- References to clock/timezone-dependent functions are created at run time
+  and never constant-folded.
+
 ### Added (milestone 3 completion)
 - Static type inference for every subexpression; `--explain` shows the types.
 - Compile-time reporting of necessarily failing type errors (XPTY0004,

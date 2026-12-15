@@ -1,23 +1,22 @@
-//! Static function calls.
+//! Function calls: static calls of built-in functions and the view of the
+//! dynamic context handed to function implementations.
 
 use std::sync::Arc;
 
 use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, convert_argument};
-use pegnix_xdm::{Error, Item, Result, Sequence, namespaces};
+use pegnix_xdm::{Error, Item, QName, Result, Sequence, namespaces};
 
 use super::{Evaluator, Focus};
 use crate::compile::ir::Ir;
 
-/// The view of the dynamic context handed to function implementations.
-struct CallContext<'a> {
-    focus: Option<&'a Focus>,
-    limits: &'a EvaluationLimits,
-    base_uri: Option<&'a str>,
-    implicit_timezone: i16,
-    current_date_time: &'a pegnix_xdm::atomic::DateTime,
+/// The dynamic context as seen by a function implementation. It borrows the
+/// evaluator so that higher-order functions can call function items.
+pub(crate) struct CallContext<'c, 'a> {
+    pub eval: &'c mut Evaluator<'a>,
+    pub focus: Option<&'c Focus>,
 }
 
-impl FunctionContext for CallContext<'_> {
+impl FunctionContext for CallContext<'_, '_> {
     fn context_item(&self) -> Option<&Item> {
         self.focus.map(|f| &f.item)
     }
@@ -31,7 +30,7 @@ impl FunctionContext for CallContext<'_> {
     }
 
     fn limits(&self) -> &EvaluationLimits {
-        self.limits
+        self.eval.env.limits
     }
 
     fn default_collation(&self) -> &str {
@@ -39,49 +38,77 @@ impl FunctionContext for CallContext<'_> {
     }
 
     fn static_base_uri(&self) -> Option<&str> {
-        self.base_uri
+        self.eval.env.base_uri
     }
 
     fn implicit_timezone(&self) -> i16 {
-        self.implicit_timezone
+        self.eval.env.implicit_timezone
     }
 
     fn current_date_time(&self) -> &pegnix_xdm::atomic::DateTime {
-        self.current_date_time
+        self.eval.env.current_date_time
+    }
+
+    fn call_function(&mut self, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {
+        self.eval.call_item(function, args)
+    }
+
+    fn lookup_function(&mut self, name: &QName, arity: usize) -> Result<Option<Item>> {
+        self.eval.lookup_function(name, arity, self.focus)
     }
 }
 
 impl Evaluator<'_> {
+    /// Converts arguments to a built-in function's parameter types.
+    pub(super) fn convert_arguments(
+        function: &FunctionDefinition,
+        values: Vec<Sequence>,
+        spans: &[pegnix_xdm::Span],
+    ) -> Result<Vec<Sequence>> {
+        let signature = function.signature();
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| match signature.param_type(i) {
+                Some(ty) => convert_argument(value, ty).map_err(|e| {
+                    let e = if e.is("XPTY0004") {
+                        Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
+                    } else {
+                        e
+                    };
+                    match spans.get(i) {
+                        Some(span) => e.with_span(*span),
+                        None => e,
+                    }
+                }),
+                None => Ok(value),
+            })
+            .collect()
+    }
+
+    /// Invokes a built-in function with converted arguments and a focus.
+    pub(super) fn invoke_builtin(
+        &mut self,
+        function: &FunctionDefinition,
+        values: &[Sequence],
+        focus: Option<&Focus>,
+    ) -> Result<Sequence> {
+        let mut context = CallContext { eval: self, focus };
+        function.invoke(&mut context, values)
+    }
+
     pub(super) fn call(
         &mut self,
         function: &Arc<FunctionDefinition>,
         args: &[Ir],
         focus: Option<&Focus>,
     ) -> Result<Sequence> {
-        let signature = function.signature();
         let mut values = Vec::with_capacity(args.len());
-        for (i, arg) in args.iter().enumerate() {
-            let value = self.eval(arg, focus)?;
-            let converted = match signature.param_type(i) {
-                Some(ty) => convert_argument(value, ty).map_err(|e| {
-                    if e.is("XPTY0004") {
-                        Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
-                            .with_span(arg.span)
-                    } else {
-                        e.with_span(arg.span)
-                    }
-                })?,
-                None => value,
-            };
-            values.push(converted);
+        for arg in args {
+            values.push(self.eval(arg, focus)?);
         }
-        let mut context = CallContext {
-            focus,
-            limits: self.env.limits,
-            base_uri: self.env.base_uri,
-            implicit_timezone: self.env.implicit_timezone,
-            current_date_time: self.env.current_date_time,
-        };
-        function.invoke(&mut context, &values)
+        let spans: Vec<_> = args.iter().map(|a| a.span).collect();
+        let values = Self::convert_arguments(function, values, &spans)?;
+        self.invoke_builtin(function, &values, focus)
     }
 }

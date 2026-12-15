@@ -169,9 +169,10 @@ impl Evaluator<'_> {
                 }
             }
             for r in result.iter() {
+                // Non-node results (atomic values and function items).
                 match r {
                     Item::Node(n) => nodes.push(n.clone()),
-                    Item::Atomic(_) => atomics.push(r.clone()),
+                    _ => atomics.push(r.clone()),
                 }
             }
             self.check_length(nodes.len() + atomics.len())?;

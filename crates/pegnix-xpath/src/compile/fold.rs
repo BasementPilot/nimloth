@@ -35,7 +35,7 @@ pub(super) fn fold(ir: Ir, context: &StaticContext) -> Ir {
         return ir;
     }
     match eval::evaluate_constant(&ir, context) {
-        Ok(value) if value.len() <= MAX_FOLDED_LENGTH => Ir::new(IrKind::Const(value), ir.span),
+        Ok(value) if value.len() <= MAX_FOLDED_LENGTH => Ir::new(IrKind::Const(Box::new(value)), ir.span),
         _ => ir,
     }
 }

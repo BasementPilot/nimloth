@@ -150,20 +150,55 @@ fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
 
 fn fn_deep_equal(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     check_collation(ctx, a.get(2))?;
-    Ok(Sequence::from(sequences_deep_equal(&a[0], &a[1], ctx.implicit_timezone())))
+    Ok(Sequence::from(sequences_deep_equal(&a[0], &a[1], ctx.implicit_timezone())?))
 }
 
-/// `fn:deep-equal` on two sequences (F&O 3.1 §14.2.3).
-pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16) -> bool {
-    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| items_deep_equal(x, y, tz))
-}
-
-fn items_deep_equal(a: &Item, b: &Item, tz: i16) -> bool {
-    match (a, b) {
-        (Item::Atomic(x), Item::Atomic(y)) => values_equal_for_grouping(x, y, tz),
-        (Item::Node(x), Item::Node(y)) => nodes_deep_equal(x, y),
-        _ => false,
+/// `fn:deep-equal` on two sequences (F&O 3.1 §14.2.3). Maps and arrays are
+/// compared entry by entry; function items raise `FOTY0015`. Uses a work
+/// list so deeply nested maps and arrays cannot overflow the stack.
+pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16) -> Result<bool> {
+    let mut pending = vec![(a.clone(), b.clone())];
+    while let Some((x, y)) = pending.pop() {
+        if x.len() != y.len() {
+            return Ok(false);
+        }
+        for (p, q) in x.iter().zip(y.iter()) {
+            match (p, q) {
+                (Item::Atomic(m), Item::Atomic(n)) => {
+                    if !values_equal_for_grouping(m, n, tz) {
+                        return Ok(false);
+                    }
+                }
+                (Item::Node(m), Item::Node(n)) => {
+                    if !nodes_deep_equal(m, n) {
+                        return Ok(false);
+                    }
+                }
+                (Item::Map(m), Item::Map(n)) => {
+                    if m.len() != n.len() {
+                        return Ok(false);
+                    }
+                    for (k, v) in m.entries() {
+                        match n.get(k) {
+                            Some(w) => pending.push((v.clone(), w.clone())),
+                            None => return Ok(false),
+                        }
+                    }
+                }
+                (Item::Array(m), Item::Array(n)) => {
+                    if m.len() != n.len() {
+                        return Ok(false);
+                    }
+                    pending.extend(m.members().iter().cloned().zip(n.members().iter().cloned()));
+                }
+                (Item::Function(_), _) | (_, Item::Function(_)) => {
+                    return Err(pegnix_xdm::Error::new("FOTY0015", "fn:deep-equal cannot compare function items"));
+                }
+                _ => return Ok(false),
+            }
+        }
     }
+    Ok(true)
 }
 
 fn significant_children(n: &Node) -> Vec<Node> {

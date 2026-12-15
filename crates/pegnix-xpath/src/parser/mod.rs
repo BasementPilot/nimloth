@@ -124,9 +124,4 @@ impl Parser<'_> {
     fn leave(&mut self) {
         self.depth -= 1;
     }
-
-    #[inline(never)]
-    fn unsupported(&self, feature: &str, span: Span) -> Error {
-        Error::unsupported(format!("{feature} are not supported yet")).with_span(span)
-    }
 }

@@ -10,14 +10,14 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 15,723 |
-| Failed | 135 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 6,143 |
+| Passed | 17,714 |
+| Failed | 138 |
+| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 4,149 |
 | Not applicable (XQuery-only, optional features, other spec versions) | 9,820 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 71.5%.
-All 135 failures use the optional UCA collation family
+Pass rate over applicable tests (pass + fail + unsupported): 80.5%.
+All 138 failures use the optional UCA collation family
 (`http://www.w3.org/2013/collation/UCA`), which Pegnix rejects with FOCH0002.
 
 An `any-of` assertion whose alternatives fail except for ones that cannot be
@@ -36,9 +36,10 @@ as pass or fail.
 |---|---|---|---|---|
 | XPath §2.1 | Static/dynamic context | Partial | xpath tests | No context item static type; no available documents |
 | XPath §2.4.3 | Effective boolean value | Done | xdm, xpath | — |
-| XPath §2.5.4 | Sequence types | Partial | xpath, integration | function/map/array types unsupported |
-| XPath §3.1 | Primary expressions, literals, variables, calls | Done (static calls) | xpath | Named function refs, inline functions, placeholders unsupported |
-| XPath §3.2 | Postfix: predicates | Done | xpath, integration | Dynamic calls, lookups unsupported |
+| XPath §2.5.4 | Sequence types, including function, map and array tests and subtyping | Done | xpath, function_items | — |
+| XPath §3.1 | Primary expressions, literals, variables, static and dynamic calls, named function references, inline functions with closures, partial application | Done | xpath, function_items | — |
+| XPath §3.1.5.3 | Function coercion | Done | function_items | — |
+| XPath §3.2 | Postfix: predicates, dynamic calls, lookups | Done | xpath, function_items | — |
 | XPath §3.3 | Paths, steps, all axes, node tests | Done | integration | Namespace axis unsupported (XPST0010), as allowed |
 | XPath §3.4 | Sequence, range, union/intersect/except | Done | xpath, integration | Ranges are lazy only when counted, sliced, iterated by `for` or compared; elsewhere materialized (limit) |
 | XPath §3.5 | Arithmetic | Done (numeric, duration, date/time) | xdm, xpath | — |
@@ -48,8 +49,9 @@ as pass or fail.
 | XPath §3.10–3.12 | for, let, map (!), some/every | Done | xpath | — |
 | XPath §3.13 | if | Done | xpath | — |
 | XPath §3.14 | instance of, cast, castable, treat | Done | xpath | User-defined (schema) types n/a |
-| XPath §3.11 | Maps and arrays | Not started | — | M5 |
-| XPath §3.16 | Arrow operator | Static names only | xpath | Dynamic specifiers |
+| XPath §3.11 | Maps and arrays, lookup and unary lookup | Done | function_items | — |
+| XPath §3.16 | Arrow operator (static and dynamic specifiers) | Done | xpath, function_items | — |
+| F&O §16.2, §17 | Higher-order functions, `map:` and `array:` functions, `fn:sort`, `fn:apply` | Done | function_items | `random-number-generator` missing |
 | XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration | Untyped only (not schema-aware) |
 | XDM | Atomic types | Done | xdm, datetime | All XSD 1.1 built-in primitive and derived atomic types; list types in casts; NOTATION abstract |
 | F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time | Done | datetime | `format-date`/`-time`/`-dateTime` missing (picture strings) |
@@ -88,6 +90,11 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Date/time: years up to ±200,000,000,000 (FODT0001 beyond); fractional
   seconds of arbitrary precision; `current-dateTime()` has millisecond precision.
 - Durations: months fit in i64 and whole seconds below 2^63 (FODT0002 beyond).
+- Map entries are kept in insertion order (`map:keys`, `?*` and adaptive
+  serialization are deterministic).
+- Casting `xs:float`/`xs:double` to `xs:decimal` yields the exact value of
+  the binary number (unlimited decimal precision), consistent with
+  `op:same-key`, which compares numeric keys by mathematical value.
 - Implicit timezone: UTC unless set by the host (`DynamicContext::set_implicit_timezone`).
 - Duration × / ÷ number: the number (an xs:double) is converted exactly via its
   shortest decimal representation; yearMonthDuration results round half up to whole months.

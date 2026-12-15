@@ -19,6 +19,7 @@
 pub mod atomic;
 pub mod chars;
 pub mod error;
+pub mod function;
 pub mod item;
 pub mod namespaces;
 pub mod node;
@@ -30,6 +31,7 @@ pub mod uri;
 
 pub use atomic::{AtomicType, AtomicValue, Decimal, Integer};
 pub use error::{Error, ErrorCategory, Location, PegnixCode, Result, Span};
+pub use function::{FunctionItem, XdmArray, XdmMap, drop_items, same_key};
 pub use item::Item;
 pub use node::{Document, DocumentBuilder, Node, NodeKind};
 pub use qname::QName;

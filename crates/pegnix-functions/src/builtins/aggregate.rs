@@ -50,8 +50,8 @@ fn additive_kind(v: &AtomicValue) -> Option<Additive> {
 fn additive_values(seq: &Sequence) -> Result<Vec<AtomicValue>> {
     let mut values = Vec::with_capacity(seq.len());
     let mut kind = None;
-    for item in seq.iter() {
-        let v = match item.atomize() {
+    for v in seq.atomize()? {
+        let v = match v {
             AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
             other => other,
         };
@@ -135,8 +135,8 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
     check_collation(ctx, args.get(1))?;
     let tz = ctx.implicit_timezone();
     let mut values = Vec::with_capacity(args[0].len());
-    for item in args[0].iter() {
-        values.push(match item.atomize() {
+    for v in args[0].atomize()? {
+        values.push(match v {
             AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
             other => other,
         });

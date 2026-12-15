@@ -125,10 +125,11 @@ fn numeric_cast(value: &AtomicValue, target: AtomicType) -> Result<AtomicValue> 
                 if !f.is_finite() {
                     return Err(Error::new("FOCA0002", format!("cannot cast {f} to xs:decimal")));
                 }
-                let d = match value {
-                    AtomicValue::Float(x) => Decimal::from_f32(*x),
-                    _ => Decimal::from_f64(f),
-                };
+                // The exact value of the binary floating-point number: with
+                // unlimited decimal precision it is the closest decimal
+                // (F&O §19.1.2.3), and it keeps casts consistent with
+                // op:same-key.
+                let d = Decimal::from_f64_exact(f);
                 d.map(AtomicValue::Decimal).ok_or_else(|| Error::new("FOCA0001", "value too large for xs:decimal"))
             }
             AtomicValue::Boolean(b) => Ok(AtomicValue::Decimal(Decimal::from_parts(i128::from(u8::from(*b)), 0))),

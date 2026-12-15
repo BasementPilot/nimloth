@@ -28,7 +28,7 @@ mod sink;
 use pegnix_xdm::{Document, Result};
 
 pub use options::{ParseOptions, ResourceResolver};
-pub use serialize::serialize_node;
+pub use serialize::{serialize_adaptive, serialize_node};
 pub use sink::{Attribute, Sink};
 
 /// Parses a document from raw bytes, detecting the encoding.

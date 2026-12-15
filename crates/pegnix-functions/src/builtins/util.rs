@@ -11,13 +11,14 @@ pub(crate) fn opt_atomic(arg: &Sequence) -> Option<&AtomicValue> {
 }
 
 /// The string value of an `xs:string?` argument (`""` when empty).
+/// Converted arguments of atomic type are always atomic values.
 pub(crate) fn string_arg(arg: &Sequence) -> String {
-    arg.first().map(Item::string_value).unwrap_or_default()
+    opt_string(arg).unwrap_or_default()
 }
 
 /// An `xs:string?` argument, `None` when empty.
 pub(crate) fn opt_string(arg: &Sequence) -> Option<String> {
-    arg.first().map(Item::string_value)
+    arg.first().and_then(Item::as_atomic).map(AtomicValue::string_value)
 }
 
 /// An `xs:integer` argument as `i128`.
@@ -117,7 +118,7 @@ pub(crate) fn check_collation(ctx: &dyn FunctionContext, arg: Option<&Sequence>)
 pub(crate) fn context_node(ctx: &dyn FunctionContext) -> Result<Node> {
     match crate::context::require_context_item(ctx)? {
         Item::Node(n) => Ok(n),
-        Item::Atomic(_) => Err(Error::new("XPTY0004", "the context item is not a node")),
+        _ => Err(Error::new("XPTY0004", "the context item is not a node")),
     }
 }
 

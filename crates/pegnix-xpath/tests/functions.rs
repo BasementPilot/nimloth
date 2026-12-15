@@ -167,7 +167,7 @@ fn relative_collation_uris_use_the_static_base_uri() {
     ctx.set_base_uri(Some("http://www.w3.org/2005/xpath-functions/"));
     let expr = pegnix_xpath::compile("substring-after('banana', 'a', 'collation/codepoint')", &ctx).unwrap();
     let r = expr.evaluate(&pegnix_xpath::DynamicContext::new()).unwrap();
-    assert_eq!(r.first().unwrap().string_value(), "nana");
+    assert_eq!(r.first().unwrap().string_value().unwrap(), "nana");
 }
 
 #[test]

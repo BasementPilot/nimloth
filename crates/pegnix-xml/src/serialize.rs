@@ -138,3 +138,113 @@ fn escape_attribute(s: &str, out: &mut String) {
         }
     }
 }
+
+/// Serializes an item with the adaptive output method (XSLT and XQuery
+/// Serialization 3.1 §10): nodes as XML, strings quoted, other atomic values
+/// as literals or constructor calls, maps as `map{k:v,...}`, arrays as
+/// `[a,b]`, and function items as `name#arity`. Nested maps and arrays are
+/// written with an explicit work list, so any depth is safe.
+pub fn serialize_adaptive(item: &pegnix_xdm::Item) -> String {
+    let mut out = String::new();
+    let mut pending: Vec<Task<'_>> = vec![Task::Item(item)];
+    while let Some(task) = pending.pop() {
+        match task {
+            Task::Text(t) => out.push_str(t),
+            Task::Owned(t) => out.push_str(&t),
+            Task::Item(item) => write_adaptive(item, &mut out, &mut pending),
+            Task::Sequence(seq) => {
+                if seq.len() == 1 {
+                    if let Some(item) = seq.first() {
+                        pending.push(Task::Item(item));
+                    }
+                } else {
+                    pending.push(Task::Text(")"));
+                    for (i, item) in seq.iter().enumerate().rev() {
+                        pending.push(Task::Item(item));
+                        if i > 0 {
+                            pending.push(Task::Text(","));
+                        }
+                    }
+                    pending.push(Task::Text("("));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Pending output of the adaptive serializer (processed last-in first-out).
+enum Task<'a> {
+    Text(&'static str),
+    Owned(String),
+    Item(&'a pegnix_xdm::Item),
+    Sequence(&'a pegnix_xdm::Sequence),
+}
+
+fn write_adaptive_atomic(a: &pegnix_xdm::AtomicValue, out: &mut String) {
+    use pegnix_xdm::{AtomicType, AtomicValue};
+    match a {
+        AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => {
+            out.push('"');
+            out.push_str(&s.replace('"', "\"\""));
+            out.push('"');
+        }
+        AtomicValue::Boolean(b) => out.push_str(if *b { "true()" } else { "false()" }),
+        AtomicValue::Integer(..) | AtomicValue::Decimal(_) => out.push_str(&a.string_value()),
+        AtomicValue::Double(d) if d.is_finite() => {
+            // Doubles always carry an exponent so they read back as doubles.
+            let s = a.string_value();
+            out.push_str(&s);
+            if !s.contains('E') {
+                out.push_str("e0");
+            }
+        }
+        AtomicValue::QName(q) => {
+            out.push_str("Q{");
+            out.push_str(q.namespace().unwrap_or(""));
+            out.push('}');
+            out.push_str(q.local_name());
+        }
+        other => {
+            let t: AtomicType = other.atomic_type();
+            out.push_str(&format!("xs:{}(\"{}\")", t.local_name(), other.string_value()));
+        }
+    }
+}
+
+fn write_adaptive<'a>(item: &'a pegnix_xdm::Item, out: &mut String, pending: &mut Vec<Task<'a>>) {
+    use pegnix_xdm::Item;
+    match item {
+        Item::Atomic(a) => write_adaptive_atomic(a, out),
+        Item::Node(n) => out.push_str(&serialize_node(n)),
+        Item::Map(m) => {
+            out.push_str("map{");
+            pending.push(Task::Text("}"));
+            let entries: Vec<_> = m.entries().collect();
+            for (i, (k, v)) in entries.into_iter().enumerate().rev() {
+                pending.push(Task::Sequence(v));
+                let mut key = String::new();
+                if i > 0 {
+                    key.push(',');
+                }
+                write_adaptive_atomic(k, &mut key);
+                key.push(':');
+                pending.push(Task::Owned(key));
+            }
+        }
+        Item::Array(a) => {
+            out.push('[');
+            pending.push(Task::Text("]"));
+            for (i, member) in a.members().iter().enumerate().rev() {
+                pending.push(Task::Sequence(member));
+                if i > 0 {
+                    pending.push(Task::Text(","));
+                }
+            }
+        }
+        Item::Function(f) => match f.name() {
+            Some(name) => out.push_str(&format!("{}#{}", name.eqname(), f.arity())),
+            None => out.push_str(&format!("(anonymous-function)#{}", f.arity())),
+        },
+    }
+}

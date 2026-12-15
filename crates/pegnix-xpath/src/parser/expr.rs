@@ -7,7 +7,7 @@ use pegnix_xdm::{Decimal, Error, Integer, Result, Span};
 
 use super::Parser;
 use super::names::NameKind;
-use crate::ast::{BinaryOp, Expr, ExprKind};
+use crate::ast::{BinaryOp, Expr, ExprKind, KeySpecifier, Param};
 use crate::lexer::{Sym, Tok};
 
 /// Unprefixed names that cannot be used as function names (§A.3).
@@ -275,15 +275,23 @@ impl Parser<'_> {
         }
         // ArrowExpr: `E => f(a, b)` is rewritten to `f(E, a, b)`.
         while self.at_sym(Sym::Arrow) {
-            let arrow = self.advance().span;
-            if !Self::is_eqname(self.peek()) {
-                return Err(self.unsupported("dynamic arrow function specifiers", arrow.to(self.span())));
-            }
-            let name = Box::new(self.eqname(NameKind::Function)?);
-            let mut args = vec![expr];
+            self.advance();
+            let start = expr.span;
+            // ArrowFunctionSpecifier ::= EQName | VarRef | ParenthesizedExpr
+            let function = if Self::is_eqname(self.peek()) {
+                Ok(Box::new(self.eqname(NameKind::Function)?))
+            } else if self.at_sym(Sym::Dollar) || self.at_sym(Sym::LParen) {
+                Err(boxed(self.primary_expr()?))
+            } else {
+                return Err(self.unexpected("a function name, variable or parenthesized expression after '=>'"));
+            };
+            let mut args = vec![Some(expr)];
             args.extend(self.argument_list()?);
-            let span = args[0].span.to(self.last_span());
-            expr = Expr::new(ExprKind::FunctionCall { name, args }, span);
+            let span = start.to(self.last_span());
+            expr = match function {
+                Ok(name) => Self::static_call(name, args, span),
+                Err(function) => Expr::new(ExprKind::DynamicCall { function, args }, span),
+            };
             self.enter()?;
             grown += 1;
         }
@@ -327,8 +335,9 @@ impl Parser<'_> {
         Ok(expr)
     }
 
-    /// `ArgumentList ::= "(" (Argument ("," Argument)*)? ")"`
-    pub(super) fn argument_list(&mut self) -> Result<Vec<Expr>> {
+    /// `ArgumentList ::= "(" (Argument ("," Argument)*)? ")"`; `?`
+    /// placeholders (partial function application) are returned as `None`.
+    pub(super) fn argument_list(&mut self) -> Result<Vec<Option<Expr>>> {
         self.expect_sym(Sym::LParen)?;
         let mut args = Vec::new();
         if self.eat_sym(Sym::RParen) {
@@ -336,13 +345,91 @@ impl Parser<'_> {
         }
         loop {
             if self.at_sym(Sym::Question) && matches!(self.peek_at(1), Tok::Sym(Sym::Comma | Sym::RParen)) {
-                return Err(self.unsupported("argument placeholders (partial function application)", self.span()));
+                self.advance();
+                args.push(None);
+            } else {
+                args.push(Some(self.expr_single()?));
             }
-            args.push(self.expr_single()?);
             if self.eat_sym(Sym::RParen) {
                 return Ok(args);
             }
             self.expect_sym(Sym::Comma)?;
+        }
+    }
+
+    /// A static call: a partial application if any argument is `?`.
+    fn static_call(name: Box<pegnix_xdm::QName>, args: Vec<Option<Expr>>, span: Span) -> Expr {
+        if args.iter().all(Option::is_some) {
+            let args = args.into_iter().flatten().collect();
+            Expr::new(ExprKind::FunctionCall { name, args }, span)
+        } else {
+            Expr::new(ExprKind::PartialCall { name, args }, span)
+        }
+    }
+
+    /// A postfix dynamic call `(args)` or lookup `?key` applied to `expr`.
+    #[inline(never)]
+    fn call_or_lookup(&mut self, expr: Expr) -> Result<Expr> {
+        if self.at_sym(Sym::LParen) {
+            let args = self.argument_list()?;
+            let span = expr.span.to(self.last_span());
+            return Ok(Expr::new(ExprKind::DynamicCall { function: boxed(expr), args }, span));
+        }
+        self.advance();
+        let key = self.key_specifier()?;
+        let span = expr.span.to(self.last_span());
+        Ok(Expr::new(ExprKind::Lookup { base: Some(boxed(expr)), key }, span))
+    }
+
+    /// A unary lookup `?key` or a square array constructor `[...]`.
+    #[inline(never)]
+    fn lookup_or_array(&mut self, span: Span) -> Result<Expr> {
+        if self.eat_sym(Sym::Question) {
+            let key = self.key_specifier()?;
+            return Ok(Expr::new(ExprKind::Lookup { base: None, key }, span.to(self.last_span())));
+        }
+        self.expect_sym(Sym::LBracket)?;
+        let mut members = Vec::new();
+        if !self.at_sym(Sym::RBracket) {
+            loop {
+                members.push(self.expr_single()?);
+                if !self.eat_sym(Sym::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect_sym(Sym::RBracket)?;
+        Ok(Expr::new(ExprKind::SquareArray(members), span.to(self.last_span())))
+    }
+
+    /// `KeySpecifier ::= NCName | IntegerLiteral | ParenthesizedExpr | "*"`
+    fn key_specifier(&mut self) -> Result<KeySpecifier> {
+        let span = self.span();
+        match self.peek().clone() {
+            Tok::Name(n) => {
+                self.advance();
+                Ok(KeySpecifier::Name(Arc::from(n)))
+            }
+            Tok::Integer(text) => {
+                self.advance();
+                let value = Integer::parse(&text).map_err(|_| literal_too_large(&text, span))?;
+                Ok(KeySpecifier::Integer(value))
+            }
+            Tok::Sym(Sym::Star) => {
+                self.advance();
+                Ok(KeySpecifier::Wildcard)
+            }
+            Tok::Sym(Sym::LParen) => {
+                self.advance();
+                let expr = if self.at_sym(Sym::RParen) {
+                    Expr::new(ExprKind::Sequence(Vec::new()), span)
+                } else {
+                    self.expr()?
+                };
+                self.expect_sym(Sym::RParen)?;
+                Ok(KeySpecifier::Expr(boxed(expr)))
+            }
+            _ => Err(self.unexpected("a lookup key (NCName, integer, parenthesized expression or *)")),
         }
     }
 
@@ -357,10 +444,10 @@ impl Parser<'_> {
                 expr = Expr::new(ExprKind::Filter { base: boxed(expr), predicate: boxed(predicate) }, span);
                 self.enter()?;
                 grown += 1;
-            } else if self.at_sym(Sym::LParen) {
-                return Err(self.unsupported("dynamic function calls", self.span()));
-            } else if self.at_sym(Sym::Question) {
-                return Err(self.unsupported("lookup expressions", self.span()));
+            } else if self.at_sym(Sym::LParen) || self.at_sym(Sym::Question) {
+                expr = self.call_or_lookup(expr)?;
+                self.enter()?;
+                grown += 1;
             } else {
                 self.depth -= grown;
                 return Ok(expr);
@@ -421,8 +508,7 @@ impl Parser<'_> {
                 self.advance();
                 Ok(Expr::new(ExprKind::ContextItem, span))
             }
-            Tok::Sym(Sym::Question) => Err(self.unsupported("unary lookup expressions", span)),
-            Tok::Sym(Sym::LBracket) => Err(self.unsupported("array constructors", span)),
+            Tok::Sym(Sym::Question) | Tok::Sym(Sym::LBracket) => self.lookup_or_array(span),
             ref t if Self::is_eqname(t) => self.name_primary(t.clone(), span),
             _ => Err(self.unexpected("an expression")),
         }
@@ -434,15 +520,45 @@ impl Parser<'_> {
     fn name_primary(&mut self, tok: Tok, span: Span) -> Result<Expr> {
         let next = self.peek_at(1).clone();
         if let Tok::Name(n) = &tok {
-            if (n == "map" || n == "array") && next == Tok::Sym(Sym::LBrace) {
-                return Err(self.unsupported("map and array constructors", span));
+            if n == "map" && next == Tok::Sym(Sym::LBrace) {
+                return self.map_constructor(span);
+            }
+            if n == "array" && next == Tok::Sym(Sym::LBrace) {
+                self.advance();
+                self.advance();
+                let body = if self.at_sym(Sym::RBrace) {
+                    Expr::new(ExprKind::Sequence(Vec::new()), span)
+                } else {
+                    self.expr()?
+                };
+                self.expect_sym(Sym::RBrace)?;
+                return Ok(Expr::new(ExprKind::CurlyArray(boxed(body)), span.to(self.last_span())));
             }
             if n == "function" && next == Tok::Sym(Sym::LParen) {
-                return Err(self.unsupported("inline function expressions", span));
+                return self.inline_function(span);
             }
         }
         match next {
-            Tok::Sym(Sym::Hash) => Err(self.unsupported("named function references", span)),
+            Tok::Sym(Sym::Hash) => {
+                if let Tok::Name(n) = &tok {
+                    if RESERVED_FUNCTION_NAMES.contains(&n.as_str()) {
+                        return Err(
+                            Error::new("XPST0003", format!("'{n}' cannot be used as a function name")).with_span(span)
+                        );
+                    }
+                }
+                self.advance();
+                self.advance();
+                let name = Box::new(self.resolve_name(&tok, NameKind::Function, span)?);
+                let arity = match self.peek().clone() {
+                    Tok::Integer(text) => {
+                        self.advance();
+                        text.parse::<usize>().map_err(|_| literal_too_large(&text, span))?
+                    }
+                    _ => return Err(self.unexpected("an arity after '#'")),
+                };
+                Ok(Expr::new(ExprKind::NamedFunctionRef { name, arity }, span.to(self.last_span())))
+            }
             Tok::Sym(Sym::LParen) => {
                 if let Tok::Name(n) = &tok {
                     if RESERVED_FUNCTION_NAMES.contains(&n.as_str()) {
@@ -453,11 +569,74 @@ impl Parser<'_> {
                 }
                 self.advance();
                 let name = Box::new(self.resolve_name(&tok, NameKind::Function, span)?);
-                // Re-position on the '(' for the argument list.
                 let args = self.argument_list()?;
-                Ok(Expr::new(ExprKind::FunctionCall { name, args }, span.to(self.last_span())))
+                Ok(Self::static_call(name, args, span.to(self.last_span())))
             }
             _ => Err(self.unexpected("an expression")),
+        }
+    }
+
+    /// `MapConstructor ::= "map" "{" (MapConstructorEntry ("," MapConstructorEntry)*)? "}"`
+    #[inline(never)]
+    fn map_constructor(&mut self, span: Span) -> Result<Expr> {
+        self.advance();
+        self.advance();
+        let mut entries = Vec::new();
+        if !self.at_sym(Sym::RBrace) {
+            loop {
+                let key = self.expr_single()?;
+                self.expect_sym(Sym::Colon)?;
+                let value = self.expr_single()?;
+                entries.push((key, value));
+                if !self.eat_sym(Sym::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect_sym(Sym::RBrace)?;
+        Ok(Expr::new(ExprKind::MapConstructor(entries), span.to(self.last_span())))
+    }
+
+    /// `InlineFunctionExpr ::= "function" "(" ParamList? ")" ("as" SequenceType)? FunctionBody`
+    #[inline(never)]
+    fn inline_function(&mut self, span: Span) -> Result<Expr> {
+        self.advance();
+        self.expect_sym(Sym::LParen)?;
+        let mut params = Vec::new();
+        if !self.at_sym(Sym::RParen) {
+            loop {
+                self.expect_sym(Sym::Dollar)?;
+                let name = self.eqname(NameKind::None)?;
+                let ty = if self.eat_keyword_as() { Some(self.sequence_type()?) } else { None };
+                if params.iter().any(|p: &Param| p.name == name) {
+                    return Err(
+                        Error::new("XQST0039", format!("duplicate parameter name ${name}")).with_span(self.last_span())
+                    );
+                }
+                params.push(Param { name, ty });
+                if !self.eat_sym(Sym::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect_sym(Sym::RParen)?;
+        let result = if self.eat_keyword_as() { Some(Box::new(self.sequence_type()?)) } else { None };
+        self.expect_sym(Sym::LBrace)?;
+        let body = if self.at_sym(Sym::RBrace) {
+            Expr::new(ExprKind::Sequence(Vec::new()), self.span())
+        } else {
+            self.expr()?
+        };
+        self.expect_sym(Sym::RBrace)?;
+        Ok(Expr::new(ExprKind::InlineFunction { params, result, body: boxed(body) }, span.to(self.last_span())))
+    }
+
+    fn eat_keyword_as(&mut self) -> bool {
+        if self.at_keyword("as") {
+            self.advance();
+            true
+        } else {
+            false
         }
     }
 }

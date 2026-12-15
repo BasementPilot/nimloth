@@ -1,6 +1,6 @@
 //! The dynamic context as seen by functions.
 
-use pegnix_xdm::{Error, Item, Result};
+use pegnix_xdm::{Error, Item, Result, Sequence};
 
 /// Configurable limits that protect against runaway evaluation.
 ///
@@ -73,6 +73,12 @@ pub trait FunctionContext {
     fn implicit_timezone(&self) -> i16;
     /// The current date and time, stable during one evaluation.
     fn current_date_time(&self) -> &pegnix_xdm::atomic::DateTime;
+    /// Calls a function item (including maps and arrays) with the given
+    /// arguments, applying the function conversion rules.
+    fn call_function(&mut self, function: &Item, args: Vec<Sequence>) -> Result<Sequence>;
+    /// Looks up a function by name and arity for `fn:function-lookup`;
+    /// `None` when no such function exists.
+    fn lookup_function(&mut self, name: &pegnix_xdm::QName, arity: usize) -> Result<Option<Item>>;
 }
 
 /// Returns the context item or raises `XPDY0002`.

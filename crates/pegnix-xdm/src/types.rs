@@ -159,6 +159,114 @@ pub enum ItemType {
     /// A type with an empty value space, such as `xs:error` or the
     /// abstract `xs:NOTATION` (Pegnix never creates NOTATION values).
     NoValue(QName),
+    /// `function(*)`: any function item, map or array.
+    AnyFunction,
+    /// `function(P1, ...) as R`.
+    TypedFunction(Box<FunctionTest>),
+    /// `map(*)`.
+    AnyMap,
+    /// `map(K, V)`.
+    TypedMap(Box<(AtomicType, SequenceType)>),
+    /// `array(*)`.
+    AnyArray,
+    /// `array(T)`.
+    TypedArray(Box<SequenceType>),
+}
+
+/// The signature in a typed function test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionTest {
+    /// Parameter types.
+    pub params: Vec<SequenceType>,
+    /// Result type.
+    pub result: SequenceType,
+}
+
+fn occurrence_range(o: Occurrence) -> (usize, usize) {
+    match o {
+        Occurrence::One => (1, 1),
+        Occurrence::Optional => (0, 1),
+        Occurrence::ZeroOrMore => (0, usize::MAX),
+        Occurrence::OneOrMore => (1, usize::MAX),
+    }
+}
+
+/// Whether every value of sequence type `a` is a value of `b` (XPath 3.1
+/// §2.5.6.1, without schema types).
+pub fn is_subtype(a: &SequenceType, b: &SequenceType) -> bool {
+    match (&a.item, &b.item) {
+        (None, None) => true,
+        (None, Some(_)) => occurrence_range(b.occurrence).0 == 0,
+        (Some(_), None) => false,
+        (Some(x), Some(y)) => {
+            let (amin, amax) = occurrence_range(a.occurrence);
+            let (bmin, bmax) = occurrence_range(b.occurrence);
+            amin >= bmin && amax <= bmax && item_subtype(x, y)
+        }
+    }
+}
+
+fn any_atomic(occurrence: Occurrence) -> SequenceType {
+    SequenceType::new(ItemType::Atomic(AtomicType::AnyAtomic), occurrence)
+}
+
+fn with_empty(t: &SequenceType) -> SequenceType {
+    let occurrence = match t.occurrence {
+        Occurrence::One | Occurrence::Optional => Occurrence::Optional,
+        _ => Occurrence::ZeroOrMore,
+    };
+    SequenceType { item: t.item.clone(), occurrence }
+}
+
+/// Whether every item of type `a` is an item of type `b` (§2.5.6.2).
+pub fn item_subtype(a: &ItemType, b: &ItemType) -> bool {
+    use ItemType::*;
+    if a == b || matches!(b, AnyItem) || matches!(a, NoValue(_)) {
+        return true;
+    }
+    match (a, b) {
+        (Atomic(x), Atomic(y)) => x.derives_from(*y),
+        (Atomic(x), Numeric) => x.is_numeric(),
+        (Numeric, Atomic(AtomicType::AnyAtomic)) => true,
+        (Kind(_), Kind(KindTest::AnyNode)) => true,
+        (Kind(KindTest::Element(x)), Kind(KindTest::Element(y)))
+        | (Kind(KindTest::Attribute(x)), Kind(KindTest::Attribute(y))) => {
+            (y.name.is_none() || x.name == y.name) && (y.type_name.is_none() || x.type_name == y.type_name)
+        }
+        (Kind(KindTest::Document(_)), Kind(KindTest::Document(None))) => true,
+        (TypedFunction(_) | AnyMap | TypedMap(_) | AnyArray | TypedArray(_), AnyFunction) => true,
+        (TypedFunction(x), TypedFunction(y)) => {
+            x.params.len() == y.params.len()
+                && y.params.iter().zip(&x.params).all(|(p, q)| is_subtype(p, q))
+                && is_subtype(&x.result, &y.result)
+        }
+        (TypedMap(_), AnyMap) | (TypedArray(_), AnyArray) => true,
+        (TypedMap(x), TypedMap(y)) => x.0.derives_from(y.0) && is_subtype(&x.1, &y.1),
+        (TypedArray(x), TypedArray(y)) => is_subtype(x, y),
+        // map(K, V) is a function(xs:anyAtomicType) as V?
+        (AnyMap, TypedFunction(f)) => {
+            f.params.len() == 1
+                && is_subtype(&f.params[0], &any_atomic(Occurrence::One))
+                && is_subtype(&SequenceType::any(), &f.result)
+        }
+        (TypedMap(m), TypedFunction(f)) => {
+            f.params.len() == 1
+                && is_subtype(&f.params[0], &any_atomic(Occurrence::One))
+                && is_subtype(&with_empty(&m.1), &f.result)
+        }
+        // array(T) is a function(xs:integer) as T
+        (AnyArray, TypedFunction(f)) => {
+            f.params.len() == 1
+                && is_subtype(&f.params[0], &SequenceType::atomic(AtomicType::Integer, Occurrence::One))
+                && is_subtype(&SequenceType::any(), &f.result)
+        }
+        (TypedArray(t), TypedFunction(f)) => {
+            f.params.len() == 1
+                && is_subtype(&f.params[0], &SequenceType::atomic(AtomicType::Integer, Occurrence::One))
+                && is_subtype(t, &f.result)
+        }
+        _ => false,
+    }
 }
 
 impl ItemType {
@@ -170,6 +278,29 @@ impl ItemType {
             (ItemType::Numeric, Item::Atomic(a)) => a.is_numeric(),
             (ItemType::Kind(k), Item::Node(n)) => k.matches(n),
             (ItemType::NoValue(_), _) => false,
+            (ItemType::AnyFunction, i) => i.is_function(),
+            (ItemType::AnyMap, Item::Map(_)) | (ItemType::AnyArray, Item::Array(_)) => true,
+            (ItemType::TypedMap(t), Item::Map(m)) => {
+                m.entries().all(|(k, v)| k.atomic_type().derives_from(t.0) && t.1.matches(v))
+            }
+            (ItemType::TypedArray(t), Item::Array(a)) => a.members().iter().all(|m| t.matches(m)),
+            (ItemType::TypedFunction(test), Item::Function(f)) => {
+                let signature = FunctionTest { params: f.parameter_types(), result: f.return_type() };
+                item_subtype(&ItemType::TypedFunction(Box::new(signature)), &ItemType::TypedFunction(test.clone()))
+            }
+            // A map matches a function test if its keys and values conform
+            // to the implied signature function(xs:anyAtomicType) as V?.
+            (ItemType::TypedFunction(test), Item::Map(m)) => {
+                test.params.len() == 1
+                    && is_subtype(&test.params[0], &any_atomic(Occurrence::One))
+                    && test.result.matches(&Sequence::empty())
+                    && m.entries().all(|(_, v)| test.result.matches(v))
+            }
+            (ItemType::TypedFunction(test), Item::Array(a)) => {
+                test.params.len() == 1
+                    && is_subtype(&test.params[0], &SequenceType::atomic(AtomicType::Integer, Occurrence::One))
+                    && a.members().iter().all(|m| test.result.matches(m))
+            }
             _ => false,
         }
     }
@@ -253,6 +384,21 @@ impl fmt::Display for ItemType {
             ItemType::Numeric => f.write_str("xs:numeric"),
             ItemType::Kind(k) => write!(f, "{k}"),
             ItemType::NoValue(name) => write!(f, "{name}"),
+            ItemType::AnyFunction => f.write_str("function(*)"),
+            ItemType::TypedFunction(t) => {
+                f.write_str("function(")?;
+                for (i, p) in t.params.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                write!(f, ") as {}", t.result)
+            }
+            ItemType::AnyMap => f.write_str("map(*)"),
+            ItemType::TypedMap(m) => write!(f, "map(xs:{}, {})", m.0.local_name(), m.1),
+            ItemType::AnyArray => f.write_str("array(*)"),
+            ItemType::TypedArray(t) => write!(f, "array({t})"),
         }
     }
 }

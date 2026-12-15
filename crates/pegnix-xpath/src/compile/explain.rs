@@ -23,9 +23,33 @@ fn label(ir: &Ir) -> String {
                 .map(|i| match i {
                     Item::Atomic(a) => format!("{a:?}"),
                     Item::Node(n) => format!("{n:?}"),
+                    other => other.describe(),
                 })
                 .collect();
             format!("constant ({})", items.join(", "))
+        }
+        FocusFunctionRef { function, arity } => {
+            format!("function reference {}#{arity} (captures focus)", function.name())
+        }
+        InlineFunction { def, captures } => {
+            format!("inline function ({} params, {} captured, {} slots)", def.params.len(), captures.len(), def.slots)
+        }
+        DynamicCall { args, .. } => {
+            let holes = args.iter().filter(|a| a.is_none()).count();
+            if holes > 0 { format!("partial application ({holes} placeholders)") } else { "dynamic call".into() }
+        }
+        MapConstructor(entries) => format!("map constructor ({} entries)", entries.len()),
+        ArrayConstructor { square, members } => {
+            format!("{} array constructor ({} members)", if *square { "square" } else { "curly" }, members.len())
+        }
+        Lookup { base, key } => {
+            let key = match key {
+                super::ir::LookupKey::Name(n) => n.to_string(),
+                super::ir::LookupKey::Integer(i) => i.to_string(),
+                super::ir::LookupKey::Expr(_) => "(expression)".into(),
+                super::ir::LookupKey::Wildcard => "*".into(),
+            };
+            format!("{}lookup ?{key}", if base.is_none() { "unary " } else { "" })
         }
         LocalVar { slot, name } => format!("variable ${name} (slot {slot})"),
         ExternalVar { index, name } => format!("external variable ${name} (#{index})"),
@@ -35,7 +59,7 @@ fn label(ir: &Ir) -> String {
         Call { function, .. } => format!("call {}", function.signature()),
         Filter { .. } => "filter".into(),
         Step { axis, test, .. } => {
-            let test = match test {
+            let test = match &**test {
                 NodeTest::Kind(k) => k.to_string(),
                 NodeTest::Name(q) => q.eqname(),
                 NodeTest::AnyName => "*".into(),
@@ -84,5 +108,8 @@ fn write_node(ir: &Ir, depth: usize, out: &mut String) {
     let _ = writeln!(out, "{}{}  :: {}", "  ".repeat(depth), label(ir), ir.ty);
     for child in ir.children() {
         write_node(child, depth + 1, out);
+    }
+    if let IrKind::InlineFunction { def, .. } = &ir.kind {
+        write_node(&def.body, depth + 1, out);
     }
 }

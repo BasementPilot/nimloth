@@ -24,7 +24,7 @@ fn one_expression_many_threads() {
             std::thread::spawn(move || {
                 let xml = format!("<r>{}</r>", (1..=i).map(|n| format!("<n>{n}</n>")).collect::<String>());
                 let doc = Document::parse(&xml).unwrap();
-                expression.evaluate(&doc).unwrap().iter().next().unwrap().string_value()
+                expression.evaluate(&doc).unwrap().iter().next().unwrap().string_value().unwrap()
             })
         })
         .collect();
@@ -36,13 +36,25 @@ fn one_expression_many_threads() {
 fn variables_must_be_declared_and_supplied() {
     let e = XPath::builder().variable("x").unwrap().compile("$x + 1").unwrap();
     assert!(e.evaluate_without_context().unwrap_err().is("XPDY0002"));
-    assert_eq!(e.context().variable("x", 41).unwrap().evaluate().unwrap().iter().next().unwrap().string_value(), "42");
+    assert_eq!(
+        e.context().variable("x", 41).unwrap().evaluate().unwrap().iter().next().unwrap().string_value().unwrap(),
+        "42"
+    );
     assert!(e.context().variable("y", 1).is_err());
     assert!(XPath::compile("$x").unwrap_err().is("XPST0008"));
     assert!(XPath::builder().variable("1bad").is_err());
     let q = XPath::builder().namespace("p", "urn:p").unwrap().variable("p:v").unwrap().compile("$Q{urn:p}v").unwrap();
     assert_eq!(
-        q.context().variable("Q{urn:p}v", "ok").unwrap().evaluate().unwrap().iter().next().unwrap().string_value(),
+        q.context()
+            .variable("Q{urn:p}v", "ok")
+            .unwrap()
+            .evaluate()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap()
+            .string_value()
+            .unwrap(),
         "ok"
     );
     assert!(XPath::builder().namespace("xml", "urn:x").is_err());
@@ -64,7 +76,7 @@ fn grammar_precedence() {
     let eval = |s: &str| {
         XPath::compile(s)
             .and_then(|e| e.evaluate_without_context())
-            .map(|r| r.iter().map(|i| i.string_value()).collect::<Vec<_>>().join(" "))
+            .map(|r| r.iter().map(|i| i.string_value().unwrap()).collect::<Vec<_>>().join(" "))
     };
     assert_eq!(eval("1 to 3 ! (. * 2)").unwrap(), "1 2 3 4 5 6");
     assert_eq!(eval("-1 ! (. + 1)").unwrap(), "-2");

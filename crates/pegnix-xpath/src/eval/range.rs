@@ -139,9 +139,9 @@ impl Evaluator<'_> {
         let Some(bounds) = bounds else {
             return Ok(Some(false));
         };
-        for item in other.iter() {
+        for atom in other.atomize()? {
             // Untyped values are compared with integers as doubles (§3.7.2).
-            let a = match item.atomize() {
+            let a = match atom {
                 AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
                 other => other,
             };

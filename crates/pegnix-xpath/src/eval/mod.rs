@@ -6,6 +6,7 @@
 
 mod call;
 mod compare;
+pub(crate) mod function;
 mod ops;
 mod path;
 mod range;
@@ -21,6 +22,7 @@ use crate::compile::ir::{Ir, IrKind};
 use crate::static_context::StaticContext;
 
 /// The focus: context item, position and size (XPath 3.1 §2.1.2).
+#[derive(Clone, Debug)]
 pub(crate) struct Focus {
     pub item: Item,
     pub position: usize,
@@ -38,13 +40,15 @@ pub(crate) struct Environment<'a> {
     pub implicit_timezone: i16,
     /// Stable for the whole evaluation (F&O §9: current-dateTime).
     pub current_date_time: &'a pegnix_xdm::atomic::DateTime,
+    /// The function library (for `fn:function-lookup`).
+    pub functions: &'a pegnix_functions::FunctionLibrary,
 }
 
 pub(crate) struct Evaluator<'a> {
     env: &'a Environment<'a>,
     locals: Vec<Sequence>,
-    depth: usize,
-    guard: pegnix_xdm::stack::StackGuard,
+    pub(crate) depth: usize,
+    pub(crate) guard: pegnix_xdm::stack::StackGuard,
 }
 
 /// Evaluates a closed constant expression at compile time.
@@ -61,14 +65,23 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
         base_uri: context.base_uri(),
         implicit_timezone: 0,
         current_date_time: &epoch,
+        functions: context.functions(),
     };
     Evaluator::new(&env, 0).eval(ir, None)
 }
 
 fn single_atomic(seq: Sequence, what: &str) -> Result<Option<AtomicValue>> {
-    match seq.len() {
+    // Fast path without allocation for the common cases.
+    match seq.as_slice() {
+        [] => return Ok(None),
+        [Item::Atomic(a)] => return Ok(Some(a.clone())),
+        [Item::Node(n)] => return Ok(Some(n.typed_value())),
+        _ => {}
+    }
+    let mut atoms = seq.atomize()?;
+    match atoms.len() {
         0 => Ok(None),
-        1 => Ok(seq.first().map(Item::atomize)),
+        1 => Ok(Some(atoms.swap_remove(0))),
         n => Err(Error::new("XPTY0004", format!("{what} requires a single item, got a sequence of {n} items"))),
     }
 }
@@ -112,7 +125,13 @@ impl<'a> Evaluator<'a> {
     fn eval_inner(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
         use IrKind::*;
         match &ir.kind {
-            Const(value) => Ok(value.clone()),
+            FocusFunctionRef { .. }
+            | InlineFunction { .. }
+            | DynamicCall { .. }
+            | MapConstructor(_)
+            | ArrayConstructor { .. }
+            | Lookup { .. } => self.eval_function_kind(ir, focus),
+            Const(value) => Ok((**value).clone()),
             LocalVar { slot, .. } => Ok(self.locals.get(*slot).cloned().unwrap_or_default()),
             ExternalVar { index, name } => self.external(*index, name),
             ContextItem => Self::context_item(focus),

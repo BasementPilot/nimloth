@@ -1,8 +1,10 @@
 //! The function conversion rules (XPath 3.1 §3.1.5.2).
 
 use pegnix_xdm::atomic::cast;
-use pegnix_xdm::types::{ItemType, SequenceType};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence};
+use std::sync::Arc;
+
+use pegnix_xdm::types::{FunctionTest, ItemType, SequenceType};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, Result, Sequence};
 
 /// Converts an argument value to the expected parameter type: atomization,
 /// casting of `xs:untypedAtomic`, numeric promotion and URI promotion,
@@ -12,15 +14,15 @@ pub fn convert_argument(value: Sequence, expected: &SequenceType) -> Result<Sequ
         Some(ItemType::Atomic(target)) => {
             let target = *target;
             let mut out = Vec::with_capacity(value.len());
-            for item in value.iter() {
-                out.push(Item::Atomic(convert_atomic(item.atomize(), target)?));
+            for a in value.atomize()? {
+                out.push(Item::Atomic(convert_atomic(a, target)?));
             }
             Sequence::from_vec(out)
         }
         Some(ItemType::Numeric) => {
             let mut out = Vec::with_capacity(value.len());
-            for item in value.iter() {
-                let a = match item.atomize() {
+            for a in value.atomize()? {
+                let a = match a {
                     AtomicValue::UntypedAtomic(s) => pegnix_xdm::atomic::cast_from_str(&s, AtomicType::Double)?,
                     other => other,
                 };
@@ -28,9 +30,86 @@ pub fn convert_argument(value: Sequence, expected: &SequenceType) -> Result<Sequ
             }
             Sequence::from_vec(out)
         }
+        // Function coercion (§3.1.5.3): any function item of the right
+        // arity is accepted and wrapped so that its result is converted to
+        // the expected type when it is called.
+        Some(ItemType::TypedFunction(test)) => {
+            let mut out = Vec::with_capacity(value.len());
+            for item in value.iter() {
+                out.push(coerce_function(item, test)?);
+            }
+            Sequence::from_vec(out)
+        }
         _ => value,
     };
     if expected.matches(&converted) { Ok(converted) } else { Err(type_mismatch(&converted, expected)) }
+}
+
+/// Function coercion of one item to a typed function test.
+fn coerce_function(item: &Item, test: &FunctionTest) -> Result<Item> {
+    let arity = match item {
+        Item::Function(f) => f.arity(),
+        Item::Map(_) | Item::Array(_) => 1,
+        other => {
+            return Err(Error::new("XPTY0004", format!("expected a function, got {}", other.describe())));
+        }
+    };
+    if arity != test.params.len() {
+        return Err(Error::new(
+            "XPTY0004",
+            format!("expected a function of arity {}, got {}", test.params.len(), item.describe()),
+        ));
+    }
+    if ItemType::TypedFunction(Box::new(test.clone())).matches(item) {
+        return Ok(item.clone());
+    }
+    Ok(Item::Function(Arc::new(CoercedFunction { inner: item.clone(), test: test.clone() })))
+}
+
+/// A function item produced by function coercion: it has the signature of
+/// the expected type; calling it calls `inner` and converts the result to
+/// the expected result type (the evaluator implements the call).
+#[derive(Debug)]
+pub struct CoercedFunction {
+    /// The coerced function item.
+    pub inner: Item,
+    /// The expected signature.
+    pub test: FunctionTest,
+}
+
+impl Drop for CoercedFunction {
+    fn drop(&mut self) {
+        pegnix_xdm::drop_items(self.detach_items());
+    }
+}
+
+impl FunctionItem for CoercedFunction {
+    fn detach_items(&mut self) -> Vec<Item> {
+        vec![std::mem::replace(&mut self.inner, Item::Atomic(AtomicValue::Boolean(false)))]
+    }
+
+    fn name(&self) -> Option<pegnix_xdm::QName> {
+        match &self.inner {
+            Item::Function(f) => f.name(),
+            _ => None,
+        }
+    }
+
+    fn arity(&self) -> usize {
+        self.test.params.len()
+    }
+
+    fn parameter_types(&self) -> Vec<SequenceType> {
+        self.test.params.clone()
+    }
+
+    fn return_type(&self) -> SequenceType {
+        self.test.result.clone()
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 fn convert_atomic(value: AtomicValue, target: AtomicType) -> Result<AtomicValue> {
@@ -67,6 +146,7 @@ fn describe(item: &Item) -> String {
     match item {
         Item::Atomic(a) => format!("xs:{}", a.atomic_type().local_name()),
         Item::Node(n) => format!("{}()", n.kind().name()),
+        other => other.describe(),
     }
 }
 
@@ -84,7 +164,7 @@ mod tests {
         let r = convert_argument(Sequence::from(1), &t("xs:double")).unwrap();
         assert_eq!(r.first().unwrap().as_atomic().unwrap().atomic_type(), AtomicType::Double);
         let r = convert_argument(Sequence::from(AtomicValue::untyped("2")), &t("xs:integer")).unwrap();
-        assert_eq!(r.first().unwrap().string_value(), "2");
+        assert_eq!(r.first().unwrap().string_value().unwrap(), "2");
         let r = convert_argument(Sequence::from(AtomicValue::untyped("2")), &t("xs:numeric?")).unwrap();
         assert_eq!(r.first().unwrap().as_atomic().unwrap().atomic_type(), AtomicType::Double);
     }

@@ -1,6 +1,6 @@
 //! Evaluating QT3 result assertions.
 
-use pegnix::{Item, NodeKind, Sequence, XPath, serialize_node};
+use pegnix::{Item, NodeKind, Sequence, XPath};
 
 use crate::catalog::{attr, child};
 use crate::{Outcome, Verdict};
@@ -29,7 +29,7 @@ fn describe(result: &Sequence) -> String {
         .take(10)
         .map(|i| match i {
             Item::Atomic(a) => format!("{a:?}"),
-            Item::Node(n) => serialize_node(n),
+            other => pegnix::serialize_adaptive(other),
         })
         .collect();
     format!("({})", parts.join(", "))
@@ -144,7 +144,10 @@ fn value_assertion(name: &str, assertion: &Node, text: &str, result: &Sequence) 
             fail,
         ),
         "assert-string-value" => {
-            let actual: Vec<String> = result.iter().map(Item::string_value).collect();
+            let actual: Vec<String> = match result.iter().map(Item::string_value).collect() {
+                Ok(v) => v,
+                Err(e) => return Verdict::Fail(format!("assert-string-value: {e}")),
+            };
             let actual = actual.join(" ");
             let normalize = attr(assertion, "normalize-space").is_some_and(|v| v == "true" || v == "1");
             let (a, e) = if normalize { (collapse(&actual), collapse(text)) } else { (actual, text.to_owned()) };

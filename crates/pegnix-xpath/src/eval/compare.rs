@@ -8,9 +8,22 @@ use crate::compile::ir::NodeComparison;
 /// Converts an operand of a value comparison: untyped values compare as
 /// strings (§3.7.1).
 fn value_operand(seq: &Sequence) -> Result<Option<AtomicValue>> {
-    match seq.len() {
+    let single = match seq.as_slice() {
+        [] => return Ok(None),
+        [Item::Atomic(a)] => Some(a.clone()),
+        [Item::Node(n)] => Some(n.typed_value()),
+        _ => None,
+    };
+    if let Some(a) = single {
+        return Ok(Some(match a {
+            AtomicValue::UntypedAtomic(s) => AtomicValue::string(s),
+            other => other,
+        }));
+    }
+    let mut atoms = seq.atomize()?;
+    match atoms.len() {
         0 => Ok(None),
-        1 => Ok(seq.first().map(|i| match i.atomize() {
+        1 => Ok(Some(match atoms.swap_remove(0) {
             AtomicValue::UntypedAtomic(s) => AtomicValue::string(s),
             other => other,
         })),
@@ -59,11 +72,11 @@ fn general_pair(op: ComparisonOp, a: &AtomicValue, b: &AtomicValue, tz: i16) -> 
 /// `=`, `!=`, `<`, `<=`, `>`, `>=`: existentially quantified over the
 /// atomized operands.
 pub(super) fn general(op: ComparisonOp, l: &Sequence, r: &Sequence, tz: i16) -> Result<bool> {
-    let left = l.atomize();
+    let left = l.atomize()?;
     if left.is_empty() {
         return Ok(false);
     }
-    let right = r.atomize();
+    let right = r.atomize()?;
     for a in &left {
         for b in &right {
             if general_pair(op, a, b, tz)? {

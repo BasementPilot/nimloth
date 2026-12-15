@@ -4,20 +4,17 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-**Milestone 5: function items.** Add `Item::Function` (named function
-references `fn:abs#1`, inline functions with closures capturing variable
-values, partial application with `?`), dynamic function calls, and make
-`Item::string_value` fallible (FOTY0014 for function items; FOTY0013 for
-atomization). Then maps and arrays (`map{}`, `[]`, `array{}`, lookup `?`,
-unary lookup) and the `map:`/`array:` and higher-order `fn:` functions
-(`for-each`, `filter`, `fold-left`, `fold-right`, `for-each-pair`, `sort`,
-`apply`, `function-lookup`, `function-name`, `function-arity`).
-About 2,000 QT3 tests are blocked on these features.
+**Milestone 6: regular expressions.** Implement a native engine for the
+XSD/XPath regex dialect (F&O §5.6: character class subtraction, `\p{..}`
+categories and blocks, multi-character escapes, flags `s m i x q`) in
+`pegnix-functions/src/regex/`, then `matches`, `replace`, `tokenize`
+(1- and 2-argument forms) and `analyze-string`. About 1,500 QT3 tests wait
+on these four functions. Unicode category data must come from the official
+Unicode data files (licensing permits) and be generated into Rust tables by
+a small in-repo tool, not a third-party crate.
 
 ## Queue
 
-1. Regular expression engine (`pegnix-functions/src/regex/`): W3C XSD regex
-   dialect + XPath flags; matches/replace/tokenize/analyze-string.
 5. Lazy sequences for ranges and paths (fixes QT3 tests over huge ranges).
 6. `fn:doc`/`doc-available` through a `FunctionContext` document resolver
    implemented by the facade (keeps functions crate free of XML parsing).

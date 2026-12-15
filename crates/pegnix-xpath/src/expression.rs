@@ -99,6 +99,7 @@ pub struct CompiledExpression {
     namespaces: HashMap<String, String>,
     default_element_namespace: Option<String>,
     base_uri: Option<String>,
+    functions: Arc<pegnix_functions::FunctionLibrary>,
 }
 
 impl fmt::Debug for CompiledExpression {
@@ -119,6 +120,7 @@ pub fn compile(source: &str, context: &StaticContext) -> Result<CompiledExpressi
         namespaces: context.namespaces().clone(),
         default_element_namespace: context.default_element_namespace().map(str::to_owned),
         base_uri: context.base_uri().map(str::to_owned),
+        functions: context.functions().clone(),
     })
 }
 
@@ -161,6 +163,7 @@ impl CompiledExpression {
             base_uri: self.base_uri.as_deref(),
             implicit_timezone: context.implicit_timezone,
             current_date_time: &now,
+            functions: &self.functions,
         };
         let focus = context.context_item.clone().map(|item| Focus { item, position: 1, size: 1 });
         Evaluator::new(&env, self.slots).eval(&self.ir, focus.as_ref()).map_err(|e| e.locate(&self.source))

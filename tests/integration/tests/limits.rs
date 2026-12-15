@@ -32,7 +32,7 @@ fn long_operator_chains_are_rejected_cleanly() {
 fn moderate_chains_still_work() {
     let chain = vec!["1"; 60].join("+");
     let r = XPath::compile(&chain).unwrap().evaluate_without_context().unwrap();
-    assert_eq!(r.iter().next().unwrap().string_value(), "60");
+    assert_eq!(r.iter().next().unwrap().string_value().unwrap(), "60");
 }
 
 #[test]
@@ -66,9 +66,9 @@ fn deep_documents_serialize_and_compare() {
     let xml = serialize_node(&doc.root());
     assert!(xml.starts_with("<a><a>"));
     let r = XPath::compile("deep-equal(/, /)").unwrap().evaluate(&doc).unwrap();
-    assert_eq!(r.iter().next().unwrap().string_value(), "true");
+    assert_eq!(r.iter().next().unwrap().string_value().unwrap(), "true");
     let r = XPath::compile("count(//a[not(*)]/ancestor::*)").unwrap().evaluate(&doc).unwrap();
-    assert_eq!(r.iter().next().unwrap().string_value(), "3999");
+    assert_eq!(r.iter().next().unwrap().string_value().unwrap(), "3999");
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn huge_ranges_do_not_materialize() {
             .evaluate_without_context()
             .unwrap()
             .iter()
-            .map(|i| i.string_value())
+            .map(|i| i.string_value().unwrap())
             .collect::<Vec<_>>()
             .join(" ")
     };
@@ -99,4 +99,37 @@ fn huge_ranges_do_not_materialize() {
     assert!(e.is("XPTY0004"));
     let e = error_of("(1 to 3000000000)[2]");
     assert!(e.is("XPDY0130"), "{e}");
+}
+
+#[test]
+fn deeply_nested_arrays_and_maps_are_stack_safe() {
+    // Built iteratively (no evaluator recursion), so depth is only bounded
+    // by memory: dropping, comparing, atomizing and serializing them must
+    // not recurse per level.
+    let nested_array = "fold-left(1 to 100000, [1], function($a, $x) { [$a] })";
+    let nested_map = "fold-left(1 to 100000, map{}, function($a, $x) { map{'k': $a} })";
+    for source in [
+        format!("count({nested_array})"),
+        format!("count({nested_map})"),
+        format!("count(data({nested_array}))"),
+        format!("deep-equal({nested_array}, {nested_array})"),
+        format!("deep-equal({nested_map}, {nested_map})"),
+        format!("count(array:flatten({nested_array}))"),
+        format!("count(map:find({nested_map}, 'k'))"),
+        "count(fold-left(1 to 100000, function() { 0 }, function($f, $x) { function() { $f } }))".to_owned(),
+        "count(fold-left(1 to 100000, upper-case#1, function($f, $x) { $f(?) }))".to_owned(),
+        "count(fold-left(1 to 100000, [], function($a, $x) { map { 'f': function() { $a } } }))".to_owned(),
+    ] {
+        let r = XPath::compile(&source).unwrap().evaluate_without_context();
+        assert!(r.is_ok(), "{source}: {:?}", r.err());
+    }
+    // Calling a 100000-deep chain of partial applications hits the
+    // evaluation depth limit cleanly.
+    let deep_call = "fold-left(1 to 100000, upper-case#1, function($f, $x) { $f(?) })('a')";
+    let e = XPath::compile(deep_call).unwrap().evaluate_without_context().unwrap_err();
+    assert!(e.is("XPDY0130"), "{e}");
+    let value = XPath::compile(nested_array).unwrap().evaluate_without_context().unwrap();
+    let text = pegnix::serialize_adaptive(value.iter().next().unwrap());
+    assert!(text.starts_with("[[[["));
+    drop(value);
 }

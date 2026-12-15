@@ -89,6 +89,13 @@ const XPATH_SEEDS: &[&str] = &[
     "parse-ietf-date('Wed, 06 Jun 1994 07:29:35 GMT') - current-dateTime()",
     "xs:base64Binary(xs:hexBinary('0FA1')) || xs:NMTOKENS('a b')[2]",
     "123456789012345678901234567890 * -98765432109876543210.5 idiv 7",
+    "let $f := function($x as xs:integer) as xs:integer { $x * 2 } return for-each(1 to 3, $f)",
+    "map { 'a': [1, 2], 'b': map { 'c': () } }?a?2 + map:size(map:merge((map{1:2}, map{1:3})))",
+    "fold-left(1 to 5, [], function($a, $x) { array:append($a, $x) })?*",
+    "sort((3, 1, 2), (), function($x) { -$x }) ! string(?)(.)",
+    "function-lookup(xs:QName('fn:substring'), 2)('pegnix', 2) => upper-case()",
+    "array:fold-right([1, 2], 0, function($m, $a) { $a + $m }) || apply(concat#2, ['x', 'y'])",
+    "filter(1 to 10, function($n) { $n mod 2 = 0 }) => sum()",
 ];
 
 const XPATH_TOKENS: &[&str] = &[
@@ -189,6 +196,21 @@ const XPATH_TOKENS: &[&str] = &[
     "'P1D'",
     "'2000-01-01T'",
     "'+14:00'",
+    "function($x) {",
+    "}",
+    "#1",
+    "abs#1",
+    "?",
+    "?*",
+    "?a",
+    "map {",
+    "[",
+    "array {",
+    "=> $f",
+    "(?)",
+    "map:get(",
+    "array:size(",
+    "for-each(",
 ];
 
 fn mutate(rng: &mut Rng, seed: &str, fragments: &[&str]) -> String {

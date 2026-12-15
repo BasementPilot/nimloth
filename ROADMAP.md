@@ -50,10 +50,11 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Full casting table (19.1)
 
 ## Milestone 5 — Advanced XPath 3.1
-- [ ] Function items, named references, inline functions, closures
-- [ ] Dynamic calls, partial application, higher-order functions
-- [ ] Maps, arrays, lookup and unary lookup
-- [ ] Make `Item::string_value` fallible (FOTY0014 for function items)
+- [x] Function items, named references, inline functions, closures
+- [x] Dynamic calls, partial application, function coercion, higher-order functions
+- [x] Maps, arrays, lookup and unary lookup, `map:` and `array:` libraries
+- [x] `Item::string_value` and atomization fallible (FOTY0013/FOTY0014)
+- [x] Stack-safe handling of arbitrarily nested values
 
 ## Milestone 6 — Functions and operators
 - [~] 87 functions (117 arity signatures) implemented; unimplemented spec functions raise PGNX0002

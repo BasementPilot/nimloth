@@ -106,6 +106,67 @@ impl Inference {
     fn infer(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<StaticType> {
         let span_ir = Ir::new(IrKind::ContextItem, ir.span);
         Ok(match &mut ir.kind {
+            IrKind::FocusFunctionRef { .. } => StaticType::one(ItemKind::Function),
+            IrKind::InlineFunction { def, captures } => {
+                for (capture, _) in captures.iter_mut() {
+                    self.visit(capture, focus)?;
+                }
+                // The body runs in its own frame with an absent focus.
+                if let Some(def) = std::sync::Arc::get_mut(def) {
+                    let mut frame = vec![StaticType::any(); def.slots];
+                    for (i, p) in def.params.iter().enumerate() {
+                        if let Some(cell) = frame.get_mut(i) {
+                            *cell = StaticType::of_sequence_type(p);
+                        }
+                    }
+                    for (capture, slot) in captures.iter() {
+                        if let Some(cell) = frame.get_mut(*slot) {
+                            *cell = capture.ty.clone();
+                        }
+                    }
+                    let saved = std::mem::replace(&mut self.variables, frame);
+                    let result = self.visit(&mut def.body, None);
+                    self.variables = saved;
+                    result?;
+                }
+                StaticType::one(ItemKind::Function)
+            }
+            IrKind::DynamicCall { function, args } => {
+                self.visit(function, focus)?;
+                for arg in args.iter_mut().flatten() {
+                    self.visit(arg, focus)?;
+                }
+                if args.iter().any(Option::is_none) {
+                    StaticType::one(ItemKind::Function)
+                } else {
+                    match function.as_const().map(|s| s.as_slice()) {
+                        Some([pegnix_xdm::Item::Function(f)]) => StaticType::of_sequence_type(&f.return_type()),
+                        _ => StaticType::any(),
+                    }
+                }
+            }
+            IrKind::MapConstructor(entries) => {
+                for (k, v) in entries.iter_mut() {
+                    self.visit(k, focus)?;
+                    self.visit(v, focus)?;
+                }
+                StaticType::one(ItemKind::Function)
+            }
+            IrKind::ArrayConstructor { members, .. } => {
+                for m in members.iter_mut() {
+                    self.visit(m, focus)?;
+                }
+                StaticType::one(ItemKind::Function)
+            }
+            IrKind::Lookup { base, key } => {
+                if let Some(base) = base {
+                    self.visit(base, focus)?;
+                }
+                if let super::ir::LookupKey::Expr(e) = key {
+                    self.visit(e, focus)?;
+                }
+                StaticType::any()
+            }
             IrKind::Const(value) => StaticType::of_value(value),
             IrKind::LocalVar { slot, .. } => self.variables.get(*slot).cloned().unwrap_or_else(StaticType::any),
             IrKind::ExternalVar { .. } => StaticType::any(),
@@ -465,7 +526,8 @@ fn rewrite_descendant(lhs: &mut Box<Ir>, rhs: &mut Box<Ir>) {
     let child_step = matches!(&rhs.kind, IrKind::Step { axis: Axis::Child, predicates, .. }
         if predicates.iter().all(position_independent));
     let inner_is_descendant_or_self = matches!(&lhs.kind, IrKind::Path { rhs: inner, .. }
-        if matches!(&inner.kind, IrKind::Step { axis: Axis::DescendantOrSelf, test: NodeTest::Kind(KindTest::AnyNode), predicates } if predicates.is_empty()));
+        if matches!(&inner.kind, IrKind::Step { axis: Axis::DescendantOrSelf, test, predicates }
+            if matches!(**test, NodeTest::Kind(KindTest::AnyNode)) && predicates.is_empty()));
     if !(child_step && inner_is_descendant_or_self) {
         return;
     }

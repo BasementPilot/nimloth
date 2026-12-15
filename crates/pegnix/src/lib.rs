@@ -16,7 +16,7 @@
 //!     let result = expression.evaluate(&document)?;
 //!
 //!     for item in result.iter() {
-//!         println!("{}", item.string_value());
+//!         println!("{}", item.string_value()?);
 //!     }
 //!     Ok(())
 //! }
@@ -40,7 +40,7 @@
 //!     .compile("count(//lib:book[@price > $minimum])")?;
 //!
 //! let result = expression.context().document(&document).variable("minimum", 20)?.evaluate()?;
-//! assert_eq!(result.iter().next().map(|i| i.string_value()).as_deref(), Some("1"));
+//! assert_eq!(result.iter().next().map(|i| i.string_value()).transpose()?.as_deref(), Some("1"));
 //! # Ok(())
 //! # }
 //! ```
@@ -59,7 +59,8 @@ pub use pegnix_xdm::{
     AtomicType, AtomicValue, Decimal, Error, ErrorCategory, Integer, Item, Location, Node, NodeKind, PegnixCode, QName,
     Result, Sequence, Span,
 };
-pub use pegnix_xml::{ParseOptions, serialize_node};
+pub use pegnix_xdm::{FunctionItem, XdmArray, XdmMap};
+pub use pegnix_xml::{ParseOptions, serialize_adaptive, serialize_node};
 pub use pegnix_xpath::EvaluationLimits;
 pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 

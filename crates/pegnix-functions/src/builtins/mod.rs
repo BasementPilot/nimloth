@@ -2,10 +2,13 @@
 
 mod accessor;
 mod aggregate;
+mod arrays;
 mod boolean;
 mod context;
 mod datetime;
 mod error;
+mod hof;
+mod maps;
 mod math;
 mod node;
 mod numeric;
@@ -32,6 +35,9 @@ pub(crate) fn register_all(library: &mut FunctionLibrary) -> Vec<String> {
     datetime::register(&mut r);
     datetime::register_parse_ietf_date(&mut r);
     error::register(&mut r);
+    hof::register(&mut r);
+    maps::register(&mut r);
+    arrays::register(&mut r);
     math::register(&mut r);
     node::register(&mut r);
     numeric::register(&mut r);
@@ -48,9 +54,14 @@ pub(crate) struct Registrar<'a> {
 
 impl Registrar<'_> {
     fn build(&mut self, local: &str, params: &[&str], result: &str) -> Option<FunctionSignature> {
-        let (prefix, namespace, local) = match local.strip_prefix("math:") {
-            Some(l) => ("math", namespaces::MATH, l),
-            None => ("fn", namespaces::FN, local),
+        let (prefix, namespace, local) = if let Some(l) = local.strip_prefix("math:") {
+            ("math", namespaces::MATH, l)
+        } else if let Some(l) = local.strip_prefix("map:") {
+            ("map", namespaces::MAP, l)
+        } else if let Some(l) = local.strip_prefix("array:") {
+            ("array", namespaces::ARRAY, l)
+        } else {
+            ("fn", namespaces::FN, local)
         };
         let parsed: Option<Vec<_>> = params.iter().map(|p| parse_sequence_type(p)).collect();
         match (parsed, parse_sequence_type(result)) {

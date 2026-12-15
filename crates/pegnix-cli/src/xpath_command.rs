@@ -2,7 +2,10 @@
 
 use std::io::{Read, Write};
 
-use pegnix::{AtomicValue, Document, ErrorCategory, Item, NodeKind, ParseOptions, Sequence, XPath, serialize_node};
+use pegnix::{
+    AtomicValue, Document, ErrorCategory, Item, NodeKind, ParseOptions, Sequence, XPath, serialize_adaptive,
+    serialize_node,
+};
 
 use crate::Status;
 use crate::args::{Spec, parse};
@@ -149,6 +152,7 @@ fn print(stdout: &mut dyn Write, result: &Sequence) {
             Item::Node(n) if n.kind() == NodeKind::Document => serialize_node(n),
             Item::Node(n) => serialize_node(n),
             Item::Atomic(a) => a.string_value(),
+            other => serialize_adaptive(other),
         };
         let _ = writeln!(stdout, "{line}");
     }

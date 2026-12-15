@@ -77,14 +77,36 @@ impl Sequence {
         self.as_slice().first()
     }
 
+    /// Moves the items out if this sequence owns them exclusively (used to
+    /// tear down deeply nested values without recursion); shared storage
+    /// is left alone because other owners keep it alive.
+    pub fn take_items(&mut self) -> Vec<Item> {
+        match std::mem::take(&mut self.repr) {
+            Repr::Empty => Vec::new(),
+            Repr::One(item) => vec![item],
+            Repr::Many(mut items) => match Arc::get_mut(&mut items) {
+                Some(slots) => slots
+                    .iter_mut()
+                    .map(|slot| std::mem::replace(slot, Item::Atomic(AtomicValue::Boolean(false))))
+                    .collect(),
+                None => Vec::new(),
+            },
+        }
+    }
+
     /// Copies the items into a vector.
     pub fn to_vec(&self) -> Vec<Item> {
         self.as_slice().to_vec()
     }
 
-    /// Atomizes every item (`fn:data`).
-    pub fn atomize(&self) -> Vec<AtomicValue> {
-        self.iter().map(Item::atomize).collect()
+    /// Atomizes every item (`fn:data`): arrays are flattened; function
+    /// items and maps raise `FOTY0013`.
+    pub fn atomize(&self) -> Result<Vec<AtomicValue>> {
+        let mut out = Vec::with_capacity(self.len());
+        for item in self.iter() {
+            item.atomize_into(&mut out)?;
+        }
+        Ok(out)
     }
 
     /// The effective boolean value (XPath 3.1 §2.4.3).
@@ -94,6 +116,12 @@ impl Sequence {
             None => return Ok(false),
             Some(Item::Node(_)) => return Ok(true),
             Some(Item::Atomic(a)) => a,
+            Some(other) => {
+                return Err(Error::new(
+                    "FORG0006",
+                    format!("effective boolean value is not defined for {}", other.describe()),
+                ));
+            }
         };
         if items.len() > 1 {
             return Err(Error::new(
@@ -145,6 +173,18 @@ impl From<Item> for Sequence {
 impl From<AtomicValue> for Sequence {
     fn from(v: AtomicValue) -> Self {
         Self::one(v)
+    }
+}
+
+impl From<crate::function::XdmMap> for Sequence {
+    fn from(v: crate::function::XdmMap) -> Self {
+        Self::one(Item::Map(v))
+    }
+}
+
+impl From<crate::function::XdmArray> for Sequence {
+    fn from(v: crate::function::XdmArray) -> Self {
+        Self::one(Item::Array(v))
     }
 }
 

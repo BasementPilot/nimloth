@@ -39,6 +39,13 @@ Consequences:
 - namespace nodes are not materialized; in-scope namespaces are computed from
   declarations on ancestors (the namespace axis is unsupported, as allowed).
 
+**Function items, maps and arrays** are `Item` variants. `FunctionItem` is
+a trait defined in XDM (name, arity, signature, downcasting) and implemented
+by the language crates: closures hold compiled IR plus captured values.
+Maps keep insertion order with a hash index consistent with `op:same-key`.
+Nested values are torn down iteratively (`drop_items`), so depth is limited
+only by memory.
+
 **Sequences** are `Empty | One(Item) | Many(Arc<[Item]>)`: cloning is cheap,
 singletons don't allocate a buffer. Evaluation is currently eager.
 
@@ -61,7 +68,10 @@ behind a checked API so it can become arbitrary precision without API change.
    static reporting of necessarily failing type errors (sample values run
    through the real operators), and the `E//T[P]` → `E/descendant::T[P]`
    rewrite for predicates whose type can never be numeric.
-5. `CompiledExpression` — immutable, `Send + Sync`, reusable.
+5. `CompiledExpression` — immutable, `Send + Sync`, reusable. Variables
+   live in frames: the main expression and each inline function body have
+   their own slots; outer variables used by a function body are captured by
+   value when the closure is created.
 6. `eval::Evaluator` — explicit `Focus` parameter, slot vector for locals,
    depth and size limits; functions receive a `FunctionContext` view.
 

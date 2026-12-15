@@ -51,15 +51,15 @@ fn implicit_timezone_is_used_for_values_without_timezone() {
         compile("xs:dateTime('2002-04-02T12:00:00') eq xs:dateTime('2002-04-02T12:00:00Z')", &StaticContext::default())
             .unwrap();
     let mut ctx = DynamicContext::new();
-    assert_eq!(expr.evaluate(&ctx).unwrap().first().unwrap().string_value(), "true");
+    assert_eq!(expr.evaluate(&ctx).unwrap().first().unwrap().string_value().unwrap(), "true");
     ctx.set_implicit_timezone(-300).unwrap();
-    assert_eq!(expr.evaluate(&ctx).unwrap().first().unwrap().string_value(), "false");
+    assert_eq!(expr.evaluate(&ctx).unwrap().first().unwrap().string_value().unwrap(), "false");
     let tz = compile("implicit-timezone()", &StaticContext::default()).unwrap();
-    assert_eq!(tz.evaluate(&ctx).unwrap().first().unwrap().string_value(), "-PT5H");
+    assert_eq!(tz.evaluate(&ctx).unwrap().first().unwrap().string_value().unwrap(), "-PT5H");
     let diff =
         compile("xs:dateTime('2000-10-30T06:12:00') - xs:dateTime('1999-11-28T09:00:00Z')", &StaticContext::default())
             .unwrap();
-    assert_eq!(diff.evaluate(&ctx).unwrap().first().unwrap().string_value(), "P337DT2H12M");
+    assert_eq!(diff.evaluate(&ctx).unwrap().first().unwrap().string_value().unwrap(), "P337DT2H12M");
     assert!(ctx.set_implicit_timezone(15 * 60).is_err());
 }
 
@@ -73,7 +73,7 @@ fn current_date_time_is_stable_within_an_evaluation() {
     let mut ctx = DynamicContext::new();
     ctx.set_current_date_time(Some(fixed));
     let expr = compile("string(current-date()) || ' ' || string(current-time())", &StaticContext::default()).unwrap();
-    assert_eq!(expr.evaluate(&ctx).unwrap().first().unwrap().string_value(), "2026-12-15Z 10:30:00Z");
+    assert_eq!(expr.evaluate(&ctx).unwrap().first().unwrap().string_value().unwrap(), "2026-12-15Z 10:30:00Z");
 }
 
 #[test]

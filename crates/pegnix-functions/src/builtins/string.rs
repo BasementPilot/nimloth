@@ -17,11 +17,11 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("substring", &["xs:string?", "xs:double"], "xs:string", fn_substring);
     r.add("substring", &["xs:string?", "xs:double", "xs:double"], "xs:string", fn_substring);
     r.add_focus("string-length", &[], "xs:integer", |ctx, _| {
-        Ok(Sequence::from(context_item(ctx)?.string_value().chars().count()))
+        Ok(Sequence::from(context_item(ctx)?.string_value()?.chars().count()))
     });
     r.add("string-length", &["xs:string?"], "xs:integer", |_, a| Ok(Sequence::from(string_arg(&a[0]).chars().count())));
     r.add_focus("normalize-space", &[], "xs:string", |ctx, _| {
-        let s = context_item(ctx)?.string_value();
+        let s = context_item(ctx)?.string_value()?;
         string_result(ctx, collapse_whitespace(&s))
     });
     r.add("normalize-space", &["xs:string?"], "xs:string", |ctx, a| {
@@ -71,7 +71,7 @@ fn fn_string_join(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
         if i > 0 {
             out.push_str(&separator);
         }
-        out.push_str(&item.string_value());
+        out.push_str(&item.string_value()?);
         ctx.limits().check_string_length(out.len())?;
     }
     string_result(ctx, out)
