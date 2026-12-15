@@ -105,6 +105,30 @@ impl XPathBuilder {
         self
     }
 
+    /// Declares the type of the context item, an item type such as
+    /// `document-node()`, `element(a)`, `xs:string` or `map(*)`. Declare its
+    /// prefixes and the schema before.
+    ///
+    /// Compiling then reports errors that every context item of this type
+    /// leads to. Evaluating with another context item fails with `XPTY0004`.
+    /// Misspelled names in paths are no errors: such a path selects nothing.
+    ///
+    /// ```
+    /// use pegnix::XPath;
+    ///
+    /// let error = XPath::builder().context_item("map(*)")?.compile("price * 2").unwrap_err();
+    /// assert_eq!(error.code().local_name(), "XPTY0020"); // `?price` was meant
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of a type in an expression, such as `XPST0003` and `XPST0051`.
+    pub fn context_item(mut self, item_type: &str) -> Result<Self> {
+        self.context.declare_context_item(item_type)?;
+        Ok(self)
+    }
+
     /// Declares a collation URI that stands for a supported collation
     /// (`target`: the codepoint, HTML ASCII case-insensitive or a UCA
     /// collation URI).

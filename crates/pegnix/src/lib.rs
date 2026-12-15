@@ -118,7 +118,7 @@ pub use pegnix_xml::{
     serialize_sequence, serialize_to_bytes,
 };
 pub use pegnix_xpath::EvaluationLimits;
-pub use pegnix_xsd::{RootMode, ValidationOptions, Violation};
+pub use pegnix_xsd::{Annotation, ComponentKind, RootMode, ValidationOptions, Violation};
 pub use schema::{Schema, SchemaBuilder, Validation};
 pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 

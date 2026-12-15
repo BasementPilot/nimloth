@@ -18,19 +18,21 @@ use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, cast, negate, v
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::schema::Variety;
 use pegnix_xdm::stack::StackGuard;
-use pegnix_xdm::types::{KindTest, Occurrence};
+use pegnix_xdm::types::{KindTest, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, Error, NodeKind, Result, WorkBudget, namespaces};
 
 use super::ir::{Ir, IrKind};
 use super::types::{ItemKind, Max, StaticType, concrete_atomic, sample, sample_sequence};
 use crate::ast::{CastTarget, NodeTest};
+use crate::static_context::StaticContext;
 
 /// Annotates `ir` with static types, raising static type errors and
 /// applying type-driven rewrites.
-pub(crate) fn annotate(ir: &mut Ir, slots: usize, stack_budget: usize, budget: &WorkBudget) -> Result<()> {
-    let mut inference =
-        Inference { variables: vec![StaticType::any(); slots], guard: StackGuard::new(stack_budget), budget };
-    inference.visit(ir, None)
+pub(crate) fn annotate(ir: &mut Ir, slots: usize, context: &StaticContext, budget: &WorkBudget) -> Result<()> {
+    let guard = StackGuard::new(context.max_stack_bytes());
+    let mut inference = Inference { variables: vec![StaticType::any(); slots], guard, budget };
+    let focus = context.context_item_type().map(|t| StaticType::of_sequence_type(&SequenceType::one(t.clone())).item);
+    inference.visit(ir, focus.as_ref())
 }
 
 struct Inference<'a> {
@@ -50,6 +52,11 @@ fn certainly_atomic(ty: &StaticType) -> bool {
 
 fn is_atomic_kind(kind: &ItemKind) -> bool {
     matches!(kind, ItemKind::Atomic(_) | ItemKind::Numeric | ItemKind::AnyAtomic)
+}
+
+/// Whether no item of this kind is a node.
+fn never_node(kind: &ItemKind) -> bool {
+    is_atomic_kind(kind) || *kind == ItemKind::Function
 }
 
 /// The static type of the nodes selected by an axis step (before predicates).
@@ -176,7 +183,7 @@ impl Inference<'_> {
             IrKind::ExternalVar { .. } => StaticType::any(),
             IrKind::ContextItem => StaticType::one(focus.cloned().unwrap_or(ItemKind::Any)),
             IrKind::Root => {
-                if focus.is_some_and(is_atomic_kind) {
+                if focus.is_some_and(never_node) {
                     return Err(Error::new("XPTY0020", "the context item for '/' is never a node").with_span(ir.span));
                 }
                 StaticType::one(ItemKind::Node(NodeKind::Document))
@@ -208,7 +215,7 @@ impl Inference<'_> {
                 base.ty.or_empty()
             }
             IrKind::Step { axis, test, predicates } => {
-                if focus.is_some_and(is_atomic_kind) {
+                if focus.is_some_and(never_node) {
                     return Err(Error::new("XPTY0020", "the context item for an axis step is never a node")
                         .with_span(span_ir.span));
                 }

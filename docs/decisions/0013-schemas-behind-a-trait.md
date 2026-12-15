@@ -18,7 +18,8 @@ declarations by name. `pegnix-xsd` implements them; the static context of an
 expression holds an optional `Arc<dyn SchemaComponents>`.
 
 Validation returns a new, typed document and never changes the original.
-Documents are not validated implicitly, and `xsi:schemaLocation` is ignored.
+Documents are not validated implicitly, and `xsi:schemaLocation` is ignored
+unless the host calls `SchemaBuilder::located_by`.
 
 Only XSD 1.1 is implemented. Schemas that are valid only under 1.0 rules are
 rejected instead of being read in a compatibility mode.

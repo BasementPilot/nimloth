@@ -18,7 +18,7 @@ use super::{
 };
 use crate::facets::{Facet, WhiteSpace, values_key};
 use crate::identity::{self, Constraint, ConstraintKind};
-use crate::loader::{Definition, Space, attribute, derivations, token};
+use crate::loader::{ComponentKind, Definition, attribute, derivations, token};
 use crate::model::{
     ANY_SIMPLE_TYPE, ANY_TYPE, Alternative, AttributeDecl, AttributeId, AttributeUse, Derivations, ElementId, Particle,
     Term, TypeId, ValueConstraint,
@@ -289,7 +289,8 @@ impl Builder<'_> {
             "group" => {
                 let reference = token(node, "ref").unwrap_or_default();
                 let name = self.qname(scope, node, &reference)?;
-                let previous = scope.redefinition.as_ref().filter(|r| r.space == Space::Group && r.name == name);
+                let previous =
+                    scope.redefinition.as_ref().filter(|r| r.space == ComponentKind::Group && r.name == name);
                 let particle = if let Some(r) = previous.cloned() {
                     r.used.set(r.used.get() + 1);
                     if (min, max) != (1, Some(1)) {
@@ -298,7 +299,7 @@ impl Builder<'_> {
                     }
                     self.redefined_group(&name, &r.previous)?
                 } else {
-                    if !self.loader.definitions.contains_key(&(Space::Group, name.clone())) {
+                    if !self.loader.definitions.contains_key(&(ComponentKind::Group, name.clone())) {
                         return Err(self.not_found("model group", &name, node));
                     }
                     self.group(&name)?
@@ -387,7 +388,7 @@ impl Builder<'_> {
     /// The model group definition `name` as a particle.
     pub(super) fn group(&mut self, name: &QName) -> Result<Particle> {
         self.check_stack()?;
-        let Some(definition) = self.loader.definitions.get(&(Space::Group, name.clone())).cloned() else {
+        let Some(definition) = self.loader.definitions.get(&(ComponentKind::Group, name.clone())).cloned() else {
             return Ok(Particle::empty_sequence());
         };
         match self.groups.get(name) {
@@ -408,7 +409,7 @@ impl Builder<'_> {
     /// before it, which have to satisfy the constraints as well.
     fn redefined_group(&mut self, name: &QName, definition: &Definition) -> Result<Particle> {
         self.check_stack()?;
-        let scope = self.scope_of(Space::Group, name, definition);
+        let scope = self.scope_of(ComponentKind::Group, name, definition);
         let particle = self.group_definition(&definition.node, &scope)?;
         if let Some(r) = &scope.redefinition {
             match r.used.get() {
@@ -715,15 +716,16 @@ impl Builder<'_> {
         parts: &mut AttributeParts,
     ) -> Result<()> {
         let name = self.qname(scope, node, reference)?;
-        let previous = scope.redefinition.as_ref().filter(|r| r.space == Space::AttributeGroup && r.name == name);
+        let previous =
+            scope.redefinition.as_ref().filter(|r| r.space == ComponentKind::AttributeGroup && r.name == name);
         if let Some(r) = previous.cloned() {
             r.used.set(r.used.get() + 1);
-            let scope = self.scope_of(Space::AttributeGroup, &name, &r.previous);
+            let scope = self.scope_of(ComponentKind::AttributeGroup, &name, &r.previous);
             parts.groups.push((r.previous.node.clone(), scope));
             return Ok(());
         }
-        if let Some(d) = self.loader.definitions.get(&(Space::AttributeGroup, name.clone())).cloned() {
-            let scope = self.scope_of(Space::AttributeGroup, &name, &d);
+        if let Some(d) = self.loader.definitions.get(&(ComponentKind::AttributeGroup, name.clone())).cloned() {
+            let scope = self.scope_of(ComponentKind::AttributeGroup, &name, &d);
             parts.groups.push((d.node, scope));
             return Ok(());
         }
@@ -797,7 +799,7 @@ impl Builder<'_> {
 
     /// Reads the global attribute group `name` to check it.
     pub(super) fn attribute_group(&mut self, name: &QName) -> Result<()> {
-        let key = (Space::AttributeGroup, name.clone());
+        let key = (ComponentKind::AttributeGroup, name.clone());
         let mut current = self.loader.definitions.get(&key).cloned();
         // Earlier redefinitions have to satisfy the constraints as well.
         while let Some(definition) = current {
@@ -808,7 +810,7 @@ impl Builder<'_> {
     }
 
     fn attribute_group_definition(&mut self, name: &QName, definition: &Definition) -> Result<()> {
-        let scope = self.scope_of(Space::AttributeGroup, name, definition);
+        let scope = self.scope_of(ComponentKind::AttributeGroup, name, definition);
         let set = self.attribute_set(&definition.node, &scope, false)?;
         let Some(r) = &scope.redefinition else { return Ok(()) };
         let references = schema_children(&definition.node)
@@ -818,7 +820,7 @@ impl Builder<'_> {
             .count();
         match references {
             0 => {
-                let inner = self.scope_of(Space::AttributeGroup, name, &r.previous);
+                let inner = self.scope_of(ComponentKind::AttributeGroup, name, &r.previous);
                 let previous = self.attribute_set(&r.previous.node, &inner, false)?;
                 self.attribute_restrictions.push((set, previous, definition.node.clone()));
             }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use pegnix_functions::EvaluationLimits;
 use pegnix_xdm::atomic::DateTime;
+use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{CancellationToken, Error, Item, PegnixCode, QName, Result, Sequence, WorkBudget};
 
 use crate::compile::{self, ir::Ir};
@@ -134,6 +135,8 @@ pub struct CompiledExpression {
     default_collation: String,
     collation: Option<pegnix_functions::Collation>,
     schema: Option<Arc<dyn pegnix_xdm::SchemaComponents>>,
+    /// The declared type of the context item, which the compiler relied on.
+    context_item_type: Option<SequenceType>,
 }
 
 impl fmt::Debug for CompiledExpression {
@@ -166,6 +169,7 @@ pub fn compile_within(source: &str, context: &StaticContext, budget: &WorkBudget
         default_collation: context.default_collation().to_owned(),
         collation: context.default_collation_object(),
         schema: context.schema().cloned(),
+        context_item_type: context.context_item_type().cloned().map(SequenceType::one),
     })
 }
 
@@ -195,6 +199,11 @@ impl CompiledExpression {
     /// shared by several evaluations. It replaces the step limit and the
     /// cancellation token of the context.
     pub fn evaluate_within(&self, context: &DynamicContext, budget: &WorkBudget) -> Result<Sequence> {
+        if let (Some(item), Some(expected)) = (&context.context_item, &self.context_item_type) {
+            if !expected.matches_within(&Sequence::one(item.clone()), budget)? {
+                return Err(Error::new("XPTY0004", format!("the context item is not of the declared type {expected}")));
+            }
+        }
         let mut externals = Vec::with_capacity(self.externals.len());
         for name in &self.externals {
             match context.variables.get(name) {

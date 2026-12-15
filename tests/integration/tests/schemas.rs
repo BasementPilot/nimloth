@@ -271,3 +271,21 @@ fn schemas_in_files() {
     let main = Document::from_file(files.0.join("main.xsd")).unwrap();
     assert_eq!(Schema::builder().schema(&main).build().unwrap_err().code().local_name(), "PGNX0006");
 }
+
+#[test]
+fn declared_context_item_of_a_schema() {
+    let (schema, document) = typed();
+    let builder = || XPath::builder().namespace("o", "urn:o").unwrap().schema(&schema);
+    let expression = builder().context_item("document-node(schema-element(o:order))").unwrap();
+    let expression = expression.compile("count(o:order/o:item)").unwrap();
+    assert_eq!(expression.evaluate(&document).unwrap().first().unwrap().string_value().unwrap(), "1");
+    // The document is not validated, so it is none of this type.
+    let untyped = Document::parse(INSTANCE).unwrap();
+    assert!(expression.evaluate(&untyped).unwrap_err().is("XPTY0004"));
+
+    let small = builder().context_item("o:small").unwrap();
+    assert!(small.clone().compile("o:item").unwrap_err().is("XPTY0020"));
+    assert!(small.compile(". + 1").is_ok());
+    assert!(builder().context_item("o:missing").err().unwrap().is("XPST0051"));
+    assert!(builder().context_item("schema-element(o:missing)").err().unwrap().is("XPST0008"));
+}

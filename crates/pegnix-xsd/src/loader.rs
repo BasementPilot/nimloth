@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use pegnix_xdm::atomic::Decimal;
 use pegnix_xdm::chars::collapse_whitespace;
+use pegnix_xdm::node::Axis;
 use pegnix_xdm::{Document, DocumentBuilder, Error, Node, NodeKind, QName, Result, WorkBudget, namespaces, uri};
 use pegnix_xml::serialize_node;
 
@@ -40,38 +41,44 @@ pub(crate) struct SchemaDocument {
     parts: Vec<usize>,
 }
 
-/// The symbol spaces of global components.
+/// The kinds of global components. Names are unique within a kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Space {
+pub enum ComponentKind {
+    /// A simple or complex type.
     Type,
+    /// An element declaration.
     Element,
+    /// An attribute declaration.
     Attribute,
+    /// A model group (`xs:group`).
     Group,
+    /// An attribute group.
     AttributeGroup,
+    /// A notation.
     Notation,
 }
 
-impl Space {
-    pub(crate) fn of(element: &str) -> Option<Space> {
+impl ComponentKind {
+    pub(crate) fn of(element: &str) -> Option<ComponentKind> {
         Some(match element {
-            "simpleType" | "complexType" => Space::Type,
-            "element" => Space::Element,
-            "attribute" => Space::Attribute,
-            "group" => Space::Group,
-            "attributeGroup" => Space::AttributeGroup,
-            "notation" => Space::Notation,
+            "simpleType" | "complexType" => ComponentKind::Type,
+            "element" => ComponentKind::Element,
+            "attribute" => ComponentKind::Attribute,
+            "group" => ComponentKind::Group,
+            "attributeGroup" => ComponentKind::AttributeGroup,
+            "notation" => ComponentKind::Notation,
             _ => return None,
         })
     }
 
     pub(crate) fn describe(self) -> &'static str {
         match self {
-            Space::Type => "type",
-            Space::Element => "element",
-            Space::Attribute => "attribute",
-            Space::Group => "model group",
-            Space::AttributeGroup => "attribute group",
-            Space::Notation => "notation",
+            ComponentKind::Type => "type",
+            ComponentKind::Element => "element",
+            ComponentKind::Attribute => "attribute",
+            ComponentKind::Group => "model group",
+            ComponentKind::AttributeGroup => "attribute group",
+            ComponentKind::Notation => "notation",
         }
     }
 }
@@ -89,7 +96,7 @@ pub(crate) struct Definition {
 /// A replacement given by `xs:override`.
 #[derive(Clone)]
 struct Override {
-    space: Space,
+    space: ComponentKind,
     name: String,
     node: Node,
     /// The namespaces that the overriding document imports.
@@ -100,9 +107,9 @@ pub(crate) struct Loader<'a> {
     /// Where reading and building take their steps from.
     pub budget: &'a WorkBudget,
     pub documents: Vec<SchemaDocument>,
-    pub definitions: HashMap<(Space, QName), Definition>,
+    pub definitions: HashMap<(ComponentKind, QName), Definition>,
     /// Names in definition order, for deterministic results.
-    pub order: Vec<(Space, QName)>,
+    pub order: Vec<(ComponentKind, QName)>,
     /// Schema locations that could not be resolved, for error messages.
     pub unresolved: Vec<String>,
     /// The index of each document that was read.
@@ -152,7 +159,7 @@ pub(crate) fn derivations(text: &str, all: Derivations) -> Derivations {
 fn apply_version_control(document: &Document) -> Result<Document> {
     let has_conditions = document
         .root()
-        .axis(pegnix_xdm::node::Axis::Descendant)
+        .axis(Axis::Descendant)
         .any(|n| n.attributes().any(|a| a.name().is_some_and(|q| q.namespace() == Some(VERSIONING))));
     if !has_conditions {
         return Ok(document.clone());
@@ -296,6 +303,29 @@ impl<'a> Loader<'a> {
         self.load(source, document, None, &[]).map(|_| ())
     }
 
+    /// Adds the schema documents that `xsi:schemaLocation` and
+    /// `xsi:noNamespaceSchemaLocation` in `instances` name (§4.3.2), except
+    /// for the namespaces of the documents that are there already.
+    pub(crate) fn add_located(&mut self, source: &dyn Source, instances: &[Document]) -> Result<()> {
+        let known: HashSet<Option<String>> = self.documents.iter().map(|d| d.namespace.clone()).collect();
+        // Every element can repeat the same locations.
+        let mut seen = HashSet::new();
+        for instance in instances {
+            self.budget.spend_items(instance.node_count())?;
+            for element in instance.root().axis(Axis::Descendant).filter(|n| n.kind() == NodeKind::Element) {
+                for (namespace, location) in located(&element)? {
+                    self.budget.spend(1)?;
+                    if !known.contains(&namespace)
+                        && seen.insert((namespace.clone(), element.base_uri(), location.clone()))
+                    {
+                        self.load_namespace(source, &element, &namespace, Some(&location))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a document imports the namespace of XML Schema, but none
     /// defines its components. A document for it can come with any import,
     /// so this is known only in the end.
@@ -391,7 +421,7 @@ impl<'a> Loader<'a> {
                 "redefine" => self.redefine(source, &child, &namespace, index, overrides)?,
                 "override" => self.override_schema(source, &child, &namespace, index, overrides)?,
                 element => {
-                    if let Some(space) = Space::of(element) {
+                    if let Some(space) = ComponentKind::of(element) {
                         self.define(space, &child, &namespace, index, overrides)?;
                     }
                 }
@@ -427,7 +457,7 @@ impl<'a> Loader<'a> {
 
     fn define(
         &mut self,
-        space: Space,
+        space: ComponentKind,
         node: &Node,
         namespace: &Option<String>,
         document: usize,
@@ -546,7 +576,18 @@ impl<'a> Loader<'a> {
             };
             return Err(schema_error("src-import.1", message, node));
         }
-        let mut document = token(node, "schemaLocation").and_then(|l| self.resolve(source, node, &l)).transpose()?;
+        self.load_namespace(source, node, &imported, token(node, "schemaLocation").as_deref())
+    }
+
+    /// Reads a document for the namespace `imported`, if there is one.
+    fn load_namespace(
+        &mut self,
+        source: &dyn Source,
+        node: &Node,
+        imported: &Option<String>,
+        location: Option<&str>,
+    ) -> Result<()> {
+        let mut document = location.and_then(|l| self.resolve(source, node, l)).transpose()?;
         if document.is_none() {
             document = source.for_namespace(imported.as_deref());
         }
@@ -554,9 +595,9 @@ impl<'a> Loader<'a> {
         let Some(document) = document else { return Ok(()) };
         if let Some(root) = document.root().children().find(|n| n.kind() == NodeKind::Element) {
             let found = attribute(&root, "targetNamespace");
-            if is_schema_element(&root, "schema") && found != imported {
+            if is_schema_element(&root, "schema") && found != *imported {
                 let show = |n: &Option<String>| n.clone().unwrap_or_else(|| "no namespace".to_owned());
-                let message = format!("the imported schema is for {}, not {}", show(&found), show(&imported));
+                let message = format!("the imported schema is for {}, not {}", show(&found), show(imported));
                 return Err(schema_error("src-import.3", message, node));
             }
         }
@@ -582,7 +623,7 @@ impl<'a> Loader<'a> {
             }
         };
         for child in children {
-            let Some(space) = Space::of(&local(&child)) else { continue };
+            let Some(space) = ComponentKind::of(&local(&child)) else { continue };
             let name = QName::new(namespace.as_deref(), &token(&child, "name").unwrap_or_default());
             let Some(previous) = self.definitions.get(&(space, name.clone())) else {
                 let message = format!("there is no {} {} to redefine", space.describe(), name.readable());
@@ -619,9 +660,9 @@ impl<'a> Loader<'a> {
         // take precedence over them (§4.2.5, Appendix F.2).
         let mut overrides: Vec<Override> = outer.to_vec();
         let visible = Rc::new(self.documents.get(index).map(|d| d.visible.clone()).unwrap_or_default());
-        let mut own: HashSet<(Space, String)> = HashSet::new();
+        let mut own: HashSet<(ComponentKind, String)> = HashSet::new();
         for child in schema_children(node) {
-            let Some(space) = Space::of(&local(&child)) else { continue };
+            let Some(space) = ComponentKind::of(&local(&child)) else { continue };
             let name = token(&child, "name").unwrap_or_default();
             if !own.insert((space, name.clone())) {
                 let message = format!("the {} {name} is overridden twice", space.describe());
@@ -641,6 +682,25 @@ impl<'a> Loader<'a> {
             }
         }
     }
+}
+
+/// The namespaces and locations that an element of a document names.
+fn located(element: &Node) -> Result<Vec<(Option<String>, String)>> {
+    let get =
+        |name: &str| element.attribute(Some(namespaces::XSI), name).map(|a| collapse_whitespace(&a.string_value()));
+    let mut out = Vec::new();
+    if let Some(pairs) = get("schemaLocation") {
+        let words: Vec<&str> = pairs.split(' ').filter(|w| !w.is_empty()).collect();
+        for pair in words.chunks(2) {
+            let [namespace, location] = pair else {
+                let message = format!("xsi:schemaLocation has no location for {}", pair.concat());
+                return Err(schema_error("src-resolve", message, element));
+            };
+            out.push((Some((*namespace).to_owned()), (*location).to_owned()));
+        }
+    }
+    out.extend(get("noNamespaceSchemaLocation").map(|location| (None, location)));
+    Ok(out)
 }
 
 /// Whether two nodes are the same definition: the same node, or the same

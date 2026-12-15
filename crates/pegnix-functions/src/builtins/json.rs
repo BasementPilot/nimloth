@@ -70,6 +70,7 @@ enum Duplicates {
 
 /// Options shared by `parse-json` and `json-to-xml`.
 struct JsonOptions {
+    liberal: bool,
     escape: bool,
     fallback: Option<Item>,
     duplicates: Duplicates,
@@ -77,8 +78,7 @@ struct JsonOptions {
 }
 
 fn json_options(ctx: &dyn FunctionContext, options: Option<&Sequence>, xml: bool) -> Result<JsonOptions> {
-    // `liberal` is checked for type only: Pegnix accepts strict JSON.
-    bool_option(ctx, options, "liberal", false)?;
+    let liberal = bool_option(ctx, options, "liberal", false)?;
     let escape = bool_option(ctx, options, "escape", false)?;
     let fallback =
         option(ctx, options, "fallback", "function(xs:string) as xs:string")?.and_then(|v| v.first().cloned());
@@ -98,7 +98,7 @@ fn json_options(ctx: &dyn FunctionContext, options: Option<&Sequence>, xml: bool
             return Err(Error::new("FOJS0005", format!("invalid value '{other}' for the 'duplicates' option")));
         }
     };
-    Ok(JsonOptions { escape, fallback, duplicates, validate })
+    Ok(JsonOptions { liberal, escape, fallback, duplicates, validate })
 }
 
 /// Renders a decoded JSON string according to the `escape` and `fallback`
@@ -168,7 +168,7 @@ pub(super) fn parse_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Resul
     let mut stack: Vec<Frame> = Vec::new();
     let mut result: Option<Sequence> = None;
     let mut skipper = Skipper::default();
-    json::parse(&text, &mut |event| {
+    json::parse(&text, options.liberal, &mut |event| {
         if skipper.skip(&event) {
             return Ok(());
         }
@@ -245,7 +245,7 @@ fn fn_json_to_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
     let mut keys: Vec<Option<HashSet<String>>> = Vec::new();
     let mut pending_key: Option<(String, bool)> = None;
     let mut skipper = Skipper::default();
-    json::parse(&text, &mut |event| {
+    json::parse(&text, options.liberal, &mut |event| {
         if skipper.skip(&event) {
             return Ok(());
         }
@@ -355,7 +355,7 @@ fn json_string(text: &str, escaped: bool, out: &mut String) -> Result<()> {
 fn unescape_key(text: &str) -> String {
     let mut units = Vec::new();
     let quoted = format!("\"{text}\"");
-    let _ = json::parse(&quoted, &mut |e| {
+    let _ = json::parse(&quoted, false, &mut |e| {
         if let Event::String(s) = e {
             units = s;
         }

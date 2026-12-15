@@ -22,7 +22,7 @@ All crates forbid `unsafe` and have no third-party dependencies.
 | Reading files (`fn:doc`, `fn:unparsed-text`, `fn:json-doc`, directory collections) | off | `Resources::allow_file_access(true)` |
 | Network access | does not exist | – |
 | Reading schema documents | off | `Schema::from_file`, `SchemaBuilder::allow_file_access`, or a resolver |
-| Locations in documents (`xsi:schemaLocation`) | never followed | – |
+| Locations in documents (`xsi:schemaLocation`) | ignored | `SchemaBuilder::located_by`, `pegnix validate --use-locations` |
 | Environment variables | hidden | `Resources::set_environment_variables`, `expose_process_environment` |
 | External XML entities, external DTD subsets | never loaded (`PGNX0002`) | `ParseOptions::resolver`, `Resources::set_entity_resolver`, `--entities DIR` |
 | `fn:transform`, `fn:load-xquery-module` | not available | – |
@@ -33,6 +33,11 @@ and texts with `Resources` instead. `file:` URIs with a host name and paths
 that Windows would treat as a network share or device (`//server/share`,
 also percent-encoded) are rejected, so a file access cannot become a network
 access.
+
+With `SchemaBuilder::located_by` a document chooses the schema documents that
+are asked for, and what it is validated against: that it is valid then says
+nothing about who wrote it. For documents from others, use it only with a
+resolver that knows a fixed set of schemas, not with `allow_file_access`.
 
 External entities are separate from file access. Documents choose their
 identifiers, so for documents from others use `FileResolver` with a directory

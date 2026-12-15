@@ -35,7 +35,7 @@ impl Parser<'_> {
     }
 
     #[inline(never)]
-    fn item_type(&mut self) -> Result<ItemType> {
+    pub(super) fn item_type(&mut self) -> Result<ItemType> {
         let span = self.span();
         if self.eat_sym(Sym::LParen) {
             let inner = self.item_type()?;

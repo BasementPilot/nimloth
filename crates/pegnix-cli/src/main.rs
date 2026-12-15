@@ -20,7 +20,7 @@ Born in Franconia. Forged in Rust.
 
 USAGE:
     pegnix xpath [OPTIONS] <EXPRESSION> [FILE | -]
-    pegnix validate --schema XSD [OPTIONS] [FILE | -]...
+    pegnix validate [--schema XSD] [OPTIONS] [FILE | -]...
     pegnix help [COMMAND]
     pegnix --version
     pegnix --help

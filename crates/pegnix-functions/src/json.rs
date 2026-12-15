@@ -1,6 +1,10 @@
 //! A JSON parser (RFC 7159) producing events, shared by `fn:parse-json`,
 //! `fn:json-doc` and `fn:json-to-xml` (F&O 3.1 §17.5). It uses an
 //! explicit stack, so deeply nested input cannot overflow the call stack.
+//!
+//! With the option `liberal` it also accepts what people write by hand:
+//! comments (`//` and `/* */`), a comma after the last member, strings in
+//! single quotes and keys without quotes.
 
 use pegnix_xdm::chars::is_xml_char;
 use pegnix_xdm::{Error, Result};
@@ -65,14 +69,39 @@ enum Container {
 struct Parser<'a> {
     chars: Vec<char>,
     pos: usize,
+    liberal: bool,
     sink: &'a mut dyn FnMut(Event) -> Result<()>,
 }
 
 impl Parser<'_> {
     fn skip_whitespace(&mut self) {
-        while matches!(self.chars.get(self.pos), Some(' ' | '\t' | '\n' | '\r')) {
-            self.pos += 1;
+        loop {
+            match self.chars.get(self.pos) {
+                Some(' ' | '\t' | '\n' | '\r') => self.pos += 1,
+                Some('/') if self.liberal => match self.comment_end() {
+                    Some(end) => self.pos = end,
+                    None => return,
+                },
+                _ => return,
+            }
         }
+    }
+
+    /// The position after the comment that starts here; `None` if there is
+    /// none or it does not end.
+    fn comment_end(&self) -> Option<usize> {
+        let start = self.pos + 2;
+        let text = self.chars.get(start..)?;
+        match self.chars.get(self.pos + 1)? {
+            '/' => Some(start + text.iter().position(|c| matches!(c, '\n' | '\r')).unwrap_or(text.len())),
+            '*' => text.windows(2).position(|w| w == ['*', '/']).map(|i| start + i + 2),
+            _ => None,
+        }
+    }
+
+    /// Whether `c` starts a string.
+    fn is_quote(&self, c: char) -> bool {
+        c == '"' || self.liberal && c == '\''
     }
 
     fn expect_literal(&mut self, word: &str) -> Result<()> {
@@ -99,20 +128,21 @@ impl Parser<'_> {
         Ok(v)
     }
 
-    fn string(&mut self) -> Result<JsonString> {
-        // The opening quote has been consumed.
+    /// A string whose opening `quote` has been consumed.
+    fn string(&mut self, quote: char) -> Result<JsonString> {
         let mut out = Vec::new();
         loop {
             let c = *self.chars.get(self.pos).ok_or_else(|| syntax("unterminated JSON string"))?;
             self.pos += 1;
             match c {
-                '"' => return Ok(out),
+                c if c == quote => return Ok(out),
                 '\\' => {
                     let escape_start = self.pos - 1;
                     let e = *self.chars.get(self.pos).ok_or_else(|| syntax("unterminated JSON string"))?;
                     self.pos += 1;
                     let ch = match e {
                         '"' => '"',
+                        '\'' if self.liberal => '\'',
                         '\\' => '\\',
                         '/' => '/',
                         'b' => '\u{8}',
@@ -219,9 +249,9 @@ impl Parser<'_> {
                 stack.push(Container::Array);
                 (self.sink)(Event::StartArray)
             }
-            '"' => {
+            c if self.is_quote(c) => {
                 self.pos += 1;
-                let s = self.string()?;
+                let s = self.string(c)?;
                 (self.sink)(Event::String(s))
             }
             't' => {
@@ -246,17 +276,32 @@ impl Parser<'_> {
 
     fn key(&mut self) -> Result<()> {
         self.skip_whitespace();
-        if self.chars.get(self.pos) != Some(&'"') {
-            return Err(syntax("expected a string key in a JSON object"));
-        }
-        self.pos += 1;
-        let key = self.string()?;
+        let key = match self.chars.get(self.pos).copied() {
+            Some(c) if self.is_quote(c) => {
+                self.pos += 1;
+                self.string(c)?
+            }
+            Some(c) if self.liberal && is_name_start(c) => self.name(),
+            _ => return Err(syntax("expected a string key in a JSON object")),
+        };
         self.skip_whitespace();
         if self.chars.get(self.pos) != Some(&':') {
             return Err(syntax("expected ':' after a key in a JSON object"));
         }
         self.pos += 1;
         (self.sink)(Event::Key(key))
+    }
+
+    /// A key without quotes.
+    fn name(&mut self) -> JsonString {
+        let rest = self.chars.get(self.pos..).unwrap_or_default();
+        let name: JsonString = rest
+            .iter()
+            .take_while(|c| is_name_start(**c) || c.is_alphanumeric())
+            .map(|c| Unit::Char(*c, false))
+            .collect();
+        self.pos += name.len();
+        name
     }
 
     fn document(&mut self) -> Result<()> {
@@ -280,6 +325,13 @@ impl Parser<'_> {
                     return Err(syntax(format!("expected ',' or '{close}' in JSON input")));
                 }
                 self.pos += 1;
+                if self.liberal {
+                    self.skip_whitespace();
+                    if self.chars.get(self.pos) == Some(&close) {
+                        // A comma after the last member.
+                        continue;
+                    }
+                }
             }
             if top == Container::Object {
                 self.key()?;
@@ -296,11 +348,15 @@ impl Parser<'_> {
     }
 }
 
-/// Parses `text`, sending events to `sink`.
-pub(crate) fn parse(text: &str, sink: &mut dyn FnMut(Event) -> Result<()>) -> Result<()> {
+fn is_name_start(c: char) -> bool {
+    c.is_alphabetic() || matches!(c, '_' | '$')
+}
+
+/// Parses `text`, sending events to `sink`; `liberal` allows extensions.
+pub(crate) fn parse(text: &str, liberal: bool, sink: &mut dyn FnMut(Event) -> Result<()>) -> Result<()> {
     // A leading byte order mark is ignored.
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let mut parser = Parser { chars: text.chars().collect(), pos: 0, sink };
+    let mut parser = Parser { chars: text.chars().collect(), pos: 0, liberal, sink };
     parser.document().map_err(|e| {
         // Syntax errors say where in the JSON text they are.
         if e.is("FOJS0001") { syntax(format!("{} (JSON character {})", e.message(), parser.pos + 1)) } else { e }
@@ -313,7 +369,7 @@ mod tests {
 
     fn events(text: &str) -> Result<Vec<String>> {
         let mut out = Vec::new();
-        parse(text, &mut |e| {
+        parse(text, false, &mut |e| {
             out.push(format!("{e:?}"));
             Ok(())
         })?;
@@ -338,7 +394,7 @@ mod tests {
     #[test]
     fn surrogates() {
         let mut units = Vec::new();
-        parse("\"\\uD83D\\uDE00\\uD800x\"", &mut |e| {
+        parse("\"\\uD83D\\uDE00\\uD800x\"", false, &mut |e| {
             if let Event::String(s) = e {
                 units = s;
             }

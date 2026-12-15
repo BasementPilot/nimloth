@@ -31,21 +31,26 @@ pub(crate) fn load(path: &str, options: &ParseOptions) -> Result<Document> {
             .read_to_end(&mut bytes)
             .map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot read standard input: {e}")))?;
         // Entities are relative to the working directory.
-        let base_uri = options.resolver.as_ref().and_then(|_| working_directory());
+        let base_uri = options.base_uri.clone().or_else(|| options.resolver.as_ref().and_then(|_| working_directory()));
         Document::parse_bytes(&bytes, &ParseOptions { base_uri, ..options.clone() })
     } else {
         Document::from_file_with(path, options)
     }
 }
 
-/// Reads the schema that the files `paths` make up.
+/// Reads the schema that the files `paths` make up, with the schema documents
+/// that `located_by` names.
 pub(crate) fn load_schema<'a>(
     paths: impl IntoIterator<Item = &'a str>,
+    located_by: Option<&Document>,
     options: &ParseOptions,
 ) -> Result<pegnix::Schema> {
     let mut builder = pegnix::Schema::builder().allow_file_access_with(options.clone()).max_steps(options.max_steps);
     for path in paths {
         builder = builder.schema(&load(path, options)?);
+    }
+    if let Some(document) = located_by {
+        builder = builder.located_by(document);
     }
     builder.build()
 }

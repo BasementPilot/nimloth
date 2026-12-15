@@ -67,7 +67,8 @@ behind a checked API so it can become arbitrary precision without API change.
    `xs:T(...)` to casts, XPST0008/XPST0017 checks, unimplemented spec
    functions to PGNX0002, constant folding (`compile/fold.rs`) that keeps the
    subexpression if folding raises an error.
-4. `compile::infer` — static type inference (focus and variable types),
+4. `compile::infer` — static type inference (focus, from the declared
+   type of the context item, and variable types),
    static reporting of necessarily failing type errors (sample values run
    through the real operators), and the `E//T[P]` → `E/descendant::T[P]`
    rewrite for predicates whose type can never be numeric.

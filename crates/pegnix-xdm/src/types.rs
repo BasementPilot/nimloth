@@ -411,6 +411,11 @@ impl SequenceType {
         Self { item: Some(item), occurrence }
     }
 
+    /// Exactly one item of a type.
+    pub fn one(item: ItemType) -> Self {
+        Self::new(item, Occurrence::One)
+    }
+
     /// `item()*`
     pub fn any() -> Self {
         Self::new(ItemType::AnyItem, Occurrence::ZeroOrMore)

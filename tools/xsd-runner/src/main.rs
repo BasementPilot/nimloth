@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use pegnix::{Document, Node, ParseOptions, Schema, ValidationOptions};
+use pegnix::{Axis, Document, Node, ParseOptions, Schema, ValidationOptions};
 
 const XLINK_LOCATION: &str = "http://www.w3.org/XML/2008/06/xlink.xsd";
 
@@ -157,13 +157,16 @@ fn collect_parts(path: &Path, parts: &mut HashSet<PathBuf>) {
     }
 }
 
-fn read_schema(paths: &[PathBuf]) -> Result<Schema, Outcome> {
+fn read_schema(paths: &[PathBuf], located_by: Option<&Document>) -> Result<Schema, Outcome> {
     let options = ParseOptions { document_uri: Some(XLINK_LOCATION.to_owned()), ..ParseOptions::default() };
     let xlink = Document::parse_bytes(include_bytes!("xlink.xsd"), &options).map_err(|e| Outcome::of_error(&e))?;
     let mut builder = Schema::builder().allow_file_access_with(entities::options()).available(&xlink);
     for path in paths {
         let document = entities::read(path).map_err(|e| of_parse_error(path, &e))?;
         builder = builder.schema(&document);
+    }
+    if let Some(document) = located_by {
+        builder = builder.located_by(document);
     }
     builder.build().map_err(|e| Outcome::of_error(&e))
 }
@@ -179,33 +182,11 @@ fn of_parse_error(path: &Path, e: &pegnix::Error) -> Outcome {
     Outcome::of_error(e)
 }
 
-/// The schema documents that `xsi:schemaLocation` and
-/// `xsi:noNamespaceSchemaLocation` name for namespaces that the schema
-/// documents in `known` do not cover. Whether to honour these hints is up
-/// to the processor, or here its user: the library does not follow them.
-fn hinted_documents(document: &Document, path: &Path, known: &[PathBuf]) -> Vec<PathBuf> {
-    let mut covered: HashSet<Option<String>> =
-        known.iter().filter_map(|p| load(p).ok()).map(|root| attr(&root, "targetNamespace")).collect();
-    let mut out = Vec::new();
-    let mut pending = vec![document.root()];
-    while let Some(node) = pending.pop() {
-        let hint = |name: &str| {
-            node.attribute(Some("http://www.w3.org/2001/XMLSchema-instance"), name).map(|a| a.string_value())
-        };
-        let mut hints: Vec<(Option<String>, String)> = Vec::new();
-        hints.extend(hint("noNamespaceSchemaLocation").map(|l| (None, l.trim().to_owned())));
-        let pairs = hint("schemaLocation").unwrap_or_default();
-        let words: Vec<&str> = pairs.split_whitespace().collect();
-        hints.extend(words.chunks_exact(2).map(|w| (Some(w[0].to_owned()), w[1].to_owned())));
-        for (namespace, location) in hints {
-            let location = path.with_file_name(location);
-            if location.is_file() && covered.insert(namespace) {
-                out.push(location);
-            }
-        }
-        pending.extend(node.children());
-    }
-    out
+fn names_locations(document: &Document) -> bool {
+    document.root().axis(Axis::Descendant).any(|n| {
+        let has = |name| n.attribute(Some("http://www.w3.org/2001/XMLSchema-instance"), name).is_some();
+        has("schemaLocation") || has("noNamespaceSchemaLocation")
+    })
 }
 
 fn validate(schema: &Schema, known: &[PathBuf], path: &Path) -> Outcome {
@@ -213,12 +194,12 @@ fn validate(schema: &Schema, known: &[PathBuf], path: &Path) -> Outcome {
         Ok(document) => document,
         Err(e) => return of_parse_error(path, &e),
     };
-    let hinted = hinted_documents(&document, path, known);
-    if hinted.is_empty() {
+    // Whether to honour `xsi:schemaLocation` is up to the user. The suite
+    // expects it.
+    if !names_locations(&document) {
         return assess(schema, &document);
     }
-    let all: Vec<PathBuf> = known.iter().cloned().chain(hinted).collect();
-    match read_schema(&all) {
+    match read_schema(known, Some(&document)) {
         Ok(schema) => assess(&schema, &document),
         // Hints that do not lead to a schema are of no use.
         Err(_) => assess(schema, &document),
@@ -277,7 +258,7 @@ fn run_group(set: &str, directory: &Path, group: &Node, applicable: bool, result
         }
         let start = Instant::now();
         documents = schema_documents(directory, &test);
-        let result = guarded(|| read_schema(&documents));
+        let result = guarded(|| read_schema(&documents, None));
         let time = start.elapsed();
         let outcome = match result {
             None => None,

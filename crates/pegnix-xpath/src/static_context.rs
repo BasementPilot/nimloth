@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use pegnix_functions::{DecimalFormat, FunctionLibrary};
 use pegnix_xdm::chars::is_ncname;
+use pegnix_xdm::types::ItemType;
 use pegnix_xdm::{
     CancellationToken, Error, PegnixCode, QName, Result, SchemaComponents, SchemaType, WorkBudget, namespaces,
 };
@@ -28,6 +29,7 @@ pub struct StaticContext {
     collations: HashMap<String, String>,
     default_collation: String,
     schema: Option<Arc<dyn SchemaComponents>>,
+    context_item_type: Option<ItemType>,
     max_steps: u64,
     cancellation: Option<CancellationToken>,
 }
@@ -59,6 +61,7 @@ impl Default for StaticContext {
             collations: HashMap::new(),
             default_collation: namespaces::CODEPOINT_COLLATION.to_owned(),
             schema: None,
+            context_item_type: None,
             max_steps: u64::MAX,
             cancellation: None,
         }
@@ -126,6 +129,27 @@ impl StaticContext {
             return SchemaType::builtin(name.local_name());
         }
         self.schema.as_ref()?.type_definition(name)
+    }
+
+    /// Declares the static type of the context item (§2.1.1) with an item
+    /// type such as `document-node()`, `element(a)` or `xs:string`. Its names
+    /// are resolved with the namespaces and the schema set so far.
+    ///
+    /// Compiling then reports the errors that every context item of this
+    /// type leads to, such as `XPTY0020` for a path that starts from an
+    /// atomic value. Evaluation checks the context item (`XPTY0004`).
+    ///
+    /// # Errors
+    ///
+    /// Those of a type in an expression, such as `XPST0003` and `XPST0051`.
+    pub fn declare_context_item(&mut self, item_type: &str) -> Result<()> {
+        self.context_item_type = Some(crate::parser::parse_item_type(item_type, self)?);
+        Ok(())
+    }
+
+    /// The declared type of the context item.
+    pub fn context_item_type(&self) -> Option<&ItemType> {
+        self.context_item_type.as_ref()
     }
 
     /// Replaces the function library.

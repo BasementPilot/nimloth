@@ -11,7 +11,7 @@ struct Files(PathBuf);
 impl Files {
     fn new(name: &str) -> Files {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
         for (file, text) in [
             (
                 "s.xsd",
@@ -29,6 +29,14 @@ impl Files {
             ("no.xml", "<r><n>10</n><n>x</n></r>"),
             ("broken.xml", "<r>"),
             ("other.xml", "<x/>"),
+            (
+                "sub/v.xsd",
+                "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='v' type='xs:int'/></xs:schema>",
+            ),
+            (
+                "located.xml",
+                "<v xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='sub/v.xsd'>x</v>",
+            ),
         ] {
             std::fs::write(dir.join(file), text).unwrap();
         }
@@ -87,10 +95,26 @@ fn validate() {
 }
 
 #[test]
+fn locations() {
+    let files = Files::new("cli-locations");
+    let good =
+        "<v xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='sub/v.xsd'>1</v>";
+    let run = |arguments: &str| files.run(&format!("validate {arguments}"), good);
+    let (status, out, _) = run("--use-locations located.xml -");
+    assert!(status == 1 && out.contains("located.xml: cvc-") && out.ends_with("-: valid\n"), "{out}");
+    // The schemas of the user come first, and without the option alone.
+    assert!(run("-s s.xsd --use-locations located.xml").1.contains("cvc-elt.1"));
+    assert!(run("-s s.xsd located.xml").1.contains("cvc-elt.1"));
+    // Without a schema nothing is declared.
+    assert_eq!(run("--use-locations ok.xml").0, 1);
+}
+
+#[test]
 fn usage_errors() {
     let files = Files::new("cli-usage");
     for arguments in [
         "ok.xml",
+        "--use-locations",
         "-s",
         "-s s.xsd --max-errors 0",
         "-s s.xsd --max-errors x",

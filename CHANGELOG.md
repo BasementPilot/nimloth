@@ -4,6 +4,18 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (schemas and expressions)
+- `Schema::annotations` and `annotations_of`: the annotations of a schema with
+  the components they belong to.
+- `SchemaBuilder::located_by` and `pegnix validate --use-locations` use the
+  schema documents that `xsi:schemaLocation` in a document names. Without them
+  these locations have no effect, as before.
+- `XPathBuilder::context_item` declares the type of the context item. Paths that
+  start from an atomic value, a map or an array are then errors when compiling.
+- The option `liberal` of `fn:parse-json`, `fn:json-doc` and `fn:json-to-xml`
+  accepts comments, a comma after the last member, strings in single quotes and
+  keys without quotes.
+
 ### Added (limits)
 - A step limit and cancellation also for parsing documents
   (`ParseOptions::max_steps`, `cancellation`), compiling expressions

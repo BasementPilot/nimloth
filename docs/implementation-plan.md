@@ -26,15 +26,9 @@ is left of them:
 
 ### B. Gaps for users, no new data needed
 
-Done: B1 (step limit for parsing, compiling and loading schemas), B2 (output
-as bytes), B3 (`fn:trace`).
-
-| # | Limitation | What to do |
-|---|---|---|
-| B4 | Annotations of schemas are not available to the host | Give them to `Schema` with the component they belong to |
-| B5 | No static type for the context item | Let the host declare it; path errors are then found when compiling |
-| B6 | `liberal` in `parse-json` changes nothing (allowed) | Accept comments, trailing commas, unquoted keys and single quotes |
-| B7 | `xsi:schemaLocation` is never followed (allowed) | An option that loads these documents through a resolver of the host; off by default |
+All done: B1 (step limit for parsing, compiling and loading schemas), B2
+(output as bytes), B3 (`fn:trace`), B4 (annotations of schemas), B5 (type of
+the context item), B6 (`liberal` in `parse-json`), B7 (`xsi:schemaLocation`).
 
 ### C. Needs data files from the maintainer
 
@@ -72,4 +66,4 @@ Nothing may be downloaded without approval. The generators exist or extend
 ### Suggested order
 
 1. C2 and C3, as soon as the data is there.
-2. B4 to B7 and group D on demand.
+2. Group D on demand.

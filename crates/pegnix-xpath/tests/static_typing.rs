@@ -4,7 +4,7 @@
 
 mod common;
 use common::assert_eval;
-use pegnix_xpath::{StaticContext, compile};
+use pegnix_xpath::{DynamicContext, StaticContext, compile};
 
 /// Asserts that compilation itself (not evaluation) fails with `code`.
 #[track_caller]
@@ -112,4 +112,57 @@ fn rewrite_uses_predicate_types() {
     assert!(!uses_descendant("//book[count(author)]"));
     assert!(!uses_descendant("//book[@price][1]"));
     assert!(!uses_descendant("//@id"));
+}
+
+#[test]
+fn declared_context_item() {
+    let compile_for = |ty: &str, expression: &str| {
+        let mut context = StaticContext::default();
+        context.declare_context_item(ty)?;
+        compile(expression, &context)
+    };
+    let code = |ty: &str, expression: &str| match compile_for(ty, expression) {
+        Ok(_) => "compiles".to_owned(),
+        Err(e) => e.code().local_name().to_owned(),
+    };
+    for (ty, expression, expected) in [
+        ("xs:string", "a/b", "XPTY0020"),
+        ("xs:string", "//a", "XPTY0020"),
+        ("xs:string", "@a", "XPTY0020"),
+        ("map(*)", "price", "XPTY0020"),
+        ("array(xs:integer)", "/", "XPTY0020"),
+        ("map(*)", "?price", "compiles"),
+        ("xs:string", ". + 1", "XPTY0004"),
+        ("xs:integer", ". + 1", "compiles"),
+        ("xs:string", "./a", "XPTY0019"),
+        ("document-node()", "a/b", "compiles"),
+        ("element(a)", "//b", "compiles"),
+        ("item()", "a", "compiles"),
+        // The focus of a function body is absent, of a predicate its own.
+        ("xs:string", "/self::a", "XPTY0020"),
+        ("xs:string", "parse-xml('<a/>')/a[b]", "compiles"),
+        // Types that are none, or not those of one item.
+        ("element(", "1", "XPST0003"),
+        ("xs:string*", "1", "XPST0003"),
+        ("empty-sequence()", "1", "XPST0003"),
+        ("", "1", "XPST0003"),
+        ("xs:nonsense", "1", "XPST0051"),
+        ("p:t", "1", "XPST0081"),
+    ] {
+        assert_eq!(code(ty, expression), expected, "{ty}: {expression}");
+    }
+    let explain = compile_for("element(a)", ".").unwrap().explain();
+    assert!(explain.contains(":: element()"), "{explain}");
+
+    // A context item of another type never reaches the expression.
+    let length = compile_for("xs:string", "string-length(.)").unwrap();
+    let with = |item: pegnix_xdm::AtomicValue| {
+        let mut context = DynamicContext::new();
+        context.set_context_item(Some(pegnix_xdm::Item::Atomic(item)));
+        length.evaluate(&context)
+    };
+    assert_eq!(with(pegnix_xdm::AtomicValue::string("abc")).unwrap().first().unwrap().string_value().unwrap(), "3");
+    assert!(with(pegnix_xdm::AtomicValue::from(true)).unwrap_err().is("XPTY0004"));
+    assert!(length.evaluate(&DynamicContext::new()).unwrap_err().is("XPDY0002"));
+    assert!(compile_for("xs:string", "1").unwrap().evaluate(&DynamicContext::new()).is_ok());
 }

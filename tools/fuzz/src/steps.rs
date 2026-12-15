@@ -208,6 +208,7 @@ const OPERATIONS: &[&str] = &[
     "parse-xml($xml)",
     "parse-xml-fragment($xml)",
     "parse-json($json)",
+    "parse-json($json, map { 'liberal': true() })",
     "json-to-xml($json)",
     "xml-to-json(json-to-xml($json))",
     "current-dateTime()",

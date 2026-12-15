@@ -4,9 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
-use pegnix_xdm::{Error, PegnixCode, Result, SchemaComponents};
+use pegnix_xdm::{Error, PegnixCode, QName, Result, SchemaComponents};
 use pegnix_xml::ParseOptions;
-use pegnix_xsd::{ValidationOptions, Violation};
+use pegnix_xsd::{Annotation, ComponentKind, ValidationOptions, Violation};
 
 use crate::Document;
 
@@ -65,6 +65,37 @@ impl Schema {
         self.inner.assess(document.as_xdm(), options).map(|inner| Validation { inner })
     }
 
+    /// The annotations in the schema documents: first those of the schema
+    /// itself, then those of the global components. What `xs:redefine` and
+    /// `xs:override` replace is left out.
+    pub fn annotations(&self) -> &[Annotation] {
+        self.inner.annotations()
+    }
+
+    /// The annotations of one global component, without those of its parts.
+    ///
+    /// ```
+    /// use pegnix::{ComponentKind, QName, Schema};
+    ///
+    /// let schema = Schema::parse(
+    ///     r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    ///          <xs:element name="price" type="xs:decimal">
+    ///            <xs:annotation><xs:documentation>In euros.</xs:documentation></xs:annotation>
+    ///          </xs:element>
+    ///        </xs:schema>"#,
+    /// )?;
+    /// let texts: Vec<String> = schema
+    ///     .annotations_of(ComponentKind::Element, &QName::local("price"))
+    ///     .flat_map(|annotation| annotation.documentation())
+    ///     .map(|documentation| documentation.string_value())
+    ///     .collect();
+    /// assert_eq!(texts, ["In euros."]);
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    pub fn annotations_of(&self, kind: ComponentKind, name: &QName) -> impl Iterator<Item = &Annotation> {
+        self.inner.annotations_of(kind, name)
+    }
+
     pub(crate) fn components(&self) -> Arc<dyn SchemaComponents> {
         self.inner.components()
     }
@@ -116,6 +147,30 @@ impl SchemaBuilder {
     #[must_use]
     pub fn available(self, document: &Document) -> Self {
         SchemaBuilder { inner: self.inner.available(document.as_xdm()) }
+    }
+
+    /// Adds the schema documents that `xsi:schemaLocation` and
+    /// `xsi:noNamespaceSchemaLocation` in `document` name, for namespaces
+    /// that the documents given with [`SchemaBuilder::schema`] and their
+    /// imports do not cover. They come from the same places as those of
+    /// `xs:import`, and locations that lead nowhere are ignored. Without this
+    /// call the locations in documents have no effect.
+    ///
+    /// Whoever wrote the document then chooses what it is validated against,
+    /// and which files or URIs are read. For documents from others use a
+    /// [`SchemaBuilder::resolver`] that only knows the schemas you trust.
+    ///
+    /// ```no_run
+    /// use pegnix::{Document, Schema};
+    ///
+    /// let document = Document::from_file("order.xml")?;
+    /// let schema = Schema::builder().allow_file_access().located_by(&document).build()?;
+    /// let typed = schema.validate(&document)?;
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    #[must_use]
+    pub fn located_by(self, document: &Document) -> Self {
+        SchemaBuilder { inner: self.inner.located_by(document.as_xdm()) }
     }
 
     /// Asks `resolver` for schema documents that are not registered, by

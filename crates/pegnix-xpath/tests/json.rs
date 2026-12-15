@@ -29,6 +29,27 @@ fn parse_json() {
 }
 
 #[test]
+fn liberal_json() {
+    let liberal =
+        |json: &str, rest: &str| format!("parse-json('{}', map{{'liberal': true()}}){rest}", json.replace('\'', "''"));
+    assert_eval(&liberal("[1, 2, ]", " => array:size()"), "2");
+    assert_eval(&liberal("{a: 1, $b_2: 'x', 'c d': 3,}", " => map:keys() => sort() => string-join('|')"), "$b_2|a|c d");
+    assert_eval(&liberal(r#"'say "hi", it\'s'"#, ""), r#"say "hi", it's"#);
+    assert_eval(&liberal("/* a */ [1 // b\n, /**/ 2] // c", "?2"), "2");
+    assert_eval(&liberal("{é: 1}", "?('é')"), "1");
+    // Comments are no comments inside strings.
+    assert_eval(&liberal("[\"/* a */\"]", "?1"), "/* a */");
+    assert_eval(r#"json-to-xml('{a: [1,],}', map{'liberal': true()}) => xml-to-json()"#, r#"{"a":[1]}"#);
+    for bad in ["[,]", "[1,,]", "{,}", "{a}", "{1a: 1}", "[a]", "[1] /* a", "[1] /", "/", "'a", "[01]", "{'a\": 1}"] {
+        assert_error(&liberal(bad, ""), "FOJS0001");
+    }
+    for strict in ["[1,]", "{a: 1}", "''a''", "[1] // a", r#""\''""#] {
+        assert_error(&format!("parse-json('{strict}')"), "FOJS0001");
+        assert_error(&format!("parse-json('{strict}', map{{'liberal': false()}})"), "FOJS0001");
+    }
+}
+
+#[test]
 fn deep_json() {
     let deep = format!("{}{}", "[".repeat(50_000), "]".repeat(50_000));
     assert_eval(&format!("parse-json('{deep}') instance of array(*)"), "true");

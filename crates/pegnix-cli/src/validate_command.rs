@@ -2,23 +2,28 @@
 
 use std::io::Write;
 
-use pegnix::{RootMode, ValidationOptions};
+use pegnix::{ParseOptions, RootMode, ValidationOptions};
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options as parse_options};
+use crate::input::{load, load_schema, options as parse_options, working_directory};
 
 pub(crate) const HELP: &str = "\
 Validate documents against an XML Schema (XSD 1.1).
 
 USAGE:
     pegnix validate --schema XSD [OPTIONS] [FILE | -]...
+    pegnix validate --use-locations [OPTIONS] FILE...
 
 Without FILE only the schema is checked. Schema documents that XSD
 includes or imports are read from the file system, never from the network.
 
 OPTIONS:
     -s, --schema XSD      A schema document; may be repeated
+        --use-locations   Also read the schema documents that a document names
+                          in xsi:schemaLocation, for namespaces that XSD does
+                          not cover. The document then chooses what it is
+                          validated against
         --entities DIR    Let documents and schemas refer to external entities
                           and DTDs in files below the directory DIR
         --lax             Accept document elements that the schema does
@@ -43,6 +48,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--max-errors", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
+    Spec { name: "--use-locations", aliases: &[], takes_value: false },
     Spec { name: "--lax", aliases: &[], takes_value: false },
     Spec { name: "--quiet", aliases: &["-q"], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
@@ -90,14 +96,22 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             _ => return usage_error(stderr, &format!("--max-errors expects a positive number, got '{value}'")),
         }
     }
-    if schemas.is_empty() {
+    let use_locations = flag("--use-locations");
+    if use_locations && parsed.positionals.is_empty() {
+        return usage_error(stderr, "--use-locations needs a document");
+    }
+    if schemas.is_empty() && !use_locations {
         return usage_error(stderr, "missing --schema");
     }
     if schemas.iter().copied().chain(parsed.positionals.iter().map(String::as_str)).filter(|p| *p == "-").count() > 1 {
         return usage_error(stderr, "standard input can only be read once");
     }
-    let schema = parse_options(entities, options.max_steps).and_then(|p| Ok((load_schema(schemas, &p)?, p)));
-    let (schema, parsing) = match schema {
+    // With locations, every document has a schema of its own.
+    let shared = parse_options(entities, options.max_steps).and_then(|p| match use_locations {
+        true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
+        false => Ok((Some(load_schema(schemas.iter().copied(), None, &p)?), p)),
+    });
+    let (shared, parsing) = match shared {
         Ok(s) => s,
         Err(e) => {
             let _ = writeln!(stderr, "error: {e}");
@@ -106,7 +120,11 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     };
     let mut status = Status::Success;
     for path in &parsed.positionals {
-        match load(path, &parsing).and_then(|d| schema.assess(&d, &options)) {
+        let result = load(path, &parsing).and_then(|document| match &shared {
+            Some(schema) => schema.assess(&document, &options),
+            None => load_schema(schemas.iter().copied(), Some(&document), &parsing)?.assess(&document, &options),
+        });
+        match result {
             Ok(validation) if validation.is_valid() => {
                 if !flag("--quiet") {
                     let _ = writeln!(stdout, "{path}: valid");

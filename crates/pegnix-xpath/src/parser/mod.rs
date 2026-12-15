@@ -8,6 +8,7 @@ mod names;
 mod path;
 mod types;
 
+use pegnix_xdm::types::ItemType;
 use pegnix_xdm::{Error, Result, Span, WorkBudget};
 
 use crate::ast::Expr;
@@ -23,14 +24,29 @@ const MAX_NESTING: usize = 200;
 /// Parses an XPath 3.1 expression, resolving names against `context`.
 /// Takes steps from `budget`.
 pub fn parse(source: &str, context: &StaticContext, budget: &WorkBudget) -> Result<Expr> {
+    parse_all(source, context, budget, "end of expression", |p| p.expr())
+}
+
+/// Parses an item type such as `document-node(element(a))`.
+pub(crate) fn parse_item_type(source: &str, context: &StaticContext) -> Result<ItemType> {
+    parse_all(source, context, &context.budget(), "end of item type", |p| p.item_type()).map_err(|e| e.locate(source))
+}
+
+fn parse_all<T>(
+    source: &str,
+    context: &StaticContext,
+    budget: &WorkBudget,
+    end: &str,
+    parse: impl FnOnce(&mut Parser<'_>) -> Result<T>,
+) -> Result<T> {
     let tokens = tokenize(source, budget)?;
     let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
     let mut parser = Parser { tokens, pos: 0, context, depth: 0, guard, budget };
-    let expr = parser.expr()?;
+    let result = parse(&mut parser)?;
     if !matches!(parser.peek(), Tok::Eof) {
-        return Err(parser.unexpected("end of expression"));
+        return Err(parser.unexpected(end));
     }
-    Ok(expr)
+    Ok(result)
 }
 
 pub(crate) struct Parser<'a> {

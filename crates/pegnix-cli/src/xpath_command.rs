@@ -138,7 +138,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         parsed.options.iter().filter(|(name, _)| name == "--schema").map(|(_, path)| path.as_str()).collect();
     let schema = match schemas.is_empty() {
         true => None,
-        false => match load_schema(schemas, &parsing) {
+        false => match load_schema(schemas, None, &parsing) {
             Ok(s) => Some(s),
             Err(e) => return report(stderr, &e),
         },

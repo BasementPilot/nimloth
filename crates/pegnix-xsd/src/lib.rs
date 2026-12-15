@@ -22,7 +22,8 @@
 //!
 //! Schema documents are never fetched on their own: `schemaLocation` only
 //! finds documents that the host has registered with [`SchemaBuilder`] or
-//! that its resolver returns.
+//! that its resolver returns. `xsi:schemaLocation` in documents has no effect
+//! unless the host asks for it: [`SchemaBuilder::located_by`].
 //!
 //! Specifications: <https://www.w3.org/TR/xmlschema11-1/>,
 //! <https://www.w3.org/TR/xmlschema11-2/>.
@@ -30,6 +31,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod annotations;
 mod assertion;
 mod build;
 mod content;
@@ -45,9 +47,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use pegnix_xdm::{CancellationToken, Document, NodeKind, Result, SchemaComponents, WorkBudget, namespaces};
+use pegnix_xdm::{CancellationToken, Document, NodeKind, QName, Result, SchemaComponents, WorkBudget, namespaces};
 use pegnix_xml::{ParseOptions, parse_str};
 
+pub use annotations::Annotation;
+pub use loader::ComponentKind;
 pub use validate::{RootMode, Validation, ValidationOptions, Violation};
 
 /// Finds the schema document for an absolute URI; `None` if there is none.
@@ -57,6 +61,7 @@ pub type SchemaResolver = dyn Fn(&str) -> Option<Result<Document>>;
 #[derive(Clone)]
 pub struct Schema {
     components: Arc<model::Components>,
+    annotations: Arc<[Annotation]>,
 }
 
 impl fmt::Debug for Schema {
@@ -111,6 +116,18 @@ impl Schema {
         validate::validate(&self.components, document, options)
     }
 
+    /// The annotations in the schema documents: first those of the schema
+    /// itself, then those of the global components. What `xs:redefine` and
+    /// `xs:override` replace is left out.
+    pub fn annotations(&self) -> &[Annotation] {
+        &self.annotations
+    }
+
+    /// The annotations of one global component, without those of its parts.
+    pub fn annotations_of(&self, kind: ComponentKind, name: &QName) -> impl Iterator<Item = &Annotation> {
+        self.annotations.iter().filter(move |a| !a.is_nested() && a.component() == Some((kind, name)))
+    }
+
     /// The declarations and types for use in XPath expressions.
     pub fn components(&self) -> Arc<dyn SchemaComponents> {
         let components: Arc<model::Components> = Arc::clone(&self.components);
@@ -134,6 +151,7 @@ fn schemas_document() -> Result<Document> {
 pub struct SchemaBuilder {
     schemas: Vec<Document>,
     available: Vec<Document>,
+    instances: Vec<Document>,
     by_uri: HashMap<String, Document>,
     resolver: Option<Box<SchemaResolver>>,
     max_steps: Option<u64>,
@@ -156,6 +174,20 @@ impl SchemaBuilder {
             self.by_uri.insert(uri.to_owned(), document.clone());
         }
         self.available.push(document.clone());
+        self
+    }
+
+    /// Adds the schema documents that `xsi:schemaLocation` and
+    /// `xsi:noNamespaceSchemaLocation` in `document` name, for namespaces
+    /// that the documents given with [`SchemaBuilder::schema`] and their
+    /// imports do not cover. They are found like those of `xs:import`;
+    /// locations that lead nowhere are ignored.
+    ///
+    /// Whoever wrote the document then chooses what it is validated against,
+    /// and which URIs the resolver is asked for.
+    #[must_use]
+    pub fn located_by(mut self, document: &Document) -> Self {
+        self.instances.push(document.clone());
         self
     }
 
@@ -206,10 +238,12 @@ impl SchemaBuilder {
         for schema in &self.schemas {
             loader.add(&self, schema)?;
         }
+        loader.add_located(&self, &self.instances)?;
         if loader.needs_schemas_document() {
             loader.add(&self, &schemas_document()?)?;
         }
-        Ok(Schema { components: Arc::new(build::build(loader)?) })
+        let annotations = annotations::collect(&loader)?.into();
+        Ok(Schema { components: Arc::new(build::build(loader)?), annotations })
     }
 }
 

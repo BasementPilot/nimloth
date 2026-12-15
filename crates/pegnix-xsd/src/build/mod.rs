@@ -24,7 +24,7 @@ use pegnix_xdm::{
 
 use crate::facets::{Bound, Facet, Facets, Timezone, WhiteSpace};
 use crate::identity::Constraint;
-use crate::loader::{Definition, Loader, Space};
+use crate::loader::{ComponentKind, Definition, Loader};
 use crate::model::{
     ANY_TYPE, AttributeDecl, AttributeId, AttributeUse, ComplexDef, Components, ConstraintId, ContentType, Derivations,
     ElementDecl, ElementId, Particle, SimpleDef, Term, TypeDef, TypeId, TypeKind,
@@ -50,7 +50,7 @@ impl Scope {
 }
 
 struct Redefinition {
-    space: Space,
+    space: ComponentKind,
     name: QName,
     previous: Definition,
     /// The redefined type.
@@ -336,9 +336,9 @@ impl<'a> Builder<'a> {
         id
     }
 
-    fn scope_of(&mut self, space: Space, name: &QName, definition: &Definition) -> Scope {
+    fn scope_of(&mut self, space: ComponentKind, name: &QName, definition: &Definition) -> Scope {
         let redefinition = definition.redefines.as_ref().map(|previous| {
-            let type_id = (space == Space::Type).then(|| {
+            let type_id = (space == ComponentKind::Type).then(|| {
                 let scope = self.scope_of(space, name, previous);
                 // The redefined type has no name of its own any more.
                 let id = self.reserve_type(Source { node: previous.node.clone(), scope, name: None });
@@ -361,19 +361,19 @@ impl<'a> Builder<'a> {
         for (space, name) in self.loader.order.clone() {
             let Some(definition) = self.loader.definitions.get(&(space, name.clone())).cloned() else { continue };
             match space {
-                Space::Type => {
+                ComponentKind::Type => {
                     let scope = self.scope_of(space, &name, &definition);
                     let id = self.reserve_type(Source { node: definition.node, scope, name: Some(name.clone()) });
                     self.schema.type_names.insert(name, id);
                 }
-                Space::Element => {
+                ComponentKind::Element => {
                     let id = self.reserve_element(name.clone(), &definition.node);
                     let scope = self.scope_of(space, &name, &definition);
                     let source = Source { node: definition.node, scope, name: Some(name.clone()) };
                     self.element_progress.insert(id, Progress::Waiting(source));
                     self.schema.element_names.insert(name, id);
                 }
-                Space::Attribute => {
+                ComponentKind::Attribute => {
                     let id = AttributeId(self.schema.attributes.len() as u32);
                     self.schema.attributes.push(AttributeDecl {
                         name: name.clone(),
@@ -386,10 +386,10 @@ impl<'a> Builder<'a> {
                     self.attribute_progress.insert(id, Progress::Waiting(source));
                     self.schema.attribute_names.insert(name, id);
                 }
-                Space::Notation => {
+                ComponentKind::Notation => {
                     self.schema.notations.insert(name);
                 }
-                Space::Group | Space::AttributeGroup => {}
+                ComponentKind::Group | ComponentKind::AttributeGroup => {}
             }
         }
     }
@@ -412,23 +412,23 @@ impl<'a> Builder<'a> {
         id
     }
 
-    fn build_global(&mut self, space: Space, name: &QName) -> Result<()> {
+    fn build_global(&mut self, space: ComponentKind, name: &QName) -> Result<()> {
         match space {
-            Space::Type => match self.schema.type_names.get(name).copied() {
+            ComponentKind::Type => match self.schema.type_names.get(name).copied() {
                 Some(id) => self.finish_type(id),
                 None => Ok(()),
             },
-            Space::Element => match self.schema.element_names.get(name).copied() {
+            ComponentKind::Element => match self.schema.element_names.get(name).copied() {
                 Some(id) => self.finish_element(id),
                 None => Ok(()),
             },
-            Space::Attribute => match self.schema.attribute_names.get(name).copied() {
+            ComponentKind::Attribute => match self.schema.attribute_names.get(name).copied() {
                 Some(id) => self.finish_attribute(id),
                 None => Ok(()),
             },
-            Space::Group => self.group(name).map(|_| ()),
-            Space::AttributeGroup => self.attribute_group(name),
-            Space::Notation => {
+            ComponentKind::Group => self.group(name).map(|_| ()),
+            ComponentKind::AttributeGroup => self.attribute_group(name),
+            ComponentKind::Notation => {
                 // §3.14.1: one of the identifiers is required.
                 match self.loader.definitions.get(&(space, name.clone())).map(|d| &d.node) {
                     Some(n) if n.attribute(None, "public").is_none() && n.attribute(None, "system").is_none() => {
@@ -520,7 +520,10 @@ impl<'a> Builder<'a> {
     fn not_found(&self, what: &str, name: &QName, node: &Node) -> Error {
         let mut message = format!("the {what} {} is not defined", name.readable());
         if !self.loader.unresolved.is_empty() {
-            message.push_str(&format!(" (could not load: {})", self.loader.unresolved.join(", ")));
+            let unresolved = &self.loader.unresolved;
+            let shown = unresolved.get(..unresolved.len().min(5)).unwrap_or_default().join(", ");
+            let more = if unresolved.len() > 5 { ", ..." } else { "" };
+            message.push_str(&format!(" (could not load: {shown}{more})"));
         }
         schema_error("src-resolve", message, node)
     }
@@ -528,7 +531,7 @@ impl<'a> Builder<'a> {
     /// The type a QName refers to; it may not be built yet.
     fn type_reference(&self, scope: &Scope, node: &Node, text: &str) -> Result<TypeId> {
         let name = self.qname(scope, node, text)?;
-        if let Some(r) = scope.redefinition.as_ref().filter(|r| r.space == Space::Type && r.name == name) {
+        if let Some(r) = scope.redefinition.as_ref().filter(|r| r.space == ComponentKind::Type && r.name == name) {
             if let Some(id) = r.type_id {
                 return Ok(id);
             }

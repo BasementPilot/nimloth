@@ -55,7 +55,7 @@ What is planned for the known limitations, and what stays as it is:
 
 | Spec section | Feature | Status | Tests | Known limitations |
 |---|---|---|---|---|
-| XPath §2.1 | Static/dynamic context incl. default collation, decimal formats, available documents/collections (via `Resources`) | Done | xpath tests | No context item static type |
+| XPath §2.1 | Static/dynamic context incl. default collation, decimal formats, available documents/collections (via `Resources`) | Done | xpath, static_typing | The host can declare the type of the context item; only errors that every item of the type leads to are static |
 | XPath §2.4.3 | Effective boolean value | Done | xdm, xpath | — |
 | XPath §2.5.4 | Sequence types, including function, map and array tests and subtyping | Done | xpath, function_items | — |
 | XPath §3.1 | Primary expressions, literals, variables, static and dynamic calls, named function references, inline functions with closures, partial application | Done | xpath, function_items | — |
@@ -89,7 +89,7 @@ What is planned for the known limitations, and what stays as it is:
 | XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default); no validation against DTDs. W3C XML test suite: see below |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
-| F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
+| F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` also accepts comments, a comma after the last member, strings in single quotes and keys without quotes; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
 | Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Bytes with `byte-order-mark` from `serialize_to_bytes`; `fn:serialize` gives a string |
 
@@ -132,10 +132,10 @@ automaton, and the schema reader with the schema for schema documents.
 |---|---|---|---|
 | Part 1 §4.2 | `include` (with chameleon), `import`, `redefine`, `override`, conditional inclusion (`vc:`) | Done | Documents come from the host, `Schema::from_file` or registered documents; a location that cannot be found is only an error if components are missing |
 | Part 1 §3.2–3.10 | Elements, attributes, complex and simple types, groups, wildcards (`notNamespace`, `notQName`), open content, `defaultAttributes`, all-group extensions, local `targetNamespace` | Done | `cos-ct-extends.1.5` is not checked in every case, see below |
-| Part 1 §3.3.4 | `xsi:type`, `xsi:nil`, defaults, fixed values, substitution groups, ID/IDREF | Done | `xsi:schemaLocation` is never followed |
+| Part 1 §3.3.4 | `xsi:type`, `xsi:nil`, defaults, fixed values, substitution groups, ID/IDREF | Done | `xsi:schemaLocation` is only used if the host asks for it (`SchemaBuilder::located_by`) |
 | Part 1 §3.11 | `unique`, `key`, `keyref` | Done | — |
 | Part 1 §3.12, §3.13 | Type alternatives, assertions, inherited attributes | Done | Full XPath 3.1; only built-in types in scope; no access to other documents |
-| Part 1 §3.14–3.16 | Notations, annotations | Done | Annotations are checked, but not available to the host |
+| Part 1 §3.14–3.16 | Notations, annotations | Done | `Schema::annotations`; not for definitions that a redefinition replaces |
 | Part 2 | Built-in types, all facets including `assertion` and `explicitTimezone` | Done | — |
 
 - The components for schema documents (Part 1 appendix A), and those for the
@@ -236,7 +236,9 @@ Dynamic errors (such as division by zero) are never raised statically.
 - `generate-id`: `d<tree>n<index>`.
 - `format-*`: English; ordinals and words as in "twenty-first"; unknown
   numbering sequences fall back to decimal digits.
-- `parse-json` numbers become `xs:double`; `liberal=true` changes nothing.
+- `parse-json` numbers become `xs:double`; `liberal=true` accepts
+  comments (`//`, `/* */`), a comma after the last member, strings in single
+  quotes and keys without quotes.
 - The formatting, regex, JSON, resource and serialization rules were
   checked against the W3C texts (F&O 3.1 and Serialization 3.1), not only QT3.
 - `serialize`: `omit-xml-declaration` defaults to `yes`; output beyond the

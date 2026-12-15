@@ -251,3 +251,203 @@ fn limits() {
     );
     let _ = Schema::parse(&wrap(&nested));
 }
+
+const XSI: &str = "xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'";
+
+/// Builds a schema from `host` and the documents that `instance` names.
+fn located(host: &[&str], documents: &[(&str, String)], instance: &str) -> Result<Schema> {
+    let documents: Vec<(String, String)> =
+        documents.iter().map(|(n, t)| (format!("http://x/{n}"), t.clone())).collect();
+    let mut builder = Schema::builder()
+        .located_by(&at("http://x/dir/i.xml", instance))
+        .resolver(move |uri| documents.iter().find(|(n, _)| n == uri).map(|(n, t)| Ok(at(n, t))));
+    for text in host {
+        builder = builder.schema(&doc(text));
+    }
+    builder.build()
+}
+
+#[test]
+fn locations_in_documents() {
+    let of = |namespace: &str, body: &str| {
+        let target = if namespace.is_empty() { String::new() } else { format!("targetNamespace='{namespace}'") };
+        format!("<xs:schema {XS} {target}>{body}</xs:schema>")
+    };
+    let element = |ty: &str| format!("<xs:element name='e' type='xs:{ty}'/>");
+    let documents = [
+        ("dir/a.xsd", of("urn:a", &element("int"))),
+        ("dir/more.xsd", of("urn:a", "<xs:element name='f' type='xs:int'/>")),
+        ("b.xsd", of("urn:b", &element("date"))),
+        ("dir/none.xsd", of("", &element("boolean"))),
+        ("dir/bad.xsd", of("urn:bad", "<xs:element name='e' type='q'/>")),
+    ];
+    let located = |host: &[&str], instance: &str| located(host, &documents, instance);
+
+    // Pairs, relative to the element, on any element.
+    let instance = format!(
+        "<a:e {XSI} xmlns:a='urn:a' xsi:schemaLocation=' urn:a  a.xsd
+           urn:b ../b.xsd ' xsi:noNamespaceSchemaLocation=' none.xsd '>7</a:e>"
+    );
+    let s = located(&[], &instance).unwrap();
+    ok(&s, &instance);
+    no(&s, "<e xmlns='urn:a'>x</e>", "cvc-datatype-valid");
+    ok(&s, "<e xmlns='urn:b'>2000-01-01</e>");
+    no(&s, "<e>7</e>", "cvc-datatype-valid");
+    let nested =
+        format!("<r xml:base='sub/'><x xml:base='../' {XSI} xsi:schemaLocation='urn:a a.xsd urn:a more.xsd'/></r>");
+    let s = located(&[], &nested).unwrap();
+    ok(&s, "<e xmlns='urn:a'>7</e>");
+    ok(&s, "<f xmlns='urn:a'>7</f>");
+
+    // Namespaces that the host covers are left alone.
+    let host = of("urn:a", &element("string"));
+    ok(&located(&[&host], &instance).unwrap(), "<e xmlns='urn:a'>x</e>");
+    ok(&located(&[&host], &instance).unwrap(), "<e xmlns='urn:b'>2000-01-01</e>");
+
+    // Locations are hints, but what is found there has to be right.
+    let s = located(&[], &format!("<e {XSI} xsi:schemaLocation='urn:a nothing.xsd'/>")).unwrap();
+    no(&s, "<e xmlns='urn:a'>7</e>", "cvc-elt.1");
+    for (locations, rule) in [
+        ("xsi:schemaLocation='urn:b a.xsd'", "src-import.3"),
+        ("xsi:noNamespaceSchemaLocation='a.xsd'", "src-import.3"),
+        ("xsi:schemaLocation='urn:a'", "src-resolve"),
+        ("xsi:schemaLocation='urn:bad bad.xsd'", "src-resolve"),
+    ] {
+        let e = located(&[], &format!("<e {XSI} {locations}/>")).unwrap_err();
+        assert!(e.to_string().contains("PGNX0006") && e.message().starts_with(rule), "{locations}: {e}");
+    }
+}
+
+#[test]
+fn locations_are_not_followed_unasked() {
+    let s = schema("<xs:element name='e' type='xs:int'/>");
+    ok(&s, &format!("<e {XSI} xsi:noNamespaceSchemaLocation='missing.xsd'>7</e>"));
+}
+
+#[test]
+fn repeated_locations_are_read_once() {
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let calls = std::rc::Rc::clone(&count);
+    let item = "<x xsi:schemaLocation='urn:a a.xsd'/>".repeat(1000);
+    let text = format!("<xs:schema {XS} targetNamespace='urn:a'/>");
+    Schema::builder()
+        .located_by(&at("http://x/i.xml", &format!("<r {XSI}>{item}</r>")))
+        .resolver(move |uri| {
+            calls.set(calls.get() + 1);
+            Some(Ok(at(uri, &text)))
+        })
+        .build()
+        .unwrap();
+    assert_eq!(count.get(), 1);
+}
+
+/// What the annotations belong to, with their text.
+fn annotations(schema: &Schema) -> Vec<String> {
+    let show = |a: &pegnix_xsd::Annotation| {
+        let component = match a.component() {
+            Some((kind, name)) => format!("{kind:?} {}", name.local_name()),
+            None => "schema".to_owned(),
+        };
+        let nested = if a.is_nested() { " in " } else { " " };
+        let on = a.annotated().unwrap().name().unwrap().local_name().to_owned();
+        let text: Vec<String> = a.documentation().map(|d| d.string_value()).collect();
+        format!("{component}{nested}{on}: {}", text.join(","))
+    };
+    schema.annotations().iter().map(show).collect()
+}
+
+fn note(text: &str) -> String {
+    format!("<xs:annotation><xs:documentation>{text}</xs:documentation></xs:annotation>")
+}
+
+#[test]
+fn annotations_and_their_components() {
+    let n = |i: u32| note(&i.to_string());
+    let s = schema(&wrap(&format!(
+        "{}<xs:element name='e'>{}<xs:complexType>{}<xs:sequence>{}<xs:element name='l' type='s'>{}</xs:element></xs:sequence>
+           <xs:attribute name='a'>{}</xs:attribute></xs:complexType></xs:element>
+         <xs:simpleType name='s'>{}<xs:restriction base='xs:int'>{}<xs:maxInclusive value='9'>{}</xs:maxInclusive></xs:restriction></xs:simpleType>
+         <xs:complexType name='c'><xs:simpleContent>{}<xs:extension base='s'>{}<xs:attributeGroup ref='g'>{}</xs:attributeGroup></xs:extension></xs:simpleContent></xs:complexType>
+         <xs:attributeGroup name='g'>{}</xs:attributeGroup>
+         <xs:group name='m'>{}<xs:sequence/></xs:group><xs:attribute name='t'>{}</xs:attribute>
+         <xs:notation name='o' public='p'>{}</xs:notation>{}",
+        n(1), n(2), n(3), n(4), n(5), n(6), n(7), n(8), n(9), n(10), n(11), n(12), n(13), n(14), n(15), n(16), n(17)
+    )));
+    assert_eq!(
+        annotations(&s),
+        [
+            "schema schema: 1",
+            "schema schema: 17",
+            "Element e element: 2",
+            "Element e in complexType: 3",
+            "Element e in sequence: 4",
+            "Element e in element: 5",
+            "Element e in attribute: 6",
+            "Type s simpleType: 7",
+            "Type s restriction: 8",
+            "Type s in maxInclusive: 9",
+            "Type c simpleContent: 10",
+            "Type c extension: 11",
+            "Type c attributeGroup: 12",
+            "AttributeGroup g attributeGroup: 13",
+            "Group m group: 14",
+            "Attribute t attribute: 15",
+            "Notation o notation: 16",
+        ]
+    );
+    let name = pegnix_xdm::QName::local("c");
+    assert_eq!(s.annotations_of(pegnix_xsd::ComponentKind::Type, &name).count(), 3);
+    assert_eq!(s.annotations_of(pegnix_xsd::ComponentKind::Element, &name).count(), 0);
+
+    // Content is free, also for elements that look like annotations.
+    let s = schema(
+        "<xs:element name='e'><xs:annotation><xs:appinfo source='u:s'><xs:annotation/><x>1</x></xs:appinfo><xs:documentation xml:lang='de'>d</xs:documentation></xs:annotation></xs:element>",
+    );
+    let [a] = s.annotations() else { panic!("{:?}", s.annotations()) };
+    let info: Vec<_> = a.app_info().collect();
+    assert_eq!(info[0].attribute(None, "source").unwrap().string_value(), "u:s");
+    assert_eq!((info.len(), info[0].string_value()), (1, "1".to_owned()));
+    assert!(schema("<xs:element name='e'/>").annotations().is_empty());
+}
+
+#[test]
+fn annotations_of_several_documents() {
+    let part = format!(
+        "<xs:schema {XS}>{}<xs:element name='e'>{}</xs:element><xs:element name='f'>{}</xs:element></xs:schema>",
+        note("part"),
+        note("e"),
+        note("f")
+    );
+    let of = |main: String| annotations(&build(&[("main.xsd", main), ("part.xsd", part.clone())]).unwrap());
+    let include = format!("<xs:include schemaLocation='part.xsd'>{}</xs:include>", note("include"));
+    assert_eq!(
+        of(format!("<xs:schema {XS}>{include}{include}</xs:schema>")),
+        [
+            "schema include: include",
+            "schema include: include",
+            "schema schema: part",
+            "Element e element: e",
+            "Element f element: f"
+        ]
+    );
+    // An override replaces the annotations as well.
+    assert_eq!(
+        of(format!(
+            "<xs:schema {XS}><xs:override schemaLocation='part.xsd'>{}<xs:element name='e'>{}</xs:element></xs:override></xs:schema>",
+            note("o"),
+            note("new")
+        )),
+        ["schema override: o", "schema schema: part", "Element e element: new", "Element f element: f"]
+    );
+    // Without a target namespace, a document can become part of several.
+    let a = format!(
+        "<xs:schema {XS} targetNamespace='urn:a'><xs:import namespace='urn:b' schemaLocation='b.xsd'/><xs:include schemaLocation='part.xsd'/></xs:schema>"
+    );
+    let b = format!("<xs:schema {XS} targetNamespace='urn:b'><xs:include schemaLocation='part.xsd'/></xs:schema>");
+    let s = build(&[("a.xsd", a), ("b.xsd", b), ("part.xsd", part)]).unwrap();
+    for uri in ["urn:a", "urn:b"] {
+        let name = pegnix_xdm::QName::new(Some(uri), "e");
+        assert_eq!(s.annotations_of(pegnix_xsd::ComponentKind::Element, &name).count(), 1);
+    }
+    assert_eq!(s.annotations().iter().filter(|a| a.component().is_none()).count(), 1);
+}

@@ -42,7 +42,7 @@ pub(crate) fn compile(expr: &Expr, context: &StaticContext, budget: &WorkBudget)
     let mut compiler = Compiler { context, frames, externals: Vec::new(), depth: 0, guard, budget };
     let mut ir = compiler.compile(expr)?;
     let slots = compiler.frames.first().map_or(0, |f| f.next_slot);
-    infer::annotate(&mut ir, slots, context.max_stack_bytes(), budget)?;
+    infer::annotate(&mut ir, slots, context, budget)?;
     Ok(Compiled { ir, externals: compiler.externals, slots })
 }
 
