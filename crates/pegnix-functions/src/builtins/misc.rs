@@ -242,7 +242,7 @@ fn ids(arg: &Sequence, root: &Node, _element_with_id: bool) -> Result<Sequence> 
 }
 
 fn idrefs(arg: &Sequence, root: &Node) -> Result<Sequence> {
-    let wanted = tokens(arg)?;
+    let wanted: std::collections::HashSet<String> = tokens(arg)?.into_iter().collect();
     if wanted.is_empty() {
         return Ok(Sequence::empty());
     }
@@ -250,7 +250,7 @@ fn idrefs(arg: &Sequence, root: &Node) -> Result<Sequence> {
         .document()
         .idref_attributes()
         .into_iter()
-        .filter(|a| a.string_value().split(is_whitespace).any(|t| wanted.iter().any(|w| w == t)))
+        .filter(|a| a.string_value().split(is_whitespace).any(|t| wanted.contains(t)))
         .map(Item::Node)
         .collect();
     Ok(Sequence::from_vec(found))

@@ -89,4 +89,5 @@ Put specification references in comments where behaviour is subtle.
 - Collations: `crates/pegnix-functions/src/collation.rs`; resources:
   `crates/pegnix-functions/src/resources.rs`; serializer:
   `crates/pegnix-xml/src/output.rs`
+- Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`

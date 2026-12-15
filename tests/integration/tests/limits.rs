@@ -179,3 +179,31 @@ fn deep_json_and_serialization_are_stack_safe() {
     assert_eq!(error_of(&format!("parse-xml('{deeper}')")).category(), ErrorCategory::Limit);
     assert_eq!(eval_string(&format!("path((parse-xml('{xml}')//a)[last()]) => string-length() > 0")), "true");
 }
+
+/// Inputs that once took quadratic time or ignored a limit; each must
+/// finish quickly, here with sizes that made the old code take minutes.
+#[test]
+fn hostile_inputs_stay_cheap() {
+    let zeros = "string-join((1 to 300000) ! '0')";
+    assert_eq!(eval_string(&format!("string-length(format-integer(1, {zeros}))")), "300000");
+    assert_eq!(eval_string(&format!("string-length(format-number(1, {zeros}))")), "300000");
+    assert_eq!(eval_string(&format!("format-number(xs:decimal('0.' || {zeros} || '1'), '0.0')")), "0.0");
+    assert!(error_of("format-date(xs:date('2020-01-01'), '[Y,3000000000-*]')").is("XPDY0130"));
+    let uca = "http://www.w3.org/2013/collation/UCA";
+    let find = "contains(string-join((1 to 40000) ! 'a'), string-join((1 to 20000) ! 'a') || 'b'";
+    assert_eq!(eval_string(&format!("{find}, '{uca}')")), "false");
+    let attributes = "'<a ' || string-join((1 to 40000) ! ('a' || . || '=\"1\"'), ' ') || '/>'";
+    assert_eq!(eval_string(&format!("count(parse-xml({attributes})/a/@*)")), "40000");
+    let declared =
+        "'<!DOCTYPE a [<!ATTLIST a ' || string-join((1 to 20000) ! ('a' || . || ' CDATA \"1\"'), ' ') || '>]><a/>'";
+    assert_eq!(eval_string(&format!("count(parse-xml({declared})/a/@*)")), "20000");
+}
+
+#[test]
+fn diagnostics_name_and_locate() {
+    let message = |source: &str| error_of(source).to_string();
+    assert!(message("$b").contains("variable $b is not declared"));
+    assert!(message("nope(1)").contains("unknown function fn:nope"));
+    assert!(message("parse-json('[1 2]')").contains("JSON character 4"));
+    assert!(message("parse-xml('<a><b></a>')").contains("XML line 1, column"));
+}

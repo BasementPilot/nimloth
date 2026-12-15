@@ -193,8 +193,9 @@ impl Parser<'_> {
                 }
                 Some(self.attribute_value(c)?)
             };
-            let defs = self.attribute_defaults.entry(element.clone()).or_default();
-            if !defs.iter().any(|d| d.name == name) {
+            // The first declaration of an attribute is binding (XML §3.3).
+            if self.declared_attributes.insert((element.clone(), name.clone())) {
+                let defs = self.attribute_defaults.entry(element.clone()).or_default();
                 defs.push(AttributeDefault { name, cdata, ty, default });
             }
         }

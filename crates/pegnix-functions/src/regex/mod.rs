@@ -145,6 +145,10 @@ impl Regex {
 
     /// The leftmost match in `input` starting at or after `start`.
     pub(crate) fn find(&self, input: &[char], start: usize) -> Result<Option<Captures>> {
+        self.find_within(input, start, &mut exec::MAX_STEPS.clone())
+    }
+
+    fn find_within(&self, input: &[char], start: usize, budget: &mut u64) -> Result<Option<Captures>> {
         if start > input.len() {
             return Ok(None);
         }
@@ -154,7 +158,7 @@ impl Regex {
             case_insensitive: self.case_insensitive,
             memoize: self.memoize,
         };
-        Ok(machine.search(input, start)?.map(|slots| Captures { slots }))
+        Ok(machine.search(input, start, budget)?.map(|slots| Captures { slots }))
     }
 
     /// Whether the expression matches the zero-length string.
@@ -166,7 +170,8 @@ impl Regex {
     pub(crate) fn find_all(&self, input: &[char]) -> Result<Vec<Captures>> {
         let mut out = Vec::new();
         let mut pos = 0;
-        while let Some(m) = self.find(input, pos)? {
+        let mut budget = exec::MAX_STEPS;
+        while let Some(m) = self.find_within(input, pos, &mut budget)? {
             let (s, e) = m.span();
             pos = if e > s { e } else { e + 1 };
             out.push(m);

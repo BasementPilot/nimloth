@@ -36,6 +36,7 @@ pub(crate) struct Parser<'a> {
     main_text: &'a str,
     entities: HashMap<String, Entity>,
     attribute_defaults: HashMap<String, Vec<AttributeDefault>>,
+    declared_attributes: std::collections::HashSet<(String, String)>,
     /// Prefixes declared by each open element (for scope exit).
     scopes: Vec<Vec<Option<String>>>,
     /// Current binding stack per prefix (`None` = default namespace).
@@ -63,6 +64,7 @@ pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink) -> 
         main_text: text,
         entities: HashMap::new(),
         attribute_defaults: HashMap::new(),
+        declared_attributes: std::collections::HashSet::new(),
         scopes: Vec::new(),
         bindings: HashMap::new(),
         external_declarations: false,

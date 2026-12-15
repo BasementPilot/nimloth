@@ -170,7 +170,7 @@ impl CompiledExpression {
                 None => {
                     return Err(Error::new(
                         "XPDY0002",
-                        format!("no value supplied for external variable ${}", name.eqname()),
+                        format!("no value supplied for external variable ${}", name.readable()),
                     ));
                 }
             }

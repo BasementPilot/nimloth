@@ -62,6 +62,22 @@ impl QName {
         format!("Q{{{}}}{}", self.namespace().unwrap_or(""), self.local)
     }
 
+    /// The name for messages: `local` without a namespace, the usual prefix
+    /// for the standard function and schema namespaces, else `Q{uri}local`.
+    pub fn readable(&self) -> String {
+        use crate::namespaces as ns;
+        let prefix = match self.namespace() {
+            None => return self.local.to_string(),
+            Some(ns::FN) => "fn",
+            Some(ns::XS) => "xs",
+            Some(ns::MATH) => "math",
+            Some(ns::MAP) => "map",
+            Some(ns::ARRAY) => "array",
+            Some(_) => return self.eqname(),
+        };
+        format!("{prefix}:{}", self.local)
+    }
+
     /// The lexical form `prefix:local` (or `local`).
     pub fn lexical(&self) -> String {
         match &self.prefix {

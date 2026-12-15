@@ -77,12 +77,15 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 ## Milestone 8 — Optimization and stabilization
 - [x] Benchmark harness (tools/bench)
 - [~] Lazy ranges in count/empty/exists/subsequence/for/general comparison
-- [~] Early exit for exists/empty/boolean/not/EBV over step paths (general
-      lazy sequences for filters, `head`, `some`/`every` not yet)
+- [x] Early exit over step paths for exists/empty/boolean/not/EBV, some/every,
+      `head`, `(path)[n]` and `(path)[position() < n]`
+- [ ] Fully lazy sequences (optional; `for`, FLWOR-like pipelines and
+      `subsequence` over paths still materialize)
 - [x] Stack-safety: measured stack budget, iterative tree walks, fuzzer (tools/fuzz)
 - [x] `//T[P]` → `descendant::T[P]` rewrite for position-independent predicates
 - [x] Positional predicate optimization beyond constants (`position() op N` windows)
-- [ ] API review, diagnostics polish, security review
+- [x] Specification review of M6 (F&O 3.1, Serialization 3.1)
+- [x] API review, diagnostics polish, security review (docs/security.md)
 
 ## Future
 XSLT 3.0 · XQuery 3.1 · XML Schema · WebAssembly · `pegnix xslt|xquery|validate`

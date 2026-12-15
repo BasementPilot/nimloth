@@ -259,10 +259,9 @@ impl Digits {
             return None;
         }
         let mut point = int.len() as i64 + exp;
-        while digits.first() == Some(&0) {
-            digits.remove(0);
-            point -= 1;
-        }
+        let leading = digits.iter().take_while(|d| **d == 0).count();
+        digits.drain(..leading);
+        point -= leading as i64;
         while digits.last() == Some(&0) {
             digits.pop();
         }
@@ -375,6 +374,7 @@ fn decompose(value: &AtomicValue) -> Option<(bool, Option<Digits>)> {
 }
 
 fn insert_grouping(digits: &[char], positions: &[usize], capacity: usize, separator: char) -> String {
+    let positions: std::collections::HashSet<usize> = positions.iter().copied().collect();
     // Regular grouping: every multiple of the smallest position that lies
     // within the integer part of the picture holds a separator.
     let regular = positions.iter().copied().filter(|p| *p > 0).min().filter(|g| {
@@ -471,8 +471,8 @@ pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &Dec
     let zero = u32::from(df.zero_digit);
     let map = |d: &u8| char::from_u32(zero + u32::from(*d)).unwrap_or('0');
     let mut integer: Vec<char> = digits.integer_digits().iter().map(map).collect();
-    while integer.len() < sp.min_integer {
-        integer.insert(0, df.zero_digit);
+    if integer.len() < sp.min_integer {
+        integer.splice(0..0, vec![df.zero_digit; sp.min_integer - integer.len()]);
     }
     let mut fraction: Vec<char> = digits.fraction_digits().iter().map(map).collect();
     while fraction.len() < sp.min_fraction {
@@ -482,8 +482,9 @@ pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &Dec
     out.push_str(&insert_grouping(&integer, &sp.integer_grouping, sp.integer_digit_positions, df.grouping_separator));
     if !fraction.is_empty() {
         out.push(df.decimal_separator);
+        let grouping: std::collections::HashSet<usize> = sp.fraction_grouping.iter().copied().collect();
         for (i, c) in fraction.iter().enumerate() {
-            if i > 0 && sp.fraction_grouping.contains(&i) {
+            if i > 0 && grouping.contains(&i) {
                 out.push(df.grouping_separator);
             }
             out.push(*c);
@@ -495,8 +496,8 @@ pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &Dec
             out.push(df.minus_sign);
         }
         let mut e: Vec<char> = exponent.unsigned_abs().to_string().bytes().map(|b| map(&(b - b'0'))).collect();
-        while e.len() < min_exponent {
-            e.insert(0, df.zero_digit);
+        if e.len() < min_exponent {
+            e.splice(0..0, vec![df.zero_digit; min_exponent - e.len()]);
         }
         out.extend(e);
     }

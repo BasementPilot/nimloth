@@ -50,11 +50,17 @@ struct Marker {
     max_width: Option<usize>,
 }
 
+/// Largest accepted width modifier: wider output would only be padding.
+const MAX_WIDTH: usize = 1_000_000;
+
 fn width_value(s: &str) -> Result<Option<usize>> {
     if s == "*" {
         return Ok(None);
     }
     match s.parse::<usize>() {
+        Ok(n) if n > MAX_WIDTH => {
+            Err(Error::dynamic_limit(format!("width {n} exceeds the limit of {MAX_WIDTH} characters")))
+        }
         Ok(n) if n >= 1 => Ok(Some(n)),
         _ => Err(picture_error(format!("invalid width '{s}'"))),
     }

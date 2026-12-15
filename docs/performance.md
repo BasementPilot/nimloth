@@ -48,6 +48,21 @@ iterator instead of materializing it (`position_window`). Both are covered by
 equivalence tests against the general evaluation
 (`tests/integration/tests/paths.rs`).
 
+### Prefixes of paths
+
+Side by side with the previous commit:
+
+| Benchmark | Before | After |
+|---|---|---|
+| `(//book/title)[1]` | 1.45 ms | 0.9 µs |
+| `head(//book[@price > 50])` | 3.21 ms | 1.9 µs |
+| `(//book)[position() < 10]/@id` | 2.18 ms | 3.7 µs |
+
+The visitor (`visit_steps`) keeps document order and visits no node twice:
+nested context nodes are skipped before a descendant step, and where a child
+step would interleave the children of nested nodes it gives up and the path
+is evaluated normally.
+
 ## Initial baseline (2026-12-15, Windows, release build)
 
 Workload: generated library with 10,000 books (855 KB).
@@ -67,6 +82,5 @@ Workload: generated library with 10,000 books (855 KB).
 
 ## Known opportunities (unmeasured — investigate before changing)
 
-- Eager sequences: `head(path)`, `(path)[1]`, `subsequence` over paths and
-  `some`/`every` still materialize their input.
+- Eager sequences: `for` and `subsequence` over paths materialize their input.
 - Node `string_value` allocates; atomization of untyped attributes could borrow.

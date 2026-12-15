@@ -4,6 +4,21 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Security (milestone 8)
+- docs/security.md: threat model, limits, and what is left to the host.
+- `file:` URIs with a host or a network/device path are rejected.
+- One step budget for all matches of a regular expression in a string;
+  smaller memory use of its memo.
+- Width modifiers in date pictures are limited to 1,000,000.
+- No quadratic time for elements with many attributes or declarations,
+  long pictures, zeros in decimals, and substring search under collations.
+- Repeated `//` steps over nested elements no longer visit nodes once per
+  combination of ancestors.
+
+### Changed (milestone 8)
+- Messages use `fn:name` instead of `Q{uri}name` for standard functions;
+  JSON and XML errors in strings say where in the string they are.
+
 ### Fixed (specification review of milestone 6)
 - `format-number`: only the selected sub-picture's percent or per-mille
   sign scales doubles and floats (`0%;(0.0)` scaled negative values too).

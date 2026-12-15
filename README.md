@@ -25,7 +25,7 @@ fn main() -> Result<(), pegnix::Error> {
     let document = Document::parse(r#"<books><book price="42">Rust</book></books>"#)?;
     let expression = XPath::compile("//book[@price > 20]")?;
     for item in expression.evaluate(&document)?.iter() {
-        println!("{}", item.string_value());
+        println!("{}", item.string_value()?);
     }
     Ok(())
 }

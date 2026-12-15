@@ -7,18 +7,22 @@ use pegnix_xdm::{Error, Result};
 use super::charset::are_case_variants;
 use super::program::{Inst, Program};
 
-/// Maximum number of steps of one search without memoization.
-const MAX_STEPS: u64 = 200_000_000;
-/// Maximum size of the memoization bit set.
+/// Maximum number of steps spent on one input string, summed over all the
+/// searches of `fn:replace`, `fn:tokenize` or `fn:analyze-string`.
+pub(crate) const MAX_STEPS: u64 = 300_000_000;
 /// Largest dense memo (bits); larger searches use a sparse set, so the
 /// cost of a search is proportional to the states it actually visits.
 const MAX_DENSE_BITS: usize = 1 << 16;
+
+/// Words per page of a sparse memo.
+const PAGE_WORDS: usize = 32;
 
 /// Visited (instruction, position) states.
 enum Memo {
     None,
     Dense(Vec<u64>),
-    Sparse(std::collections::HashSet<usize>),
+    /// Bit pages by page number: states near each other share a page.
+    Sparse(std::collections::HashMap<usize, Box<[u64; PAGE_WORDS]>>),
 }
 
 impl Memo {
@@ -37,7 +41,13 @@ impl Memo {
                     None => false,
                 }
             }
-            Memo::Sparse(set) => set.insert(key),
+            Memo::Sparse(pages) => {
+                let page = pages.entry(key / (64 * PAGE_WORDS)).or_insert_with(|| Box::new([0; PAGE_WORDS]));
+                let (word, bit) = (key / 64 % PAGE_WORDS, 1u64 << (key % 64));
+                let fresh = page[word] & bit == 0;
+                page[word] |= bit;
+                fresh
+            }
         }
     }
 }
@@ -70,7 +80,8 @@ impl Machine<'_> {
 
     /// Searches `input` from `start`; returns the capture slots of the
     /// leftmost match (`2 * groups + 2` positions, `None` when unset).
-    pub(crate) fn search(&self, input: &[char], start: usize) -> Result<Option<Vec<Option<usize>>>> {
+    /// `budget` is the number of steps left; exhausting it is an error.
+    pub(crate) fn search(&self, input: &[char], start: usize, budget: &mut u64) -> Result<Option<Vec<Option<usize>>>> {
         let insts = &self.program.insts;
         let width = input.len() - start + 1;
         let memo_bits = insts.len().saturating_mul(width);
@@ -79,13 +90,12 @@ impl Machine<'_> {
         } else if memo_bits <= MAX_DENSE_BITS {
             Memo::Dense(vec![0u64; memo_bits.div_ceil(64)])
         } else {
-            Memo::Sparse(std::collections::HashSet::new())
+            Memo::Sparse(std::collections::HashMap::new())
         };
         let mut slots = vec![NONE; 2 * self.groups + 2];
         let mut registers = vec![NONE; self.program.registers];
         let mut counters = vec![0u32; self.program.counters];
         let mut stack = vec![Job::Try(0, start)];
-        let mut steps: u64 = 0;
         while let Some(job) = stack.pop() {
             let (mut pc, mut pos) = match job {
                 Job::Try(pc, pos) => (pc, pos),
@@ -109,15 +119,12 @@ impl Machine<'_> {
                 }
             };
             loop {
-                if !matches!(visited, Memo::None) {
-                    if !visited.visit(pc * width + (pos - start)) {
-                        break;
-                    }
-                } else {
-                    steps += 1;
-                    if steps > MAX_STEPS {
-                        return Err(Error::dynamic_limit("regular expression matching takes too many steps"));
-                    }
+                if *budget == 0 {
+                    return Err(Error::dynamic_limit("regular expression matching takes too many steps"));
+                }
+                *budget -= 1;
+                if !visited.visit((pos - start) * insts.len() + pc) {
+                    break;
                 }
                 let Some(inst) = insts.get(pc) else { break };
                 match inst {

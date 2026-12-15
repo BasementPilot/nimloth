@@ -17,9 +17,10 @@ nesting, limit error beyond), compiled to a small instruction set and run
 by a backtracking machine with an explicit job stack:
 
 - Without back-references and counted loops, visited (instruction,
-  position) states are memoized (dense bit set for small searches, hash set
+  position) states are memoized (dense bit set for small searches, bit pages
   otherwise), which bounds a search by program size × input length.
-- Otherwise a step budget (200 million) raises `XPDY0130`.
+- A step budget of 300 million, shared by all searches in one input string,
+  raises `XPDY0130`.
 - Bounded repetitions up to 32 are expanded (keeps memoization); larger
   bounds use counter instructions, so `a{1000000}` costs no memory.
 - Empty iterations of unbounded loops are cut by progress registers.

@@ -408,9 +408,31 @@ impl Collation {
         if n.is_empty() {
             return Some((0, 0));
         }
-        (0..=h.len().checked_sub(n.len())?)
-            .find(|&i| h[i..i + n.len()].iter().zip(&n).all(|(a, b)| a.0 == b.0))
-            .map(|i| (h[i].1, h[i + n.len() - 1].2))
+        // Knuth–Morris–Pratt: linear also for repetitive strings.
+        let mut failure = vec![0usize; n.len()];
+        let mut k = 0;
+        for i in 1..n.len() {
+            while k > 0 && n[i].0 != n[k].0 {
+                k = failure[k - 1];
+            }
+            if n[i].0 == n[k].0 {
+                k += 1;
+            }
+            failure[i] = k;
+        }
+        let mut k = 0;
+        for (i, unit) in h.iter().enumerate() {
+            while k > 0 && unit.0 != n[k].0 {
+                k = failure[k - 1];
+            }
+            if unit.0 == n[k].0 {
+                k += 1;
+            }
+            if k == n.len() {
+                return Some((h[i + 1 - k].1, unit.2));
+            }
+        }
+        None
     }
 
     /// Whether `haystack` starts with `needle` under the collation.

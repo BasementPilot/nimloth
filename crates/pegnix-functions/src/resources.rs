@@ -161,10 +161,28 @@ impl Resources {
     }
 }
 
-/// The file-system path of a `file:` URI (percent-decoded).
+/// The file-system path of a `file:` URI (percent-decoded). Only local
+/// absolute paths are accepted: a host name, or a path that Windows would
+/// take for a network share or device (`//server/share`), would turn a
+/// file access into a network access.
 fn file_path(uri: &str) -> Option<String> {
-    let rest = uri.strip_prefix("file://").or_else(|| uri.strip_prefix("file:"))?;
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let path = decode_file_path(uri)?;
+    let separator = |b: &u8| matches!(b, b'/' | b'\\');
+    let bytes = path.as_bytes();
+    if bytes.contains(&0) || (bytes.first().is_some_and(separator) && bytes.get(1).is_some_and(separator)) {
+        return None;
+    }
+    Some(path)
+}
+
+fn decode_file_path(uri: &str) -> Option<String> {
+    let rest = match uri.strip_prefix("file://") {
+        Some(rest) => rest.strip_prefix("localhost").filter(|r| r.starts_with('/')).unwrap_or(rest),
+        None => uri.strip_prefix("file:")?,
+    };
+    if !rest.starts_with('/') {
+        return None;
+    }
     // `file:///C:/x` → `C:/x` on Windows; keep the leading slash elsewhere.
     let rest = match rest.as_bytes() {
         [b'/', d, b':', ..] if d.is_ascii_alphabetic() => &rest[1..],
@@ -242,7 +260,19 @@ mod tests {
     fn file_paths() {
         assert_eq!(file_path("file:///C:/a%20b/c.txt").as_deref(), Some("C:/a b/c.txt"));
         assert_eq!(file_path("file:///tmp/x").as_deref(), Some("/tmp/x"));
-        assert_eq!(file_path("http://x/y"), None);
+        assert_eq!(file_path("file:/tmp/x").as_deref(), Some("/tmp/x"));
+        assert_eq!(file_path("file://localhost/tmp/x").as_deref(), Some("/tmp/x"));
+        for rejected in [
+            "http://x/y",
+            "file://server/share/x",
+            "file:////server/share/x",
+            "file:///%5Cserver%5Cshare",
+            "file:///%2Fserver/share",
+            "file:relative",
+            "file:///tmp/x%00.txt",
+        ] {
+            assert_eq!(file_path(rejected), None, "{rejected}");
+        }
     }
 
     #[test]

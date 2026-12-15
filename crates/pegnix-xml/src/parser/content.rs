@@ -1,5 +1,7 @@
 //! Elements, attributes, namespaces and character data.
 
+use std::collections::HashMap;
+
 use pegnix_xdm::chars::{is_ncname, is_xml_whitespace};
 use pegnix_xdm::{Error, QName, Result, namespaces};
 
@@ -116,6 +118,7 @@ impl Parser<'_> {
         c.eat("<");
         let name = c.name().ok_or_else(|| self.error(c, "expected an element name"))?.to_owned();
         let mut raw: Vec<(String, String)> = Vec::new();
+        let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let empty = loop {
             let had_ws = c.skip_ws();
             if c.eat("/>") {
@@ -134,7 +137,7 @@ impl Parser<'_> {
             }
             c.skip_ws();
             let value = self.attribute_value(c)?;
-            if raw.iter().any(|(n, _)| *n == attribute) {
+            if !names.insert(attribute.clone()) {
                 return Err(self.error(c, format!("duplicate attribute '{attribute}'")));
             }
             raw.push((attribute, value));
@@ -187,17 +190,18 @@ impl Parser<'_> {
         self.push_scope(&declarations);
         let element = self.resolve(c, name, true)?;
         let mut resolved: Vec<Attribute> = Vec::with_capacity(attributes.len());
+        // Distinct prefixes can be bound to the same namespace.
+        let mut names: std::collections::HashSet<QName> = std::collections::HashSet::new();
+        let types: HashMap<&str, pegnix_xdm::AttributeType> = match self.attribute_defaults.get(name) {
+            Some(defs) => defs.iter().map(|d| (d.name.as_str(), d.ty)).collect(),
+            None => HashMap::new(),
+        };
         for (attribute, value) in attributes {
             let qname = self.resolve(c, &attribute, false)?;
-            if resolved.iter().any(|a| a.name == qname) {
+            if !names.insert(qname.clone()) {
                 return Err(self.error(c, format!("duplicate attribute {}", qname.eqname())));
             }
-            let ty = self
-                .attribute_defaults
-                .get(name)
-                .and_then(|defs| defs.iter().find(|d| d.name == attribute))
-                .map(|d| d.ty)
-                .unwrap_or_default();
+            let ty = types.get(attribute.as_str()).copied().unwrap_or_default();
             resolved.push(Attribute { name: qname, value, ty });
         }
         let decls: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), u.as_str())).collect();
@@ -288,8 +292,9 @@ impl Parser<'_> {
         let Some(defaults) = self.attribute_defaults.get(element) else {
             return;
         };
+        let present: HashMap<String, usize> = attributes.iter().enumerate().map(|(i, (n, _))| (n.clone(), i)).collect();
         for def in defaults {
-            match attributes.iter_mut().find(|(n, _)| *n == def.name) {
+            match present.get(&def.name).and_then(|i| attributes.get_mut(*i)) {
                 Some((_, value)) if !def.cdata => {
                     *value = value.split(' ').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
                 }

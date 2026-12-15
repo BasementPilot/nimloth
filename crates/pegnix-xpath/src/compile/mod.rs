@@ -274,7 +274,7 @@ impl Compiler<'_> {
             };
             return Ok(IrKind::ExternalVar { index, name: name.clone() });
         }
-        Err(Error::new("XPST0008", format!("variable ${} is not declared", name.eqname())))
+        Err(Error::new("XPST0008", format!("variable ${} is not declared", name.readable())))
     }
 
     fn function_call(&mut self, name: &QName, args: &[Expr]) -> Result<IrKind> {
@@ -304,12 +304,12 @@ impl Compiler<'_> {
             }
             None if library.contains_name(name) => Err(Error::new(
                 "XPST0017",
-                format!("function {} is not defined with {} argument(s)", name.eqname(), args.len()),
+                format!("function {} is not defined with {} argument(s)", name.readable(), args.len()),
             )),
             None if pegnix_functions::is_specified_function(name) => {
                 Err(Error::unsupported(format!("the function {} is not implemented yet", name.eqname())))
             }
-            None => Err(Error::new("XPST0017", format!("unknown function {}", name.eqname()))),
+            None => Err(Error::new("XPST0017", format!("unknown function {}", name.readable()))),
         }
     }
 }

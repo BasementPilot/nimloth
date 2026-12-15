@@ -78,7 +78,7 @@ impl Parser<'_> {
     fn expect_literal(&mut self, word: &str) -> Result<()> {
         for expected in word.chars() {
             if self.chars.get(self.pos) != Some(&expected) {
-                return Err(syntax(format!("invalid JSON literal at offset {}", self.pos)));
+                return Err(syntax("invalid JSON literal"));
             }
             self.pos += 1;
         }
@@ -301,7 +301,10 @@ pub(crate) fn parse(text: &str, sink: &mut dyn FnMut(Event) -> Result<()>) -> Re
     // A leading byte order mark is ignored.
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut parser = Parser { chars: text.chars().collect(), pos: 0, sink };
-    parser.document()
+    parser.document().map_err(|e| {
+        // Syntax errors say where in the JSON text they are.
+        if e.is("FOJS0001") { syntax(format!("{} (JSON character {})", e.message(), parser.pos + 1)) } else { e }
+    })
 }
 
 #[cfg(test)]

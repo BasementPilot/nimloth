@@ -158,9 +158,10 @@ pub(crate) fn primary_token(token: &str) -> Result<Numbering> {
 /// Formats the decimal digits `digits` (ASCII) with a digit pattern.
 pub(crate) fn format_digits(digits: &str, pattern: &DigitPattern) -> String {
     let mut digits: Vec<char> = digits.chars().collect();
-    while digits.len() < pattern.mandatory {
-        digits.insert(0, '0');
+    if digits.len() < pattern.mandatory {
+        digits.splice(0..0, vec!['0'; pattern.mandatory - digits.len()]);
     }
+    let separators: std::collections::HashMap<usize, char> = pattern.separators.iter().copied().collect();
     let zero = u32::from(pattern.zero);
     let mapped: Vec<char> =
         digits.iter().map(|d| char::from_u32(zero + d.to_digit(10).unwrap_or(0)).unwrap_or(*d)).collect();
@@ -170,10 +171,7 @@ pub(crate) fn format_digits(digits: &str, pattern: &DigitPattern) -> String {
         Some(g) if g > 0 => {
             let ch = pattern.separators[0].1;
             let regular = pattern.separators.iter().all(|(p, c)| p % g == 0 && *c == ch)
-                && (1..)
-                    .map(|k| k * g)
-                    .take_while(|p| *p < pattern.width)
-                    .all(|p| pattern.separators.iter().any(|(q, _)| *q == p));
+                && (1..).map(|k| k * g).take_while(|p| *p < pattern.width).all(|p| separators.contains_key(&p));
             regular.then_some((g, ch))
         }
         _ => None,
@@ -186,7 +184,7 @@ pub(crate) fn format_digits(digits: &str, pattern: &DigitPattern) -> String {
             let separator = match regular {
                 Some((g, ch)) if from_right % g == 0 => Some(ch),
                 Some(_) => None,
-                None => pattern.separators.iter().find(|(p, _)| *p == from_right).map(|(_, c)| *c),
+                None => separators.get(&from_right).copied(),
             };
             if let Some(s) = separator {
                 out.push(s);

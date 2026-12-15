@@ -122,8 +122,8 @@ Dynamic errors (such as division by zero) are never raised statically.
   docs/decisions/0011 (decomposition-based, levels 1–5).
 - Unicode data: version 15.0.0 tables (categories, blocks, decompositions);
   case mappings from the Rust standard library.
-- Regular expressions: step budget of 200 million for expressions with
-  back-references (XPDY0130 beyond); nesting depth 200.
+- Regular expressions: step budget of 300 million per input string
+  (XPDY0130 beyond); nesting depth 200.
 - `random-number-generator`: SplitMix64 seeded from the seed's type and
   value; without a seed, from the (stable) current dateTime.
 - `generate-id`: `d<tree>n<index>`.

@@ -4,19 +4,19 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-**Milestone 8: general lazy sequences.** Paths and filters materialize
-their inputs; ranges are lazy only in a few consumers (see
-docs/performance.md). Make positional predicates beyond constants (`[last()]`,
-`[position() < n]`) stop early, and stream `head`, `exists`, `empty` and
-`subsequence` over paths.
+Milestones 0 to 8 are done. The next large step is a language or schema
+project (XML Schema would unlock the 142 schema-aware QT3 tests); it needs a
+decision by the maintainer. The queue below improves what exists.
 
 ## Queue
 
-1. Milestone 8: API review (facade naming, error ergonomics), diagnostics
-   polish, security review of the resource and serializer paths.
+1. Cancellation or a step budget for whole evaluations (docs/security.md,
+   "Left to the host").
 2. Exact UCA (DUCET) collation once `allkeys.txt` is available to
    `tools/unicode-gen` (replaces the fallback of ADR 0011).
 3. IANA time zone data for the `$place` argument of `format-dateTime`.
+4. External parsed entities through `ResourceResolver`, opt-in.
+5. Fully lazy sequences, if measurements justify them.
 
 ## Dependencies between tasks
 

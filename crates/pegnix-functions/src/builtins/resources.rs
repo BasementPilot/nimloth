@@ -198,7 +198,8 @@ fn parse_error(e: &Error) -> Error {
     if is_unsupported(e) {
         return e.clone();
     }
-    Error::new("FODC0006", format!("the string is not well-formed XML: {}", e.message()))
+    let position = e.location().map(|l| format!(" (XML line {}, column {})", l.line, l.column)).unwrap_or_default();
+    Error::new("FODC0006", format!("the string is not well-formed XML: {}{position}", e.message()))
 }
 
 fn fn_parse_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
