@@ -523,62 +523,6 @@ fn fn_xml_to_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
         _ => return Err(invalid_xml("xml-to-json requires a document or element node")),
     };
     let json = xml_to_json(&root)?;
-    let json = if indent { indent_json(&json) } else { json };
-    let _ = ctx;
+    let json = if indent { pegnix_xml::indent_json(&json, ctx.limits().max_string_length)? } else { json };
     Ok(Sequence::from(json.as_str()))
-}
-
-/// Pretty-prints compact JSON text (two spaces per level).
-pub(crate) fn indent_json(json: &str) -> String {
-    let mut out = String::with_capacity(json.len() * 2);
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut chars = json.chars().peekable();
-    let newline = |out: &mut String, depth: usize| {
-        out.push('\n');
-        out.push_str(&"  ".repeat(depth));
-    };
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => {
-                in_string = true;
-                out.push(c);
-            }
-            '{' | '[' => {
-                out.push(c);
-                if matches!(chars.peek(), Some('}' | ']')) {
-                    if let Some(close) = chars.next() {
-                        out.push(close);
-                    }
-                } else {
-                    depth += 1;
-                    newline(&mut out, depth);
-                }
-            }
-            '}' | ']' => {
-                depth = depth.saturating_sub(1);
-                newline(&mut out, depth);
-                out.push(c);
-            }
-            ',' => {
-                out.push(c);
-                newline(&mut out, depth);
-            }
-            ':' => out.push_str(": "),
-            c => out.push(c),
-        }
-    }
-    out
 }

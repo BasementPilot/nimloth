@@ -184,10 +184,11 @@ fn fn_json_doc(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
     super::json::parse_json(ctx, &args)
 }
 
-/// Whether an error reports a feature Pegnix does not support (such as
-/// external entities), which must not be disguised as a parse error.
+/// Whether an error reports an unsupported feature (such as external
+/// entities) or an exceeded limit, which must not be disguised as a parse
+/// error.
 fn is_unsupported(e: &Error) -> bool {
-    e.code().local_name() == "PGNX0002"
+    matches!(e.code().local_name(), "PGNX0001" | "PGNX0002" | "XPDY0130")
 }
 
 fn parse_error(e: &Error) -> Error {

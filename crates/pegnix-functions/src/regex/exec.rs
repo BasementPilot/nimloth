@@ -10,7 +10,37 @@ use super::program::{Inst, Program};
 /// Maximum number of steps of one search without memoization.
 const MAX_STEPS: u64 = 200_000_000;
 /// Maximum size of the memoization bit set.
-const MAX_MEMO_BITS: usize = 1 << 28;
+/// Largest dense memo (bits); larger searches use a sparse set, so the
+/// cost of a search is proportional to the states it actually visits.
+const MAX_DENSE_BITS: usize = 1 << 16;
+
+/// Visited (instruction, position) states.
+enum Memo {
+    None,
+    Dense(Vec<u64>),
+    Sparse(std::collections::HashSet<usize>),
+}
+
+impl Memo {
+    /// Marks a state; returns false if it was already visited.
+    fn visit(&mut self, key: usize) -> bool {
+        match self {
+            Memo::None => true,
+            Memo::Dense(bits) => {
+                let (word, bit) = (key / 64, 1u64 << (key % 64));
+                match bits.get_mut(word) {
+                    Some(w) if *w & bit != 0 => false,
+                    Some(w) => {
+                        *w |= bit;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Memo::Sparse(set) => set.insert(key),
+        }
+    }
+}
 
 enum Job {
     Try(usize, usize),
@@ -44,8 +74,13 @@ impl Machine<'_> {
         let insts = &self.program.insts;
         let width = input.len() - start + 1;
         let memo_bits = insts.len().saturating_mul(width);
-        let mut visited =
-            if self.memoize && memo_bits <= MAX_MEMO_BITS { Some(vec![0u64; memo_bits.div_ceil(64)]) } else { None };
+        let mut visited = if !self.memoize {
+            Memo::None
+        } else if memo_bits <= MAX_DENSE_BITS {
+            Memo::Dense(vec![0u64; memo_bits.div_ceil(64)])
+        } else {
+            Memo::Sparse(std::collections::HashSet::new())
+        };
         let mut slots = vec![NONE; 2 * self.groups + 2];
         let mut registers = vec![NONE; self.program.registers];
         let mut counters = vec![0u32; self.program.counters];
@@ -74,13 +109,9 @@ impl Machine<'_> {
                 }
             };
             loop {
-                if let Some(bits) = visited.as_mut() {
-                    let key = pc * width + (pos - start);
-                    let (word, bit) = (key / 64, 1u64 << (key % 64));
-                    match bits.get_mut(word) {
-                        Some(w) if *w & bit != 0 => break,
-                        Some(w) => *w |= bit,
-                        None => break,
+                if !matches!(visited, Memo::None) {
+                    if !visited.visit(pc * width + (pos - start)) {
+                        break;
                     }
                 } else {
                     steps += 1;

@@ -1,6 +1,6 @@
 //! `fn:serialize` (F&O 3.1 §14.1.3).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, Sequence, namespaces};
 use pegnix_xml::{Method, OutputParams, serialize_sequence};
@@ -286,7 +286,9 @@ fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
         Some(Item::Node(n)) => from_element(n)?,
         Some(_) => return Err(Error::new("XPTY0004", "serialization parameters must be a map or an element")),
     };
-    let mut text = serialize_sequence(a[0].as_slice(), &params.output)?;
+    let mut output = params.output;
+    output.max_length = ctx.limits().max_string_length;
+    let mut text = serialize_sequence(a[0].as_slice(), &output)?;
     if let Some(form) = params.normalization.as_deref().map(str::to_uppercase) {
         let form = match form.as_str() {
             "NONE" | "" => None,
@@ -300,6 +302,5 @@ fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
             text = normalize(&text, f);
         }
     }
-    let _: &HashMap<char, String> = &params.output.character_map;
     string_result(ctx, text)
 }

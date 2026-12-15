@@ -82,6 +82,8 @@ pub struct OutputParams {
     pub escape_uri_attributes: bool,
     /// `undeclare-prefixes`
     pub undeclare_prefixes: bool,
+    /// Maximum length of the output in bytes (`XPDY0130` beyond).
+    pub max_length: usize,
 }
 
 impl Default for OutputParams {
@@ -106,6 +108,7 @@ impl Default for OutputParams {
             media_type: None,
             escape_uri_attributes: true,
             undeclare_prefixes: false,
+            max_length: usize::MAX,
         }
     }
 }
@@ -121,6 +124,16 @@ impl OutputParams {
             other => Err(Error::new("SESU0007", format!("unsupported encoding {other}"))),
         }
     }
+}
+
+fn check_length(out: &str, params: &OutputParams) -> Result<()> {
+    if out.len() > params.max_length {
+        return Err(Error::dynamic_limit(format!(
+            "serialized output exceeds the limit of {} bytes",
+            params.max_length
+        )));
+    }
+    Ok(())
 }
 
 fn not_serializable(what: &str) -> Error {
@@ -141,7 +154,7 @@ pub fn serialize_sequence(items: &[Item], params: &OutputParams) -> Result<Strin
                 [item] => json_value(item, params, &mut out)?,
                 _ => return Err(Error::new("SERE0023", "the JSON output method requires at most one item")),
             }
-            Ok(if params.indent { indent_json(&out) } else { out })
+            if params.indent { indent_json(&out, params.max_length) } else { Ok(out) }
         }
         Method::Adaptive => {
             let separator = params.item_separator.clone().unwrap_or_else(|| "\n".to_owned());
@@ -385,6 +398,7 @@ impl<'a> Writer<'a> {
     fn node(&mut self, root: &Node, out: &mut String) -> Result<()> {
         let mut stack = vec![Step::Visit(root.clone(), 0)];
         while let Some(step) = stack.pop() {
+            check_length(out, self.params)?;
             let (node, depth) = match step {
                 Step::Close(name, depth, indented) => {
                     if indented {
@@ -590,6 +604,7 @@ fn json_atomic(a: &AtomicValue, params: &OutputParams, out: &mut String) -> Resu
 fn json_value(root: &Item, params: &OutputParams, out: &mut String) -> Result<()> {
     let mut tasks = vec![JsonTask::Value(root)];
     while let Some(task) = tasks.pop() {
+        check_length(out, params)?;
         let item = match task {
             JsonTask::Text(t) => {
                 out.push_str(t);
@@ -666,8 +681,9 @@ fn json_value(root: &Item, params: &OutputParams, out: &mut String) -> Result<()
     Ok(())
 }
 
-/// Pretty-prints compact JSON text (two spaces per level).
-pub fn indent_json(json: &str) -> String {
+/// Pretty-prints compact JSON text (two spaces per level); fails with
+/// `XPDY0130` when the result would exceed `max_length` bytes.
+pub fn indent_json(json: &str, max_length: usize) -> Result<String> {
     let mut out = String::with_capacity(json.len() * 2);
     let mut depth = 0usize;
     let mut in_string = false;
@@ -717,6 +733,9 @@ pub fn indent_json(json: &str) -> String {
             ':' => out.push_str(": "),
             c => out.push(c),
         }
+        if out.len() > max_length {
+            return Err(Error::dynamic_limit(format!("indented JSON exceeds the limit of {max_length} bytes")));
+        }
     }
-    out
+    Ok(out)
 }

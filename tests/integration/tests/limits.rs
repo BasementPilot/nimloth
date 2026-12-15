@@ -133,3 +133,49 @@ fn deeply_nested_arrays_and_maps_are_stack_safe() {
     assert!(text.starts_with("[[[["));
     drop(value);
 }
+
+fn eval_string(source: &str) -> String {
+    let r = XPath::compile(source).unwrap().evaluate_without_context().unwrap();
+    r.iter().map(|i| i.string_value().unwrap()).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn regex_nesting_is_bounded() {
+    // Within the nesting limit the expression works.
+    let ok = format!("{}a{}", "(".repeat(150), ")".repeat(150));
+    assert_eq!(eval_string(&format!("matches('a', '{ok}')")), "true");
+    let ok = format!("[{}a{}]", "a-[".repeat(150), "]".repeat(150));
+    assert_eq!(eval_string(&format!("matches('b', '{ok}')")), "false");
+    // Beyond it, a limit error instead of a stack overflow.
+    let deep = format!("{}a{}", "(".repeat(50_000), ")".repeat(50_000));
+    assert!(error_of(&format!("matches('a', '{deep}')")).is("XPDY0130"));
+    let deep = format!("[{}a{}]", "a-[".repeat(50_000), "]".repeat(50_000));
+    assert!(error_of(&format!("matches('a', '{deep}')")).is("XPDY0130"));
+    // Huge counted repetitions are not expanded.
+    assert_eq!(eval_string("matches('aaa', '^(a{1,1000000}){1,1000000}$')"), "true");
+}
+
+#[test]
+fn deep_json_and_serialization_are_stack_safe() {
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    assert_eq!(eval_string(&format!("parse-json('{deep}') instance of array(*)")), "true");
+    assert_eq!(
+        eval_string(&format!("serialize(parse-json('{deep}'), map{{'method': 'json'}}) => string-length()")),
+        "200000"
+    );
+    assert_eq!(eval_string(&format!("xml-to-json(json-to-xml('{deep}')) => string-length()")), "200000");
+    // Indenting 100,000 levels would produce gigabytes: the serializer
+    // stops at the string length limit instead.
+    assert!(error_of(&format!("serialize(json-to-xml('{deep}'), map{{'indent': true()}})")).is("XPDY0130"));
+    assert_eq!(eval_string(&format!("serialize(json-to-xml('{deep}')) => string-length() > 0")), "true");
+    assert_eq!(
+        eval_string(&format!("serialize(parse-json('{deep}'), map{{'method': 'adaptive'}}) => string-length()")),
+        "200000"
+    );
+    let xml = format!("{}{}", "<a>".repeat(4000), "</a>".repeat(4000));
+    assert_eq!(eval_string(&format!("count(parse-xml-fragment('{xml}')//a)")), "4000");
+    // Deeper documents hit the parser's nesting limit (not a parse error).
+    let deeper = format!("{}{}", "<a>".repeat(50_000), "</a>".repeat(50_000));
+    assert_eq!(error_of(&format!("parse-xml('{deeper}')")).category(), ErrorCategory::Limit);
+    assert_eq!(eval_string(&format!("path((parse-xml('{xml}')//a)[last()]) => string-length() > 0")), "true");
+}
