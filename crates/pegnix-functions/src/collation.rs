@@ -16,7 +16,7 @@
 
 use std::cmp::Ordering;
 
-use pegnix_xdm::{Error, Result};
+use pegnix_xdm::{Error, Result, WorkBudget};
 
 use crate::unicode::{self, NormalizationForm};
 
@@ -355,6 +355,18 @@ pub(crate) fn by_uri(uri: &str, default: &str) -> Result<Collation> {
 }
 
 impl Collation {
+    /// Takes the steps for folding `bytes` bytes of text from `budget`. Call
+    /// this before every comparison: keys are computed from the whole
+    /// strings, even if they differ at the start.
+    pub fn charge(&self, bytes: usize, budget: &WorkBudget) -> Result<()> {
+        match self {
+            Collation::Codepoint => Ok(()),
+            Collation::HtmlAsciiCaseInsensitive => budget.spend_text(bytes),
+            // Every character is decomposed and looked up in tables.
+            Collation::Uca(_) => budget.spend_items(bytes / 4),
+        }
+    }
+
     /// A key such that comparing keys by code point compares the strings
     /// under the collation (equal keys mean equal strings).
     pub(crate) fn key<'a>(&self, s: &'a str) -> std::borrow::Cow<'a, str> {

@@ -421,7 +421,12 @@ fn check_argument(
         return fail(format!("expected {param}, got {}", arg.ty));
     }
     if let Some(sample) = concrete_atomic(&arg.ty).and_then(sample_sequence) {
-        if let Err(e) = convert_argument(sample, param) {
+        if let Err(e) = convert_argument(
+            sample,
+            param,
+            &pegnix_functions::EvaluationLimits::default(),
+            &pegnix_xdm::WorkBudget::unlimited(),
+        ) {
             if e.is("XPTY0004") {
                 return fail(format!("expected {param}, got {}", arg.ty));
             }

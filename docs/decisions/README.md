@@ -14,3 +14,5 @@
 | [0010](0010-backtracking-regex-engine.md) | A memoizing backtracking regex engine |
 | [0011](0011-uca-fallback-collation.md) | UCA collation URIs through the permitted fallback |
 | [0012](0012-opt-in-resources.md) | External resources are opt-in |
+| [0013](0013-schemas-behind-a-trait.md) | Schemas behind a trait in the data model |
+| [0014](0014-work-budget.md) | A budget of steps instead of a clock |

@@ -338,7 +338,11 @@ impl Evaluator<'_> {
             return Ok(Visited::Unsuitable);
         }
         let mut previous: Option<Node> = None;
-        for candidate in node.axis(*axis).filter(|n| matches(test, *axis, n)) {
+        for candidate in node.axis(*axis) {
+            self.spend(1)?;
+            if !matches(test, *axis, &candidate) {
+                continue;
+            }
             if next_descends && previous.as_ref().is_some_and(|p| p.is_ancestor_of(&candidate)) {
                 continue;
             }
@@ -424,7 +428,11 @@ impl Evaluator<'_> {
             .ok_or_else(|| Error::new("XPTY0020", "the context item for an axis step is not a node"))?;
         // Nodes are collected in axis order so that predicate positions are
         // relative to the axis direction (e.g. `ancestor::*[1]` is the parent).
-        let mut matching = node.axis(axis).filter(|n| matches(test, axis, n));
+        let mut scanned = 0;
+        let mut matching = node.axis(axis).filter(|n| {
+            scanned += 1;
+            matches(test, axis, n)
+        });
         // A leading constant positional predicate such as `[1]` selects one
         // node without materializing the whole axis.
         let first = predicates.split_first().and_then(|(p, rest)| Some((constant_position(p)?, rest)));
@@ -446,6 +454,7 @@ impl Evaluator<'_> {
             }
             (None, None) => (matching.map(Item::Node).collect(), predicates),
         };
+        self.spend(scanned)?;
         self.check_length(items.len())?;
         for predicate in remaining {
             items = self.apply_predicate(items, predicate)?;
@@ -476,6 +485,7 @@ impl Evaluator<'_> {
                     return Ok(result);
                 }
             }
+            self.spend(result.len())?;
             for r in result.iter() {
                 // Non-node results (atomic values and function items).
                 match r {

@@ -14,9 +14,12 @@ mod range;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use pegnix_functions::EvaluationLimits;
+use pegnix_functions::{EvaluationLimits, convert_argument};
 use pegnix_xdm::atomic::{cast, cast_string_to_qname};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence};
+use pegnix_xdm::budget::atomic_cost;
+use pegnix_xdm::schema::ValueContext;
+use pegnix_xdm::types::SequenceType;
+use pegnix_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence, WorkBudget};
 
 use crate::ast::CastTarget;
 use crate::compile::ir::{Ir, IrKind};
@@ -34,6 +37,8 @@ pub(crate) struct Focus {
 pub(crate) struct Environment<'a> {
     pub externals: &'a [Sequence],
     pub limits: &'a EvaluationLimits,
+    /// Where every part of the evaluation takes its steps from.
+    pub budget: &'a WorkBudget,
     pub namespaces: &'a HashMap<String, String>,
     pub default_element_namespace: Option<&'a str>,
     pub base_uri: Option<&'a str>,
@@ -70,9 +75,20 @@ pub(crate) struct Evaluator<'a> {
     pub(crate) guard: pegnix_xdm::stack::StackGuard,
 }
 
+/// The most steps spent on one constant expression at compile time.
+const MAX_FOLDING_STEPS: u64 = 100_000;
+
 /// Evaluates a closed constant expression at compile time.
 pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequence> {
-    let limits = EvaluationLimits::default();
+    // Expressions that take longer are left to the evaluation, which the
+    // host can bound and cancel.
+    let limits = EvaluationLimits {
+        max_steps: MAX_FOLDING_STEPS,
+        max_sequence_length: 100_000,
+        max_string_length: 1 << 20,
+        ..EvaluationLimits::default()
+    };
+    let budget = WorkBudget::new(limits.max_steps);
     // Folding never evaluates context-dependent expressions (see fold.rs),
     // so the clock and timezone used here are irrelevant placeholders.
     let epoch = pegnix_xdm::atomic::DateTime::from_unix_seconds(&pegnix_xdm::Decimal::ZERO, 0)?;
@@ -80,6 +96,7 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
     let env = Environment {
         externals: &[],
         limits: &limits,
+        budget: &budget,
         namespaces: context.namespaces(),
         default_element_namespace: context.default_element_namespace(),
         base_uri: context.base_uri(),
@@ -97,22 +114,6 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
     Evaluator::new(&env, 0).eval(ir, None)
 }
 
-fn single_atomic(seq: Sequence, what: &str) -> Result<Option<AtomicValue>> {
-    // Fast path without allocation for the common cases.
-    match seq.as_slice() {
-        [] => return Ok(None),
-        [Item::Atomic(a)] => return Ok(Some(a.clone())),
-        [Item::Node(n)] if !n.document().is_typed() => return Ok(Some(n.untyped_value())),
-        _ => {}
-    }
-    let mut atoms = seq.atomize()?;
-    match atoms.len() {
-        0 => Ok(None),
-        1 => Ok(Some(atoms.swap_remove(0))),
-        n => Err(Error::new("XPTY0004", format!("{what} requires a single item, got a sequence of {n} items"))),
-    }
-}
-
 impl<'a> Evaluator<'a> {
     pub(crate) fn new(env: &'a Environment<'a>, slots: usize) -> Self {
         let guard = pegnix_xdm::stack::StackGuard::new(env.limits.max_stack_bytes);
@@ -126,7 +127,11 @@ impl<'a> Evaluator<'a> {
             return Err(Error::dynamic_limit(format!("evaluation depth exceeds {}", self.env.limits.max_depth))
                 .with_span(ir.span));
         }
-        let result = self.eval_inner(ir, focus).map_err(|e| e.with_span(ir.span));
+        let result = match self.env.budget.spend(1) {
+            Ok(()) => self.eval_inner(ir, focus),
+            Err(e) => Err(e),
+        };
+        let result = result.map_err(|e| e.with_span(ir.span));
         self.depth -= 1;
         result
     }
@@ -137,6 +142,49 @@ impl<'a> Evaluator<'a> {
             return Ok(nonempty);
         }
         self.eval(ir, focus)?.effective_boolean_value()
+    }
+
+    /// Takes steps from the budget of the evaluation.
+    pub(super) fn spend(&self, steps: usize) -> Result<()> {
+        self.env.budget.spend_items(steps)
+    }
+
+    /// Appends the items of `value` to a result under construction.
+    pub(super) fn append(&self, out: &mut Vec<Item>, value: &Sequence) -> Result<()> {
+        self.spend(value.len())?;
+        out.extend(value.iter().cloned());
+        self.check_length(out.len())
+    }
+
+    /// The atomized value, within the limits.
+    pub(super) fn atomize(&self, value: &Sequence) -> Result<Vec<AtomicValue>> {
+        value.atomize_within(self.env.budget, self.env.limits.max_sequence_length)
+    }
+
+    /// Applies the function conversion rules.
+    pub(super) fn convert(&self, value: Sequence, ty: &SequenceType) -> Result<Sequence> {
+        convert_argument(value, ty, self.env.limits, self.env.budget)
+    }
+
+    /// The atomized value of an operand that takes at most one item.
+    pub(super) fn single_atomic(&self, seq: Sequence, what: &str) -> Result<Option<AtomicValue>> {
+        // Fast path without allocation for the common cases.
+        let single = match seq.as_slice() {
+            [] => return Ok(None),
+            [Item::Atomic(a)] => Some(a.clone()),
+            [Item::Node(n)] if !n.document().is_typed() => Some(n.untyped_value_within(self.env.budget)?),
+            _ => None,
+        };
+        if let Some(value) = single {
+            self.env.budget.spend(atomic_cost(&value))?;
+            return Ok(Some(value));
+        }
+        let mut atoms = self.atomize(&seq)?;
+        match atoms.len() {
+            0 => Ok(None),
+            1 => Ok(Some(atoms.swap_remove(0))),
+            n => Err(Error::new("XPTY0004", format!("{what} requires a single item, got a sequence of {n} items"))),
+        }
     }
 
     pub(super) fn set_local(&mut self, slot: usize, value: Sequence) {
@@ -209,7 +257,8 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn range_bound(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<pegnix_xdm::Integer>> {
-        let Some(v) = single_atomic(self.eval(ir, focus)?, "a range expression")? else {
+        let value = self.eval(ir, focus)?;
+        let Some(v) = self.single_atomic(value, "a range expression")? else {
             return Ok(None);
         };
         let v = match v.into_plain() {
@@ -226,7 +275,7 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn cast(&self, value: Sequence, target: &CastTarget, optional: bool) -> Result<Sequence> {
-        let v = single_atomic(value, "a cast expression")?;
+        let v = self.single_atomic(value, "a cast expression")?;
         let Some(v) = v else {
             return if optional {
                 Ok(Sequence::empty())
@@ -239,7 +288,11 @@ impl<'a> Evaluator<'a> {
             None => self.env.default_element_namespace.map(str::to_owned),
         };
         if let CastTarget::Schema(ty) = target {
-            return Ok(ty.cast(&v, &resolve)?.into_iter().map(Item::Atomic).collect());
+            return Ok(ty
+                .cast(&v, &ValueContext::new(&resolve, self.env.budget))?
+                .into_iter()
+                .map(Item::Atomic)
+                .collect());
         }
         let v = v.into_plain();
         let target = match target {

@@ -84,8 +84,16 @@ fn validate() {
 #[test]
 fn usage_errors() {
     let files = Files::new("cli-usage");
-    for arguments in ["ok.xml", "-s", "-s s.xsd --max-errors 0", "-s s.xsd --max-errors x", "-s - -", "--nope -s s.xsd"]
-    {
+    for arguments in [
+        "ok.xml",
+        "-s",
+        "-s s.xsd --max-errors 0",
+        "-s s.xsd --max-errors x",
+        "-s s.xsd --max-steps 0",
+        "-s s.xsd --max-steps -5",
+        "-s - -",
+        "--nope -s s.xsd",
+    ] {
         let (status, out, error) = files.run(&format!("validate {arguments}"), "");
         assert!(status == 2 && out.is_empty() && !error.is_empty(), "{arguments}: {status} {out} {error}");
     }
@@ -108,4 +116,20 @@ fn xpath_with_a_schema() {
     let (status, out) = run(&["-s", "s.xsd"], "no.xml");
     assert!(status != 0 && out.is_empty(), "{status} {out}");
     assert_ne!(run(&[], "ok.xml").0, 0);
+}
+
+#[test]
+fn step_limits() {
+    let files = Files::new("cli-steps");
+    let (status, out, error) = files.run("validate -s s.xsd --max-steps 3 ok.xml", "");
+    assert!(status != 0 && out.is_empty() && error.contains("XPDY0130"), "{status} {out} {error}");
+    assert_eq!(files.run("validate -s s.xsd --max-steps 100000 ok.xml", "").0, 0);
+    let long = "reverse(1\nto\n1000000000)[.=0]";
+    let (status, out, error) = files.run(&format!("xpath --max-steps 10000 {long}"), "");
+    assert!(status != 0 && out.is_empty() && error.contains("XPDY0130"), "{status} {out} {error}");
+    assert_eq!(files.run("xpath --max-steps 10000 sum(1\nto\n10)", "").1.trim(), "55");
+    for wrong in ["0", "x", "-1", "99999999999999999999999"] {
+        let (status, _, error) = files.run(&format!("xpath --max-steps {wrong} 1"), "");
+        assert!(status == 2 && error.contains("positive number"), "{wrong}: {status} {error}");
+    }
 }

@@ -4,6 +4,25 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (step limit and cancellation)
+- `EvaluationLimits::max_steps` and `ValidationOptions::max_steps` bound the
+  work of evaluations and validations (`err:XPDY0130`); unlimited by default.
+- `CancellationToken` stops them from another thread (`pgnx:PGNX0008`), with
+  `Evaluation::cancellation` and `ValidationOptions::cancellation`.
+- `WorkBudget` and `Evaluation::evaluate_within` for several evaluations that
+  share a budget.
+- `--max-steps N` for `pegnix xpath` and `pegnix validate`.
+
+### Fixed (step limit and cancellation)
+- Exceeded evaluation limits have the category `Limit`. An assertion of a
+  schema that exceeded one counted as not satisfied; now validity is
+  undecided and an error is reported.
+- Arrays that contain the same array many times no longer take unlimited
+  memory when atomized, flattened or serialized as `adaptive`.
+- Compiling an expression no longer runs long constant computations.
+- Validating documents with many namespace declarations or many elements with
+  identity constraints takes linear time.
+
 ### Added (milestone 9: XML Schema 1.1)
 - New crate `pegnix-xsd`; `pegnix::Schema` reads schemas (`parse`,
   `from_file`, `builder`) and validates documents (`validate`, `assess`).

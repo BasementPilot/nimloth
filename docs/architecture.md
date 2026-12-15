@@ -76,7 +76,8 @@ behind a checked API so it can become arbitrary precision without API change.
    their own slots; outer variables used by a function body are captured by
    value when the closure is created.
 6. `eval::Evaluator` — explicit `Focus` parameter, slot vector for locals,
-   depth and size limits; functions receive a `FunctionContext` view.
+   depth and size limits; functions receive a `FunctionContext` view. All
+   work is charged to a `WorkBudget` (ADR 0014), which can stop it.
 
 Axis steps collect nodes in axis order, apply predicates (so reverse-axis
 positions count from the context node), then return document order. `E1/E2`

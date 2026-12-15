@@ -22,7 +22,10 @@ pub(super) fn register(r: &mut Registrar<'_>) {
         let p = precision(&a[1])?;
         unary(a, |v| round_value(v, p, RoundingMode::HalfEven))
     });
-    r.add_focus("number", &[], "xs:double", |ctx, _| Ok(number(Some(&context_item(ctx)?.atomize()?))));
+    r.add_focus("number", &[], "xs:double", |ctx, _| {
+        let value = context_item(ctx)?.atomize_within(ctx.budget())?;
+        Ok(number(Some(&value)))
+    });
     r.add("number", &["xs:anyAtomicType?"], "xs:double", |_, a| Ok(number(opt_atomic(&a[0]))));
 }
 

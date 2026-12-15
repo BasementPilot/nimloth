@@ -250,6 +250,12 @@ impl Decimal {
         Some(Decimal::normalized(q, target))
     }
 
+    /// The size of a large value in 32-bit words, else 0. Arithmetic aligns
+    /// the scales, so a large scale (9 digits per word) counts as well.
+    pub(crate) fn words(&self) -> u64 {
+        self.mantissa.words().max(u64::from(self.scale) / 9)
+    }
+
     /// Integer division truncating towards zero (`idiv`).
     pub fn checked_idiv(&self, o: &Decimal) -> Option<Integer> {
         let (a, b, _) = Self::align(self, o)?;

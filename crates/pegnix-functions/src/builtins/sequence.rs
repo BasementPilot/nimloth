@@ -1,7 +1,8 @@
 //! Functions on sequences (F&O 3.1 §14.1–§14.3).
 
+use pegnix_xdm::budget::atomic_cost;
 use pegnix_xdm::schema::{Content, Variety};
-use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
+use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence, WorkBudget};
 
 use super::Registrar;
 use super::util::{Collation, atomic_equal, collation, double_arg, integer_arg, opt_atomic, round_half_up};
@@ -124,8 +125,14 @@ fn fn_distinct_values(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<S
     let mut kept: Vec<AtomicValue> = Vec::new();
     for item in a[0].iter() {
         if let Item::Atomic(v) = item {
+            c.charge(v.as_str().map_or(0, str::len), ctx.budget())?;
             let bucket = buckets.entry(group_key(v, tz, &c)).or_default();
-            if !bucket.iter().any(|&i| atomic_equal(&c, &kept[i], v, tz)) {
+            ctx.budget().spend_items(bucket.len())?;
+            let mut known = false;
+            for &i in bucket.iter() {
+                known = known || atomic_equal(&c, &kept[i], v, tz, ctx.budget())?;
+            }
+            if !known {
                 bucket.push(kept.len());
                 kept.push(v.clone());
             }
@@ -140,40 +147,64 @@ fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
     let Some(search) = opt_atomic(&a[1]) else {
         return Ok(Sequence::empty());
     };
-    Ok(a[0]
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            // NaN is not equal to itself for fn:index-of (it uses `eq`).
-            item.as_atomic().is_some_and(|v| !v.is_nan() && atomic_equal(&c, v, search, tz))
-        })
-        .map(|(i, _)| Item::Atomic(AtomicValue::from(i + 1)))
-        .collect())
+    let mut found = Vec::new();
+    for (i, v) in a[0].iter().enumerate().filter_map(|(i, item)| Some((i, item.as_atomic()?))) {
+        // NaN is not equal to itself for fn:index-of (it uses `eq`).
+        if !v.is_nan() && atomic_equal(&c, v, search, tz, ctx.budget())? {
+            found.push(Item::Atomic(AtomicValue::from(i + 1)));
+        }
+    }
+    Ok(Sequence::from(found))
 }
 
 fn fn_deep_equal(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let c = collation(ctx, a.get(2))?;
-    Ok(Sequence::from(sequences_deep_equal(&a[0], &a[1], ctx.implicit_timezone(), &c)?))
+    Ok(Sequence::from(sequences_deep_equal(
+        &a[0],
+        &a[1],
+        &Comparison { tz: ctx.implicit_timezone(), collation: &c, budget: ctx.budget() },
+    )?))
+}
+
+/// What `fn:deep-equal` compares values with.
+pub(crate) struct Comparison<'a> {
+    tz: i16,
+    collation: &'a Collation,
+    budget: &'a WorkBudget,
+}
+
+impl Comparison<'_> {
+    fn atomic(&self, a: &AtomicValue, b: &AtomicValue) -> Result<bool> {
+        self.budget.spend(atomic_cost(a).min(atomic_cost(b)))?;
+        atomic_equal(self.collation, a, b, self.tz, self.budget)
+    }
+
+    fn strings(&self, a: &Node, b: &Node) -> Result<bool> {
+        let (a, b) = (a.string_value_within(self.budget)?, b.string_value_within(self.budget)?);
+        self.collation.charge(a.len() + b.len(), self.budget)?;
+        Ok(self.collation.equal(&a, &b))
+    }
 }
 
 /// `fn:deep-equal` on two sequences (F&O 3.1 §14.2.3). Maps and arrays are
 /// compared entry by entry; function items raise `FOTY0015`. Uses a work
 /// list so deeply nested maps and arrays cannot overflow the stack.
-pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16, c: &Collation) -> Result<bool> {
+pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, c: &Comparison<'_>) -> Result<bool> {
     let mut pending = vec![(a.clone(), b.clone())];
     while let Some((x, y)) = pending.pop() {
         if x.len() != y.len() {
             return Ok(false);
         }
         for (p, q) in x.iter().zip(y.iter()) {
+            c.budget.spend(1)?;
             match (p, q) {
                 (Item::Atomic(m), Item::Atomic(n)) => {
-                    if !atomic_equal(c, m, n, tz) {
+                    if !c.atomic(m, n)? {
                         return Ok(false);
                     }
                 }
                 (Item::Node(m), Item::Node(n)) => {
-                    if !nodes_deep_equal(m, n, tz, c)? {
+                    if !nodes_deep_equal(m, n, c)? {
                         return Ok(false);
                     }
                 }
@@ -182,6 +213,7 @@ pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16, c: &Coll
                         return Ok(false);
                     }
                     for (k, v) in m.entries() {
+                        c.budget.spend(1)?;
                         match n.get(k) {
                             Some(w) => pending.push((v.clone(), w.clone())),
                             None => return Ok(false),
@@ -192,6 +224,7 @@ pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16, c: &Coll
                     if m.len() != n.len() {
                         return Ok(false);
                     }
+                    c.budget.spend_items(m.len())?;
                     pending.extend(m.members().iter().cloned().zip(n.members().iter().cloned()));
                 }
                 (Item::Function(_), _) | (_, Item::Function(_)) => {
@@ -229,32 +262,43 @@ fn content_kind(n: &Node) -> ContentKind {
     }
 }
 
-fn typed_values_equal(a: &Node, b: &Node, tz: i16, c: &Collation) -> Result<bool> {
+fn typed_values_equal(a: &Node, b: &Node, c: &Comparison<'_>) -> Result<bool> {
     if !a.document().is_typed() && !b.document().is_typed() {
-        return Ok(c.equal(&a.string_value(), &b.string_value()));
+        return c.strings(a, b);
     }
-    let (x, y) = (a.typed_value()?, b.typed_value()?);
-    Ok(x.len() == y.len() && x.iter().zip(&y).all(|(x, y)| atomic_equal(c, x, y, tz)))
+    let (x, y) = (a.typed_value_within(c.budget)?, b.typed_value_within(c.budget)?);
+    if x.len() != y.len() {
+        return Ok(false);
+    }
+    for (x, y) in x.iter().zip(&y) {
+        c.budget.spend(1)?;
+        if !c.atomic(x, y)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Node comparison for `fn:deep-equal`, using an explicit work list so that
 /// deep trees cannot overflow the call stack.
-fn nodes_deep_equal(a: &Node, b: &Node, tz: i16, c: &Collation) -> Result<bool> {
+fn nodes_deep_equal(a: &Node, b: &Node, c: &Comparison<'_>) -> Result<bool> {
     let mut pending = vec![(a.clone(), b.clone())];
     while let Some((a, b)) = pending.pop() {
+        c.budget.spend(1)?;
         if a.kind() != b.kind() {
             return Ok(false);
         }
         match a.kind() {
             NodeKind::Document | NodeKind::Element => {
                 let (mut ca, mut cb) = (significant_children(&a), significant_children(&b));
+                c.budget.spend_items(ca.len() + cb.len())?;
                 if a.kind() == NodeKind::Element {
                     let kind = content_kind(&a);
-                    if kind != content_kind(&b) || !element_shells_equal(&a, &b, tz, c)? {
+                    if kind != content_kind(&b) || !element_shells_equal(&a, &b, c)? {
                         return Ok(false);
                     }
                     if kind == ContentKind::Simple {
-                        if !typed_values_equal(&a, &b, tz, c)? {
+                        if !typed_values_equal(&a, &b, c)? {
                             return Ok(false);
                         }
                         continue;
@@ -270,17 +314,17 @@ fn nodes_deep_equal(a: &Node, b: &Node, tz: i16, c: &Collation) -> Result<bool> 
                 pending.extend(ca.into_iter().zip(cb));
             }
             NodeKind::Attribute => {
-                if a.name() != b.name() || !typed_values_equal(&a, &b, tz, c)? {
+                if a.name() != b.name() || !typed_values_equal(&a, &b, c)? {
                     return Ok(false);
                 }
             }
             NodeKind::ProcessingInstruction | NodeKind::Namespace => {
-                if a.name() != b.name() || !c.equal(&a.string_value(), &b.string_value()) {
+                if a.name() != b.name() || !c.strings(&a, &b)? {
                     return Ok(false);
                 }
             }
             NodeKind::Text | NodeKind::Comment => {
-                if !c.equal(&a.string_value(), &b.string_value()) {
+                if !c.strings(&a, &b)? {
                     return Ok(false);
                 }
             }
@@ -290,15 +334,17 @@ fn nodes_deep_equal(a: &Node, b: &Node, tz: i16, c: &Collation) -> Result<bool> 
 }
 
 /// Element names and attribute sets (in any order) are equal.
-fn element_shells_equal(a: &Node, b: &Node, tz: i16, c: &Collation) -> Result<bool> {
-    if a.name() != b.name() || a.attributes().count() != b.attributes().count() {
+fn element_shells_equal(a: &Node, b: &Node, c: &Comparison<'_>) -> Result<bool> {
+    let count = b.attributes().count();
+    if a.name() != b.name() || a.attributes().count() != count {
         return Ok(false);
     }
     for x in a.attributes() {
+        c.budget.spend_items(count)?;
         let Some(y) = b.attributes().find(|y| x.name() == y.name()) else {
             return Ok(false);
         };
-        if !typed_values_equal(&x, &y, tz, c)? {
+        if !typed_values_equal(&x, &y, c)? {
             return Ok(false);
         }
     }

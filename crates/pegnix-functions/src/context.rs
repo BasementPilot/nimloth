@@ -1,6 +1,6 @@
 //! The dynamic context as seen by functions.
 
-use pegnix_xdm::{Error, Item, Result, Sequence};
+use pegnix_xdm::{Error, Item, Result, Sequence, WorkBudget};
 
 /// Configurable limits that protect against runaway evaluation.
 ///
@@ -16,6 +16,9 @@ pub struct EvaluationLimits {
     /// Maximum stack growth (in bytes) allowed for evaluating one
     /// expression; deeper recursion raises `err:XPDY0130`.
     pub max_stack_bytes: usize,
+    /// Maximum number of steps of one evaluation (see [`WorkBudget`]).
+    /// Unlimited (`u64::MAX`) by default; set it for untrusted expressions.
+    pub max_steps: u64,
 }
 
 impl Default for EvaluationLimits {
@@ -25,6 +28,7 @@ impl Default for EvaluationLimits {
             max_sequence_length: 50_000_000,
             max_string_length: 1 << 30,
             max_stack_bytes: pegnix_xdm::stack::DEFAULT_STACK_BUDGET,
+            max_steps: u64::MAX,
         }
     }
 }
@@ -65,6 +69,10 @@ pub trait FunctionContext {
     fn context_size(&self) -> Option<usize>;
     /// Evaluation limits.
     fn limits(&self) -> &EvaluationLimits;
+    /// Where functions take the steps for their work from. Every call takes
+    /// steps for the size of its arguments and of its result; functions
+    /// whose work is not proportional to these take more themselves.
+    fn budget(&self) -> &WorkBudget;
     /// The URI of the default collation.
     fn default_collation(&self) -> &str;
     /// The static base URI.

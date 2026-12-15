@@ -14,7 +14,7 @@ mod program;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use pegnix_xdm::{Error, Result};
+use pegnix_xdm::{Error, Result, WorkBudget};
 
 use program::{Options, Program};
 
@@ -47,8 +47,13 @@ impl SchemaPattern {
 
     /// Whether the pattern matches the whole of `text`.
     pub fn matches(&self, text: &str) -> Result<bool> {
+        self.matches_within(text, &WorkBudget::unlimited())
+    }
+
+    /// Like [`SchemaPattern::matches`], but takes its steps from `budget`.
+    pub fn matches_within(&self, text: &str, budget: &WorkBudget) -> Result<bool> {
         let chars: Vec<char> = text.chars().collect();
-        Ok(self.0.find(&chars, 0)?.is_some())
+        Ok(self.0.find(&chars, 0, budget)?.is_some())
     }
 }
 
@@ -135,7 +140,7 @@ impl Regex {
 
     /// Compiles `pattern` with `flags`, reusing recently compiled
     /// expressions.
-    pub(crate) fn new(pattern: &str, flags: &str) -> Result<Arc<Self>> {
+    pub(crate) fn new(pattern: &str, flags: &str, budget: &WorkBudget) -> Result<Arc<Self>> {
         let cached = CACHE
             .lock()
             .ok()
@@ -144,6 +149,7 @@ impl Regex {
             return Ok(r);
         }
         let regex = Arc::new(Self::compile(pattern, flags)?);
+        budget.spend_items(regex.program.insts.len())?;
         if let Ok(mut c) = CACHE.lock() {
             if c.len() >= 32 {
                 c.pop_back();
@@ -164,11 +170,11 @@ impl Regex {
     }
 
     /// The leftmost match in `input` starting at or after `start`.
-    pub(crate) fn find(&self, input: &[char], start: usize) -> Result<Option<Captures>> {
-        self.find_within(input, start, &mut exec::MAX_STEPS.clone())
+    pub(crate) fn find(&self, input: &[char], start: usize, budget: &WorkBudget) -> Result<Option<Captures>> {
+        self.find_within(input, start, &mut exec::Steps::new(budget))
     }
 
-    fn find_within(&self, input: &[char], start: usize, budget: &mut u64) -> Result<Option<Captures>> {
+    fn find_within(&self, input: &[char], start: usize, steps: &mut exec::Steps<'_>) -> Result<Option<Captures>> {
         if start > input.len() {
             return Ok(None);
         }
@@ -178,20 +184,20 @@ impl Regex {
             case_insensitive: self.case_insensitive,
             memoize: self.memoize,
         };
-        Ok(machine.search(input, start, budget)?.map(|slots| Captures { slots }))
+        Ok(machine.search(input, start, steps)?.map(|slots| Captures { slots }))
     }
 
     /// Whether the expression matches the zero-length string.
-    pub(crate) fn matches_empty(&self) -> Result<bool> {
-        Ok(self.find(&[], 0)?.is_some())
+    pub(crate) fn matches_empty(&self, budget: &WorkBudget) -> Result<bool> {
+        Ok(self.find(&[], 0, budget)?.is_some())
     }
 
     /// All non-overlapping matches, left to right.
-    pub(crate) fn find_all(&self, input: &[char]) -> Result<Vec<Captures>> {
+    pub(crate) fn find_all(&self, input: &[char], budget: &WorkBudget) -> Result<Vec<Captures>> {
         let mut out = Vec::new();
         let mut pos = 0;
-        let mut budget = exec::MAX_STEPS;
-        while let Some(m) = self.find_within(input, pos, &mut budget)? {
+        let mut steps = exec::Steps::new(budget);
+        while let Some(m) = self.find_within(input, pos, &mut steps)? {
             let (s, e) = m.span();
             pos = if e > s { e } else { e + 1 };
             out.push(m);
@@ -209,7 +215,11 @@ mod tests {
 
     fn is_match(p: &str, flags: &str, s: &str) -> bool {
         let chars: Vec<char> = s.chars().collect();
-        Regex::new(p, flags).unwrap().find(&chars, 0).unwrap().is_some()
+        Regex::new(p, flags, &WorkBudget::unlimited())
+            .unwrap()
+            .find(&chars, 0, &WorkBudget::unlimited())
+            .unwrap()
+            .is_some()
     }
 
     #[test]
@@ -309,11 +319,20 @@ mod tests {
     #[test]
     fn greedy_and_reluctant() {
         let input: Vec<char> = "aaa".chars().collect();
-        let m = Regex::new("a+?", "").unwrap().find(&input, 0).unwrap().unwrap();
+        let m = Regex::new("a+?", "", &WorkBudget::unlimited())
+            .unwrap()
+            .find(&input, 0, &WorkBudget::unlimited())
+            .unwrap()
+            .unwrap();
         assert_eq!(m.span(), (0, 1));
-        let m = Regex::new("a+", "").unwrap().find(&input, 0).unwrap().unwrap();
+        let m = Regex::new("a+", "", &WorkBudget::unlimited())
+            .unwrap()
+            .find(&input, 0, &WorkBudget::unlimited())
+            .unwrap()
+            .unwrap();
         assert_eq!(m.span(), (0, 3));
-        let all = Regex::new("a", "").unwrap().find_all(&input).unwrap();
+        let all =
+            Regex::new("a", "", &WorkBudget::unlimited()).unwrap().find_all(&input, &WorkBudget::unlimited()).unwrap();
         assert_eq!(all.len(), 3);
     }
 }

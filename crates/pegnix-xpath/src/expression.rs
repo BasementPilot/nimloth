@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use pegnix_functions::EvaluationLimits;
 use pegnix_xdm::atomic::DateTime;
-use pegnix_xdm::{Error, Item, PegnixCode, QName, Result, Sequence};
+use pegnix_xdm::{CancellationToken, Error, Item, PegnixCode, QName, Result, Sequence, WorkBudget};
 
 use crate::compile::{self, ir::Ir};
 use crate::eval::{Environment, Evaluator, Focus};
@@ -19,6 +19,7 @@ pub struct DynamicContext {
     context_item: Option<Item>,
     variables: HashMap<QName, Sequence>,
     limits: EvaluationLimits,
+    cancellation: Option<CancellationToken>,
     implicit_timezone: i16,
     current_date_time: Option<DateTime>,
     resources: Arc<pegnix_functions::Resources>,
@@ -53,6 +54,11 @@ impl DynamicContext {
     /// The evaluation limits.
     pub fn limits(&self) -> &EvaluationLimits {
         &self.limits
+    }
+
+    /// Lets `token` cancel evaluations (`pgnx:PGNX0008`).
+    pub fn set_cancellation(&mut self, token: Option<CancellationToken>) {
+        self.cancellation = token;
     }
 
     /// Sets the external resources (documents, text resources,
@@ -165,6 +171,14 @@ impl CompiledExpression {
 
     /// Evaluates the expression.
     pub fn evaluate(&self, context: &DynamicContext) -> Result<Sequence> {
+        let budget = WorkBudget::new(context.limits.max_steps).with_cancellation(context.cancellation.clone());
+        self.evaluate_within(context, &budget)
+    }
+
+    /// Evaluates the expression with steps from `budget`, which can be
+    /// shared by several evaluations. It replaces the step limit and the
+    /// cancellation token of the context.
+    pub fn evaluate_within(&self, context: &DynamicContext, budget: &WorkBudget) -> Result<Sequence> {
         let mut externals = Vec::with_capacity(self.externals.len());
         for name in &self.externals {
             match context.variables.get(name) {
@@ -181,6 +195,7 @@ impl CompiledExpression {
         let env = Environment {
             externals: &externals,
             limits: &context.limits,
+            budget,
             namespaces: &self.namespaces,
             default_element_namespace: self.default_element_namespace.as_deref(),
             base_uri: self.base_uri.as_deref(),

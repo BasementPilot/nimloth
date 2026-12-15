@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, namespaces};
+use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, WorkBudget, namespaces};
 
 /// An output method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,36 +183,51 @@ fn not_serializable(what: &str) -> Error {
 
 /// Serializes a sequence with the given parameters.
 pub fn serialize_sequence(items: &[Item], params: &OutputParams) -> Result<String> {
+    serialize_sequence_within(items, params, &WorkBudget::unlimited())
+}
+
+/// Like [`serialize_sequence`], but takes its steps from `budget`.
+pub fn serialize_sequence_within(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<String> {
     params.max_char()?;
     match params.method {
         Method::Json => {
             let mut out = String::new();
             match items {
                 [] => out.push_str("null"),
-                [item] => json_value(item, params, &mut out)?,
+                [item] => json_value(item, params, budget, &mut out)?,
                 _ => return Err(Error::new("SERE0023", "the JSON output method requires at most one item")),
             }
             if params.indent { indent_json(&out, params.max_length) } else { Ok(out) }
         }
         Method::Adaptive => {
             let separator = params.item_separator.clone().unwrap_or_else(|| "\n".to_owned());
-            let parts: Vec<String> = items.iter().map(crate::serialize::serialize_adaptive).collect();
-            Ok(parts.join(&separator))
+            let mut out = String::new();
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(&separator);
+                }
+                crate::serialize::adaptive(item, &mut out, params.max_length, budget)?;
+            }
+            Ok(out)
         }
-        _ => markup(items, params),
+        _ => markup(items, params, budget),
     }
 }
 
 /// Sequence normalization (Serialization 3.1 §2) followed by markup or
 /// text output.
-fn markup(items: &[Item], params: &OutputParams) -> Result<String> {
+fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<String> {
     // Flatten arrays.
     let mut flat: Vec<Item> = Vec::new();
     let mut work: Vec<Item> = items.iter().rev().cloned().collect();
     while let Some(item) = work.pop() {
+        budget.spend(1)?;
         match item {
             Item::Array(a) => work.extend(a.members().iter().rev().flat_map(|m| m.iter().rev().cloned())),
             other => flat.push(other),
+        }
+        if flat.len() > params.max_length {
+            return Err(Error::dynamic_limit("too many items to serialize"));
         }
     }
     let mut out = String::new();
@@ -243,6 +258,7 @@ fn markup(items: &[Item], params: &OutputParams) -> Result<String> {
     }
     let mut previous_atomic = false;
     for (i, item) in flat.iter().enumerate() {
+        check_length(&out, params)?;
         if i > 0 {
             if let Some(sep) = &params.item_separator {
                 writer.text(sep, &mut out);
@@ -261,7 +277,7 @@ fn markup(items: &[Item], params: &OutputParams) -> Result<String> {
                 match n.kind() {
                     NodeKind::Attribute => return Err(not_serializable("an attribute node")),
                     NodeKind::Namespace => return Err(not_serializable("a namespace node")),
-                    _ => writer.node(n, &mut out)?,
+                    _ => writer.node(n, budget, &mut out)?,
                 }
             }
             Item::Map(_) => return Err(not_serializable("a map")),
@@ -626,10 +642,11 @@ impl<'a> Writer<'a> {
         children.iter().all(|c| c.kind() != NodeKind::Text || c.string_value().trim().is_empty())
     }
 
-    fn node(&mut self, root: &Node, out: &mut String) -> Result<()> {
+    fn node(&mut self, root: &Node, budget: &WorkBudget, out: &mut String) -> Result<()> {
         let mut stack = vec![Step::Visit(root.clone(), 0, false)];
         while let Some(step) = stack.pop() {
             check_length(out, self.params)?;
+            budget.spend(1)?;
             let (node, depth, preserve) = match step {
                 Step::Close(name, depth, indented) => {
                     if indented {
@@ -877,10 +894,11 @@ fn json_atomic(a: &AtomicValue, params: &OutputParams, out: &mut String) -> Resu
     Ok(())
 }
 
-fn json_value(root: &Item, params: &OutputParams, out: &mut String) -> Result<()> {
+fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut String) -> Result<()> {
     let mut tasks = vec![JsonTask::Value(root)];
     while let Some(task) = tasks.pop() {
         check_length(out, params)?;
+        budget.spend(1)?;
         let item = match task {
             JsonTask::Text(t) => {
                 out.push_str(t);
@@ -916,7 +934,7 @@ fn json_value(root: &Item, params: &OutputParams, out: &mut String) -> Result<()
                     normalize_nfc: params.normalize_nfc,
                     ..OutputParams::default()
                 };
-                let text = markup(&[Item::Node(n.clone())], &node_params)?;
+                let text = markup(&[Item::Node(n.clone())], &node_params, budget)?;
                 json_string(&text, params, out);
             }
             Item::Array(a) => {

@@ -7,7 +7,7 @@ use pegnix_xdm::chars::{collapse_whitespace, is_xml_char};
 use pegnix_xdm::{AtomicValue, Error, Item, Result, Sequence};
 
 use super::Registrar;
-use super::util::{collation, context_item, double_arg, opt_string, round_half_up, string_arg, string_result};
+use super::util::{collation, context_string, double_arg, opt_string, round_half_up, string_arg, string_result};
 use crate::context::FunctionContext;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
@@ -16,12 +16,10 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("string-join", &["xs:anyAtomicType*", "xs:string"], "xs:string", fn_string_join);
     r.add("substring", &["xs:string?", "xs:double"], "xs:string", fn_substring);
     r.add("substring", &["xs:string?", "xs:double", "xs:double"], "xs:string", fn_substring);
-    r.add_focus("string-length", &[], "xs:integer", |ctx, _| {
-        Ok(Sequence::from(context_item(ctx)?.string_value()?.chars().count()))
-    });
+    r.add_focus("string-length", &[], "xs:integer", |ctx, _| Ok(Sequence::from(context_string(ctx)?.chars().count())));
     r.add("string-length", &["xs:string?"], "xs:integer", |_, a| Ok(Sequence::from(string_arg(&a[0]).chars().count())));
     r.add_focus("normalize-space", &[], "xs:string", |ctx, _| {
-        let s = context_item(ctx)?.string_value()?;
+        let s = context_string(ctx)?;
         string_result(ctx, collapse_whitespace(&s))
     });
     r.add("normalize-space", &["xs:string?"], "xs:string", |ctx, a| {
@@ -98,15 +96,14 @@ fn fn_substring(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
 
 fn fn_translate(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let s = string_arg(&a[0]);
-    let from: Vec<char> = string_arg(&a[1]).chars().collect();
     let to: Vec<char> = string_arg(&a[2]).chars().collect();
-    let out: String = s
-        .chars()
-        .filter_map(|c| match from.iter().position(|&f| f == c) {
-            Some(i) => to.get(i).copied(),
-            None => Some(c),
-        })
-        .collect();
+    // The first occurrence of a character decides (F&O §5.4.8); characters
+    // without a counterpart are removed.
+    let mut replacements = std::collections::HashMap::new();
+    for (i, c) in string_arg(&a[1]).chars().enumerate() {
+        replacements.entry(c).or_insert_with(|| to.get(i).copied());
+    }
+    let out: String = s.chars().filter_map(|c| replacements.get(&c).copied().unwrap_or(Some(c))).collect();
     string_result(ctx, out)
 }
 
@@ -129,7 +126,10 @@ fn fn_codepoints_to_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Res
 fn fn_compare(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let c = collation(ctx, a.get(2))?;
     Ok(match (opt_string(&a[0]), opt_string(&a[1])) {
-        (Some(x), Some(y)) => Sequence::from(c.compare(&x, &y) as i64),
+        (Some(x), Some(y)) => {
+            c.charge(x.len() + y.len(), ctx.budget())?;
+            Sequence::from(c.compare(&x, &y) as i64)
+        }
         _ => Sequence::empty(),
     })
 }
@@ -143,7 +143,9 @@ struct Pair {
 
 fn pair(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Pair> {
     let collation = collation(ctx, a.get(2))?;
-    Ok(Pair { input: string_arg(&a[0]), search: string_arg(&a[1]), collation })
+    let (input, search) = (string_arg(&a[0]), string_arg(&a[1]));
+    collation.charge(input.len() + search.len(), ctx.budget())?;
+    Ok(Pair { input, search, collation })
 }
 
 fn fn_contains(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {

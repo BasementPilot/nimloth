@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
+use pegnix_xdm::budget::sequence_cost;
 use pegnix_xdm::{Error, PegnixCode, QName, Result, Sequence};
 
 use crate::context::FunctionContext;
@@ -20,12 +21,20 @@ pub struct FunctionDefinition {
     focus_dependent: bool,
     context_dependent: bool,
     unavailable: bool,
+    constant_time: bool,
 }
 
 impl FunctionDefinition {
     /// Creates a definition.
     pub fn new(signature: FunctionSignature, implementation: NativeFunction) -> Self {
-        Self { signature, implementation, focus_dependent: false, context_dependent: false, unavailable: false }
+        Self {
+            signature,
+            implementation,
+            focus_dependent: false,
+            context_dependent: false,
+            unavailable: false,
+            constant_time: false,
+        }
     }
 
     /// Marks an optional function this processor cannot provide: every call
@@ -66,6 +75,27 @@ impl FunctionDefinition {
         self.context_dependent
     }
 
+    /// Marks a function that does not go through its first argument, so that
+    /// the size of that argument and of the result take no steps.
+    #[must_use]
+    pub fn constant_time(mut self) -> Self {
+        self.constant_time = true;
+        self
+    }
+
+    /// Invokes the implementation with converted arguments and takes steps
+    /// for going through the arguments and the result.
+    pub fn invoke(&self, ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
+        let walked = args.get(usize::from(self.constant_time)..).unwrap_or_default();
+        ctx.budget().spend(walked.iter().fold(0u64, |sum, a| sum.saturating_add(sequence_cost(a))))?;
+        let result = (self.implementation)(ctx, args)?;
+        if !self.constant_time {
+            ctx.budget().spend(sequence_cost(&result))?;
+            ctx.limits().check_sequence_length(result.len())?;
+        }
+        Ok(result)
+    }
+
     /// The signature.
     pub fn signature(&self) -> &FunctionSignature {
         &self.signature
@@ -79,11 +109,6 @@ impl FunctionDefinition {
     /// Whether the function reads the focus.
     pub fn is_focus_dependent(&self) -> bool {
         self.focus_dependent
-    }
-
-    /// Invokes the implementation with converted arguments.
-    pub fn invoke(&self, ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
-        (self.implementation)(ctx, args)
     }
 }
 

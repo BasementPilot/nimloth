@@ -8,8 +8,8 @@ use super::util::{opt_atomic, string_arg};
 use crate::context::FunctionContext;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
-    r.add("map:merge", &["map(*)*"], "map(*)", |_, a| merge(&a[0], Duplicates::UseFirst));
-    r.add("map:merge", &["map(*)*", "map(*)"], "map(*)", |_, a| merge(&a[0], duplicates_option(&a[1])?));
+    r.add("map:merge", &["map(*)*"], "map(*)", |ctx, a| merge(ctx, &a[0], Duplicates::UseFirst));
+    r.add("map:merge", &["map(*)*", "map(*)"], "map(*)", |ctx, a| merge(ctx, &a[0], duplicates_option(&a[1])?));
     r.add("map:size", &["map(*)"], "xs:integer", |_, a| Ok(Sequence::from(AtomicValue::from(map_arg(&a[0])?.len()))));
     r.add("map:keys", &["map(*)"], "xs:anyAtomicType*", |_, a| {
         Ok(map_arg(&a[0])?.entries().map(|(k, _)| Item::Atomic(k.clone())).collect())
@@ -20,7 +20,7 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("map:get", &["map(*)", "xs:anyAtomicType"], "item()*", |_, a| {
         Ok(map_arg(&a[0])?.get(key_arg(&a[1])?).cloned().unwrap_or_default())
     });
-    r.add("map:find", &["item()*", "xs:anyAtomicType"], "array(*)", |_, a| find(&a[0], key_arg(&a[1])?));
+    r.add("map:find", &["item()*", "xs:anyAtomicType"], "array(*)", |ctx, a| find(ctx, &a[0], key_arg(&a[1])?));
     r.add("map:put", &["map(*)", "xs:anyAtomicType", "item()*"], "map(*)", |_, a| {
         let mut map = map_arg(&a[0])?.clone();
         map.insert(key_arg(&a[1])?.clone(), a[2].clone());
@@ -78,7 +78,7 @@ fn duplicates_option(options: &Sequence) -> Result<Duplicates> {
     })
 }
 
-fn merge(maps: &Sequence, duplicates: Duplicates) -> Result<Sequence> {
+fn merge(ctx: &dyn FunctionContext, maps: &Sequence, duplicates: Duplicates) -> Result<Sequence> {
     let mut out = XdmMap::new();
     for item in maps.iter() {
         let Item::Map(map) = item else {
@@ -96,6 +96,8 @@ fn merge(maps: &Sequence, duplicates: Duplicates) -> Result<Sequence> {
                     Duplicates::Combine => {
                         let mut combined = existing.to_vec();
                         combined.extend(v.iter().cloned());
+                        ctx.limits().check_sequence_length(combined.len())?;
+                        ctx.budget().spend_items(combined.len())?;
                         out.insert(k.clone(), Sequence::from_vec(combined));
                     }
                 },
@@ -107,20 +109,24 @@ fn merge(maps: &Sequence, duplicates: Duplicates) -> Result<Sequence> {
 
 /// `map:find`: all values for `key` in maps reachable through maps and
 /// arrays, in depth-first order.
-fn find(input: &Sequence, key: &AtomicValue) -> Result<Sequence> {
+fn find(ctx: &dyn FunctionContext, input: &Sequence, key: &AtomicValue) -> Result<Sequence> {
     let mut found = Vec::new();
     let mut pending: Vec<Item> = input.iter().rev().cloned().collect();
     while let Some(item) = pending.pop() {
+        ctx.budget().spend(1)?;
         match item {
             Item::Map(m) => {
+                ctx.budget().spend_items(m.len())?;
                 if let Some(v) = m.get(key) {
                     found.push(v.clone());
+                    ctx.limits().check_sequence_length(found.len())?;
                 }
                 let mut children: Vec<Item> = m.entries().flat_map(|(_, v)| v.iter().cloned()).collect();
                 children.reverse();
                 pending.extend(children);
             }
             Item::Array(a) => {
+                ctx.budget().spend_items(a.len())?;
                 let mut children: Vec<Item> = a.members().iter().flat_map(|m| m.iter().cloned()).collect();
                 children.reverse();
                 pending.extend(children);

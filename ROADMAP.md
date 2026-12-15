@@ -86,6 +86,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Positional predicate optimization beyond constants (`position() op N` windows)
 - [x] Specification review of M6 (F&O 3.1, Serialization 3.1)
 - [x] API review, diagnostics polish, security review (docs/security.md)
+- [x] Step limit and cancellation for evaluations and validations (ADR 0014)
 
 ## Milestone 9 — XML Schema 1.1
 - [x] Typed trees and user-defined types in the data model and XPath

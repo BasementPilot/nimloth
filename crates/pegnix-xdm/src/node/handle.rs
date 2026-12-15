@@ -1,6 +1,7 @@
 //! The [`Node`] handle.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -9,10 +10,11 @@ use super::NodeKind;
 use super::axes::{Axis, AxisIter};
 use super::document::{Document, NONE, NodeData};
 use crate::atomic::AtomicValue;
+use crate::budget::WorkBudget;
 use crate::error::{Error, Result};
 use crate::namespaces;
 use crate::qname::QName;
-use crate::schema::{Content, SchemaType, Variety};
+use crate::schema::{Content, SchemaType, ValueContext, Variety};
 
 /// A reference to a node: its tree and its index in that tree.
 ///
@@ -101,6 +103,17 @@ impl Node {
         }
     }
 
+    /// Like [`Node::string_value`], but takes its steps from `budget`.
+    pub fn string_value_within(&self, budget: &WorkBudget) -> Result<String> {
+        // Collecting the text goes through all descendants.
+        if matches!(self.kind(), NodeKind::Document | NodeKind::Element) {
+            budget.spend(u64::from(self.data().end - self.id) / 64)?;
+        }
+        let s = self.string_value();
+        budget.spend_text(s.len())?;
+        Ok(s)
+    }
+
     /// The type annotation (`dm:type-name`): `xs:untyped` and
     /// `xs:untypedAtomic` for elements and attributes of documents that
     /// were not validated, `None` for other nodes.
@@ -130,11 +143,17 @@ impl Node {
     /// validated ones have the values of their type, and elements with
     /// element-only content have none (`FOTY0012`).
     pub fn typed_value(&self) -> Result<Vec<AtomicValue>> {
+        self.typed_value_within(&WorkBudget::unlimited())
+    }
+
+    /// Like [`Node::typed_value`], but takes the steps for patterns and
+    /// assertions of the type from `budget`.
+    pub fn typed_value_within(&self, budget: &WorkBudget) -> Result<Vec<AtomicValue>> {
         if self.doc.data.typed.is_none() || !matches!(self.kind(), NodeKind::Element | NodeKind::Attribute) {
-            return Ok(vec![self.untyped_value()]);
+            return Ok(vec![self.untyped_value_within(budget)?]);
         }
         let Some(ty) = self.type_annotation() else {
-            return Ok(vec![self.untyped_value()]);
+            return Ok(vec![self.untyped_value_within(budget)?]);
         };
         if self.is_nilled() {
             return Ok(Vec::new());
@@ -145,14 +164,15 @@ impl Node {
                 let name = self.name().map(QName::readable).unwrap_or_default();
                 return Err(Error::new("FOTY0012", format!("the element {name} has element-only content")));
             }
-            Variety::Complex(Content::Mixed) | Variety::Any => return Ok(vec![self.untyped_value()]),
+            Variety::Complex(Content::Mixed) | Variety::Any => return Ok(vec![self.untyped_value_within(budget)?]),
             _ => ty.text_type(),
         };
         let Some(simple) = simple else {
-            return Ok(vec![self.untyped_value()]);
+            return Ok(vec![self.untyped_value_within(budget)?]);
         };
         let element = if self.kind() == NodeKind::Attribute { self.parent() } else { Some(self.clone()) };
-        simple.parse(&self.string_value(), &|prefix| element.as_ref().and_then(|e| e.lookup_namespace(prefix)))
+        let resolve = |prefix: Option<&str>| element.as_ref().and_then(|e| e.lookup_namespace(prefix));
+        simple.parse(&self.string_value_within(budget)?, &ValueContext::new(&resolve, budget))
     }
 
     /// The typed value of a node without type annotation.
@@ -161,7 +181,16 @@ impl Node {
     /// `xs:untypedAtomic`; comments, processing instructions and namespace
     /// nodes produce `xs:string`.
     pub fn untyped_value(&self) -> AtomicValue {
-        let s: Arc<str> = Arc::from(self.string_value());
+        self.untyped(self.string_value())
+    }
+
+    /// Like [`Node::untyped_value`], but takes its steps from `budget`.
+    pub fn untyped_value_within(&self, budget: &WorkBudget) -> Result<AtomicValue> {
+        Ok(self.untyped(self.string_value_within(budget)?))
+    }
+
+    fn untyped(&self, value: String) -> AtomicValue {
+        let s: Arc<str> = Arc::from(value);
         match self.kind() {
             NodeKind::Comment | NodeKind::ProcessingInstruction | NodeKind::Namespace => AtomicValue::string(s),
             _ => AtomicValue::UntypedAtomic(s),
@@ -211,27 +240,29 @@ impl Node {
         if self.kind() != NodeKind::Element {
             return Vec::new();
         }
-        let mut seen: Vec<Option<String>> = Vec::new();
+        let mut seen: HashSet<Option<&str>> = HashSet::new();
         let mut out = vec![(Some("xml".to_owned()), namespaces::XML.to_owned())];
-        let mut current = Some(self.clone());
-        while let Some(node) = current {
-            if node.kind() == NodeKind::Element {
-                let d = node.data();
-                let decls = &self.doc.data.namespaces;
-                for (prefix, uri) in decls.iter().skip(d.ns_start as usize).take(d.ns_count as usize) {
-                    let prefix = prefix.as_deref().map(str::to_owned);
-                    if seen.contains(&prefix) {
-                        continue;
-                    }
-                    seen.push(prefix.clone());
-                    if !uri.is_empty() {
-                        out.push((prefix, uri.to_string()));
-                    }
-                }
+        for (prefix, uri) in self.ancestor_declarations() {
+            if seen.insert(prefix) && !uri.is_empty() {
+                out.push((prefix.map(str::to_owned), uri.to_owned()));
             }
-            current = node.parent();
         }
         out
+    }
+
+    /// The namespace declarations on this node and its ancestors, the
+    /// nearest first.
+    fn ancestor_declarations(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        let data = &self.doc.data;
+        let mut next = Some(self.id);
+        std::iter::from_fn(move || {
+            let node = data.nodes.get(next? as usize)?;
+            next = (node.parent != NONE).then_some(node.parent);
+            Some(node)
+        })
+        .filter(|node| node.kind == NodeKind::Element)
+        .flat_map(|node| data.namespaces.iter().skip(node.ns_start as usize).take(node.ns_count as usize))
+        .map(|(prefix, uri)| (prefix.as_deref(), &**uri))
     }
 
     /// The namespace declarations made on this element itself, as
@@ -254,7 +285,23 @@ impl Node {
     /// Resolves a namespace prefix (`None` for the default namespace)
     /// against the in-scope namespaces of this element.
     pub fn lookup_namespace(&self, prefix: Option<&str>) -> Option<String> {
-        self.in_scope_namespaces().into_iter().find(|(p, _)| p.as_deref() == prefix).map(|(_, uri)| uri)
+        self.lookup_namespace_within(prefix, &WorkBudget::unlimited()).unwrap_or_default()
+    }
+
+    /// Like [`Node::lookup_namespace`], but takes its steps from `budget`:
+    /// there can be many declarations.
+    pub fn lookup_namespace_within(&self, prefix: Option<&str>, budget: &WorkBudget) -> Result<Option<String>> {
+        if self.kind() != NodeKind::Element {
+            return Ok(None);
+        }
+        if prefix == Some("xml") {
+            return Ok(Some(namespaces::XML.to_owned()));
+        }
+        let mut visited = 0_usize;
+        let found = self.ancestor_declarations().inspect(|_| visited += 1).find(|(p, _)| *p == prefix);
+        let uri = found.map(|(_, uri)| uri.to_owned()).filter(|uri| !uri.is_empty());
+        budget.spend_items(visited / 32)?;
+        Ok(uri)
     }
 
     /// The base URI (`dm:base-uri`, XML Base): the document's base URI,

@@ -6,7 +6,7 @@ use pegnix_xdm::atomic::{ArithmeticOp, arithmetic, cast, cast_from_str, compare}
 use pegnix_xdm::{AtomicType, AtomicValue, Error, Result, Sequence};
 
 use super::Registrar;
-use super::util::{Collation, collation};
+use super::util::{Collation, atomize, collation};
 use crate::context::FunctionContext;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
@@ -47,10 +47,10 @@ fn additive_kind(v: &AtomicValue) -> Option<Additive> {
 
 /// Values for `fn:sum`/`fn:avg`: untyped values become doubles; all values
 /// must be numeric, or all yearMonthDurations, or all dayTimeDurations.
-fn additive_values(seq: &Sequence) -> Result<Vec<AtomicValue>> {
+fn additive_values(ctx: &dyn FunctionContext, seq: &Sequence) -> Result<Vec<AtomicValue>> {
     let mut values = Vec::with_capacity(seq.len());
     let mut kind = None;
-    for v in seq.atomize()? {
+    for v in atomize(ctx, seq)? {
         let v = match v.into_plain() {
             AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
             other => other,
@@ -70,7 +70,7 @@ fn additive_values(seq: &Sequence) -> Result<Vec<AtomicValue>> {
 
 fn sum(ctx: &mut dyn FunctionContext, seq: &Sequence, zero: Option<AtomicValue>) -> Result<Sequence> {
     let tz = ctx.implicit_timezone();
-    let values = additive_values(seq)?;
+    let values = additive_values(ctx, seq)?;
     let mut iter = values.into_iter();
     let Some(mut total) = iter.next() else {
         return Ok(zero.map(Sequence::from).unwrap_or_default());
@@ -135,7 +135,7 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
     let c = collation(ctx, args.get(1))?;
     let tz = ctx.implicit_timezone();
     let mut values = Vec::with_capacity(args[0].len());
-    for v in args[0].atomize()? {
+    for v in atomize(ctx, &args[0])? {
         values.push(match v {
             AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
             other => other,
@@ -159,7 +159,10 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
             break;
         }
         let ordering = match (v.as_str(), best.as_str()) {
-            (Some(x), Some(y)) if c != Collation::Codepoint => Some(c.compare(x, y)),
+            (Some(x), Some(y)) if c != Collation::Codepoint => {
+                c.charge(x.len() + y.len(), ctx.budget())?;
+                Some(c.compare(x, y))
+            }
             _ => compare(v, &best, tz)?,
         };
         if ordering == Some(wanted) {

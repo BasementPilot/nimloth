@@ -22,6 +22,8 @@ OPTIONS:
         --lax             Accept document elements that the schema does
                           not declare, and validate what it does declare
         --max-errors N    Stop after N violations per document (default 100)
+        --max-steps N     Give up on a document after N steps (by default
+                          there is no limit)
     -q, --quiet           Print nothing, only set the exit status
     -h, --help            Print this help
 
@@ -36,6 +38,7 @@ EXIT STATUS:
 const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--max-errors", aliases: &[], takes_value: true },
+    Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--lax", aliases: &[], takes_value: false },
     Spec { name: "--quiet", aliases: &["-q"], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
@@ -64,6 +67,13 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     for (option, value) in &parsed.options {
         if option == "--schema" {
             schemas.push(value.as_str());
+            continue;
+        }
+        if option == "--max-steps" {
+            match crate::xpath_command::parse_steps(value) {
+                Ok(n) => options.max_steps = n,
+                Err(message) => return usage_error(stderr, &message),
+            }
             continue;
         }
         match value.parse() {

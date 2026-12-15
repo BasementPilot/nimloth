@@ -24,14 +24,14 @@ pub(super) fn register(r: &mut Registrar<'_>) {
 }
 
 /// Compiles argument `pattern` with the flags in argument `flags`.
-fn regex(a: &[Sequence], pattern: usize, flags: usize) -> Result<std::sync::Arc<Regex>> {
+fn regex(ctx: &dyn FunctionContext, a: &[Sequence], pattern: usize, flags: usize) -> Result<std::sync::Arc<Regex>> {
     let flags = a.get(flags).map(string_arg).unwrap_or_default();
-    Regex::new(&string_arg(&a[pattern]), &flags)
+    Regex::new(&string_arg(&a[pattern]), &flags, ctx.budget())
 }
 
 /// Rejects expressions that match the zero-length string (`FORX0003`).
-fn require_nonempty_matches(regex: &Regex) -> Result<()> {
-    if regex.matches_empty()? {
+fn require_nonempty_matches(ctx: &dyn FunctionContext, regex: &Regex) -> Result<()> {
+    if regex.matches_empty(ctx.budget())? {
         return Err(Error::new("FORX0003", "the regular expression matches a zero-length string"));
     }
     Ok(())
@@ -41,10 +41,10 @@ fn text(chars: &[char], (s, e): (usize, usize)) -> String {
     chars.get(s..e).map(|c| c.iter().collect()).unwrap_or_default()
 }
 
-fn fn_matches(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    let regex = regex(a, 1, 2)?;
+fn fn_matches(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
+    let regex = regex(ctx, a, 1, 2)?;
     let input: Vec<char> = string_arg(&a[0]).chars().collect();
-    Ok(Sequence::from(regex.find(&input, 0)?.is_some()))
+    Ok(Sequence::from(regex.find(&input, 0, ctx.budget())?.is_some()))
 }
 
 /// A parsed replacement string.
@@ -103,17 +103,18 @@ fn replacement(s: &str, groups: usize) -> Result<Vec<Part>> {
 
 fn fn_replace(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let flags = a.get(3).map(string_arg).unwrap_or_default();
-    let regex = regex(a, 1, 3)?;
+    let regex = regex(ctx, a, 1, 3)?;
     let template = string_arg(&a[2]);
     let parts =
         if flags.contains('q') { vec![Part::Literal(template)] } else { replacement(&template, regex.groups())? };
-    require_nonempty_matches(&regex)?;
+    require_nonempty_matches(ctx, &regex)?;
     let input: Vec<char> = string_arg(&a[0]).chars().collect();
     let mut out = String::new();
     let mut last = 0;
-    for m in regex.find_all(&input)? {
+    for m in regex.find_all(&input, ctx.budget())? {
         let (s, e) = m.span();
         out.extend(&input[last..s]);
+        ctx.budget().spend_items(parts.len())?;
         for part in &parts {
             match part {
                 Part::Literal(l) => out.push_str(l),
@@ -142,15 +143,15 @@ fn fn_tokenize_space(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
 }
 
 fn fn_tokenize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    let regex = regex(a, 1, 2)?;
-    require_nonempty_matches(&regex)?;
+    let regex = regex(ctx, a, 1, 2)?;
+    require_nonempty_matches(ctx, &regex)?;
     let input: Vec<char> = string_arg(&a[0]).chars().collect();
     if input.is_empty() {
         return Ok(Sequence::empty());
     }
     let mut out = Vec::new();
     let mut last = 0;
-    for m in regex.find_all(&input)? {
+    for m in regex.find_all(&input, ctx.budget())? {
         let (s, e) = m.span();
         out.push(Item::Atomic(pegnix_xdm::AtomicValue::string(text(&input, (last, s)))));
         last = e;
@@ -213,8 +214,8 @@ fn emit_groups(b: &mut DocumentBuilder, regex: &Regex, input: &[char], m: &Captu
 }
 
 fn fn_analyze_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    let regex = regex(a, 1, 2)?;
-    require_nonempty_matches(&regex)?;
+    let regex = regex(ctx, a, 1, 2)?;
+    require_nonempty_matches(ctx, &regex)?;
     let input: Vec<char> = string_arg(&a[0]).chars().collect();
     let mut b = DocumentBuilder::new();
     if let Some(base) = ctx.static_base_uri() {
@@ -222,7 +223,7 @@ fn fn_analyze_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
     }
     b.start_element(fn_name("analyze-string-result"), &[(Some("fn"), namespaces::FN)])?;
     let mut last = 0;
-    for m in regex.find_all(&input)? {
+    for m in regex.find_all(&input, ctx.budget())? {
         let (s, e) = m.span();
         if s > last {
             b.start_element(fn_name("non-match"), &[])?;
@@ -230,6 +231,7 @@ fn fn_analyze_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
             b.end_element()?;
         }
         b.start_element(fn_name("match"), &[])?;
+        ctx.budget().spend_items(1 + regex.groups())?;
         emit_groups(&mut b, &regex, &input, &m)?;
         b.end_element()?;
         last = e;

@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::atomic::{AtomicValue, Decimal};
+use crate::budget::WorkBudget;
 use crate::error::{Error, Result};
 use crate::item::Item;
 use crate::node::Node;
@@ -102,9 +103,17 @@ impl Sequence {
     /// Atomizes every item (`fn:data`): arrays are flattened; function
     /// items and maps raise `FOTY0013`.
     pub fn atomize(&self) -> Result<Vec<AtomicValue>> {
+        self.atomize_within(&WorkBudget::unlimited(), usize::MAX)
+    }
+
+    /// Like [`Sequence::atomize`], but takes its steps from `budget` and
+    /// fails with `err:XPDY0130` for more than `max_length` values. (Nested
+    /// arrays that share their members can stand for far more values than
+    /// they need memory.)
+    pub fn atomize_within(&self, budget: &WorkBudget, max_length: usize) -> Result<Vec<AtomicValue>> {
         let mut out = Vec::with_capacity(self.len());
         for item in self.iter() {
-            item.atomize_into(&mut out)?;
+            item.atomize_into(&mut out, budget, max_length)?;
         }
         Ok(out)
     }

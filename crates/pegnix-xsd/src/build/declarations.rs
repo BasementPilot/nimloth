@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_xdm::chars::collapse_whitespace;
-use pegnix_xdm::{AtomicType, Node, NodeKind, QName, Result, SchemaType, namespaces};
+use pegnix_xdm::schema::ValueContext;
+use pegnix_xdm::{AtomicType, Error, ErrorCategory, Node, NodeKind, QName, Result, SchemaType, namespaces};
 
 use super::simple::count;
 use super::{
@@ -68,14 +69,18 @@ impl Builder {
         text: &str,
     ) -> Result<ValueConstraint> {
         let resolve = |p: Option<&str>| node.lookup_namespace(p);
-        let values = ty.parse(text, &resolve).map_err(|e| {
+        let context = ValueContext::new(&resolve, &self.value_budget);
+        let values = ty.parse(text, &context).map_err(|e| {
+            if e.category() == ErrorCategory::Limit {
+                return Error::limit(e.message());
+            }
             schema_error(
                 rule,
                 format!("the {} value is not valid: {}", if fixed { "fixed" } else { "default" }, e.message()),
                 node,
             )
         })?;
-        Ok(ValueConstraint { fixed, text: ty.normalize(text, &resolve), key: values_key(&values) })
+        Ok(ValueConstraint { fixed, text: ty.normalize(text, &context), key: values_key(&values) })
     }
 
     /// The `default` or `fixed` attribute.
@@ -632,7 +637,9 @@ impl Builder {
             }
             "space" => {
                 let values = ["default", "preserve"].map(|v| {
-                    let value = SchemaType::of_atomic(AtomicType::NcName).parse(v, &|_| None).unwrap_or_default();
+                    let value = SchemaType::of_atomic(AtomicType::NcName)
+                        .parse(v, &ValueContext::new(&|_| None, &self.value_budget))
+                        .unwrap_or_default();
                     values_key(&value)
                 });
                 let facets =

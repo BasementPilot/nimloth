@@ -237,9 +237,13 @@ impl XdmMap {
 
     /// A copy without the given keys.
     pub fn without(&self, keys: &[AtomicValue]) -> XdmMap {
+        let mut removed = XdmMap::new();
+        for key in keys {
+            removed.insert(key.clone(), Sequence::empty());
+        }
         let mut out = XdmMap::new();
         for (k, v) in self.entries() {
-            if !keys.iter().any(|r| same_key(r, k)) {
+            if !removed.contains(k) {
                 out.insert(k.clone(), v.clone());
             }
         }

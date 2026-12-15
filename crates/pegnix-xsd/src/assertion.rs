@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use pegnix_functions::Resources;
-use pegnix_xdm::{AtomicValue, Document, Error, Item, Node, QName, Result, Sequence};
+use pegnix_xdm::{AtomicValue, Document, Error, Item, Node, QName, Result, Sequence, WorkBudget};
 use pegnix_xpath::{CompiledExpression, DynamicContext, StaticContext, compile};
 
 /// A compiled test of `xs:assert`, `xs:assertion` or `xs:alternative`.
@@ -66,12 +66,12 @@ impl Assertion {
         self.source() == other.source() && self.context == other.context
     }
 
-    fn evaluate(&self, context_item: Option<Item>, value: Sequence) -> Result<bool> {
+    fn evaluate(&self, context_item: Option<Item>, value: Sequence, budget: &WorkBudget) -> Result<bool> {
         let mut context = DynamicContext::new();
         context.set_context_item(context_item);
         context.set_variable(QName::local("value"), value);
         context.set_resources(resources());
-        match self.test.evaluate(&context).and_then(|v| v.effective_boolean_value()) {
+        match self.test.evaluate_within(&context, budget).and_then(|v| v.effective_boolean_value()) {
             Ok(holds) => Ok(holds),
             // A dynamic error means the test is not satisfied, except that
             // running out of resources decides nothing.
@@ -82,13 +82,13 @@ impl Assertion {
 
     /// Evaluates an `xs:assertion` facet: `$value` is the value, there is
     /// no context item.
-    pub(crate) fn holds_for_value(&self, values: &[AtomicValue]) -> Result<bool> {
-        self.evaluate(None, values.iter().cloned().map(Item::Atomic).collect())
+    pub(crate) fn holds_for_value(&self, values: &[AtomicValue], budget: &WorkBudget) -> Result<bool> {
+        self.evaluate(None, values.iter().cloned().map(Item::Atomic).collect(), budget)
     }
 
     /// Evaluates a test with the root of `tree` as the context item.
-    pub(crate) fn holds_for_tree(&self, tree: &Document, values: &[AtomicValue]) -> Result<bool> {
-        self.evaluate(Some(Item::Node(tree.root())), values.iter().cloned().map(Item::Atomic).collect())
+    pub(crate) fn holds_for_tree(&self, tree: &Document, values: &[AtomicValue], budget: &WorkBudget) -> Result<bool> {
+        self.evaluate(Some(Item::Node(tree.root())), values.iter().cloned().map(Item::Atomic).collect(), budget)
     }
 }
 

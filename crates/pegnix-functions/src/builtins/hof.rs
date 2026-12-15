@@ -3,10 +3,11 @@
 use std::cmp::Ordering;
 
 use pegnix_xdm::atomic::compare;
-use pegnix_xdm::{AtomicValue, Error, Item, Result, Sequence, XdmArray};
+use pegnix_xdm::budget::atomic_cost;
+use pegnix_xdm::{AtomicValue, Error, Item, Result, Sequence, WorkBudget, XdmArray};
 
 use super::Registrar;
-use super::util::{Collation, collation, integer_arg, opt_atomic};
+use super::util::{Collation, atomize, collation, integer_arg, opt_atomic};
 use crate::context::FunctionContext;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
@@ -127,14 +128,19 @@ pub(super) fn boolean_result(value: &Sequence) -> Result<bool> {
 
 /// Orders two sort keys (sequences of atomic values) as F&O §14.2.4
 /// prescribes: item by item, NaN before other values, shorter first.
-fn compare_keys(a: &[AtomicValue], b: &[AtomicValue], c: &Collation, tz: i16) -> Result<Ordering> {
+fn compare_keys(a: &[AtomicValue], b: &[AtomicValue], c: &Collation, tz: i16, budget: &WorkBudget) -> Result<Ordering> {
+    budget.spend(1)?;
     for (x, y) in a.iter().zip(b) {
+        budget.spend(1 + atomic_cost(x).min(atomic_cost(y)))?;
         let ordering = match (x.is_nan(), y.is_nan()) {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
             _ => match (x.as_str(), y.as_str()) {
-                (Some(s), Some(t)) => c.compare(s, t),
+                (Some(s), Some(t)) => {
+                    c.charge(s.len() + t.len(), budget)?;
+                    c.compare(s, t)
+                }
                 _ => match compare(x, y, tz)? {
                     Some(o) => o,
                     None => {
@@ -172,12 +178,16 @@ pub(super) fn sort_items(
     let mut keyed = Vec::with_capacity(items.len());
     for item in items {
         let k = match key {
-            Some(f) => ctx.call_function(f, vec![Sequence::one(item.clone())])?.atomize()?,
-            None => Sequence::one(item.clone()).atomize()?,
+            Some(f) => {
+                let value = ctx.call_function(f, vec![Sequence::one(item.clone())])?;
+                atomize(ctx, &value)?
+            }
+            None => atomize(ctx, &Sequence::one(item.clone()))?,
         };
         keyed.push((k, item));
     }
-    let sorted = merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, &c, tz))?;
+    let sorted =
+        merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, &c, tz, ctx.budget()))?;
     Ok(sorted.into_iter().map(|(_, item)| item).collect())
 }
 
@@ -196,12 +206,16 @@ pub(super) fn sort_members(
     let mut keyed = Vec::with_capacity(array.len());
     for member in array.members() {
         let k = match key {
-            Some(f) => ctx.call_function(f, vec![member.clone()])?.atomize()?,
-            None => member.atomize()?,
+            Some(f) => {
+                let value = ctx.call_function(f, vec![member.clone()])?;
+                atomize(ctx, &value)?
+            }
+            None => atomize(ctx, member)?,
         };
         keyed.push((k, member.clone()));
     }
-    let sorted = merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, &c, tz))?;
+    let sorted =
+        merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, &c, tz, ctx.budget()))?;
     Ok(XdmArray::new(sorted.into_iter().map(|(_, m)| m).collect()))
 }
 

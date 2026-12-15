@@ -2,7 +2,7 @@
 
 use pegnix_xdm::chars::{is_ncname_char, is_ncname_start_char, is_xml_whitespace};
 use pegnix_xdm::node::Axis;
-use pegnix_xdm::{Node, NodeKind, QName};
+use pegnix_xdm::{Node, NodeKind, QName, WorkBudget};
 
 use crate::model::ConstraintId;
 
@@ -175,28 +175,45 @@ pub(crate) fn parse(
 }
 
 /// The nodes `paths` select from `context`, in document order.
-pub(crate) fn select(paths: &[Path], context: &Node) -> Vec<Node> {
+pub(crate) fn select(paths: &[Path], context: &Node, budget: &WorkBudget) -> pegnix_xdm::Result<Vec<Node>> {
     let mut out: Vec<Node> = Vec::new();
     let elements = |n: &Node| n.kind() == NodeKind::Element;
     for path in paths {
+        budget.spend(1)?;
         let mut current = vec![context.clone()];
         if path.descendants {
-            current.extend(context.axis(Axis::Descendant).filter(elements));
+            for node in context.axis(Axis::Descendant) {
+                budget.spend(1)?;
+                if elements(&node) {
+                    current.push(node);
+                }
+            }
         }
         for step in &path.steps {
-            let matches = |n: &Node| elements(n) && n.name().is_some_and(|name| step.matches(name));
-            current = current.iter().flat_map(Node::children).filter(matches).collect();
+            let mut next = Vec::new();
+            for child in current.iter().flat_map(Node::children) {
+                budget.spend(1)?;
+                if elements(&child) && child.name().is_some_and(|name| step.matches(name)) {
+                    next.push(child);
+                }
+            }
+            current = next;
         }
         match &path.attribute {
             None => out.extend(current),
-            Some(test) => out.extend(
-                current.iter().flat_map(Node::attributes).filter(|a| a.name().is_some_and(|name| test.matches(name))),
-            ),
+            Some(test) => {
+                for attribute in current.iter().flat_map(Node::attributes) {
+                    budget.spend(1)?;
+                    if attribute.name().is_some_and(|name| test.matches(name)) {
+                        out.push(attribute);
+                    }
+                }
+            }
         }
     }
     out.sort();
     out.dedup();
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

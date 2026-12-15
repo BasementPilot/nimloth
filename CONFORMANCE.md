@@ -213,9 +213,11 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Pegnix error namespace `urn:pegnix:errors`: PGNX0001 limit exceeded,
   PGNX0002 unsupported, PGNX0003 malformed XML, PGNX0004 resource error,
   PGNX0005 invalid API argument, PGNX0006 invalid schema, PGNX0007 document
-  not valid against the schema.
+  not valid against the schema, PGNX0008 cancelled.
 - Evaluation limits raise `err:XPDY0130` (with a `pgnx:PGNX0001` cause):
   depth 512, sequence length 50,000,000, string length 1 GiB, stack budget 512 KiB.
+  The number of steps is not limited unless the host sets `max_steps`, which
+  also exists for validation.
 - Compilation limits raise `pgnx:PGNX0001`: stack budget 512 KiB (configurable
   with `XPathBuilder::stack_budget`), nesting 200 (parser) / 400 (compiler).
   With the default budget, release builds accept about 120 levels of nested

@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, convert_argument, strip_annotations};
-use pegnix_xdm::{Error, Item, QName, Result, Sequence};
+use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, strip_annotations};
+use pegnix_xdm::{Error, Item, QName, Result, Sequence, WorkBudget};
 
 use super::{Evaluator, Focus};
 use crate::compile::ir::Ir;
@@ -31,6 +31,10 @@ impl FunctionContext for CallContext<'_, '_> {
 
     fn limits(&self) -> &EvaluationLimits {
         self.eval.env.limits
+    }
+
+    fn budget(&self) -> &WorkBudget {
+        self.eval.env.budget
     }
 
     fn default_collation(&self) -> &str {
@@ -93,6 +97,7 @@ impl FunctionContext for CallContext<'_, '_> {
 impl Evaluator<'_> {
     /// Converts arguments to a built-in function's parameter types.
     pub(super) fn convert_arguments(
+        &self,
         function: &FunctionDefinition,
         values: Vec<Sequence>,
         spans: &[pegnix_xdm::Span],
@@ -105,7 +110,7 @@ impl Evaluator<'_> {
             .into_iter()
             .enumerate()
             .map(|(i, value)| match signature.param_type(i) {
-                Some(ty) => convert_argument(value, ty).map(|v| strip_annotations(v, ty)).map_err(|e| {
+                Some(ty) => self.convert(value, ty).map(|v| strip_annotations(v, ty)).map_err(|e| {
                     let e = if e.is("XPTY0004") {
                         Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
                     } else {
@@ -143,7 +148,7 @@ impl Evaluator<'_> {
             values.push(self.eval(arg, focus)?);
         }
         let spans: Vec<_> = args.iter().map(|a| a.span).collect();
-        let values = Self::convert_arguments(function, values, &spans)?;
+        let values = self.convert_arguments(function, values, &spans)?;
         self.invoke_builtin(function, &values, focus)
     }
 }

@@ -73,7 +73,8 @@ pub enum ErrorCategory {
     Dynamic,
     /// Malformed input documents.
     Input,
-    /// A configured implementation or resource limit was exceeded.
+    /// A configured implementation or resource limit was exceeded, or the
+    /// operation was cancelled: nothing is known about the result.
     Limit,
     /// A feature that Pegnix does not (yet) support.
     Unsupported,
@@ -97,6 +98,8 @@ pub enum PegnixCode {
     InvalidSchema,
     /// `PGNX0007`: a document is not valid against a schema.
     InvalidDocument,
+    /// `PGNX0008`: the host application cancelled the operation.
+    Cancelled,
 }
 
 impl PegnixCode {
@@ -110,12 +113,13 @@ impl PegnixCode {
             PegnixCode::InvalidArgument => "PGNX0005",
             PegnixCode::InvalidSchema => "PGNX0006",
             PegnixCode::InvalidDocument => "PGNX0007",
+            PegnixCode::Cancelled => "PGNX0008",
         }
     }
 
     fn category(self) -> ErrorCategory {
         match self {
-            PegnixCode::LimitExceeded => ErrorCategory::Limit,
+            PegnixCode::LimitExceeded | PegnixCode::Cancelled => ErrorCategory::Limit,
             PegnixCode::Unsupported => ErrorCategory::Unsupported,
             PegnixCode::MalformedXml | PegnixCode::InvalidSchema | PegnixCode::InvalidDocument => ErrorCategory::Input,
             PegnixCode::Resource | PegnixCode::InvalidArgument => ErrorCategory::Dynamic,
@@ -170,10 +174,14 @@ impl Error {
 
     /// An implementation-dependent limit exceeded during expression
     /// evaluation: `err:XPDY0130` (XPath 3.1 §2.3.5, introduced for this
-    /// purpose). Carries the Pegnix limit error as its cause.
+    /// purpose). Carries the Pegnix limit error as its cause. Its category
+    /// is [`ErrorCategory::Limit`], so that it is not taken for a failed
+    /// cast or assertion.
     pub fn dynamic_limit(message: impl Into<String>) -> Self {
         let message = message.into();
-        Self::new("XPDY0130", message.clone()).with_cause(Self::limit(message))
+        let mut error = Self::new("XPDY0130", message.clone()).with_cause(Self::limit(message));
+        error.inner.category = ErrorCategory::Limit;
+        error
     }
 
     /// An error with an arbitrary code, as raised by `fn:error`.

@@ -10,8 +10,8 @@ The XML documents, the XPath expressions and the schemas may come from an
 attacker.
 Pegnix must then neither crash, nor overflow the stack, nor run or allocate
 without bound, nor reach files, the network or the environment unless the
-host allowed it. A host that evaluates untrusted expressions still has to
-bound the total time (see "Left to the host").
+host allowed it. The total time is bounded only if the host sets a step limit
+(see "Time").
 
 All crates forbid `unsafe` and have no third-party dependencies.
 
@@ -66,14 +66,38 @@ large choices, unions of unions, chains of substitution groups, and keys.
 
 Assertions and type alternatives in a schema are XPath expressions: they
 cannot reach files or other documents, but they can take time like any other
-expression (see below).
+expression.
+
+## Time
+
+Expressions such as `for $x in 1 to 1000000, $y in 1 to 1000000 return 1` stay
+within every size limit for a long time. Two means stop them, and neither is
+active by default:
+
+- A step limit: `EvaluationLimits::max_steps` for evaluations,
+  `ValidationOptions::max_steps` for validations (including their assertions
+  and patterns), `--max-steps` on the command line. Exceeding it raises
+  `err:XPDY0130`. A million steps take up to about two seconds in a release
+  build, usually far less. Steps do not depend on the machine (ADR 0014).
+- Cancellation from another thread: `Evaluation::cancellation` and
+  `ValidationOptions::cancellation` take a `CancellationToken`. It raises
+  `pgnx:PGNX0008`.
+
+`Evaluation::evaluate_within` lets several evaluations share one `WorkBudget`.
+A single operation on a very large value (a string of many megabytes, say)
+finishes before either takes effect.
+
+Both cover evaluation and validation. Parsing documents, compiling
+expressions and building schemas have no step limit; the limits above bound
+them, and their time grows with the size of the input. Expressions evaluated
+while compiling, and default and enumerated values checked while building a
+schema, have fixed step budgets (100,000 per constant expression; 50 million
+per schema).
 
 ## Left to the host
 
-- **Time.** There is no wall-clock limit and no cancellation. Expressions
-  such as `for $x in 1 to 1000000, $y in 1 to 1000000 return 1` stay within
-  every limit for a long time. Run untrusted expressions on a thread or
-  process that can be abandoned, and lower `EvaluationLimits`.
+- **Time.** Set a step limit or use cancellation for untrusted expressions
+  and schemas (see above).
 - **Memory.** The limits apply per value, not to the total. Lower
   `max_sequence_length` and `max_string_length` for untrusted expressions,
   and bound the size of input documents before parsing.
@@ -83,7 +107,9 @@ expression (see below).
 
 ## Testing
 
-`tools/fuzz` mutates documents and expressions and reports panics and
-timeouts; `tests/integration/tests/limits.rs` covers the limits above on
+`tools/fuzz` mutates documents and expressions and reports panics,
+timeouts, and results that a step limit changes; with `-- steps` it looks for
+operations that take more time than steps;
+`tests/integration/tests/steps.rs` covers the step limit and cancellation; `tests/integration/tests/limits.rs` covers the limits above on
 threads with 2 MiB of stack; `crates/pegnix-xsd/tests/hostile.rs` covers
 schemas.

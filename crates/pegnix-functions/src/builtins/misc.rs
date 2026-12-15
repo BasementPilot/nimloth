@@ -48,12 +48,12 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("element-with-id", &["xs:string*", "node()"], "element()*", |ctx, a| {
         ids(&a[0], &target(ctx, a.get(1))?, true)
     });
-    r.add_focus("idref", &["xs:string*"], "node()*", |ctx, a| idrefs(&a[0], &target(ctx, None)?));
-    r.add("idref", &["xs:string*", "node()"], "node()*", |ctx, a| idrefs(&a[0], &target(ctx, a.get(1))?));
+    r.add_focus("idref", &["xs:string*"], "node()*", |ctx, a| idrefs(ctx, &a[0], &target(ctx, None)?));
+    r.add("idref", &["xs:string*", "node()"], "node()*", |ctx, a| idrefs(ctx, &a[0], &target(ctx, a.get(1))?));
     r.add_focus("nilled", &[], "xs:boolean?", |ctx, _| Ok(nilled(Some(&node_of(context_item(ctx)?)?))));
     r.add("nilled", &["node()?"], "xs:boolean?", |_, a| Ok(nilled(opt_node(&a[0]))));
-    r.add_focus("path", &[], "xs:string?", |ctx, _| Ok(path(Some(&node_of(context_item(ctx)?)?))));
-    r.add("path", &["node()?"], "xs:string?", |_, a| Ok(path(opt_node(&a[0]))));
+    r.add_focus("path", &[], "xs:string?", |ctx, _| path(ctx, Some(&node_of(context_item(ctx)?)?)));
+    r.add("path", &["node()?"], "xs:string?", |ctx, a| path(ctx, opt_node(&a[0])));
     // Pegnix is an XPath processor: there is no XQuery or XSLT processor
     // behind these optional functions (F&O 3.1 §16.3.1, §16.3.2).
     for params in [&["xs:string"][..], &["xs:string", "map(*)"][..]] {
@@ -98,8 +98,11 @@ fn fn_contains_token(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
     }
     for item in a[0].iter() {
         let s = item.string_value()?;
-        if s.split(is_whitespace).any(|t| !t.is_empty() && collation.equal(t, token)) {
-            return Ok(Sequence::from(true));
+        for t in s.split(is_whitespace).filter(|t| !t.is_empty()) {
+            collation.charge(t.len() + token.len(), ctx.budget())?;
+            if collation.equal(t, token) {
+                return Ok(Sequence::from(true));
+            }
         }
     }
     Ok(Sequence::from(false))
@@ -110,7 +113,9 @@ fn fn_collation_key(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seq
     // For the supported collations, ordering by the UTF-8 bytes of the
     // folded string is the collation order (UTF-8 preserves code point
     // order), and equal keys mean equal strings under the collation.
-    let key = collation.key(&string_arg(&a[0])).into_owned();
+    let text = string_arg(&a[0]);
+    collation.charge(text.len(), ctx.budget())?;
+    let key = collation.key(&text).into_owned();
     let bytes: Arc<[u8]> = Arc::from(key.into_bytes());
     Ok(Sequence::from(Item::Atomic(AtomicValue::Binary(bytes, AtomicType::Base64Binary))))
 }
@@ -256,14 +261,14 @@ fn ids(arg: &Sequence, root: &Node, element_with_id: bool) -> Result<Sequence> {
     Ok(found.into_iter().map(Item::Node).collect())
 }
 
-fn idrefs(arg: &Sequence, root: &Node) -> Result<Sequence> {
+fn idrefs(ctx: &dyn FunctionContext, arg: &Sequence, root: &Node) -> Result<Sequence> {
     let wanted: std::collections::HashSet<String> = tokens(arg)?.into_iter().collect();
     if wanted.is_empty() {
         return Ok(Sequence::empty());
     }
-    let found: Vec<Item> = root
-        .document()
-        .idref_attributes()
+    let candidates = root.document().idref_attributes();
+    ctx.budget().spend_items(candidates.len())?;
+    let found: Vec<Item> = candidates
         .into_iter()
         .filter(|a| a.string_value().split(is_whitespace).any(|t| wanted.contains(t)))
         .map(Item::Node)
@@ -284,10 +289,11 @@ fn eqname(q: &QName) -> String {
 
 /// The position of `node` among its preceding siblings of the same kind
 /// (and name, for elements and processing instructions).
-fn sibling_position(node: &Node) -> usize {
+fn sibling_position(ctx: &dyn FunctionContext, node: &Node) -> Result<usize> {
     let mut n = 1;
     if let Some(parent) = node.parent() {
         for sibling in parent.children() {
+            ctx.budget().spend(1)?;
             if sibling == *node {
                 break;
             }
@@ -296,12 +302,12 @@ fn sibling_position(node: &Node) -> usize {
             }
         }
     }
-    n
+    Ok(n)
 }
 
-fn path(node: Option<&Node>) -> Sequence {
+fn path(ctx: &dyn FunctionContext, node: Option<&Node>) -> Result<Sequence> {
     let Some(node) = node else {
-        return Sequence::empty();
+        return Ok(Sequence::empty());
     };
     let mut segments = Vec::new();
     let mut current = Some(node.clone());
@@ -310,19 +316,19 @@ fn path(node: Option<&Node>) -> Sequence {
         let segment = match n.kind() {
             NodeKind::Document => None,
             NodeKind::Element if n.parent().is_some() => {
-                Some(format!("{}[{}]", n.name().map(eqname).unwrap_or_default(), sibling_position(&n)))
+                Some(format!("{}[{}]", n.name().map(eqname).unwrap_or_default(), sibling_position(ctx, &n)?))
             }
             NodeKind::Attribute => Some(match n.name() {
                 Some(q) if q.namespace().is_some() => format!("@{}", eqname(q)),
                 Some(q) => format!("@{}", q.local_name()),
                 None => "@*".to_owned(),
             }),
-            NodeKind::Text if n.parent().is_some() => Some(format!("text()[{}]", sibling_position(&n))),
-            NodeKind::Comment if n.parent().is_some() => Some(format!("comment()[{}]", sibling_position(&n))),
+            NodeKind::Text if n.parent().is_some() => Some(format!("text()[{}]", sibling_position(ctx, &n)?)),
+            NodeKind::Comment if n.parent().is_some() => Some(format!("comment()[{}]", sibling_position(ctx, &n)?)),
             NodeKind::ProcessingInstruction if n.parent().is_some() => Some(format!(
                 "processing-instruction({})[{}]",
                 n.name().map(|q| q.local_name()).unwrap_or(""),
-                sibling_position(&n)
+                sibling_position(ctx, &n)?
             )),
             NodeKind::Namespace => Some(match n.name() {
                 Some(q) if !q.local_name().is_empty() => format!("namespace::{}", q.local_name()),
@@ -345,7 +351,7 @@ fn path(node: Option<&Node>) -> Sequence {
     } else {
         format!("{prefix}/{}", segments.join("/"))
     };
-    Sequence::from(text.as_str())
+    Ok(Sequence::from(text.as_str()))
 }
 
 #[cfg(test)]

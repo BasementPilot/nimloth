@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use pegnix_xdm::schema::{Content, Variety};
 use pegnix_xdm::stack::{DEFAULT_STACK_BUDGET, StackGuard};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, Integer, Node, QName, Result, SchemaType, namespaces};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, Integer, Node, QName, Result, SchemaType, WorkBudget, namespaces};
 
 use crate::facets::{Bound, Facet, Facets, Timezone, WhiteSpace};
 use crate::identity::Constraint;
@@ -137,7 +137,13 @@ pub(crate) struct Builder {
     guard: StackGuard,
     /// What is left for the static checks of content models.
     work: Cell<usize>,
+    /// What is left for checking default and fixed values, whose types can
+    /// have patterns and assertions.
+    value_budget: WorkBudget,
 }
+
+/// The most steps spent on the default and fixed values of a schema.
+const MAX_VALUE_STEPS: u64 = 50_000_000;
 
 /// Builds the components of all loaded schema documents.
 pub(crate) fn build(loader: Loader) -> Result<Components> {
@@ -161,6 +167,7 @@ pub(crate) fn build(loader: Loader) -> Result<Components> {
         constraint_references: Vec::new(),
         guard: StackGuard::new(DEFAULT_STACK_BUDGET),
         work: Cell::new(check::MAX_WORK),
+        value_budget: WorkBudget::new(MAX_VALUE_STEPS),
     };
     b.builtins();
     b.allocate();

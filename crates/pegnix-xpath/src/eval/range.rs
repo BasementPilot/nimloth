@@ -59,6 +59,7 @@ impl Evaluator<'_> {
         };
         let len = usize::try_from(b.len()).unwrap_or(usize::MAX);
         self.check_length(len)?;
+        self.spend(len)?;
         Ok((b.from..=b.to).map(|i| Item::Atomic(integer(i))).collect())
     }
 
@@ -105,7 +106,7 @@ impl Evaluator<'_> {
 
     fn double_argument(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<f64> {
         let value = self.eval(ir, focus)?;
-        let converted = pegnix_functions::convert_argument(
+        let converted = self.convert(
             value,
             &pegnix_xdm::types::SequenceType::atomic(AtomicType::Double, pegnix_xdm::types::Occurrence::One),
         )?;
@@ -139,7 +140,7 @@ impl Evaluator<'_> {
         let Some(bounds) = bounds else {
             return Ok(Some(false));
         };
-        for atom in other.atomize()? {
+        for atom in self.atomize(&other)? {
             // Untyped values are compared with integers as doubles (§3.7.2).
             let a = match atom.into_plain() {
                 AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
@@ -164,8 +165,8 @@ impl Evaluator<'_> {
         if let Some(b) = bounds {
             for i in b.from..=b.to {
                 self.set_local(slot, Sequence::from(integer(i)));
-                out.extend(self.eval(body, focus)?.iter().cloned());
-                self.check_length(out.len())?;
+                let value = self.eval(body, focus)?;
+                self.append(&mut out, &value)?;
             }
         }
         Ok(Sequence::from_vec(out))

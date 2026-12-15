@@ -23,6 +23,8 @@ OPTIONS:
                                  (as xs:untypedAtomic)
     -s, --schema XSD             Validate FILE against this schema and use its
                                  types in the expression; may be repeated
+        --max-steps N            Give up after N evaluation steps (by default
+                                 there is no limit)
         --explain                Print the compiled expression tree
     -h, --help                   Print this help
 
@@ -40,9 +42,18 @@ const SPECS: &[Spec] = &[
     Spec { name: "--namespace", aliases: &["-n"], takes_value: true },
     Spec { name: "--var", aliases: &["-v"], takes_value: true },
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
+    Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--explain", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
+
+/// The value of `--max-steps`.
+pub(crate) fn parse_steps(value: &str) -> Result<u64, String> {
+    match value.parse() {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err(format!("--max-steps expects a positive number, got '{value}'")),
+    }
+}
 
 fn usage_error(stderr: &mut dyn Write, message: &str) -> Status {
     let _ = writeln!(stderr, "pegnix xpath: {message}\nRun 'pegnix help xpath' for usage.");
@@ -96,7 +107,15 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         builder = builder.schema(s);
     }
     let mut variables = Vec::new();
+    let mut max_steps = u64::MAX;
     for (option, value) in parsed.options.iter().filter(|(name, _)| name != "--schema") {
+        if option == "--max-steps" {
+            match parse_steps(value) {
+                Ok(n) => max_steps = n,
+                Err(message) => return usage_error(stderr, &message),
+            }
+            continue;
+        }
         let Some((name, value)) = value.split_once('=') else {
             return usage_error(stderr, &format!("{option} expects NAME=VALUE, got '{value}'"));
         };
@@ -136,6 +155,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     let limits = pegnix::EvaluationLimits {
         max_stack_bytes: STACK_BUDGET,
         max_depth: 100_000,
+        max_steps,
         ..pegnix::EvaluationLimits::default()
     };
     // The command line may read files and see the process environment.

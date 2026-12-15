@@ -32,6 +32,14 @@ impl Integer {
     /// Maximum magnitude in bits.
     pub const MAX_BITS: u64 = 1 << 20;
 
+    /// The size in 32-bit words if the value does not fit an `i128`, else 0.
+    pub(crate) fn words(&self) -> u64 {
+        match &self.0 {
+            Repr::Small(_) => 0,
+            Repr::Big(b) => b.bits().div_ceil(32),
+        }
+    }
+
     /// Wraps an `i128`.
     pub const fn from_i128(v: i128) -> Self {
         Integer(Repr::Small(v))

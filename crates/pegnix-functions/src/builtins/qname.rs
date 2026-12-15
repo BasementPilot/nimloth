@@ -23,9 +23,12 @@ pub(super) fn register(r: &mut Registrar<'_>) {
             .unwrap_or_default()),
         _ => Ok(Sequence::empty()),
     });
-    r.add("namespace-uri-for-prefix", &["xs:string?", "element()"], "xs:anyURI?", |_, a| {
+    r.add_context("namespace-uri-for-prefix", &["xs:string?", "element()"], "xs:anyURI?", |ctx, a| {
         let prefix = opt_string(&a[0]).filter(|p| !p.is_empty());
-        let uri = opt_node(&a[1]).and_then(|e| e.lookup_namespace(prefix.as_deref()));
+        let Some(element) = opt_node(&a[1]) else {
+            return Ok(Sequence::empty());
+        };
+        let uri = element.lookup_namespace_within(prefix.as_deref(), ctx.budget())?;
         Ok(uri.map(|u| Sequence::from(AtomicValue::AnyUri(u.into()))).unwrap_or_default())
     });
     r.add("in-scope-prefixes", &["element()"], "xs:string*", |_, a| {
@@ -65,7 +68,7 @@ fn fn_qname(_: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> 
     Ok(Sequence::from(AtomicValue::QName(q)))
 }
 
-fn fn_resolve_qname(_: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
+fn fn_resolve_qname(ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
     let Some(lexical) = opt_string(&args[0]) else {
         return Ok(Sequence::empty());
     };
@@ -81,7 +84,7 @@ fn fn_resolve_qname(_: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Se
         None => (None, lexical.as_str()),
     };
     debug_assert!(is_ncname(local));
-    let uri = element.lookup_namespace(prefix);
+    let uri = element.lookup_namespace_within(prefix, ctx.budget())?;
     if prefix.is_some() && uri.is_none() {
         return Err(Error::new("FONS0004", format!("no namespace binding for prefix in '{lexical}'")));
     }

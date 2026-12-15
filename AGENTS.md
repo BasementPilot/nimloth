@@ -69,7 +69,8 @@ After each meaningful increment:
    report no failure without a known reason)
    and the fuzzer after parser/evaluator changes:
    `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
-   after schema changes also `-- schema 60000 <seed>`
+   after schema changes also `-- schema 60000 <seed>`, after new functions or
+   operators add them to `tools/fuzz/src/steps.rs` and run `-- steps`
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
 7. Update ROADMAP.md, docs/implementation-plan.md and CHANGELOG.md
 
@@ -79,6 +80,9 @@ Recursive code must either be iterative or check the measured stack budget
 run on 2 MiB test threads and catch regressions. Keep frames of recursive
 functions small (delegate match arms to helper methods). Python or other
 scripted edits on Windows must write UTF-8 with `\n` line endings.
+Work that grows with a value must take steps from the `WorkBudget`
+(`pegnix-xdm/src/budget.rs`, ADR 0014); handlers of errors must pass on those of
+the category `Limit`.
 Put specification references in comments where behaviour is subtle.
 
 ## Where things are

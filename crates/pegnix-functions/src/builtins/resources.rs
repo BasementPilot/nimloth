@@ -75,6 +75,7 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
         d
     } else {
         let bytes = resources.bytes(&absolute).ok_or_else(not_found)?.map_err(|e| Error::new("FODC0002", e))?;
+        ctx.budget().spend_text(bytes.len())?;
         let options = ParseOptions { document_uri: Some(absolute.clone()), ..ParseOptions::default() };
         let document = pegnix_xml::parse_document(&bytes, &options).map_err(|e| {
             if is_unsupported(&e) {
@@ -101,6 +102,7 @@ fn text_resource(ctx: &dyn FunctionContext, href: &str, encoding: Option<&str>) 
         .and_then(|r| r.bytes(&absolute))
         .ok_or_else(not_found)?
         .map_err(|e| Error::new("FOUT1170", e))?;
+    ctx.budget().spend_text(bytes.len())?;
     decode_text(&bytes, encoding)
 }
 

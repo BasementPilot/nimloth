@@ -3,16 +3,17 @@
 use pegnix_xdm::{AtomicValue, Item, Result, Sequence};
 
 use super::Registrar;
-use super::util::{context_item, context_node, opt_node};
+use super::util::{atomize, context_item, context_node, opt_node};
+use crate::context::FunctionContext;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
-    r.add_focus("string", &[], "xs:string", |ctx, _| string_of(&context_item(ctx)?));
-    r.add("string", &["item()?"], "xs:string", |_, args| match args[0].first() {
-        Some(item) => string_of(item),
+    r.add_focus("string", &[], "xs:string", |ctx, _| string_of(ctx, &context_item(ctx)?));
+    r.add("string", &["item()?"], "xs:string", |ctx, args| match args[0].first() {
+        Some(item) => string_of(ctx, item),
         None => Ok(Sequence::from(AtomicValue::string(""))),
     });
-    r.add_focus("data", &[], "xs:anyAtomicType*", |ctx, _| atomized(&Sequence::one(context_item(ctx)?)));
-    r.add("data", &["item()*"], "xs:anyAtomicType*", |_, args| atomized(&args[0]));
+    r.add_focus("data", &[], "xs:anyAtomicType*", |ctx, _| atomized(ctx, &Sequence::one(context_item(ctx)?)));
+    r.add("data", &["item()*"], "xs:anyAtomicType*", |ctx, args| atomized(ctx, &args[0]));
     r.add_focus("node-name", &[], "xs:QName?", |ctx, _| Ok(node_name(Some(&context_node(ctx)?))));
     r.add("node-name", &["node()?"], "xs:QName?", |_, args| Ok(node_name(opt_node(&args[0]))));
     r.add_focus("base-uri", &[], "xs:anyURI?", |ctx, _| Ok(base_uri(Some(&context_node(ctx)?))));
@@ -21,8 +22,8 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("document-uri", &["node()?"], "xs:anyURI?", |_, args| Ok(document_uri(opt_node(&args[0]))));
 }
 
-fn string_of(item: &Item) -> Result<Sequence> {
-    Ok(Sequence::from(AtomicValue::string(item.string_value()?)))
+fn string_of(ctx: &dyn FunctionContext, item: &Item) -> Result<Sequence> {
+    Ok(Sequence::from(AtomicValue::string(item.string_value_within(ctx.budget())?)))
 }
 
 fn node_name(node: Option<&pegnix_xdm::Node>) -> Sequence {
@@ -77,6 +78,6 @@ fn resolve_uri(relative: &Sequence, base: Option<String>) -> pegnix_xdm::Result<
 }
 
 /// `fn:data`: the atomized items (arrays flattened; FOTY0013 for functions).
-fn atomized(seq: &Sequence) -> pegnix_xdm::Result<Sequence> {
-    Ok(seq.atomize()?.into_iter().map(Item::Atomic).collect())
+fn atomized(ctx: &dyn FunctionContext, seq: &Sequence) -> pegnix_xdm::Result<Sequence> {
+    Ok(atomize(ctx, seq)?.into_iter().map(Item::Atomic).collect())
 }

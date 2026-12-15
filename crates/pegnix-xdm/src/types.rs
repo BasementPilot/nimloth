@@ -8,6 +8,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::atomic::AtomicType;
+use crate::budget::WorkBudget;
+use crate::error::Result;
 use crate::item::Item;
 use crate::namespaces;
 use crate::node::{Node, NodeKind};
@@ -425,6 +427,45 @@ impl SequenceType {
             None => sequence.is_empty(),
             Some(t) => self.occurrence.allows(sequence.len()) && sequence.iter().all(|i| t.matches(i)),
         }
+    }
+
+    /// Like [`SequenceType::matches`], but takes its steps from `budget`.
+    pub fn matches_within(&self, sequence: &Sequence, budget: &WorkBudget) -> Result<bool> {
+        self.spend_matching(sequence, budget)?;
+        Ok(self.matches(sequence))
+    }
+
+    fn spend_matching(&self, sequence: &Sequence, budget: &WorkBudget) -> Result<()> {
+        let members = match &self.item {
+            None => return Ok(()),
+            Some(_) if !self.occurrence.allows(sequence.len()) => return Ok(()),
+            Some(ItemType::AnyItem) => return budget.spend_items(sequence.len() / 16),
+            Some(ItemType::TypedMap(t)) => &t.1,
+            Some(ItemType::TypedArray(t)) => t,
+            Some(ItemType::TypedFunction(t)) => &t.result,
+            Some(_) => return budget.spend_items(sequence.len()),
+        };
+        // Every value in maps and arrays is looked at. The recursion is as
+        // deep as the type is nested.
+        for item in sequence.iter() {
+            budget.spend(1)?;
+            match item {
+                Item::Map(m) => {
+                    for (_, v) in m.entries() {
+                        budget.spend(1)?;
+                        members.spend_matching(v, budget)?;
+                    }
+                }
+                Item::Array(a) => {
+                    for v in a.members() {
+                        budget.spend(1)?;
+                        members.spend_matching(v, budget)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 

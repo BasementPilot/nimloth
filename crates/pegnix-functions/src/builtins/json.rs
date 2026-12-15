@@ -26,7 +26,12 @@ pub(super) fn register(r: &mut Registrar<'_>) {
 
 /// The value of an option, converted to `ty` with the function conversion
 /// rules (§1.5: wrong types raise `XPTY0004`).
-pub(super) fn option(options: Option<&Sequence>, name: &str, ty: &str) -> Result<Option<Sequence>> {
+pub(super) fn option(
+    ctx: &dyn FunctionContext,
+    options: Option<&Sequence>,
+    name: &str,
+    ty: &str,
+) -> Result<Option<Sequence>> {
     let Some(Item::Map(map)) = options.and_then(Sequence::first) else {
         return Ok(None);
     };
@@ -34,20 +39,25 @@ pub(super) fn option(options: Option<&Sequence>, name: &str, ty: &str) -> Result
         return Ok(None);
     };
     let ty = parse_sequence_type(ty).ok_or_else(|| Error::new("FOER0000", "bad option type"))?;
-    convert_argument(value.clone(), &ty).map(Some).map_err(|e| {
+    convert_argument(value.clone(), &ty, ctx.limits(), ctx.budget()).map(Some).map_err(|e| {
         if e.is("XPTY0004") { Error::new("XPTY0004", format!("option '{name}': {}", e.message())) } else { e }
     })
 }
 
-pub(crate) fn bool_option(options: Option<&Sequence>, name: &str, default: bool) -> Result<bool> {
-    Ok(match option(options, name, "xs:boolean")? {
+pub(crate) fn bool_option(
+    ctx: &dyn FunctionContext,
+    options: Option<&Sequence>,
+    name: &str,
+    default: bool,
+) -> Result<bool> {
+    Ok(match option(ctx, options, name, "xs:boolean")? {
         Some(v) => matches!(v.first(), Some(Item::Atomic(a)) if matches!(a.plain(), AtomicValue::Boolean(true))),
         None => default,
     })
 }
 
-fn string_option(options: Option<&Sequence>, name: &str) -> Result<Option<String>> {
-    Ok(option(options, name, "xs:string")?.and_then(|v| v.first().and_then(|i| i.string_value().ok())))
+fn string_option(ctx: &dyn FunctionContext, options: Option<&Sequence>, name: &str) -> Result<Option<String>> {
+    Ok(option(ctx, options, name, "xs:string")?.and_then(|v| v.first().and_then(|i| i.string_value().ok())))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,16 +76,17 @@ struct JsonOptions {
     validate: bool,
 }
 
-fn json_options(options: Option<&Sequence>, xml: bool) -> Result<JsonOptions> {
+fn json_options(ctx: &dyn FunctionContext, options: Option<&Sequence>, xml: bool) -> Result<JsonOptions> {
     // `liberal` is checked for type only: Pegnix accepts strict JSON.
-    bool_option(options, "liberal", false)?;
-    let escape = bool_option(options, "escape", false)?;
-    let fallback = option(options, "fallback", "function(xs:string) as xs:string")?.and_then(|v| v.first().cloned());
+    bool_option(ctx, options, "liberal", false)?;
+    let escape = bool_option(ctx, options, "escape", false)?;
+    let fallback =
+        option(ctx, options, "fallback", "function(xs:string) as xs:string")?.and_then(|v| v.first().cloned());
     if escape && fallback.is_some() {
         return Err(Error::new("FOJS0005", "the 'escape' and 'fallback' options cannot be combined"));
     }
-    let validate = if xml { bool_option(options, "validate", false)? } else { false };
-    let duplicates = match string_option(options, "duplicates")?.as_deref() {
+    let validate = if xml { bool_option(ctx, options, "validate", false)? } else { false };
+    let duplicates = match string_option(ctx, options, "duplicates")?.as_deref() {
         None if xml && !validate => Duplicates::Retain,
         None if xml => Duplicates::Reject,
         None => Duplicates::UseFirst,
@@ -150,7 +161,7 @@ fn duplicate_key(key: &str) -> Error {
 }
 
 pub(super) fn parse_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    let options = json_options(a.get(1), false)?;
+    let options = json_options(ctx, a.get(1), false)?;
     let Some(text) = opt_string(&a[0]) else {
         return Ok(Sequence::empty());
     };
@@ -218,7 +229,7 @@ fn fn_name(local: &str) -> QName {
 }
 
 fn fn_json_to_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    let options = json_options(a.get(1), true)?;
+    let options = json_options(ctx, a.get(1), true)?;
     if options.validate && ctx.schema().is_none() {
         return Err(Error::new("FOJS0004", "validation requires a schema (see XPathBuilder::schema)"));
     }
@@ -516,7 +527,7 @@ fn xml_to_json(root: &Node) -> Result<String> {
 }
 
 fn fn_xml_to_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    let indent = bool_option(a.get(1), "indent", false)?;
+    let indent = bool_option(ctx, a.get(1), "indent", false)?;
     let Some(node) = opt_node(&a[0]) else {
         return Ok(Sequence::empty());
     };

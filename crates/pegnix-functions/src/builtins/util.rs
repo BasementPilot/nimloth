@@ -1,7 +1,7 @@
 //! Helpers for argument access. Arguments have already passed the function
 //! conversion rules, so their shapes match the declared signature.
 
-use pegnix_xdm::{AtomicValue, Error, Item, Node, Result, Sequence, namespaces};
+use pegnix_xdm::{AtomicValue, Error, Item, Node, Result, Sequence, WorkBudget, namespaces};
 
 use crate::context::FunctionContext;
 
@@ -43,6 +43,16 @@ pub(crate) fn opt_node(arg: &Sequence) -> Option<&Node> {
     arg.first().and_then(Item::as_node)
 }
 
+/// The atomized value (`fn:data`) within the limits of the evaluation.
+pub(crate) fn atomize(ctx: &dyn FunctionContext, value: &Sequence) -> Result<Vec<AtomicValue>> {
+    value.atomize_within(ctx.budget(), ctx.limits().max_sequence_length)
+}
+
+/// The string value of the context item.
+pub(crate) fn context_string(ctx: &dyn FunctionContext) -> Result<String> {
+    context_item(ctx)?.string_value_within(ctx.budget())
+}
+
 /// Wraps a boolean result.
 pub(crate) fn boolean(b: bool) -> Result<Sequence> {
     Ok(Sequence::from(AtomicValue::Boolean(b)))
@@ -76,11 +86,20 @@ pub(crate) fn collation(ctx: &dyn FunctionContext, arg: Option<&Sequence>) -> Re
 
 /// Equality of atomic values for `fn:distinct-values`, `fn:index-of` and
 /// `fn:deep-equal`: strings compare under the collation.
-pub(crate) fn atomic_equal(c: &Collation, a: &AtomicValue, b: &AtomicValue, tz: i16) -> bool {
-    match (a.as_str(), b.as_str()) {
-        (Some(x), Some(y)) if *c != Collation::Codepoint => c.equal(x, y),
+pub(crate) fn atomic_equal(
+    c: &Collation,
+    a: &AtomicValue,
+    b: &AtomicValue,
+    tz: i16,
+    budget: &WorkBudget,
+) -> Result<bool> {
+    Ok(match (a.as_str(), b.as_str()) {
+        (Some(x), Some(y)) if *c != Collation::Codepoint => {
+            c.charge(x.len() + y.len(), budget)?;
+            c.equal(x, y)
+        }
         _ => pegnix_xdm::atomic::values_equal_for_grouping(a, b, tz),
-    }
+    })
 }
 
 /// The context item as a node, for the zero-argument forms of node

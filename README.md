@@ -102,6 +102,7 @@ cargo run --release -p qt3-runner        # needs the QT3 suite, see tests/confor
 cargo run --release -p xsd-runner        # needs the W3C XSD suite, likewise
 cargo run --release -p pegnix-bench
 cargo run --release -p pegnix-fuzz -- 400000 1   # mutation fuzzing, must report no problems
+cargo run --release -p pegnix-fuzz -- steps      # time per step of expensive operations
 ```
 
 Contributor and agent instructions: [AGENTS.md](AGENTS.md). Plan: [ROADMAP.md](ROADMAP.md).

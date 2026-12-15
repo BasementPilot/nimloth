@@ -7,8 +7,8 @@ use std::sync::Arc;
 use pegnix_functions::SchemaPattern;
 use pegnix_xdm::atomic::{DateTime, Decimal, Duration, compare, days_from_civil};
 use pegnix_xdm::chars::{collapse_whitespace, is_xml_whitespace, replace_whitespace};
-use pegnix_xdm::schema::{Resolver, SimpleType, Variety};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Result, SchemaType};
+use pegnix_xdm::schema::{SimpleType, ValueContext, Variety};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Result, SchemaType, WorkBudget};
 
 use crate::assertion::Assertion;
 
@@ -245,7 +245,7 @@ impl Facets {
 
     /// Checks the facets that apply to the value (everything but
     /// `whiteSpace` and `pattern`).
-    pub(crate) fn check_values(&self, variety: &Variety, values: &[AtomicValue]) -> Result<()> {
+    pub(crate) fn check_values(&self, variety: &Variety, values: &[AtomicValue], budget: &WorkBudget) -> Result<()> {
         let outcome = match variety {
             Variety::List(_) => self.check_lengths(values.len() as u64),
             Variety::Atomic(_) => values.iter().try_for_each(|v| self.check_atomic(v)),
@@ -258,7 +258,7 @@ impl Facets {
             }
         }
         for assertion in &self.assertions {
-            if !assertion.holds_for_value(values)? {
+            if !assertion.holds_for_value(values, budget)? {
                 return Err(Error::new("FORG0001", format!("the assertion {} is not satisfied", assertion.source())));
             }
         }
@@ -274,11 +274,11 @@ impl Facets {
         }
     }
 
-    fn check_patterns(&self, text: &str) -> Result<()> {
+    fn check_patterns(&self, text: &str, budget: &WorkBudget) -> Result<()> {
         for step in &self.patterns {
             let mut matched = false;
             for p in &step.patterns {
-                matched = matched || p.matches(text)?;
+                matched = matched || p.matches_within(text, budget)?;
             }
             if !matched {
                 return Err(Error::new(
@@ -290,11 +290,11 @@ impl Facets {
         Ok(())
     }
 
-    fn parse_text(&self, ty: &Arc<SchemaType>, text: &str, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>> {
+    fn parse_text(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<Vec<AtomicValue>> {
         if let Variety::Union(members) = &ty.variety {
             let mut found = None;
             for member in members {
-                match member.parse(text, resolve) {
+                match member.parse(text, context) {
                     Ok(values) => {
                         found = Some((member, values));
                         break;
@@ -305,34 +305,34 @@ impl Facets {
             }
             let (member, values) =
                 found.ok_or_else(|| Error::new("FORG0001", "it is not valid for any member type of the union"))?;
-            self.check_patterns(&member.normalize(text, resolve))?;
-            self.check_values(&ty.variety, &values)?;
+            self.check_patterns(&member.normalize(text, context), context.budget)?;
+            self.check_values(&ty.variety, &values, context.budget)?;
             return Ok(values);
         }
         let text = self.normalize_text(text);
-        self.check_patterns(&text)?;
+        self.check_patterns(&text, context.budget)?;
         let values = match &ty.variety {
             Variety::Atomic(builtin) => {
-                let values = SchemaType::of_atomic(*builtin).parse(&text, resolve)?;
+                let values = SchemaType::of_atomic(*builtin).parse(&text, context)?;
                 values.into_iter().map(|v| v.annotate(ty)).collect()
             }
             Variety::List(item) => {
                 let mut out = Vec::new();
                 for token in text.split(is_xml_whitespace).filter(|t| !t.is_empty()) {
-                    out.extend(item.parse(token, resolve)?);
+                    out.extend(item.parse(token, context)?);
                 }
                 out
             }
             _ => vec![AtomicValue::untyped(text.as_str())],
         };
-        self.check_values(&ty.variety, &values)?;
+        self.check_values(&ty.variety, &values, context.budget)?;
         Ok(values)
     }
 }
 
 impl SimpleType for Facets {
-    fn parse(&self, ty: &Arc<SchemaType>, text: &str, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>> {
-        self.parse_text(ty, text, resolve).map_err(|e| {
+    fn parse(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<Vec<AtomicValue>> {
+        self.parse_text(ty, text, context).map_err(|e| {
             if !e.is("FORG0001") {
                 return e;
             }
@@ -345,10 +345,19 @@ impl SimpleType for Facets {
         self.normalize_text(text)
     }
 
-    fn check_value(&self, value: &AtomicValue) -> bool {
-        self.check_atomic(value).is_ok()
-            && self.enumeration.as_ref().is_none_or(|e| e.contains(&values_key(std::slice::from_ref(value))))
-            && self.assertions.iter().all(|a| matches!(a.holds_for_value(std::slice::from_ref(value)), Ok(true)))
+    fn check_value(&self, value: &AtomicValue, context: &ValueContext<'_>) -> Result<bool> {
+        let values = std::slice::from_ref(value);
+        if self.check_atomic(value).is_err()
+            || self.enumeration.as_ref().is_some_and(|e| !e.contains(&values_key(values)))
+        {
+            return Ok(false);
+        }
+        for assertion in &self.assertions {
+            if !assertion.holds_for_value(values, context.budget)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

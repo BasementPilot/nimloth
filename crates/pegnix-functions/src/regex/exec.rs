@@ -2,14 +2,43 @@
 //! it memoizes visited (instruction, position) states, which bounds the
 //! work by the program size times the input length.
 
-use pegnix_xdm::{Error, Result};
+use pegnix_xdm::{Error, Result, WorkBudget};
 
 use super::charset::are_case_variants;
 use super::program::{Inst, Program};
 
 /// Maximum number of steps spent on one input string, summed over all the
 /// searches of `fn:replace`, `fn:tokenize` or `fn:analyze-string`.
-pub(crate) const MAX_STEPS: u64 = 300_000_000;
+const MAX_STEPS: u64 = 300_000_000;
+/// Matcher steps that count as one step of the evaluation's budget.
+const STEPS_PER_UNIT: u64 = 8;
+
+/// Counts the steps spent on one input string.
+pub(crate) struct Steps<'a> {
+    left: u64,
+    budget: &'a WorkBudget,
+}
+
+impl<'a> Steps<'a> {
+    pub(crate) fn new(budget: &'a WorkBudget) -> Self {
+        Self { left: MAX_STEPS, budget }
+    }
+
+    #[inline]
+    fn take(&mut self) -> Result<()> {
+        if self.left == 0 {
+            return Err(Error::dynamic_limit("regular expression matching takes too many steps"));
+        }
+        self.left -= 1;
+        if self.left % STEPS_PER_UNIT == 0 { self.budget.spend(1) } else { Ok(()) }
+    }
+
+    /// Takes the steps for touching `count` characters or slots.
+    fn take_block(&self, count: usize) -> Result<()> {
+        self.budget.spend(count as u64 / STEPS_PER_UNIT)
+    }
+}
+
 /// Largest dense memo (bits); larger searches use a sparse set, so the
 /// cost of a search is proportional to the states it actually visits.
 const MAX_DENSE_BITS: usize = 1 << 16;
@@ -80,8 +109,14 @@ impl Machine<'_> {
 
     /// Searches `input` from `start`; returns the capture slots of the
     /// leftmost match (`2 * groups + 2` positions, `None` when unset).
-    /// `budget` is the number of steps left; exhausting it is an error.
-    pub(crate) fn search(&self, input: &[char], start: usize, budget: &mut u64) -> Result<Option<Vec<Option<usize>>>> {
+    pub(crate) fn search(
+        &self,
+        input: &[char],
+        start: usize,
+        steps: &mut Steps<'_>,
+    ) -> Result<Option<Vec<Option<usize>>>> {
+        // Setting up the search.
+        steps.take_block(8 + 2 * self.groups + self.program.registers + self.program.counters)?;
         let insts = &self.program.insts;
         let width = input.len() - start + 1;
         let memo_bits = insts.len().saturating_mul(width);
@@ -119,10 +154,7 @@ impl Machine<'_> {
                 }
             };
             loop {
-                if *budget == 0 {
-                    return Err(Error::dynamic_limit("regular expression matching takes too many steps"));
-                }
-                *budget -= 1;
+                steps.take()?;
                 if !visited.visit((pos - start) * insts.len() + pc) {
                     break;
                 }
@@ -210,6 +242,7 @@ impl Machine<'_> {
                         match (s, e) {
                             (Some(s), Some(e)) if s != NONE && e != NONE && s <= e => {
                                 let len = e - s;
+                                steps.take_block(len)?;
                                 let ok = input.get(pos..pos + len).is_some_and(|actual| {
                                     actual.iter().zip(&input[s..e]).all(|(a, b)| self.chars_equal(*a, *b))
                                 });

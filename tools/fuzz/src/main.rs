@@ -4,16 +4,21 @@
 //!
 //! Usage: `cargo run --release -p pegnix-fuzz -- [ITERATIONS] [SEED]`, or
 //! `-- schema [ITERATIONS] [SEED]` for XML Schema only (a run without it
-//! spends a tenth of the iterations there).
+//! spends a tenth of the iterations there). `-- steps` checks that a step
+//! limit bounds the time of expensive operations.
 
 #![forbid(unsafe_code)]
 
 mod schema;
+mod steps;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
-use pegnix::{Document, EvaluationLimits, ParseOptions, XPath};
+use pegnix::{
+    Document, Error, ErrorCategory, Evaluation, EvaluationLimits, ParseOptions, Sequence, WorkBudget, XPath,
+    serialize_adaptive,
+};
 
 /// xorshift64* pseudo-random generator.
 struct Rng(u64);
@@ -303,6 +308,11 @@ fn main() {
         probe(&kind, depth, stack);
         return;
     }
+    if first.as_deref() == Some("steps") {
+        let problems = steps::run();
+        println!("{problems} problem(s) found");
+        std::process::exit(i32::from(problems > 0));
+    }
     let only_schema = first.as_deref() == Some("schema");
     let mut args = first.filter(|_| !only_schema).into_iter().chain(args);
     let iterations: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(200_000);
@@ -325,6 +335,31 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// An evaluation with as many steps as it takes must have the same outcome
+/// as one without limit; with fewer it must report the limit, and never
+/// another error or a wrong result.
+fn check_steps<'a>(evaluation: impl Fn() -> Evaluation<'a>, position: u64) -> Result<(), String> {
+    let render = |outcome: Result<Sequence, Error>| match outcome {
+        Ok(v) => v.iter().map(serialize_adaptive).collect::<Vec<_>>().join("\n"),
+        Err(e) => e.to_string(),
+    };
+    let unlimited = WorkBudget::unlimited();
+    let expected = render(evaluation().evaluate_within(&unlimited));
+    let spent = unlimited.spent();
+    let exact = render(evaluation().evaluate_within(&WorkBudget::new(spent)));
+    if exact != expected {
+        return Err(format!("{exact} with {spent} steps instead of {expected}"));
+    }
+    if spent > 0 {
+        let fewer = position % spent;
+        let outcome = evaluation().evaluate_within(&WorkBudget::new(fewer));
+        if !outcome.as_ref().is_err_and(|e| e.is("XPDY0130") && e.category() == ErrorCategory::Limit) {
+            return Err(format!("{} with {fewer} of {spent} steps", render(outcome)));
+        }
+    }
+    Ok(())
 }
 
 fn run(iterations: usize, seed: u64) -> usize {
@@ -355,21 +390,35 @@ fn run(iterations: usize, seed: u64) -> usize {
             if kind == "xml" {
                 let _ = Document::parse_with(&input, &options);
                 let _ = Document::parse_bytes(input.as_bytes(), &options);
+                Ok::<(), String>(())
             } else if let Ok(expr) = XPath::compile(&input) {
                 let _ = expr.explain();
-                let _ = expr.context().limits(limits.clone()).evaluate();
+                // What depends on the time differs between two runs.
+                if !input.contains("current-") {
+                    let position = rng.next();
+                    check_steps(|| expr.context().limits(limits.clone()), position)?;
+                    if let Some(doc) = docs.first() {
+                        check_steps(|| expr.context().document(doc).limits(limits.clone()), position)?;
+                    }
+                }
                 if let Some(doc) = &library {
                     let _ = expr.context().document(doc).limits(limits.clone()).evaluate();
                 }
                 for d in &docs {
                     let _ = expr.context().document(d).limits(limits.clone()).evaluate();
                 }
+                Ok(())
+            } else {
+                Ok(())
             }
         }));
         let elapsed = start.elapsed();
         if outcome.is_err() {
             problems += 1;
             println!("PANIC [{kind}] {input:?}");
+        } else if let Ok(Err(message)) = outcome {
+            problems += 1;
+            println!("STEPS {message} [{kind}] {input:?}");
         } else if elapsed > slow {
             problems += 1;
             println!("SLOW {elapsed:?} [{kind}] {input:?}");

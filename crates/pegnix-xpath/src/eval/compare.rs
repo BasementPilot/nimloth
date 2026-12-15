@@ -1,26 +1,41 @@
 //! General, value and node comparisons (XPath 3.1 §3.7).
 
 use pegnix_xdm::atomic::{ComparisonOp, cast_from_str, value_compare};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, Item, Node, Result, Sequence};
+use pegnix_xdm::budget::atomic_cost;
+use pegnix_xdm::{AtomicType, AtomicValue, Error, Item, Node, Result, Sequence, WorkBudget};
 
 use crate::compile::ir::NodeComparison;
 
+/// What bounds the work of a comparison.
+#[derive(Clone, Copy)]
+pub(super) struct Limits<'a> {
+    pub budget: &'a WorkBudget,
+    pub max_sequence_length: usize,
+}
+
+impl Limits<'_> {
+    fn atomize(self, value: &Sequence) -> Result<Vec<AtomicValue>> {
+        value.atomize_within(self.budget, self.max_sequence_length)
+    }
+}
+
 /// Converts an operand of a value comparison: untyped values compare as
 /// strings (§3.7.1).
-fn value_operand(seq: &Sequence) -> Result<Option<AtomicValue>> {
+fn value_operand(seq: &Sequence, limits: Limits<'_>) -> Result<Option<AtomicValue>> {
     let single = match seq.as_slice() {
         [] => return Ok(None),
         [Item::Atomic(a)] => Some(a.clone()),
-        [Item::Node(n)] if !n.document().is_typed() => Some(n.untyped_value()),
+        [Item::Node(n)] if !n.document().is_typed() => Some(n.untyped_value_within(limits.budget)?),
         _ => None,
     };
     if let Some(a) = single {
+        limits.budget.spend(atomic_cost(&a))?;
         return Ok(Some(match a.into_plain() {
             AtomicValue::UntypedAtomic(s) => AtomicValue::string(s),
             other => other,
         }));
     }
-    let mut atoms = seq.atomize()?;
+    let mut atoms = limits.atomize(seq)?;
     match atoms.len() {
         0 => Ok(None),
         1 => Ok(Some(match atoms.swap_remove(0).into_plain() {
@@ -39,9 +54,11 @@ fn compare_atomic(
     op: ComparisonOp,
     tz: i16,
     collation: Option<&pegnix_functions::Collation>,
+    budget: &WorkBudget,
 ) -> Result<bool> {
     if let (Some(c), Some(x), Some(y)) = (collation, a.as_str(), b.as_str()) {
         if !matches!(a, AtomicValue::UntypedAtomic(_)) && !matches!(b, AtomicValue::UntypedAtomic(_)) {
+            c.charge(x.len() + y.len(), budget)?;
             let ordering = c.compare_strings(x, y);
             return Ok(match op {
                 ComparisonOp::Eq => ordering.is_eq(),
@@ -63,9 +80,10 @@ pub(super) fn value(
     r: &Sequence,
     tz: i16,
     collation: Option<&pegnix_functions::Collation>,
+    limits: Limits<'_>,
 ) -> Result<Sequence> {
-    match (value_operand(l)?, value_operand(r)?) {
-        (Some(a), Some(b)) => Ok(Sequence::from(compare_atomic(&a, &b, op, tz, collation)?)),
+    match (value_operand(l, limits)?, value_operand(r, limits)?) {
+        (Some(a), Some(b)) => Ok(Sequence::from(compare_atomic(&a, &b, op, tz, collation, limits.budget)?)),
         _ => Ok(Sequence::empty()),
     }
 }
@@ -78,6 +96,7 @@ fn general_pair(
     b: &AtomicValue,
     tz: i16,
     collation: Option<&pegnix_functions::Collation>,
+    budget: &WorkBudget,
 ) -> Result<bool> {
     fn convert(untyped: &str, other: &AtomicValue) -> Result<AtomicValue> {
         match other {
@@ -104,13 +123,13 @@ fn general_pair(
                 AtomicValue::UntypedAtomic(s) => AtomicValue::string(s.clone()),
                 other => other.clone(),
             };
-            compare_atomic(&x, &y, op, tz, collation)
+            compare_atomic(&x, &y, op, tz, collation, budget)
         }
         (_, AtomicValue::UntypedAtomic(y)) => {
             let y = convert(y, a)?;
-            compare_atomic(a, &y, op, tz, collation)
+            compare_atomic(a, &y, op, tz, collation, budget)
         }
-        _ => compare_atomic(a, b, op, tz, collation),
+        _ => compare_atomic(a, b, op, tz, collation, budget),
     }
 }
 
@@ -122,15 +141,18 @@ pub(super) fn general(
     r: &Sequence,
     tz: i16,
     collation: Option<&pegnix_functions::Collation>,
+    limits: Limits<'_>,
 ) -> Result<bool> {
-    let left = l.atomize()?;
+    let left = limits.atomize(l)?;
     if left.is_empty() {
         return Ok(false);
     }
-    let right = r.atomize()?;
+    let right = limits.atomize(r)?;
     for a in &left {
+        let cost = atomic_cost(a);
         for b in &right {
-            if general_pair(op, a, b, tz, collation)? {
+            limits.budget.spend(1 + cost.max(atomic_cost(b)))?;
+            if general_pair(op, a, b, tz, collation, limits.budget)? {
                 return Ok(true);
             }
         }

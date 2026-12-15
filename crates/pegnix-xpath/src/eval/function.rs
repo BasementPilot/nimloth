@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use pegnix_functions::{CoercedFunction, FunctionDefinition, convert_argument};
+use pegnix_functions::{CoercedFunction, FunctionDefinition};
 use pegnix_xdm::schema::Variety;
 use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, QName, Result, SchemaType, Sequence};
@@ -203,7 +203,7 @@ impl Evaluator<'_> {
         let result = if self.depth > self.env.limits.max_depth || self.guard.exhausted() {
             Err(Error::dynamic_limit("function calls are nested too deeply"))
         } else {
-            self.call_item_inner(function, args)
+            self.env.budget.spend(1).and_then(|()| self.call_item_inner(function, args))
         };
         self.depth -= 1;
         result
@@ -221,11 +221,11 @@ impl Evaluator<'_> {
         }
         match function {
             Item::Map(map) => {
-                let key = single_key(&args[0])?;
+                let key = self.single_key(&args[0])?;
                 Ok(map.get(&key).cloned().unwrap_or_default())
             }
             Item::Array(array) => {
-                let position = array_index(&args[0])?;
+                let position = self.array_index(&args[0])?;
                 array_member(array, &position).cloned()
             }
             Item::Function(f) => self.call_function_item(f.as_ref(), args),
@@ -236,15 +236,14 @@ impl Evaluator<'_> {
     fn call_function_item(&mut self, f: &dyn FunctionItem, args: Vec<Sequence>) -> Result<Sequence> {
         let any = f.as_any();
         if let Some(builtin) = any.downcast_ref::<BuiltinFunction>() {
-            let values = Self::convert_arguments(&builtin.function, args, &[])?;
+            let values = self.convert_arguments(&builtin.function, args, &[])?;
             return self.invoke_builtin(&builtin.function, &values, builtin.focus.as_ref());
         }
         if let Some(closure) = any.downcast_ref::<Closure>() {
             return self.call_closure(closure, args);
         }
         if let Some(constructor) = any.downcast_ref::<ConstructorFunction>() {
-            let value =
-                convert_argument(args.into_iter().next().unwrap_or_default(), &constructor.parameter_types()[0])?;
+            let value = self.convert(args.into_iter().next().unwrap_or_default(), &constructor.parameter_types()[0])?;
             return self.cast(value, &constructor.target, true);
         }
         if let Some(partial) = any.downcast_ref::<PartialFunction>() {
@@ -256,20 +255,20 @@ impl Evaluator<'_> {
         if let Some(native) = any.downcast_ref::<pegnix_functions::NativeClosure>() {
             let mut values = native.captured.clone();
             for (a, t) in args.into_iter().zip(&native.params) {
-                values.push(convert_argument(a, t)?);
+                values.push(self.convert(a, t)?);
             }
             let mut context = super::call::CallContext { eval: self, focus: None };
             let result = (native.function)(&mut context, &values)?;
-            return convert_argument(result, &native.result);
+            return self.convert(result, &native.result);
         }
         if let Some(coerced) = any.downcast_ref::<CoercedFunction>() {
             let converted = args
                 .into_iter()
                 .zip(&coerced.test.params)
-                .map(|(a, t)| convert_argument(a, t))
+                .map(|(a, t)| self.convert(a, t))
                 .collect::<Result<Vec<_>>>()?;
             let result = self.call_item(&coerced.inner, converted)?;
-            return convert_argument(result, &coerced.test.result);
+            return self.convert(result, &coerced.test.result);
         }
         Err(Error::unsupported(format!("cannot call {f:?}")))
     }
@@ -279,7 +278,7 @@ impl Evaluator<'_> {
         let def = &closure.def;
         let mut frame = vec![Sequence::empty(); def.slots.max(args.len())];
         for (i, (value, ty)) in args.into_iter().zip(&def.params).enumerate() {
-            frame[i] = convert_argument(value, ty)?;
+            frame[i] = self.convert(value, ty)?;
         }
         for (slot, value) in &closure.captured {
             if let Some(cell) = frame.get_mut(*slot) {
@@ -289,7 +288,7 @@ impl Evaluator<'_> {
         let saved = std::mem::replace(&mut self.locals, frame);
         let result = self.eval(&def.body, None);
         self.locals = saved;
-        convert_argument(result?, &def.result)
+        self.convert(result?, &def.result)
     }
 
     /// `fn:function-lookup` (F&O §16.2.1): constructor functions and
@@ -317,30 +316,6 @@ impl Evaluator<'_> {
     }
 }
 
-/// A map key: exactly one atomic value after atomization.
-pub(crate) fn single_key(arg: &Sequence) -> Result<AtomicValue> {
-    let mut atoms = arg.atomize()?;
-    if atoms.len() != 1 {
-        return Err(Error::new(
-            "XPTY0004",
-            format!("a map key must be a single atomic value, got {} items", atoms.len()),
-        ));
-    }
-    Ok(atoms.swap_remove(0))
-}
-
-/// An array position: a single integer.
-pub(crate) fn array_index(arg: &Sequence) -> Result<pegnix_xdm::Integer> {
-    let converted = convert_argument(arg.clone(), &SequenceType::atomic(AtomicType::Integer, Occurrence::One))?;
-    match converted.first().and_then(Item::as_atomic) {
-        Some(a) if a.atomic_type().is_integer() => match a.plain() {
-            AtomicValue::Integer(i, _) => Ok(i.clone()),
-            _ => Err(Error::new("XPTY0004", "an array index must be an xs:integer")),
-        },
-        _ => Err(Error::new("XPTY0004", "an array index must be an xs:integer")),
-    }
-}
-
 /// The member at a 1-based position, or `FOAY0001`.
 pub(crate) fn array_member<'a>(
     array: &'a pegnix_xdm::XdmArray,
@@ -352,6 +327,30 @@ pub(crate) fn array_member<'a>(
 }
 
 impl Evaluator<'_> {
+    /// A map key: exactly one atomic value after atomization.
+    fn single_key(&self, arg: &Sequence) -> Result<AtomicValue> {
+        let mut atoms = self.atomize(arg)?;
+        if atoms.len() != 1 {
+            return Err(Error::new(
+                "XPTY0004",
+                format!("a map key must be a single atomic value, got {} items", atoms.len()),
+            ));
+        }
+        Ok(atoms.swap_remove(0))
+    }
+
+    /// An array position: a single integer.
+    fn array_index(&self, arg: &Sequence) -> Result<pegnix_xdm::Integer> {
+        let converted = self.convert(arg.clone(), &SequenceType::atomic(AtomicType::Integer, Occurrence::One))?;
+        match converted.first().and_then(Item::as_atomic) {
+            Some(a) if a.atomic_type().is_integer() => match a.plain() {
+                AtomicValue::Integer(i, _) => Ok(i.clone()),
+                _ => Err(Error::new("XPTY0004", "an array index must be an xs:integer")),
+            },
+            _ => Err(Error::new("XPTY0004", "an array index must be an xs:integer")),
+        }
+    }
+
     /// Evaluates a function-related IR node.
     pub(super) fn eval_function_kind(
         &mut self,
@@ -403,7 +402,8 @@ impl Evaluator<'_> {
             IrKind::MapConstructor(entries) => {
                 let mut map = pegnix_xdm::XdmMap::new();
                 for (k, v) in entries {
-                    let key = single_key(&self.eval(k, focus)?)?;
+                    let key = self.eval(k, focus)?;
+                    let key = self.single_key(&key)?;
                     let value = self.eval(v, focus)?;
                     if !map.insert_new(key.clone(), value) {
                         return Err(Error::new(
@@ -421,7 +421,10 @@ impl Evaluator<'_> {
                 } else {
                     let mut out = Vec::new();
                     for m in members {
-                        out.extend(self.eval(m, focus)?.iter().cloned().map(Sequence::one));
+                        let value = self.eval(m, focus)?;
+                        self.spend(value.len())?;
+                        out.extend(value.iter().cloned().map(Sequence::one));
+                        self.check_length(out.len())?;
                     }
                     out
                 };
@@ -437,13 +440,15 @@ impl Evaluator<'_> {
                     },
                 };
                 let keys = match key {
-                    crate::compile::ir::LookupKey::Expr(e) => Some(self.eval(e, focus)?.atomize()?),
+                    crate::compile::ir::LookupKey::Expr(e) => {
+                        let value = self.eval(e, focus)?;
+                        Some(self.atomize(&value)?)
+                    }
                     _ => None,
                 };
                 let mut out = Vec::new();
                 for target in targets.iter() {
-                    lookup(target, key, keys.as_deref(), &mut out)?;
-                    self.check_length(out.len())?;
+                    self.lookup(target, key, keys.as_deref(), &mut out)?;
                 }
                 Ok(Sequence::from_vec(out))
             }
@@ -452,56 +457,69 @@ impl Evaluator<'_> {
     }
 }
 
-/// One step of a lookup (§3.11.3.1) on a single map or array.
-fn lookup(
-    target: &Item,
-    key: &crate::compile::ir::LookupKey,
-    keys: Option<&[AtomicValue]>,
-    out: &mut Vec<Item>,
-) -> Result<()> {
-    use crate::compile::ir::LookupKey;
-    match target {
-        Item::Map(map) => match key {
-            LookupKey::Wildcard => {
-                for (_, v) in map.entries() {
-                    out.extend(v.iter().cloned());
+impl Evaluator<'_> {
+    /// One step of a lookup (§3.11.3.1) on a single map or array.
+    fn lookup(
+        &self,
+        target: &Item,
+        key: &crate::compile::ir::LookupKey,
+        keys: Option<&[AtomicValue]>,
+        out: &mut Vec<Item>,
+    ) -> Result<()> {
+        use crate::compile::ir::LookupKey;
+        match target {
+            Item::Map(map) => match key {
+                LookupKey::Wildcard => {
+                    for (_, v) in map.entries() {
+                        self.spend(1)?;
+                        self.append(out, v)?;
+                    }
                 }
-            }
-            LookupKey::Name(n) => {
-                out.extend(map.get(&AtomicValue::string(n.clone())).into_iter().flat_map(|v| v.iter().cloned()))
-            }
-            LookupKey::Integer(i) => {
-                out.extend(map.get(&AtomicValue::integer(i.clone())).into_iter().flat_map(|v| v.iter().cloned()))
-            }
-            LookupKey::Expr(_) => {
-                for k in keys.unwrap_or_default() {
-                    out.extend(map.get(k).into_iter().flat_map(|v| v.iter().cloned()));
+                LookupKey::Name(n) => {
+                    if let Some(v) = map.get(&AtomicValue::string(n.clone())) {
+                        self.append(out, v)?;
+                    }
                 }
-            }
-        },
-        Item::Array(array) => match key {
-            LookupKey::Wildcard => {
-                for m in array.members() {
-                    out.extend(m.iter().cloned());
+                LookupKey::Integer(i) => {
+                    if let Some(v) = map.get(&AtomicValue::integer(i.clone())) {
+                        self.append(out, v)?;
+                    }
                 }
-            }
-            LookupKey::Name(_) => {
-                return Err(Error::new("XPTY0004", "an array lookup requires an integer key"));
-            }
-            LookupKey::Integer(i) => out.extend(array_member(array, i)?.iter().cloned()),
-            LookupKey::Expr(_) => {
-                for k in keys.unwrap_or_default() {
-                    let index = array_index(&Sequence::from(k.clone()))?;
-                    out.extend(array_member(array, &index)?.iter().cloned());
+                LookupKey::Expr(_) => {
+                    for k in keys.unwrap_or_default() {
+                        self.spend(1)?;
+                        if let Some(v) = map.get(k) {
+                            self.append(out, v)?;
+                        }
+                    }
                 }
+            },
+            Item::Array(array) => match key {
+                LookupKey::Wildcard => {
+                    for m in array.members() {
+                        self.spend(1)?;
+                        self.append(out, m)?;
+                    }
+                }
+                LookupKey::Name(_) => {
+                    return Err(Error::new("XPTY0004", "an array lookup requires an integer key"));
+                }
+                LookupKey::Integer(i) => self.append(out, array_member(array, i)?)?,
+                LookupKey::Expr(_) => {
+                    for k in keys.unwrap_or_default() {
+                        self.spend(1)?;
+                        let index = self.array_index(&Sequence::from(k.clone()))?;
+                        self.append(out, array_member(array, &index)?)?;
+                    }
+                }
+            },
+            other => {
+                return Err(Error::new(
+                    "XPTY0004",
+                    format!("the lookup operator applies to maps and arrays, not {}", other.describe()),
+                ));
             }
-        },
-        other => {
-            return Err(Error::new(
-                "XPTY0004",
-                format!("the lookup operator applies to maps and arrays, not {}", other.describe()),
-            ));
         }
+        Ok(())
     }
-    Ok(())
 }

@@ -247,6 +247,37 @@ impl Evaluation<'_> {
         self
     }
 
+    /// Lets `token` cancel the evaluation from another thread, which then
+    /// fails with `pgnx:PGNX0008`.
+    ///
+    /// ```
+    /// use pegnix::{CancellationToken, XPath};
+    /// use std::time::Duration;
+    ///
+    /// let expression = XPath::compile("count(for $i in 1 to 1000000000 return $i)")?;
+    /// let token = CancellationToken::new();
+    /// let timer = token.clone();
+    /// std::thread::spawn(move || {
+    ///     std::thread::sleep(Duration::from_millis(20));
+    ///     timer.cancel();
+    /// });
+    /// let error = expression.context().cancellation(token).evaluate().unwrap_err();
+    /// assert_eq!(error.code().local_name(), "PGNX0008");
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    #[must_use]
+    pub fn cancellation(mut self, token: crate::CancellationToken) -> Self {
+        self.dynamic.set_cancellation(Some(token));
+        self
+    }
+
+    /// Evaluates the expression with steps from `budget`, which several
+    /// evaluations can share. It replaces `max_steps` of the limits and the
+    /// cancellation token.
+    pub fn evaluate_within(self, budget: &crate::WorkBudget) -> Result<Sequence> {
+        self.expression.compiled.evaluate_within(&self.dynamic, budget)
+    }
+
     /// Evaluates the expression.
     pub fn evaluate(self) -> Result<Sequence> {
         self.expression.compiled.evaluate(&self.dynamic)

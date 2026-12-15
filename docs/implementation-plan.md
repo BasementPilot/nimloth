@@ -10,13 +10,11 @@ exists.
 
 ## Queue
 
-1. Cancellation or a step budget for whole evaluations (docs/security.md,
-   "Left to the host").
-2. Exact UCA (DUCET) collation once `allkeys.txt` is available to
+1. Exact UCA (DUCET) collation once `allkeys.txt` is available to
    `tools/unicode-gen` (replaces the fallback of ADR 0011).
-3. IANA time zone data for the `$place` argument of `format-dateTime`.
-4. External parsed entities through `ResourceResolver`, opt-in.
-5. Fully lazy sequences, if measurements justify them.
+2. IANA time zone data for the `$place` argument of `format-dateTime`.
+3. External parsed entities through `ResourceResolver`, opt-in.
+4. Fully lazy sequences, if measurements justify them.
 
 ## Dependencies between tasks
 

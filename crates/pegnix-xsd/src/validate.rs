@@ -13,9 +13,10 @@ use std::sync::Arc;
 
 use pegnix_xdm::chars::{collapse_whitespace, is_qname, is_xml_whitespace};
 use pegnix_xdm::node::{AxisIter, NodeHandle};
+use pegnix_xdm::schema::ValueContext;
 use pegnix_xdm::{
-    AtomicType, AtomicValue, Document, DocumentBuilder, Error, ErrorCategory, Node, NodeKind, PegnixCode, QName,
-    Result, SchemaType, namespaces,
+    AtomicType, AtomicValue, CancellationToken, Document, DocumentBuilder, Error, ErrorCategory, Node, NodeKind,
+    PegnixCode, QName, Result, SchemaType, WorkBudget, namespaces,
 };
 
 use crate::content::{Attribution, State};
@@ -43,11 +44,16 @@ pub struct ValidationOptions {
     pub root: RootMode,
     /// Validation stops after this many violations.
     pub max_violations: usize,
+    /// Maximum number of steps (see [`WorkBudget`]), including those of
+    /// assertions and patterns. Unlimited (`u64::MAX`) by default.
+    pub max_steps: u64,
+    /// Cancels the validation from another thread (`pgnx:PGNX0008`).
+    pub cancellation: Option<CancellationToken>,
 }
 
 impl Default for ValidationOptions {
     fn default() -> Self {
-        ValidationOptions { root: RootMode::Strict, max_violations: 100 }
+        ValidationOptions { root: RootMode::Strict, max_violations: 100, max_steps: u64::MAX, cancellation: None }
     }
 }
 
@@ -178,6 +184,7 @@ struct IdTable {
 struct Validator<'a> {
     schema: &'a Components,
     options: &'a ValidationOptions,
+    budget: &'a WorkBudget,
     document: &'a Document,
     builder: DocumentBuilder,
     violations: Vec<Violation>,
@@ -196,9 +203,11 @@ fn message_of(e: Error) -> Result<String> {
 }
 
 pub(crate) fn validate(schema: &Components, document: &Document, options: &ValidationOptions) -> Result<Validation> {
+    let budget = WorkBudget::new(options.max_steps).with_cancellation(options.cancellation.clone());
     let mut v = Validator {
         schema,
         options,
+        budget: &budget,
         document,
         builder: DocumentBuilder::new(),
         violations: Vec::new(),
@@ -218,14 +227,17 @@ pub(crate) fn validate(schema: &Components, document: &Document, options: &Valid
     }
     v.run()?;
     v.check_ids();
+    // Reports what `resolve_prefix` left to the next step.
+    budget.spend(1)?;
     let Validator { builder, mut violations, assertions, constraints, nillable, .. } = v;
     if !violations.is_empty() {
         return Ok(Validation { document: None, violations });
     }
     let typed = builder.finish()?;
-    let mut post = PostCheck { schema, typed: &typed, violations: &mut violations, options };
+    let mut post = PostCheck { schema, typed: &typed, violations: &mut violations, options, budget: &budget };
     post.identity_constraints(&constraints, &nillable)?;
     post.assertions(&assertions)?;
+    budget.spend(1)?;
     Ok(Validation { document: Some(typed), violations })
 }
 
@@ -255,6 +267,7 @@ impl Validator<'_> {
                 if self.is_full() {
                     return Ok(());
                 }
+                self.budget.spend(1)?;
                 match frame.children.next() {
                     Some(child) if child.kind() == NodeKind::Element => {
                         let binding = self.child_binding(frame, &child)?;
@@ -334,7 +347,9 @@ impl Validator<'_> {
                 // The work per child is limited, so that for the document is
                 // proportional to its size.
                 let mut work = usize::MAX;
-                if let Some((next, attribution)) = model.step(self.schema, &current, name, &mut work)? {
+                let step = model.step(self.schema, &current, name, &mut work)?;
+                self.budget.spend_items(usize::MAX - work)?;
+                if let Some((next, attribution)) = step {
                     *state = Some(next);
                     return Ok(match attribution {
                         Attribution::Element(id) => Binding::Declared(id),
@@ -426,7 +441,7 @@ impl Validator<'_> {
         let attribute = node.attribute(Some(namespaces::XSI), "type")?;
         let text = collapse_whitespace(&attribute.string_value());
         let (prefix, local) = text.split_once(':').map_or((None, text.as_str()), |(p, l)| (Some(p), l));
-        let uri = node.lookup_namespace(prefix);
+        let uri = resolve_prefix(node, prefix, self.budget);
         if !is_qname(&text) || (prefix.is_some() && uri.is_none()) {
             self.report("cvc-elt.4.1", format!("xsi:type='{text}' is not a valid QName"), node);
             return None;
@@ -480,9 +495,11 @@ impl Validator<'_> {
             builder.set_base_uri(&base);
         }
         let mut scope = node.in_scope_namespaces();
+        self.budget.spend_items(scope.len())?;
         scope.retain(|(p, _)| p.as_deref() != Some("xml"));
         let mut attributes: Vec<(QName, String)> =
             node.attributes().filter_map(|a| a.name().map(|n| (n.clone(), a.string_value()))).collect();
+        self.budget.spend_items(inherited.len() * attributes.len().div_ceil(32))?;
         for (name, value) in inherited.iter() {
             if !attributes.iter().any(|(n, _)| n == name) {
                 let name = declare_prefix(name, &mut scope);
@@ -498,7 +515,7 @@ impl Validator<'_> {
         let tree = builder.finish()?;
         for alternative in &decl.alternatives {
             let holds = match &alternative.test {
-                Some(test) => test.holds_for_tree(&tree, &[])?,
+                Some(test) => test.holds_for_tree(&tree, &[], self.budget)?,
                 None => true,
             };
             if holds {
@@ -541,10 +558,14 @@ impl Validator<'_> {
         let schema = self.schema;
         let def = schema.type_def(ty);
         // Defaulted attributes may need namespace declarations.
-        let mut scope: Vec<(Option<String>, String)> = node.in_scope_namespaces();
-        let known = scope.len();
+        // Collecting what is in scope is expensive, defaults are rare.
+        let mut scope: Vec<(Option<String>, String)> = Vec::new();
+        let mut known = 0;
         let mut defaults: Vec<(QName, AttributeId, &ValueConstraint, bool)> = Vec::new();
-        for u in def.complex().map_or(&[][..], |c| &c.attributes) {
+        let uses = def.complex().map_or(&[][..], |c| &c.attributes);
+        // Every use is looked up among the attributes and the reverse.
+        self.budget.spend_items(uses.len() * (1 + node.attributes().count() / 16))?;
+        for u in uses {
             let decl = schema.attribute(u.decl);
             let present = node.attribute(decl.name.namespace(), decl.name.local_name()).is_some();
             if u.required && !present {
@@ -553,6 +574,11 @@ impl Validator<'_> {
             }
             if let Some(value) = u.value.as_ref().filter(|_| !present && !u.required) {
                 if decl.name.namespace() != Some(namespaces::XSI) {
+                    if known == 0 && decl.name.namespace().is_some() {
+                        scope = node.in_scope_namespaces();
+                        known = scope.len();
+                        self.budget.spend_items(known)?;
+                    }
                     defaults.push((declare_prefix(&decl.name, &mut scope), u.decl, value, u.inheritable));
                 }
             }
@@ -565,6 +591,7 @@ impl Validator<'_> {
 
         let mut handed_down: Vec<(QName, String)> = Vec::new();
         for attribute in node.attributes() {
+            self.budget.spend(1)?;
             if let Some(name) = attribute.name() {
                 if self.attribute(node, handle, name, &attribute, ty)? {
                     handed_down.push((name.clone(), attribute.string_value()));
@@ -576,7 +603,7 @@ impl Validator<'_> {
             let attribute = self.builder.last_node();
             let xdm = &schema.type_def(schema.attribute(id).ty).xdm;
             self.builder.annotate(attribute, xdm, false);
-            match xdm.parse(&value.text, &|p| node.lookup_namespace(p)) {
+            match xdm.parse(&value.text, &ValueContext::new(&|p| resolve_prefix(node, p, self.budget), self.budget)) {
                 Ok(values) if values_key(&values) == value.key => {
                     self.record_values(&values, attribute, Some(handle), node);
                 }
@@ -592,6 +619,7 @@ impl Validator<'_> {
         let inherited = if handed_down.is_empty() {
             inherited
         } else {
+            self.budget.spend_items(inherited.len() * handed_down.len().div_ceil(16))?;
             let mut all: Vec<(QName, String)> = inherited.as_ref().clone();
             all.retain(|(n, _)| !handed_down.iter().any(|(o, _)| o == n));
             all.extend(handed_down);
@@ -681,14 +709,15 @@ impl Validator<'_> {
         };
         let decl = schema.attribute(id);
         let xdm = &schema.type_def(decl.ty).xdm;
-        let resolve = |p: Option<&str>| node.lookup_namespace(p);
-        match xdm.parse(&text, &resolve) {
+        let resolve = |p: Option<&str>| resolve_prefix(node, p, self.budget);
+        let context = ValueContext::new(&resolve, self.budget);
+        match xdm.parse(&text, &context) {
             Err(e) => {
                 let message = format!("the attribute {} is not valid: {}", name.readable(), message_of(e)?);
                 self.report("cvc-attribute.3", message, node);
             }
             Ok(values) => {
-                self.builder.attribute(name.clone(), &xdm.normalize(&text, &resolve))?;
+                self.builder.attribute(name.clone(), &xdm.normalize(&text, &context))?;
                 let handle = self.builder.last_node();
                 self.builder.annotate(handle, xdm, false);
                 let fixed = [value, decl.value.as_ref()].into_iter().flatten().find(|v| v.fixed && !v.equals(&values));
@@ -742,10 +771,11 @@ impl Validator<'_> {
         match expect {
             Expect::Anything | Expect::Nothing | Expect::Nil => {}
             Expect::Text(ty) => {
-                let resolve = |p: Option<&str>| node.lookup_namespace(p);
+                let resolve = |p: Option<&str>| resolve_prefix(&node, p, self.budget);
+                let context = ValueContext::new(&resolve, self.budget);
                 let default = constraint.filter(|_| is_empty);
                 let text = default.map_or(text, |d| d.text.clone());
-                match ty.parse(&text, &resolve) {
+                match ty.parse(&text, &context) {
                     Err(e) => {
                         let message = format!("the content is not valid: {}", message_of(e)?);
                         self.report("cvc-datatype-valid", message, &node);
@@ -759,7 +789,7 @@ impl Validator<'_> {
                                 declaration.is_some_and(|d| schema.has_unspecified_values(schema.element(d).ty));
                             v.equals(&values)
                                 || (unspecified
-                                    && ty.parse(&v.text, &resolve).is_ok_and(|w| values_key(&w) == values_key(&values)))
+                                    && ty.parse(&v.text, &context).is_ok_and(|w| values_key(&w) == values_key(&values)))
                         };
                         if let Some(v) = constraint.filter(|v| v.fixed && !equals(v)) {
                             let message = format!("the element must have the value '{}'", v.text);
@@ -773,7 +803,7 @@ impl Validator<'_> {
                                 return Err(unresolvable_default(&name));
                             }
                         }
-                        self.builder.text(&ty.normalize(&text, &resolve));
+                        self.builder.text(&ty.normalize(&text, &context));
                         self.record_values(&values, handle, parent, &node);
                     }
                 }
@@ -829,6 +859,12 @@ impl Validator<'_> {
     }
 }
 
+/// The namespace for `prefix` at `node`. Running out of steps reads as "not
+/// declared" here: the next step fails, so that this is never reported.
+fn resolve_prefix(node: &Node, prefix: Option<&str>, budget: &WorkBudget) -> Option<String> {
+    node.lookup_namespace_within(prefix, budget).ok().flatten()
+}
+
 fn unresolvable_default(name: &QName) -> Error {
     Error::unsupported(format!(
         "the default value of {} is a QName whose prefix is not declared in the document",
@@ -868,6 +904,7 @@ struct PostCheck<'a> {
     typed: &'a Document,
     violations: &'a mut Vec<Violation>,
     options: &'a ValidationOptions,
+    budget: &'a WorkBudget,
 }
 
 /// The key sequences known at an element, for each constraint that a
@@ -903,12 +940,13 @@ fn merge_siblings(tables: Vec<Tables>) -> Tables {
 }
 
 /// The tables that the descendants of `ancestor` hand up to it.
-fn lift(entries: Vec<(Node, Tables)>, ancestor: &Node) -> Tables {
+fn lift(entries: Vec<(Node, Tables)>, ancestor: &Node, budget: &WorkBudget) -> Result<Tables> {
     let mut levels: std::collections::BTreeMap<usize, HashMap<Node, Vec<Tables>>> = std::collections::BTreeMap::new();
     for (node, tables) in entries {
         let mut depth = 0;
         let mut current = node.parent();
         while let Some(n) = current.filter(|n| n != ancestor) {
+            budget.spend(1)?;
             depth += 1;
             current = n.parent();
         }
@@ -917,6 +955,7 @@ fn lift(entries: Vec<(Node, Tables)>, ancestor: &Node) -> Tables {
     let mut result = Vec::new();
     while let Some((depth, nodes)) = levels.pop_last() {
         for (node, tables) in nodes {
+            budget.spend_items(tables.iter().flat_map(Tables::values).map(HashMap::len).sum())?;
             let merged = merge_siblings(tables);
             match node.parent().filter(|_| depth > 0) {
                 Some(parent) => levels.entry(depth - 1).or_default().entry(parent).or_default().push(merged),
@@ -924,7 +963,7 @@ fn lift(entries: Vec<(Node, Tables)>, ancestor: &Node) -> Tables {
             }
         }
     }
-    merge_siblings(result)
+    Ok(merge_siblings(result))
 }
 
 impl PostCheck<'_> {
@@ -954,8 +993,9 @@ impl PostCheck<'_> {
         let mut open: Vec<(Node, Tables)> = Vec::new();
         for (handle, declaration, _) in elements {
             let Some(element) = self.typed.node(*handle) else { continue };
-            let split = open.iter().position(|(n, _)| element.is_ancestor_of(n)).unwrap_or(open.len());
-            let mut tables = lift(open.split_off(split), &element);
+            // Descendants were added last.
+            let split = open.iter().rposition(|(n, _)| !element.is_ancestor_of(n)).map_or(0, |i| i + 1);
+            let mut tables = lift(open.split_off(split), &element, self.budget)?;
             let constraints = &schema.element(*declaration).constraints;
             let mut keyrefs = Vec::new();
             for id in constraints {
@@ -1006,14 +1046,14 @@ impl PostCheck<'_> {
         let is_key = constraint.kind == identity::ConstraintKind::Key;
         let name = constraint.name.readable();
         let mut out = Vec::new();
-        for target in identity::select(&constraint.selector, element) {
+        for target in identity::select(&constraint.selector, element, self.budget)? {
             if is_skipped(&target) {
                 continue;
             }
             let mut sequence = Some(String::new());
             for (i, field) in constraint.fields.iter().enumerate() {
                 let mut value = None;
-                for node in identity::select(field, &target) {
+                for node in identity::select(field, &target, self.budget)? {
                     if is_skipped(&node) {
                         continue;
                     }
@@ -1029,7 +1069,7 @@ impl PostCheck<'_> {
                         self.report("cvc-identity-constraint.4.2.3", message, &target);
                     }
                     if !node.is_nilled() {
-                        value = Some(values_key(&node.typed_value()?));
+                        value = Some(values_key(&node.typed_value_within(self.budget)?));
                     }
                 }
                 match (value, &mut sequence) {
@@ -1060,11 +1100,11 @@ impl PostCheck<'_> {
             let (Some(node), Some(complex)) = (self.typed.node(*handle), self.schema.type_def(*ty).complex()) else {
                 continue;
             };
-            let tree = copy_typed(&node)?;
+            let tree = copy_typed(&node, self.budget)?;
             let is_simple = matches!(complex.content, ContentType::Simple(_));
-            let value = if is_simple && !node.is_nilled() { node.typed_value()? } else { Vec::new() };
+            let value = if is_simple && !node.is_nilled() { node.typed_value_within(self.budget)? } else { Vec::new() };
             for assertion in &complex.assertions {
-                if !assertion.holds_for_tree(&tree, &value)? {
+                if !assertion.holds_for_tree(&tree, &value, self.budget)? {
                     let message = format!("the assertion {} is not satisfied", assertion.source());
                     self.report("cvc-assertion", message, source);
                 }
@@ -1087,16 +1127,18 @@ fn is_skipped(node: &Node) -> bool {
 /// Copies an element of a typed tree as the root of its own, without
 /// comments and processing instructions. The root itself has the type
 /// `xs:anyType`, because its validity is not known yet (§3.13.4.1).
-fn copy_typed(element: &Node) -> Result<Document> {
+fn copy_typed(element: &Node, budget: &WorkBudget) -> Result<Document> {
     let mut builder = DocumentBuilder::new();
     builder.parentless();
     if let Some(base) = element.base_uri() {
         builder.set_base_uri(&base);
     }
     let scope = element.in_scope_namespaces();
+    budget.spend_items(scope.len())?;
     let mut stack: Vec<(AxisIter, NodeHandle)> = Vec::new();
     let mut next = Some(element.clone());
     loop {
+        budget.spend(1)?;
         if let Some(node) = next.take() {
             let is_root = stack.is_empty();
             let declarations: Vec<(Option<&str>, &str)> = if is_root {
@@ -1123,6 +1165,7 @@ fn copy_typed(element: &Node) -> Result<Document> {
             }
             for a in node.attributes() {
                 let Some(name) = a.name() else { continue };
+                budget.spend(1)?;
                 builder.attribute(name.clone(), &a.string_value())?;
                 let attribute = builder.last_node();
                 if let Some(ty) = a.type_annotation().filter(|_| !is_skipped(&a)) {

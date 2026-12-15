@@ -29,7 +29,7 @@ mod sink;
 use pegnix_xdm::{Document, Result};
 
 pub use options::{ParseOptions, ResourceResolver};
-pub use output::{Method, OutputParams, indent_json, serialize_sequence};
+pub use output::{Method, OutputParams, indent_json, serialize_sequence, serialize_sequence_within};
 pub use serialize::{serialize_adaptive, serialize_node};
 pub use sink::{Attribute, Sink};
 

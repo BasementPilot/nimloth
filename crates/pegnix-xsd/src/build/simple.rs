@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use pegnix_functions::SchemaPattern;
 use pegnix_xdm::chars::collapse_whitespace;
-use pegnix_xdm::schema::Variety;
-use pegnix_xdm::{AtomicType, AtomicValue, Error, Node, Result, SchemaType};
+use pegnix_xdm::schema::{ValueContext, Variety};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Node, Result, SchemaType};
 
 use super::{Builder, Scope, Source};
 use crate::facets::{Bound, Facet, Facets, PatternStep, Timezone, WhiteSpace, is_applicable, schema_order, values_key};
@@ -247,10 +247,15 @@ impl Builder {
                     patterns.push(pattern);
                 }
                 "enumeration" => {
-                    let values = base_xdm.parse(&value, &|p| node.lookup_namespace(p)).map_err(|e| {
-                        let message = format!("the enumerated value '{value}' is not valid: {}", e.message());
-                        schema_error("enumeration-valid-restriction", message, node)
-                    })?;
+                    let values = base_xdm
+                        .parse(&value, &ValueContext::new(&|p| node.lookup_namespace(p), &self.value_budget))
+                        .map_err(|e| {
+                            if e.category() == ErrorCategory::Limit {
+                                return Error::limit(e.message());
+                            }
+                            let message = format!("the enumerated value '{value}' is not valid: {}", e.message());
+                            schema_error("enumeration-valid-restriction", message, node)
+                        })?;
                     for v in &values {
                         if let AtomicValue::Notation(name) = v.plain() {
                             if !self.schema.notations.contains(name) {
@@ -337,9 +342,11 @@ impl Builder {
             Variety::Atomic(t) => SchemaType::of_atomic(*t),
             _ => Arc::clone(base_xdm),
         };
-        let values = builtin.parse(&collapse_whitespace(text), &|_| None).map_err(|e| {
-            schema_error(&format!("{facet}-valid-restriction"), format!("invalid {facet}: {}", e.message()), node)
-        })?;
+        let values = builtin
+            .parse(&collapse_whitespace(text), &ValueContext::new(&|_| None, &self.value_budget))
+            .map_err(|e| {
+                schema_error(&format!("{facet}-valid-restriction"), format!("invalid {facet}: {}", e.message()), node)
+            })?;
         let Some(value) = values.into_iter().next() else { return Ok(()) };
         let inclusive = facet.ends_with("Inclusive");
         let is_min = facet.starts_with("min");

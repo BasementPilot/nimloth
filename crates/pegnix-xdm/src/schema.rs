@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use crate::atomic::{AtomicType, AtomicValue, cast, cast_from_str, cast_string_to_qname};
+use crate::budget::WorkBudget;
 use crate::chars::{collapse_whitespace, is_xml_whitespace, replace_whitespace};
 use crate::error::{Error, ErrorCategory, Result};
 use crate::namespaces;
@@ -20,20 +21,37 @@ use crate::qname::QName;
 /// Resolves a namespace prefix (`None`: the default namespace).
 pub type Resolver<'a> = dyn Fn(Option<&str>) -> Option<String> + 'a;
 
+/// What converting text to values needs besides the text.
+#[derive(Clone, Copy)]
+pub struct ValueContext<'a> {
+    /// The namespaces for QNames in the text.
+    pub resolve: &'a Resolver<'a>,
+    /// Bounds the work for patterns and assertions.
+    pub budget: &'a WorkBudget,
+}
+
+impl<'a> ValueContext<'a> {
+    /// Combines the two.
+    pub fn new(resolve: &'a Resolver<'a>, budget: &'a WorkBudget) -> Self {
+        Self { resolve, budget }
+    }
+}
+
 /// How text becomes values of a user-defined simple type.
 pub trait SimpleType: Send + Sync {
     /// Validates `text` against the type `ty` (this implementation's
     /// definition) and returns its typed value. Values that are not valid
     /// raise `FORG0001`.
-    fn parse(&self, ty: &Arc<SchemaType>, text: &str, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>>;
+    fn parse(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<Vec<AtomicValue>>;
 
     /// The text after the whitespace normalization of the type `ty`.
     fn normalize(&self, ty: &SchemaType, text: &str) -> String;
 
     /// Whether `value`, an instance of the built-in base type, satisfies
     /// the facets that apply to values (enumeration, bounds). Used for
-    /// values without a context-free lexical form, such as QNames.
-    fn check_value(&self, value: &AtomicValue) -> bool;
+    /// values without a context-free lexical form, such as QNames. Fails
+    /// only if a limit is exceeded.
+    fn check_value(&self, value: &AtomicValue, context: &ValueContext<'_>) -> Result<bool>;
 }
 
 /// What the values of a type look like.
@@ -189,10 +207,10 @@ impl SchemaType {
     /// The *schema normalized value* of `text`: whitespace is preserved,
     /// replaced or collapsed as the type requires. For unions the member
     /// type that accepts the text decides.
-    pub fn normalize(&self, text: &str, resolve: &Resolver<'_>) -> String {
+    pub fn normalize(&self, text: &str, context: &ValueContext<'_>) -> String {
         if let Variety::Union(members) = &self.variety {
-            return match members.iter().find(|m| m.parse(text, resolve).is_ok()) {
-                Some(m) => m.normalize(text, resolve),
+            return match members.iter().find(|m| m.parse(text, context).is_ok()) {
+                Some(m) => m.normalize(text, context),
                 None => text.to_owned(),
             };
         }
@@ -210,16 +228,17 @@ impl SchemaType {
     }
 
     /// The typed value of `text` (`FORG0001` when it is not valid).
-    pub fn parse(self: &Arc<Self>, text: &str, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>> {
+    pub fn parse(self: &Arc<Self>, text: &str, context: &ValueContext<'_>) -> Result<Vec<AtomicValue>> {
+        context.budget.spend_text(text.len())?;
         if let Some(simple) = &self.simple {
-            return simple.parse(self, text, resolve);
+            return simple.parse(self, text, context);
         }
         match &self.variety {
             Variety::Atomic(AtomicType::UntypedAtomic | AtomicType::AnyAtomic) | Variety::AnySimple | Variety::Any => {
                 Ok(vec![AtomicValue::untyped(text)])
             }
-            Variety::Atomic(AtomicType::QName) => cast_string_to_qname(text, resolve).map(|v| vec![v]),
-            Variety::Atomic(AtomicType::Notation) => match cast_string_to_qname(text, resolve)? {
+            Variety::Atomic(AtomicType::QName) => cast_string_to_qname(text, context.resolve).map(|v| vec![v]),
+            Variety::Atomic(AtomicType::Notation) => match cast_string_to_qname(text, context.resolve)? {
                 AtomicValue::QName(q) => Ok(vec![AtomicValue::Notation(q)]),
                 other => Ok(vec![other]),
             },
@@ -227,7 +246,7 @@ impl SchemaType {
             Variety::List(item) => {
                 let mut out = Vec::new();
                 for token in text.split(is_xml_whitespace).filter(|t| !t.is_empty()) {
-                    out.extend(item.parse(token, resolve)?);
+                    out.extend(item.parse(token, context)?);
                 }
                 if out.is_empty() {
                     return Err(Error::new("FORG0001", format!("{} needs at least one item", self.describe())));
@@ -236,7 +255,7 @@ impl SchemaType {
             }
             Variety::Union(members) => {
                 for member in members {
-                    match member.parse(text, resolve) {
+                    match member.parse(text, context) {
                         Err(e) if e.category() != ErrorCategory::Limit => {}
                         decided => return decided,
                     }
@@ -248,9 +267,9 @@ impl SchemaType {
     }
 
     /// Casts an atomic value to this simple type (F&O 3.1 §19.3).
-    pub fn cast(self: &Arc<Self>, value: &AtomicValue, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>> {
+    pub fn cast(self: &Arc<Self>, value: &AtomicValue, context: &ValueContext<'_>) -> Result<Vec<AtomicValue>> {
         if let AtomicValue::String(text, _) | AtomicValue::UntypedAtomic(text) = value.plain() {
-            return self.parse(text, resolve);
+            return self.parse(text, context);
         }
         match &self.variety {
             Variety::Atomic(builtin) => {
@@ -273,14 +292,14 @@ impl SchemaType {
                 if matches!(plain, AtomicValue::QName(_) | AtomicValue::Notation(_)) {
                     // QNames have no context-free lexical form to check.
                     return match &self.simple {
-                        Some(s) if !s.check_value(&plain) => Err(Error::new(
+                        Some(s) if !s.check_value(&plain, context)? => Err(Error::new(
                             "FORG0001",
                             format!("{} is not valid for {}", plain.string_value(), self.describe()),
                         )),
                         _ => Ok(vec![plain.annotate(self)]),
                     };
                 }
-                self.parse(&plain.string_value(), resolve)
+                self.parse(&plain.string_value(), context)
             }
             Variety::Union(members) => {
                 // A value of a member type is already in the value space;
@@ -290,10 +309,18 @@ impl SchemaType {
                 }
                 let mut last = None;
                 for m in members.iter().filter(|m| !matches!(m.variety, Variety::List(_))) {
-                    match m.cast(value, resolve) {
+                    match m.cast(value, context) {
                         Ok(v) => match &self.simple {
-                            Some(s) if !v.iter().all(|v| s.check_value(v)) => {}
-                            _ => return Ok(v),
+                            Some(s) => {
+                                let mut holds = true;
+                                for v in &v {
+                                    holds = holds && s.check_value(v, context)?;
+                                }
+                                if holds {
+                                    return Ok(v);
+                                }
+                            }
+                            None => return Ok(v),
                         },
                         Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
                         Err(e) => last = Some(e),
@@ -434,7 +461,8 @@ mod tests {
 
     #[test]
     fn builtin_parsing() {
-        let none = |_: Option<&str>| None;
+        let budget = WorkBudget::unlimited();
+        let none = ValueContext::new(&|_| None, &budget);
         let t = |n: &str| SchemaType::builtin(n).unwrap();
         assert_eq!(t("IDREFS").parse(" a  b ", &none).unwrap().len(), 2);
         assert!(t("IDREFS").parse(" ", &none).unwrap_err().is("FORG0001"));

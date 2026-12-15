@@ -59,6 +59,27 @@ pub(crate) fn register_all(library: &mut FunctionLibrary) -> Vec<String> {
     r.failures
 }
 
+/// Functions that look at no more than one item or member of their first
+/// argument.
+const CONSTANT_TIME: &[&str] = &[
+    "fn:boolean",
+    "fn:count",
+    "fn:empty",
+    "fn:exactly-one",
+    "fn:exists",
+    "fn:head",
+    "fn:not",
+    "fn:one-or-more",
+    "fn:unordered",
+    "fn:zero-or-one",
+    "map:contains",
+    "map:get",
+    "map:size",
+    "array:get",
+    "array:head",
+    "array:size",
+];
+
 pub(crate) struct Registrar<'a> {
     library: &'a mut FunctionLibrary,
     failures: Vec<String>,
@@ -87,7 +108,10 @@ impl Registrar<'_> {
         }
     }
 
-    fn insert(&mut self, definition: FunctionDefinition) {
+    fn insert(&mut self, mut definition: FunctionDefinition) {
+        if CONSTANT_TIME.contains(&definition.name().lexical().as_str()) {
+            definition = definition.constant_time();
+        }
         let name = definition.signature().to_string();
         if let Err(e) = self.library.register(definition) {
             self.failures.push(format!("{name}: {e}"));

@@ -3,28 +3,37 @@
 use pegnix_xdm::atomic::cast;
 use std::sync::Arc;
 
-use pegnix_xdm::schema::Variety;
+use pegnix_xdm::schema::{ValueContext, Variety};
 use pegnix_xdm::types::{FunctionTest, ItemType, SequenceType};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, Result, SchemaType, Sequence};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, Result, SchemaType, Sequence, WorkBudget};
+
+use crate::context::EvaluationLimits;
 
 /// Converts an argument value to the expected parameter type: atomization,
 /// casting of `xs:untypedAtomic`, numeric promotion and URI promotion,
-/// followed by a type check that raises `XPTY0004` on mismatch.
-pub fn convert_argument(value: Sequence, expected: &SequenceType) -> Result<Sequence> {
+/// followed by a type check that raises `XPTY0004` on mismatch. The steps
+/// are taken from `budget`.
+pub fn convert_argument(
+    value: Sequence,
+    expected: &SequenceType,
+    limits: &EvaluationLimits,
+    budget: &WorkBudget,
+) -> Result<Sequence> {
+    let atomize = |value: &Sequence| value.atomize_within(budget, limits.max_sequence_length);
     let converted = match &expected.item {
         Some(ItemType::Atomic(target)) => {
             let target = *target;
             let mut out = Vec::with_capacity(value.len());
-            for a in value.atomize()? {
+            for a in atomize(&value)? {
                 out.push(Item::Atomic(convert_atomic(a, target)?));
             }
             Sequence::from_vec(out)
         }
         Some(ItemType::Schema(target)) => {
             let mut out = Vec::with_capacity(value.len());
-            for a in value.atomize()? {
+            for a in atomize(&value)? {
                 if matches!(a, AtomicValue::UntypedAtomic(_)) {
-                    out.extend(convert_untyped(&a, target)?.into_iter().map(Item::Atomic));
+                    out.extend(convert_untyped(&a, target, budget)?.into_iter().map(Item::Atomic));
                 } else {
                     out.push(Item::Atomic(a));
                 }
@@ -33,7 +42,7 @@ pub fn convert_argument(value: Sequence, expected: &SequenceType) -> Result<Sequ
         }
         Some(ItemType::Numeric) => {
             let mut out = Vec::with_capacity(value.len());
-            for a in value.atomize()? {
+            for a in atomize(&value)? {
                 let a = match a {
                     AtomicValue::UntypedAtomic(s) => pegnix_xdm::atomic::cast_from_str(&s, AtomicType::Double)?,
                     other => other,
@@ -54,7 +63,7 @@ pub fn convert_argument(value: Sequence, expected: &SequenceType) -> Result<Sequ
         }
         _ => value,
     };
-    if expected.matches(&converted) { Ok(converted) } else { Err(type_mismatch(&converted, expected)) }
+    if expected.matches_within(&converted, budget)? { Ok(converted) } else { Err(type_mismatch(&converted, expected)) }
 }
 
 /// Function coercion of one item to a typed function test.
@@ -126,7 +135,7 @@ impl FunctionItem for CoercedFunction {
 
 /// Casts an untyped value to a user-defined type. Namespace-sensitive
 /// types would need the context of the value (`XPTY0117`).
-fn convert_untyped(value: &AtomicValue, target: &Arc<SchemaType>) -> Result<Vec<AtomicValue>> {
+fn convert_untyped(value: &AtomicValue, target: &Arc<SchemaType>, budget: &WorkBudget) -> Result<Vec<AtomicValue>> {
     fn namespace_sensitive(t: &SchemaType) -> bool {
         match &t.variety {
             Variety::Atomic(b) => matches!(b, AtomicType::QName | AtomicType::Notation),
@@ -140,7 +149,7 @@ fn convert_untyped(value: &AtomicValue, target: &Arc<SchemaType>) -> Result<Vec<
             format!("an untyped value cannot be converted to the namespace-sensitive type {}", target.describe()),
         ));
     }
-    target.cast(value, &|_| None)
+    target.cast(value, &ValueContext::new(&|_| None, budget))
 }
 
 /// The value as a built-in function sees it: functions with parameters of
@@ -218,22 +227,24 @@ mod tests {
         parse_sequence_type(s).unwrap()
     }
 
+    fn convert(value: Sequence, expected: &SequenceType) -> Result<Sequence> {
+        convert_argument(value, expected, &EvaluationLimits::default(), &WorkBudget::unlimited())
+    }
+
     #[test]
     fn promotion_and_casting() {
-        let r = convert_argument(Sequence::from(1), &t("xs:double")).unwrap();
+        let r = convert(Sequence::from(1), &t("xs:double")).unwrap();
         assert_eq!(r.first().unwrap().as_atomic().unwrap().atomic_type(), AtomicType::Double);
-        let r = convert_argument(Sequence::from(AtomicValue::untyped("2")), &t("xs:integer")).unwrap();
+        let r = convert(Sequence::from(AtomicValue::untyped("2")), &t("xs:integer")).unwrap();
         assert_eq!(r.first().unwrap().string_value().unwrap(), "2");
-        let r = convert_argument(Sequence::from(AtomicValue::untyped("2")), &t("xs:numeric?")).unwrap();
+        let r = convert(Sequence::from(AtomicValue::untyped("2")), &t("xs:numeric?")).unwrap();
         assert_eq!(r.first().unwrap().as_atomic().unwrap().atomic_type(), AtomicType::Double);
     }
 
     #[test]
     fn mismatches() {
-        assert!(convert_argument(Sequence::from("x"), &t("xs:integer")).unwrap_err().is("XPTY0004"));
-        assert!(convert_argument(Sequence::empty(), &t("xs:integer")).unwrap_err().is("XPTY0004"));
-        assert!(
-            convert_argument(Sequence::from(AtomicValue::untyped("x")), &t("xs:integer")).unwrap_err().is("FORG0001")
-        );
+        assert!(convert(Sequence::from("x"), &t("xs:integer")).unwrap_err().is("XPTY0004"));
+        assert!(convert(Sequence::empty(), &t("xs:integer")).unwrap_err().is("XPTY0004"));
+        assert!(convert(Sequence::from(AtomicValue::untyped("x")), &t("xs:integer")).unwrap_err().is("FORG0001"));
     }
 }

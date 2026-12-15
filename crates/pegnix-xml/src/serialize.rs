@@ -1,7 +1,7 @@
 //! A minimal XML serializer for nodes (XSLT and XQuery Serialization 3.1,
 //! XML output method, without indentation or character maps).
 
-use pegnix_xdm::{Node, NodeKind};
+use pegnix_xdm::{Error, Node, NodeKind, Result, WorkBudget};
 
 /// Serializes a node (and its subtree) as XML.
 ///
@@ -146,12 +146,29 @@ fn escape_attribute(s: &str, out: &mut String) {
 /// written with an explicit work list, so any depth is safe.
 pub fn serialize_adaptive(item: &pegnix_xdm::Item) -> String {
     let mut out = String::new();
+    // Without limits there is nothing that can fail.
+    let _ = adaptive(item, &mut out, usize::MAX, &WorkBudget::unlimited());
+    out
+}
+
+/// Appends the adaptive form of `item`; `err:XPDY0130` when the output
+/// exceeds `max_length` bytes.
+pub(crate) fn adaptive(
+    item: &pegnix_xdm::Item,
+    out: &mut String,
+    max_length: usize,
+    budget: &WorkBudget,
+) -> Result<()> {
     let mut pending: Vec<Task<'_>> = vec![Task::Item(item)];
     while let Some(task) = pending.pop() {
+        budget.spend(1)?;
+        if out.len() > max_length {
+            return Err(Error::dynamic_limit(format!("serialized output exceeds the limit of {max_length} bytes")));
+        }
         match task {
             Task::Text(t) => out.push_str(t),
             Task::Owned(t) => out.push_str(&t),
-            Task::Item(item) => write_adaptive(item, &mut out, &mut pending),
+            Task::Item(item) => write_adaptive(item, out, &mut pending),
             Task::Sequence(seq) => {
                 if seq.len() == 1 {
                     if let Some(item) = seq.first() {
@@ -170,7 +187,7 @@ pub fn serialize_adaptive(item: &pegnix_xdm::Item) -> String {
             }
         }
     }
-    out
+    Ok(())
 }
 
 /// Pending output of the adaptive serializer (processed last-in first-out).

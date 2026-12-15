@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::atomic::AtomicValue;
+use crate::budget::{WorkBudget, atomic_cost};
 use crate::error::{Error, Result};
 use crate::function::{FunctionItem, XdmArray, XdmMap};
 use crate::node::Node;
@@ -34,41 +35,75 @@ impl Item {
         }
     }
 
+    /// Like [`Item::string_value`], but takes its steps from `budget`.
+    pub fn string_value_within(&self, budget: &WorkBudget) -> Result<String> {
+        match self {
+            Item::Node(n) => n.string_value_within(budget),
+            other => {
+                let s = other.string_value()?;
+                budget.spend_text(s.len())?;
+                Ok(s)
+            }
+        }
+    }
+
     /// Appends the atomized value (`fn:data`) to `out`: arrays atomize to
     /// the atomized values of their members; function items and maps cannot
     /// be atomized (`FOTY0013`).
-    pub fn atomize_into(&self, out: &mut Vec<AtomicValue>) -> Result<()> {
+    pub(crate) fn atomize_into(
+        &self,
+        out: &mut Vec<AtomicValue>,
+        budget: &WorkBudget,
+        max_length: usize,
+    ) -> Result<()> {
+        let start = out.len();
         match self {
             Item::Atomic(a) => out.push(a.clone()),
-            Item::Node(n) if !n.document().is_typed() => out.push(n.untyped_value()),
-            Item::Node(n) => out.extend(n.typed_value()?),
+            Item::Node(n) if !n.document().is_typed() => out.push(n.untyped_value_within(budget)?),
+            Item::Node(n) => out.extend(n.typed_value_within(budget)?),
             Item::Array(array) => {
                 // Iterative flattening: arrays can be nested arbitrarily.
                 let mut pending: Vec<&Item> = array.members().iter().rev().flat_map(|m| m.iter().rev()).collect();
                 while let Some(item) = pending.pop() {
                     match item {
-                        Item::Array(inner) => pending.extend(inner.members().iter().rev().flat_map(|m| m.iter().rev())),
-                        other => other.atomize_into(out)?,
+                        Item::Array(inner) => {
+                            budget.spend_items(inner.len() + 1)?;
+                            pending.extend(inner.members().iter().rev().flat_map(|m| m.iter().rev()));
+                        }
+                        other => other.atomize_into(out, budget, max_length)?,
                     }
                 }
+                return Ok(());
             }
             Item::Function(_) | Item::Map(_) => {
                 return Err(Error::new("FOTY0013", format!("{} cannot be atomized", self.describe())));
             }
         }
-        Ok(())
+        if out.len() > max_length {
+            return Err(Error::dynamic_limit(format!("atomization yields more than {max_length} values")));
+        }
+        let values = &out[start..];
+        budget.spend(values.iter().fold(values.len() as u64, |sum, v| sum.saturating_add(atomic_cost(v))))
     }
 
     /// Atomizes an item that is known to yield exactly one atomic value
     /// (an atomic value or a node); other items raise `FOTY0013` or, for
     /// arrays, `XPTY0004` unless they contain exactly one atomic value.
     pub fn atomize(&self) -> Result<AtomicValue> {
+        self.atomize_within(&WorkBudget::unlimited())
+    }
+
+    /// Like [`Item::atomize`], but takes its steps from `budget`.
+    pub fn atomize_within(&self, budget: &WorkBudget) -> Result<AtomicValue> {
         match self {
-            Item::Atomic(a) => Ok(a.clone()),
-            Item::Node(n) if !n.document().is_typed() => Ok(n.untyped_value()),
+            Item::Atomic(a) => {
+                budget.spend(atomic_cost(a))?;
+                Ok(a.clone())
+            }
+            Item::Node(n) if !n.document().is_typed() => n.untyped_value_within(budget),
             _ => {
                 let mut out = Vec::new();
-                self.atomize_into(&mut out)?;
+                self.atomize_into(&mut out, budget, usize::MAX)?;
                 match out.len() {
                     1 => Ok(out.swap_remove(0)),
                     n => Err(Error::new(

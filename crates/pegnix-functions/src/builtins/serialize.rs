@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, Sequence, namespaces};
-use pegnix_xml::{Method, OutputParams, serialize_sequence};
+use pegnix_xml::{Method, OutputParams, serialize_sequence_within};
 
 use super::Registrar;
 use super::json::option;
@@ -66,10 +66,10 @@ fn qnames(seq: &Sequence) -> Vec<QName> {
 }
 
 /// Parameters given as a map (§14.1.3, Table 1).
-fn from_map(options: &Sequence) -> Result<Parameters> {
+fn from_map(ctx: &dyn FunctionContext, options: &Sequence) -> Result<Parameters> {
     let mut p = OutputParams::default();
     let mut normalization = None;
-    let get = |name: &str, ty: &str| option(Some(options), name, ty);
+    let get = |name: &str, ty: &str| option(ctx, Some(options), name, ty);
     if let Some(v) = get("method", "xs:anyAtomicType?")? {
         if let Some(a) = first_atomic(&v) {
             p.method = method("method", a)?;
@@ -285,7 +285,7 @@ fn from_element(root: &Node) -> Result<Parameters> {
 fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let params = match a.get(1).and_then(Sequence::first) {
         None => Parameters { output: OutputParams::default(), normalization: None },
-        Some(Item::Map(_)) => from_map(&a[1])?,
+        Some(Item::Map(_)) => from_map(ctx, &a[1])?,
         Some(Item::Node(n)) => from_element(n)?,
         Some(_) => return Err(Error::new("XPTY0004", "serialization parameters must be a map or an element")),
     };
@@ -298,7 +298,7 @@ fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
     if matches!(output.json_node_output_method, Method::Json | Method::Adaptive) {
         return Err(invalid_value("json-node-output-method", "json or adaptive"));
     }
-    let mut text = serialize_sequence(a[0].as_slice(), &output)?;
+    let mut text = serialize_sequence_within(a[0].as_slice(), &output, ctx.budget())?;
     if let Some(form) = params.normalization.as_deref().map(str::to_uppercase) {
         let form = match form.as_str() {
             "NONE" | "" => None,
