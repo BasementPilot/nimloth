@@ -1,0 +1,290 @@
+//! `pegnix xslt`.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use pegnix::xslt::{Outcome, ResultTree, Results, Stylesheet, TransformFunction, Transformation};
+use pegnix::{AtomicValue, Error, EvaluationLimits, Item, ParseOptions, PegnixCode, QName, Result, Sequence, uri};
+
+use crate::Status;
+use crate::args::{Parsed, Spec, parse};
+use crate::input::{load, load_schema, options, working_directory};
+use crate::xpath_command::{parse_steps, report, trace};
+
+pub(crate) const HELP: &str = "\
+Transform a document with an XSLT 3.0 stylesheet.
+
+USAGE:
+    pegnix xslt [OPTIONS] <STYLESHEET> [FILE | -]
+
+FILE (or '-' for standard input) is the document to transform. Without it the
+transformation starts with the template named xsl:initial-template.
+
+OPTIONS:
+    -o, --output FILE            Write the result to FILE instead of standard
+                                 output. The results of xsl:result-document
+                                 are written beside it or in directories below;
+                                 without this option they are an error
+    -p, --param NAME=VALUE       Set the stylesheet parameter NAME, also a
+                                 static one, to VALUE (as xs:untypedAtomic)
+    -t, --initial-template NAME  Start with a named template
+    -m, --initial-mode NAME      Start in a mode
+    -n, --namespace PREFIX=URI   Declare a prefix for these names, which can
+                                 also be given as Q{URI}LOCAL
+        --package FILE           A package for xsl:use-package; may be repeated
+    -s, --schema XSD             Validate FILE against this schema, and make it
+                                 available to xsl:import-schema; may be
+                                 repeated
+        --entities DIR           Let documents refer to external entities and
+                                 DTDs in files below the directory DIR
+        --no-assertions          Ignore xsl:assert
+        --max-steps N            Give up if reading a document, compiling or
+                                 transforming takes more than N steps (by
+                                 default there is no limit)
+    -h, --help                   Print this help
+
+Stylesheets may read files, never the network. Messages, warnings and the
+values given to fn:trace are printed to standard error.
+
+EXIT STATUS:
+    0 success, 1 error in the stylesheet or transformation, 2 usage error,
+    3 input error";
+
+const SPECS: &[Spec] = &[
+    Spec { name: "--output", aliases: &["-o"], takes_value: true },
+    Spec { name: "--param", aliases: &["-p"], takes_value: true },
+    Spec { name: "--initial-template", aliases: &["-t"], takes_value: true },
+    Spec { name: "--initial-mode", aliases: &["-m"], takes_value: true },
+    Spec { name: "--namespace", aliases: &["-n"], takes_value: true },
+    Spec { name: "--package", aliases: &[], takes_value: true },
+    Spec { name: "--schema", aliases: &["-s"], takes_value: true },
+    Spec { name: "--entities", aliases: &[], takes_value: true },
+    Spec { name: "--max-steps", aliases: &[], takes_value: true },
+    Spec { name: "--no-assertions", aliases: &[], takes_value: false },
+    Spec { name: "--help", aliases: &["-h"], takes_value: false },
+];
+
+/// What is wrong with the call, or with what it works on.
+enum Failure {
+    Usage(String),
+    Error(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Failure::Error(error)
+    }
+}
+
+/// The options that were given, in order.
+struct Given<'a> {
+    parsed: &'a Parsed,
+    namespaces: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> Given<'a> {
+    fn new(parsed: &'a Parsed) -> std::result::Result<Self, Failure> {
+        let mut given = Self { parsed, namespaces: HashMap::new() };
+        given.namespaces.insert("xsl", "http://www.w3.org/1999/XSL/Transform");
+        for text in given.all("--namespace") {
+            let (prefix, uri) = pair("--namespace", text)?;
+            given.namespaces.insert(prefix, uri);
+        }
+        Ok(given)
+    }
+
+    fn all(&self, name: &'static str) -> impl Iterator<Item = &'a str> + use<'a> {
+        self.parsed.options.iter().filter(move |(option, _)| option == name).map(|(_, value)| value.as_str())
+    }
+
+    fn last(&self, name: &'static str) -> Option<&'a str> {
+        self.all(name).last()
+    }
+
+    fn name(&self, text: &str) -> std::result::Result<QName, Failure> {
+        if let Some((uri, local)) = text.strip_prefix("Q{").and_then(|rest| rest.split_once('}')) {
+            return Ok(QName::new(Some(uri).filter(|uri| !uri.is_empty()), local));
+        }
+        let Some((prefix, local)) = text.split_once(':') else { return Ok(QName::local(text)) };
+        match self.namespaces.get(prefix) {
+            Some(uri) => Ok(QName::with_prefix(Some(prefix), Some(uri), local)),
+            None => Err(Failure::Usage(format!("the prefix of '{text}' is not declared"))),
+        }
+    }
+}
+
+fn pair<'a>(option: &str, text: &'a str) -> std::result::Result<(&'a str, &'a str), Failure> {
+    text.split_once('=').ok_or_else(|| Failure::Usage(format!("{option} expects NAME=VALUE, got '{text}'")))
+}
+
+/// The file of a result of `xsl:result-document`, which must be in the
+/// directory of the principal result or below it.
+fn place(result: &ResultTree, directory: &Path) -> Result<PathBuf> {
+    let uri = result.uri().unwrap_or_default();
+    let path = uri::file_uri_to_path(uri).map(PathBuf::from).filter(|path| {
+        path.starts_with(directory) && !path.components().any(|part| matches!(part, Component::ParentDir))
+    });
+    let message = || format!("the result {uri} is not in the directory of the principal result");
+    path.ok_or_else(|| Error::pegnix(PegnixCode::Resource, message()))
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let directory = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+    directory
+        .and_then(|()| std::fs::write(path, bytes))
+        .map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot write {}: {e}", path.display())))
+}
+
+/// Writes the results, or none if one of them cannot be serialized or has no
+/// place.
+fn deliver(results: &Results, output: Option<&Path>, stdout: &mut dyn Write) -> Result<()> {
+    let principal = results.principal().to_bytes()?;
+    let Some(output) = output else {
+        if let Some(other) = results.secondary().first() {
+            let message = format!("the result {} needs the option --output", other.uri().unwrap_or_default());
+            return Err(Error::pegnix(PegnixCode::Resource, message));
+        }
+        return stdout
+            .write_all(&principal)
+            .map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot write the result: {e}")));
+    };
+    let directory = output.parent().unwrap_or(output);
+    let mut files = Vec::new();
+    if !results.principal_is_absent() {
+        files.push((output.to_owned(), principal));
+    }
+    for result in results.secondary() {
+        files.push((place(result, directory)?, result.to_bytes()?));
+    }
+    files.iter().try_for_each(|(path, bytes)| write(path, bytes))
+}
+
+fn transform(
+    given: &Given<'_>,
+    stylesheet: &str,
+    source: Option<&str>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> std::result::Result<(), Failure> {
+    let max_steps = match given.last("--max-steps") {
+        Some(text) => parse_steps(text).map_err(Failure::Usage)?,
+        None => u64::MAX,
+    };
+    let parsing = options(given.last("--entities"), max_steps)?;
+    let mut parameters = Vec::new();
+    for text in given.all("--param") {
+        let (name, value) = pair("--param", text)?;
+        parameters.push((given.name(name)?, Sequence::one(Item::Atomic(AtomicValue::untyped(value)))));
+    }
+
+    // Stylesheets may read files and see the process environment.
+    let mut resources = pegnix::Resources::new();
+    resources.allow_file_access(true);
+    resources.expose_process_environment();
+    resources.set_entity_resolver(parsing.resolver.clone());
+    let mut builder = Stylesheet::builder().max_steps(max_steps);
+    let mut transformer = TransformFunction::new();
+    let modules = ParseOptions { line_numbers: true, ..parsing.clone() };
+    for path in given.all("--package") {
+        let package = load(path, &modules)?.root();
+        builder = builder.package(package.clone());
+        transformer = transformer.package(package);
+    }
+    for path in given.all("--schema") {
+        let schema = load(path, &parsing)?.root();
+        builder = builder.schema(&schema);
+        transformer = transformer.schema(&schema);
+    }
+    resources.set_transformer(Some(Arc::new(transformer)));
+    let resources = Arc::new(resources);
+    builder = builder.resources(Arc::clone(&resources));
+    if let Some(directory) = working_directory() {
+        // For a stylesheet from standard input.
+        builder = builder.base_uri(&directory);
+    }
+    for (name, value) in &parameters {
+        builder = builder.parameter(name.clone(), value.clone());
+    }
+    let module = load(stylesheet, &modules)?;
+    let compiled = builder.compile(&module.root())?;
+    for warning in compiled.warnings() {
+        let _ = writeln!(stderr, "warning: {warning}");
+    }
+
+    let limits = EvaluationLimits { max_depth: 100_000, max_steps, ..EvaluationLimits::default() };
+    let mut run = Transformation::new(&compiled)
+        .limits(limits)
+        .resources(resources)
+        .trace(trace)
+        .assertions(!given.parsed.flags.iter().any(|f| f == "--no-assertions"));
+    for (name, value) in parameters {
+        run = run.parameter(name, value);
+    }
+    if let Some(path) = source {
+        let mut document = load(path, &parsing)?;
+        let schemas: Vec<&str> = given.all("--schema").collect();
+        if !schemas.is_empty() {
+            document = load_schema(schemas, None, &parsing)?.validate(&document)?;
+        }
+        run = run.source(document.root());
+    }
+    match (given.last("--initial-template"), given.last("--initial-mode")) {
+        (Some(_), Some(_)) => {
+            let message = "--initial-template and --initial-mode exclude each other";
+            return Err(Failure::Usage(message.to_owned()));
+        }
+        (Some(name), None) => run = run.initial_template(given.name(name)?),
+        (None, Some(name)) => run = run.initial_mode(Some(given.name(name)?)),
+        (None, None) => {}
+    }
+    let output = given.last("--output").map(|path| std::path::absolute(path).unwrap_or_else(|_| path.into()));
+    let target = output.as_ref().map(|path| uri::file_path_to_uri(&path.display().to_string()));
+    if let Some(target) = target.or_else(working_directory) {
+        run = run.output_uri(&target);
+    }
+    let outcome = run.run();
+    tell(&outcome, stderr);
+    Ok(deliver(&outcome.into_result()?, output.as_deref(), stdout)?)
+}
+
+/// Prints messages and warnings.
+fn tell(outcome: &Outcome, stderr: &mut dyn Write) {
+    for message in outcome.messages() {
+        let _ = writeln!(stderr, "message: {}", pegnix::serialize_node(message.content()));
+    }
+    for warning in outcome.warnings() {
+        let _ = writeln!(stderr, "warning: {warning}");
+    }
+}
+
+pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> Status {
+    let usage_error = |stderr: &mut dyn Write, message: &str| {
+        let _ = writeln!(stderr, "pegnix xslt: {message}\nRun 'pegnix help xslt' for usage.");
+        Status::Usage
+    };
+    let parsed = match parse(arguments, SPECS) {
+        Ok(p) => p,
+        Err(message) => return usage_error(stderr, &message),
+    };
+    if parsed.flags.iter().any(|f| f == "--help") {
+        let _ = writeln!(stdout, "{HELP}");
+        return Status::Success;
+    }
+    let (stylesheet, source) = match parsed.positionals.as_slice() {
+        [stylesheet] => (stylesheet, None),
+        [stylesheet, source] if stylesheet == "-" && source == "-" => {
+            return usage_error(stderr, "standard input can only be read once");
+        }
+        [stylesheet, source] => (stylesheet, Some(source.as_str())),
+        [] => return usage_error(stderr, "missing stylesheet"),
+        _ => return usage_error(stderr, "too many arguments"),
+    };
+    let result = Given::new(&parsed).and_then(|given| transform(&given, stylesheet, source, stdout, stderr));
+    match result {
+        Ok(()) => Status::Success,
+        Err(Failure::Usage(message)) => usage_error(stderr, &message),
+        Err(Failure::Error(e)) => report(stderr, &e),
+    }
+}

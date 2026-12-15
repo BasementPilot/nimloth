@@ -77,7 +77,7 @@ fn usage_error(stderr: &mut dyn Write, message: &str) -> Status {
     Status::Usage
 }
 
-fn report(stderr: &mut dyn Write, error: &pegnix::Error) -> Status {
+pub(crate) fn report(stderr: &mut dyn Write, error: &pegnix::Error) -> Status {
     let _ = writeln!(stderr, "error: {error}");
     match error.category() {
         ErrorCategory::Input => Status::Input,
@@ -195,6 +195,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     resources.allow_file_access(true);
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
+    resources.set_transformer(Some(std::sync::Arc::new(pegnix::xslt::TransformFunction::new())));
     let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources)).trace(trace);
     if let Some(d) = &document {
         evaluation = evaluation.document(d);
@@ -226,7 +227,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
 }
 
 /// Prints what `fn:trace` is given to standard error.
-fn trace(value: &Sequence, label: Option<&str>) {
+pub(crate) fn trace(value: &Sequence, label: Option<&str>) {
     let items: Vec<String> = value.iter().map(serialize_adaptive).collect();
     let label = label.map(|l| format!("{l}: ")).unwrap_or_default();
     let _ = writeln!(std::io::stderr(), "trace: {label}({})", items.join(", "));

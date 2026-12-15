@@ -350,5 +350,5 @@ pub fn run() -> usize {
             println!("{elapsed:?} for {} steps ({outcome}): {name}", budget.spent());
         }
     }
-    problems
+    problems + crate::xslt::expensive(STEPS, ALLOWED)
 }

@@ -1,0 +1,143 @@
+//! Runs the program: `pegnix xslt`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+struct Files(PathBuf);
+
+fn sheet(content: &str) -> String {
+    format!(
+        "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:xs='http://www.w3.org/2001/XMLSchema' \
+         xmlns:p='urn:p' exclude-result-prefixes='#all' expand-text='yes'><xsl:output omit-xml-declaration='yes'/>{content}</xsl:stylesheet>"
+    )
+}
+
+impl Files {
+    fn new(name: &str) -> Files {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for (file, text) in [
+            ("main.xsl", sheet("<xsl:import href='sub/lib.xsl'/><xsl:param name='a' select='1'/><xsl:param name='p:b' select='2'/>\
+                <xsl:template match='/'><o>{name(*)}{$a}{$p:b}<xsl:call-template name='lib'/></o></xsl:template>\
+                <xsl:template match='/' mode='p:m'>mode</xsl:template><xsl:template name='t'>named</xsl:template>\
+                <xsl:template name='xsl:initial-template'>initial</xsl:template>")),
+            ("sub/lib.xsl", sheet("<xsl:template name='lib'>{doc('../in.xml')/*/@x}</xsl:template>")),
+            ("many.xsl", sheet("<xsl:param name='to' select='\"sub/b.xml\"'/><xsl:template match='/'>a<xsl:result-document href='{$to}'><b/></xsl:result-document></xsl:template>")),
+            ("says.xsl", sheet("<xsl:template match='/'><xsl:message>hel<b/>lo</xsl:message>{trace(1, 'l')}<xsl:assert test='0'>no</xsl:assert></xsl:template>")),
+            ("static.xsl", sheet("<xsl:param name='s' static='yes' select='0'/><xsl:template match='/'><xsl:if test='1' use-when='$s = 7'>seven</xsl:if></xsl:template>")),
+            ("loop.xsl", sheet("<xsl:template match='/'>{count((1 to 10000000) ! (. + 1))}</xsl:template>")),
+            ("bad.xsl", sheet("<xsl:template match='/'>\n<xsl:if/></xsl:template>")),
+            ("uses.xsl", sheet("<xsl:use-package name='urn:lib'/><xsl:template match='/'><xsl:call-template name='x'/></xsl:template>")),
+            ("package.xsl", sheet("<xsl:template name='x' visibility='public'>package</xsl:template>").replace("<xsl:stylesheet ", "<xsl:package name='urn:lib' ").replace("</xsl:stylesheet>", "</xsl:package>")),
+            ("typed.xsl", sheet("<xsl:import-schema/><xsl:template match='/'>{*/n instance of element(n, xs:int)}</xsl:template>")),
+            ("s.xsd", "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r'><xs:complexType><xs:sequence><xs:element name='n' type='xs:int'/></xs:sequence><xs:attribute name='x'/></xs:complexType></xs:element></xs:schema>".to_owned()),
+            ("in.xml", "<r x='y'><n>1</n></r>".to_owned()),
+            ("latin.xsl", sheet("<xsl:output encoding='ISO-8859-1'/><xsl:template match='/'><a>\u{E4}\u{20AC}</a></xsl:template>")),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        Files(dir)
+    }
+
+    fn bytes(&self, arguments: &str, input: &str) -> (i32, Vec<u8>, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pegnix"))
+            .args(arguments.split(' '))
+            .current_dir(&self.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        (output.status.code().unwrap(), output.stdout, String::from_utf8(output.stderr).unwrap().replace("\r\n", "\n"))
+    }
+
+    /// Exit status, standard output and standard error.
+    fn run(&self, arguments: &str) -> (i32, String, String) {
+        let (status, output, error) = self.bytes(arguments, "");
+        (status, String::from_utf8(output).unwrap(), error)
+    }
+
+    #[track_caller]
+    fn gives(&self, arguments: &str, expected: &str) {
+        assert_eq!(self.run(arguments), (0, expected.to_owned(), String::new()), "{arguments}");
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn transforming() {
+    let files = Files::new("xslt-transforming");
+    files.gives("xslt main.xsl in.xml", "<o>r12y</o>");
+    files.gives("xslt main.xsl", "initial");
+    files.gives("xslt -t t main.xsl", "named");
+    files.gives("xslt -m p:m -n p=urn:p main.xsl in.xml", "mode");
+    files.gives("xslt -m Q{urn:p}m main.xsl in.xml", "mode");
+    files.gives("xslt -p a=5 --param Q{urn:p}b=6 main.xsl in.xml", "<o>r56y</o>");
+    files.gives("xslt -p s=7 static.xsl in.xml", "seven");
+    files.gives("xslt --package package.xsl uses.xsl in.xml", "package");
+    files.gives("xslt -s s.xsd typed.xsl in.xml", "true");
+    let (status, output, _) = files.bytes("xslt main.xsl -", "<q/>");
+    assert_eq!((status, output.as_slice()), (0, b"<o>q12y</o>".as_slice()));
+    assert_eq!(files.bytes("xslt latin.xsl in.xml", "").1, b"<a>\xE4&#x20AC;</a>");
+}
+
+#[test]
+fn writing_files() {
+    let files = Files::new("xslt-writing");
+    let read = |name: &str| std::fs::read_to_string(files.0.join(name)).ok();
+    files.gives("xslt -o out/a.xml many.xsl in.xml", "");
+    assert_eq!((read("out/a.xml").as_deref(), read("out/sub/b.xml").as_deref()), (Some("a"), Some("<b/>")));
+    // Nothing is written outside of the directory, or without a place.
+    for (to, options) in [
+        ("../c.xml", "-o out2/a.xml "),
+        ("%2e%2e/c.xml", "-o out2/a.xml "),
+        ("http://example.com/c", "-o out2/a.xml "),
+        ("c.xml", ""),
+    ] {
+        let (status, output, error) = files.run(&format!("xslt {options}-p to={to} many.xsl in.xml"));
+        assert_eq!((status, output.as_str()), (3, ""), "{to}: {error}");
+    }
+    assert!(read("c.xml").is_none() && read("out2/a.xml").is_none());
+}
+
+#[test]
+fn messages_and_errors() {
+    let files = Files::new("xslt-messages");
+    let (status, output, error) = files.run("xslt says.xsl in.xml");
+    assert_eq!((status, output.as_str()), (1, ""));
+    assert!(error.contains("message: hel<b/>lo\n") && error.contains("trace: l: (1)\n"), "{error}");
+    assert!(error.contains("error: [XTMM9001]"), "{error}");
+    assert_eq!(files.run("xslt --no-assertions says.xsl in.xml").0, 0);
+    let (status, _, error) = files.run("xslt bad.xsl in.xml");
+    assert!(status == 1 && error.contains("[XTSE0010]") && error.contains("line 2 of file:"), "{error}");
+    let (status, _, error) = files.run("xslt --max-steps 10000 loop.xsl in.xml");
+    assert!(status == 1 && error.contains("steps"), "{error}");
+    for (status, arguments) in [
+        (2, "xslt"),
+        (2, "xslt a b c"),
+        (2, "xslt - -"),
+        (2, "xslt --other x"),
+        (2, "xslt -p a main.xsl"),
+        (2, "xslt -t q:t main.xsl"),
+        (2, "xslt -t t -m m main.xsl in.xml"),
+        (2, "xslt --max-steps 0 main.xsl"),
+        (3, "xslt none.xsl"),
+        (3, "xslt main.xsl none.xml"),
+        (1, "xslt -t none main.xsl"),
+        (1, "xslt in.xml in.xml"),
+    ] {
+        let (found, _, error) = files.run(arguments);
+        assert!(found == status && !error.is_empty(), "{arguments}: {found} {error}");
+    }
+    assert!(files.run("help xslt").1.contains("--initial-template"));
+}
