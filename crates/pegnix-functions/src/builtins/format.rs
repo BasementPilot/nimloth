@@ -8,7 +8,8 @@ use super::util::{opt_atomic, opt_string, string_arg, string_result};
 use crate::context::FunctionContext;
 use crate::format::datetime::{self, Kind};
 use crate::format::number::format_number;
-use crate::format::numbering::{format_modifier, format_unsigned, primary_token};
+use crate::format::numbering::{Style, format_modifier, format_unsigned, primary_token};
+use crate::languages;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("format-integer", &["xs:integer?", "xs:string"], "xs:string", fn_format_integer);
@@ -38,7 +39,9 @@ fn fn_format_integer(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
         None => (picture.as_str(), ""),
     };
     let numbering = primary_token(primary)?;
-    let ordinal = format_modifier(modifier)?;
+    let (ordinal, variant) = format_modifier(modifier)?;
+    // The default language is used if the requested one is not supported.
+    let language = a.get(2).and_then(opt_string).and_then(|l| languages::find(&l)).unwrap_or_else(languages::english);
     let Some(AtomicValue::Integer(value, _)) = opt_atomic(&a[0]) else {
         return string_result(ctx, String::new());
     };
@@ -47,7 +50,7 @@ fn fn_format_integer(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
         Some(d) => (true, d),
         None => (false, text.as_str()),
     };
-    let mut out = format_unsigned(digits, &numbering, ordinal);
+    let mut out = format_unsigned(digits, &numbering, Style { language, ordinal, variant });
     if negative {
         out.insert(0, '-');
     }

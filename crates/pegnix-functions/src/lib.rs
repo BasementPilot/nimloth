@@ -20,6 +20,7 @@ mod conversion;
 mod format;
 mod json;
 mod known;
+mod languages;
 mod library;
 mod regex;
 mod resources;

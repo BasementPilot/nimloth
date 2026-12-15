@@ -10,13 +10,13 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 22,110 |
+| Passed | 22,127 |
 | Failed | 0 |
 | Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 1 |
-| Not applicable (XQuery-only, optional features, other spec versions) | 9,710 |
+| Not applicable (XQuery-only, optional features, other spec versions) | 9,693 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,110 of 22,111).
+Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,127 of 22,128).
 
 The unsupported test needs the namespace axis, which XPath 3.1 allows to be
 missing. The runner lets documents load external entities and DTDs from the suite's
@@ -75,7 +75,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §16.2, §16.3, §17 | Higher-order functions, `map:` and `array:` functions, `fn:sort`, `fn:apply`, `random-number-generator` | Done | function_items, misc_functions | — |
 | XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration, schemas | Typed trees come from validation; untyped otherwise |
 | XDM | Atomic types | Done | xdm, datetime | All XSD 1.1 built-in primitive and derived atomic types; list types in casts; NOTATION abstract |
-| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | English names only (other languages output `[Language: en]`); Gregorian calendar only (`[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
+| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | Names in German, English, French, Italian and Spanish (other languages output `[Language: en]`); Gregorian calendar only (`[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
 | F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD), `contains-token` | Done | functions, regex | `FULLY-NORMALIZED` raises FOCH0003; Unicode 18.0 tables |
@@ -88,7 +88,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §16 | Context functions incl. environment variables and `default-language` | Done | functions, resources | Environment variables only when the host exposes them |
 | XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default); no validation against DTDs. W3C XML test suite: see below |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
-| F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
+| F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | Words and ordinals in German, English, French, Italian and Spanish |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` also accepts comments, a comma after the last member, strings in single quotes and keys without quotes; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
 | Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Bytes with `byte-order-mark` from `serialize_to_bytes`; `fn:serialize` gives a string |
@@ -234,8 +234,13 @@ Dynamic errors (such as division by zero) are never raised statically.
 - `random-number-generator`: SplitMix64 seeded from the seed's type and
   value; without a seed, from the (stable) current dateTime.
 - `generate-id`: `d<tree>n<index>`.
-- `format-*`: English; ordinals and words as in "twenty-first"; unknown
-  numbering sequences fall back to decimal digits.
+- `format-*`: the languages `de`, `en`, `es`, `fr` and `it`, with names and
+  number words of the Unicode CLDR 49 (ADR 0018); regions such as `de-AT` make no
+  difference. The default language is `en`. Text in parentheses of a modifier:
+  `o(-er)` is the form whose word for 1 ends in `er`, `o(%spellout-ordinal)`
+  names a rule set of the CLDR, and anything else is ignored. Numbers from
+  10^18 (English: 10^21) and unknown numbering sequences fall back to decimal
+  digits.
 - `parse-json` numbers become `xs:double`; `liberal=true` accepts
   comments (`//`, `/* */`), a comma after the last member, strings in single
   quotes and keys without quotes.

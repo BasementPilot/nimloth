@@ -71,13 +71,132 @@ fn format_dates() {
         "format-dateTime(xs:dateTime('2002-12-31T15:58:45-05:00'), '[H01]:[m01] [Z] [z]')",
         "15:58 -05:00 GMT-05:00",
     );
-    assert_eval("format-date(xs:date('2002-12-31'), '[Y]', 'de', (), ())", "[Language: en]2002");
+    assert_eval("format-date(xs:date('2002-12-31'), '[Y]', 'nl', (), ())", "[Language: en]2002");
     assert_eval("format-date(xs:date('2002-12-31'), '[Y]', (), 'OS', ())", "[Calendar: AD]2002");
     assert_eval("format-date((), '[Y]')", "");
     assert_error("format-date(xs:date('2002-12-31'), '[H]')", "FOFD1350");
     assert_error("format-date(xs:date('2002-12-31'), '[Q]')", "FOFD1340");
     assert_error("format-date(xs:date('2002-12-31'), '[Y', (), (), ())", "FOFD1340");
     assert_error("format-date(xs:date('2002-12-31'), '[Y]', (), 'NOSUCH', ())", "FOFD1340");
+}
+
+#[track_caller]
+fn integer(n: &str, picture: &str, language: &str, expected: &str) {
+    assert_eval(&format!("format-integer({n}, '{picture}', '{language}')"), expected);
+}
+
+#[test]
+fn integers_in_other_languages() {
+    integer("0", "w", "de", "null");
+    integer("21", "w", "de", "einundzwanzig");
+    integer("1234567", "w", "de", "eine million zweihundertvierunddreißigtausendfünfhundertsiebenundsechzig");
+    integer("30", "W", "de", "DREISSIG");
+    integer("2000000", "Ww", "de-AT", "Zwei Millionen");
+    integer("71", "w", "fr", "soixante-et-onze");
+    integer("80", "w", "fr", "quatre-vingts");
+    integer("81", "Ww", "FR", "Quatre-Vingt-Un");
+    integer("200", "w", "fr", "deux cents");
+    integer("203", "w", "fr", "deux cent trois");
+    integer("1000", "w", "fr", "mille");
+    integer("26", "w", "es", "veintiséis");
+    integer("101", "w", "es", "ciento uno");
+    integer("1600", "w", "es", "mil seiscientos");
+    integer("23", "w", "it", "ventitré");
+    integer("128", "w", "it", "centoventotto");
+    integer("2000", "w", "it", "duemila");
+    integer("-5", "w", "it", "-cinque");
+    // Languages without data use the default language.
+    integer("2", "w", "nl", "two");
+    integer("2", "w", "", "two");
+    integer("2", "w", "dex", "two");
+    // Numbers without words are written in digits.
+    integer("1000000000000000000", "w", "de", "1000000000000000000");
+    integer("999999999999999999999999999999999999999999", "w;o", "fr", "999999999999999999999999999999999999999999e");
+}
+
+#[test]
+fn ordinals_in_other_languages() {
+    integer("3", "w;o", "de", "dritte");
+    integer("120", "w;o", "de", "einhundertzwanzigste");
+    integer("1", "w;o", "fr", "premier");
+    integer("21", "w;o", "fr", "vingt-et-unième");
+    integer("22", "w;o", "es", "vigésimo segundo");
+    integer("33", "w;o", "it", "trentatreesimo");
+    integer("1", "1;o", "de", "1.");
+    integer("1234", "#.##0;o", "de", "1.234.");
+    integer("1", "1;o", "fr", "1er");
+    integer("2", "1;o", "fr", "2e");
+    integer("1001", "1;o", "fr", "1001e");
+    integer("2", "1;o", "es", "2.º");
+    integer("2", "1;o", "it", "2º");
+}
+
+#[test]
+fn forms_of_words() {
+    // F&O §4.6.1: the ending of the word for one.
+    for (ending, word) in
+        [("-e", "siebte"), ("-er", "siebter"), ("-es", "siebtes"), ("-en", "siebten"), ("-em", "siebtem")]
+    {
+        integer("7", &format!("w;o({ending})"), "de", word);
+    }
+    integer("1", "w;c(-e)", "de", "eine");
+    integer("1", "w;c(-s)", "de", "eins");
+    integer("1", "w;c(-ein)", "de", "ein");
+    integer("200", "w;c(-a)", "es", "doscientas");
+    integer("2", "w;o(-a)", "es", "segunda");
+    integer("1", "w;o(-er)", "es", "primer");
+    integer("21", "w;c(-e)", "fr", "vingt-et-une");
+    integer("1", "1;o(-ère)", "fr", "1re");
+    integer("2", "1;o(-a)", "es", "2.ª");
+    integer("2", "1;o(-as)", "es", "2.ᵃˢ");
+    integer("2", "1;o(-a)", "it", "2ª");
+    // Rule sets of the CLDR.
+    integer("20", "Ww;o(%spellout-ordinal)", "de", "Zwanzigste");
+    integer("1984", "w;c(%spellout-numbering-year)", "de", "neunzehnhundertvierundachtzig");
+    integer("1984", "w;c(%spellout-numbering-year)", "en", "nineteen eighty-four");
+    integer("1905", "w;c(%spellout-numbering-year)", "en", "nineteen oh-five");
+    integer("123", "w;c(%spellout-cardinal-verbose)", "en", "one hundred and twenty-three");
+    integer("5", "w;o(%spellout-ordinal-feminine)", "it", "quinta");
+    integer("5", "1;o(%digits-ordinal-feminine)", "it", "5ª");
+    integer("5", "1;o(%spellout-ordinal-feminine)", "it", "5ª");
+    // Unknown forms and private rule sets are ignored.
+    integer("7", "w;o(-xyz)", "de", "siebte");
+    integer("7", "w;o(er)", "de", "siebte");
+    integer("7", "w;o(%spellout-nonsense)", "de", "siebte");
+    integer("7", "w;o(%%et-un)", "fr", "septième");
+    integer("7", "1;c(-e)", "fr", "7");
+}
+
+#[track_caller]
+fn date(value: &str, picture: &str, language: &str, expected: &str) {
+    assert_eval(&format!("format-dateTime(xs:dateTime('{value}'), '{picture}', '{language}', (), ())"), expected);
+}
+
+#[test]
+fn dates_in_other_languages() {
+    let d = "2026-03-01T15:00:00";
+    date(d, "[FNn], [D1o] [MNn] [Y]", "de", "Sonntag, 1. März 2026");
+    date(d, "[Fn] [D1o] [Mn] [Y]", "fr", "dimanche 1er mars 2026");
+    date(d, "[Fn], [D] de [Mn] de [Y]", "es", "domingo, 1 de marzo de 2026");
+    date(d, "[Fn] [D1o] [Mn] [Y]", "it-CH", "domenica 1º marzo 2026");
+    date(d, "[FNn], [D1o] [MNn]", "en-GB", "Sunday, 1st March");
+    date(d, "[Dwo] [MN]", "de", "erste MÄRZ");
+    // Usual abbreviations; names without a fitting one are cut.
+    date(d, "[MNn,*-3] [FNn,*-2]", "de", "Mär So");
+    date(d, "[FNn,3-3]", "de", "Son");
+    date("2026-09-01T00:00:00", "[MNn,*-4] [MNn,*-3] [MNn,*-5]", "de", "Sept Sep Sept");
+    date("2026-07-01T00:00:00", "[Mn,*-5] [Mn,*-3]", "fr", "juil jui");
+    date("2026-05-01T00:00:00", "[MNn,5-9]|", "de", "Mai  |");
+    // Halves of the day and eras.
+    date(d, "[h] [PN]", "de", "3 PM");
+    date(d, "[Pn]", "es", "p.\u{202f}m.");
+    date(d, "[Pn,*-2]", "es", "pm");
+    date(d, "[Y] [ENn]", "de", "2026 n. Chr.");
+    date(d, "[EN]", "it", "D.C.");
+    date("-0043-03-15T12:00:00", "[ENn]", "fr", "av. J.-C.");
+    // Languages without data.
+    date(d, "[MNn]", "nl", "[Language: en]March");
+    date(d, "[MNn]", "eng", "[Language: en]March");
 }
 
 /// Formats with `[Y0001]-[M01]-[D01]T[H01]:[m01] [Z] [ZN]` at a place.

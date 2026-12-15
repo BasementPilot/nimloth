@@ -4,6 +4,13 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (languages)
+- `fn:format-integer`, `fn:format-date`, `fn:format-dateTime` and
+  `fn:format-time` support German, French, Italian and Spanish besides English:
+  names, number words and ordinals of the Unicode CLDR 49.
+- Forms of words: `format-integer(2, 'w;o(-er)', 'de')` is `zweiter`, and
+  `o(%spellout-ordinal-feminine)` names a rule set of the CLDR.
+
 ### Added (schemas and expressions)
 - `Schema::annotations` and `annotations_of`: the annotations of a schema with
   the components they belong to.

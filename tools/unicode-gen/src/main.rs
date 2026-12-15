@@ -15,10 +15,15 @@
 //! `pegnix-unicode-gen --zones <tzdb directory> <output.rs>` generates
 //! `crates/pegnix-functions/src/zones/table.rs` from a release of the IANA
 //! time zone database (<https://www.iana.org/time-zones>, `tzdb-*.tar.lz`).
+//!
+//! `pegnix-unicode-gen --languages <CLDR common directory> <output.rs>`
+//! generates `crates/pegnix-functions/src/languages/table.rs` from a release of
+//! the Common Locale Data Repository (<https://www.unicode.org/Public/cldr/>).
 
 #![forbid(unsafe_code)]
 
 mod ducet;
+mod languages;
 mod zones;
 
 use std::fmt::Write as _;
@@ -39,11 +44,13 @@ fn main() -> ExitCode {
             (text.and_then(|t| ducet::generate(&t)), out)
         }
         [option, dir, out] if option == "--zones" => (zones::generate(Path::new(dir)), out),
+        [option, dir, out] if option == "--languages" => (languages::generate(Path::new(dir)), out),
         [dir, out] => (generate(Path::new(dir)), out),
         _ => {
             eprintln!("usage: pegnix-unicode-gen <ucd-dir> <output.rs>");
             eprintln!("       pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>");
             eprintln!("       pegnix-unicode-gen --zones <tzdb directory> <output.rs>");
+            eprintln!("       pegnix-unicode-gen --languages <CLDR common directory> <output.rs>");
             return ExitCode::from(2);
         }
     };

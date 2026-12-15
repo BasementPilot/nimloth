@@ -46,7 +46,7 @@ pub fn check(node: &Node) -> Result<(), Reason> {
             "feature" => !UNSUPPORTED_FEATURES.contains(&value.as_str()),
             "xml-version" => value.split_whitespace().any(|v| v.starts_with("1.0")),
             "xsd-version" => value == "1.1",
-            "language" => value.starts_with("en"),
+            "language" => matches!(value.as_str(), "de" | "en" | "es" | "fr" | "it"),
             "default-language" => value.starts_with("en"),
             // Pegnix implements NFC, NFD, NFKC and NFKD.
             "unicode-normalization-form" => matches!(value.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD"),

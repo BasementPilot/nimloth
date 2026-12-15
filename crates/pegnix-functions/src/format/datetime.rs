@@ -1,16 +1,17 @@
 //! `fn:format-dateTime`, `fn:format-date` and `fn:format-time`
-//! (F&O 3.1 §9.8). Only English names and the Gregorian calendar (`AD`,
-//! `ISO`) are provided; other languages and calendars fall back to them
-//! with the `[Language: en]` / `[Calendar: AD]` prefixes the specification
-//! prescribes.
+//! (F&O 3.1 §9.8). The languages of `crate::languages` and the Gregorian
+//! calendar (`AD`, `ISO`) are provided; other languages and calendars fall
+//! back to English and the latter with the `[Language: en]` / `[Calendar: AD]`
+//! prefixes the specification prescribes.
 
 use pegnix_xdm::atomic::DateTime;
 use pegnix_xdm::atomic::{civil_from_days, days_from_civil};
 use pegnix_xdm::{Error, Result};
 
+use crate::languages::{self, Language};
 use crate::zones::{self, Place};
 
-use super::numbering::{self, Numbering, ordinal_suffix};
+use super::numbering::{self, Numbering, Style};
 
 fn picture_error(message: impl Into<String>) -> Error {
     Error::new("FOFD1340", message.into())
@@ -23,22 +24,6 @@ pub(crate) enum Kind {
     Date,
     Time,
 }
-
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 /// A parsed variable marker such as `[MNn,3-3]`.
 #[derive(Debug)]
@@ -194,13 +179,13 @@ fn week_in_month(year: i64, month: u8, day: u8) -> i64 {
 /// What a component produces.
 enum Value {
     Number(i64),
-    Name(String),
+    Name(&'static str),
     /// Fractional seconds as decimal digits after the point.
     Fraction(String),
     Timezone(Option<i16>, bool),
 }
 
-fn component_value(marker: &Marker, value: &DateTime, kind: Kind) -> Result<Value> {
+fn component_value(marker: &Marker, value: &DateTime, kind: Kind, language: &'static Language) -> Result<Value> {
     let date_only = matches!(marker.component, 'Y' | 'M' | 'D' | 'd' | 'F' | 'W' | 'w' | 'E');
     let time_only = matches!(marker.component, 'H' | 'h' | 'P' | 'm' | 's' | 'f');
     if (kind == Kind::Time && date_only) || (kind == Kind::Date && time_only) {
@@ -220,7 +205,7 @@ fn component_value(marker: &Marker, value: &DateTime, kind: Kind) -> Result<Valu
             0 => 12,
             h => i64::from(h),
         }),
-        'P' => Value::Name(if value.hour() < 12 { "am" } else { "pm" }.to_owned()),
+        'P' => Value::Name(language.halves[usize::from(value.hour() >= 12)]),
         'm' => Value::Number(i64::from(value.minute())),
         's' => Value::Number(value.second().trunc_to_integer().to_i64().unwrap_or(0)),
         'f' => {
@@ -229,8 +214,8 @@ fn component_value(marker: &Marker, value: &DateTime, kind: Kind) -> Result<Valu
         }
         'Z' => Value::Timezone(value.timezone(), false),
         'z' => Value::Timezone(value.timezone(), true),
-        'C' => Value::Name("ISO".to_owned()),
-        'E' => Value::Name(if y > 0 { "AD" } else { "BC" }.to_owned()),
+        'C' => Value::Name("ISO"),
+        'E' => Value::Name(language.eras[usize::from(y > 0)]),
         other => return Err(picture_error(format!("unknown component '{other}'"))),
     })
 }
@@ -258,21 +243,31 @@ fn apply_case(name: &str, presentation: &str) -> String {
     }
 }
 
-/// Fits a name to the width modifiers: names longer than the maximum are
-/// abbreviated to three characters (or fewer if the maximum demands it,
-/// or more if the minimum does).
-fn fit_name(mut name: String, marker: &Marker) -> String {
-    if let Some(max) = marker.max_width {
-        if name.chars().count() > max {
-            let length = marker.min_width.unwrap_or(1).max(3).min(max);
-            name = name.chars().take(length).collect();
+/// A name in the case and width that the marker asks for. Names longer than
+/// the maximum are replaced by the longest of their usual abbreviations that
+/// fits both widths. Without one they are cut to three characters (or fewer
+/// if the maximum demands it, or more if the minimum does).
+fn format_name(name: &str, short: &[&str], presentation: &str, marker: &Marker) -> String {
+    let max = marker.max_width.unwrap_or(usize::MAX);
+    let min = marker.min_width.unwrap_or(1);
+    let mut name = name.to_owned();
+    if name.chars().count() > max {
+        if name.contains('.') {
+            // "n. Chr.", "a. m.": the letters alone.
+            name.retain(char::is_alphanumeric);
+        }
+        match short.iter().find(|s| (min..=max).contains(&s.chars().count())) {
+            Some(short) => name = (*short).to_owned(),
+            None if name.chars().count() > max => name = name.chars().take(min.max(3).min(max)).collect(),
+            None => {}
         }
     }
-    if let Some(min) = marker.min_width {
-        while name.chars().count() < min {
-            name.push(' ');
-        }
+    // Names with points have capitals where their language wants them.
+    if presentation != "Nn" || !name.contains('.') {
+        name = apply_case(&name, presentation);
     }
+    let missing = min.saturating_sub(name.chars().count());
+    name.extend(std::iter::repeat_n(' ', missing));
     name
 }
 
@@ -408,8 +403,8 @@ fn as_date_picture_error(e: Error) -> Error {
     if e.is("FODF1310") { picture_error(e.message().to_owned()) } else { e }
 }
 
-fn format_number(n: i64, marker: &Marker, presentation: &str) -> Result<String> {
-    let ordinal = marker.second == Some('o');
+fn format_number(n: i64, marker: &Marker, presentation: &str, language: &'static Language) -> Result<String> {
+    let style = Style { language, ordinal: marker.second == Some('o'), variant: None };
     let negative = n < 0;
     let numbering = numbering::primary_token(presentation).map_err(as_date_picture_error)?;
     let mut magnitude = n.unsigned_abs();
@@ -432,13 +427,9 @@ fn format_number(n: i64, marker: &Marker, presentation: &str) -> Result<String> 
             if let Some(min) = marker.min_width {
                 pattern.mandatory = min;
             }
-            let mut s = numbering::format_digits(&digits, &pattern);
-            if ordinal {
-                s.push_str(ordinal_suffix(magnitude.into()));
-            }
-            s
+            numbering::format_digits(&digits, &pattern) + &style.suffix(&digits)
         }
-        other => numbering::format_unsigned(&digits, other, ordinal),
+        other => numbering::format_unsigned(&digits, other, style),
     };
     if !matches!(numbering, Numbering::Decimal(_)) {
         if let Some(min) = marker.min_width {
@@ -453,9 +444,15 @@ fn format_number(n: i64, marker: &Marker, presentation: &str) -> Result<String> 
     Ok(out)
 }
 
-fn format_component(marker: &Marker, value: &DateTime, kind: Kind, zone: Option<&str>) -> Result<String> {
+fn format_component(
+    marker: &Marker,
+    value: &DateTime,
+    kind: Kind,
+    zone: Option<&str>,
+    language: &'static Language,
+) -> Result<String> {
     let presentation = marker.presentation.clone().unwrap_or_else(|| default_presentation(marker.component).to_owned());
-    let v = component_value(marker, value, kind)?;
+    let v = component_value(marker, value, kind, language)?;
     let name_presentation = matches!(presentation.as_str(), "n" | "N" | "Nn");
     match v {
         Value::Timezone(tz, gmt) => {
@@ -472,21 +469,21 @@ fn format_component(marker: &Marker, value: &DateTime, kind: Kind, zone: Option<
         }
         Value::Name(name) => {
             let p = if name_presentation { presentation.as_str() } else { "n" };
-            Ok(fit_name(apply_case(&name, p), marker))
+            Ok(format_name(name, &[], p, marker))
         }
         Value::Number(n) if name_presentation => {
             let name = match marker.component {
-                'M' => MONTHS.get((n - 1) as usize).copied(),
-                'F' => DAYS.get((n - 1) as usize).copied(),
+                'M' => language.months.get((n - 1) as usize),
+                'F' => language.days.get((n - 1) as usize),
                 _ => None,
             };
             match name {
-                Some(name) => Ok(fit_name(apply_case(name, &presentation), marker)),
+                Some(name) => Ok(format_name(name.wide, name.short, &presentation, marker)),
                 // Components without names use numbers.
-                None => format_number(n, marker, "1"),
+                None => format_number(n, marker, "1", language),
             }
         }
-        Value::Number(n) => format_number(n, marker, &presentation),
+        Value::Number(n) => format_number(n, marker, &presentation, language),
         Value::Fraction(fraction) => format_fraction(&fraction, marker, &presentation),
     }
 }
@@ -577,16 +574,20 @@ pub(crate) fn format(
         Some(c) => check_calendar(c)?,
         None => true,
     };
-    if language.is_some_and(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("en")) {
-        out.push_str("[Language: en]");
-    }
+    let language = match language.filter(|l| !l.is_empty()) {
+        Some(requested) => languages::find(requested).unwrap_or_else(|| {
+            out.push_str("[Language: en]");
+            languages::english()
+        }),
+        None => languages::english(),
+    };
     if !calendar_supported {
         out.push_str("[Calendar: AD]");
     }
     for piece in &pieces {
         match piece {
             Piece::Literal(l) => out.push_str(l),
-            Piece::Marker(m) => out.push_str(&format_component(m, &value, kind, zone)?),
+            Piece::Marker(m) => out.push_str(&format_component(m, &value, kind, zone, language)?),
         }
     }
     Ok(out)

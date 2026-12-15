@@ -3,6 +3,7 @@
 
 use pegnix_xdm::{Error, Result};
 
+use crate::languages::Language;
 use crate::unicode;
 
 pub(crate) fn picture_error(message: impl Into<String>) -> Error {
@@ -329,52 +330,48 @@ fn capitalize(word: &str) -> String {
         .join("-")
 }
 
-/// English words for `n`.
-pub(crate) fn words(n: u128, ordinal: bool, case: WordCase) -> Option<String> {
-    let mut words = cardinal_words(n)?;
-    if ordinal {
-        if let Some(last) = words.last_mut() {
-            *last = ordinal_word(last);
-        }
-    }
-    let joined = match case {
-        WordCase::Lower => words.join(" "),
-        WordCase::Upper => words.join(" ").to_uppercase(),
-        WordCase::Title => words.iter().map(|w| capitalize(w)).collect::<Vec<_>>().join(" "),
-    };
-    Some(joined)
+/// How numbers are written as words and as ordinal numbers.
+#[derive(Clone, Copy)]
+pub(crate) struct Style<'a> {
+    pub(crate) language: &'static Language,
+    pub(crate) ordinal: bool,
+    /// The text in parentheses of the format modifier.
+    pub(crate) variant: Option<&'a str>,
 }
 
-/// The English ordinal suffix for a number written in digits.
-pub(crate) fn ordinal_suffix(n: u128) -> &'static str {
-    match (n % 10, n % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
+impl Style<'_> {
+    /// The words for `n`, or `None` if it is too large.
+    fn words(&self, n: u128, case: WordCase) -> Option<String> {
+        let words = if self.language.is_english() && self.variant.is_none_or(|v| !v.trim().starts_with('%')) {
+            // This knows larger numbers than the rules of the CLDR.
+            let mut words = cardinal_words(n)?;
+            if let (true, Some(last)) = (self.ordinal, words.last_mut()) {
+                *last = ordinal_word(last);
+            }
+            words.join(" ")
+        } else {
+            self.language.words(n, self.ordinal, self.variant)?
+        };
+        Some(match case {
+            WordCase::Lower => words.to_lowercase(),
+            WordCase::Upper => words.to_uppercase(),
+            WordCase::Title => words.split(' ').map(capitalize).collect::<Vec<_>>().join(" "),
+        })
+    }
+
+    /// What follows the decimal digits of a number.
+    pub(crate) fn suffix(&self, digits: &str) -> String {
+        if self.ordinal { self.language.ordinal_suffix(digits, self.variant) } else { String::new() }
     }
 }
 
 /// Formats a non-negative number given by its decimal digits. Sequences
 /// that cannot represent the number fall back to plain decimal digits.
-pub(crate) fn format_unsigned(digits: &str, numbering: &Numbering, ordinal: bool) -> String {
+pub(crate) fn format_unsigned(digits: &str, numbering: &Numbering, style: Style<'_>) -> String {
     let value: Option<u128> = digits.parse().ok();
-    let fallback = || {
-        let mut s = digits.to_owned();
-        if ordinal {
-            s.push_str(value.map_or("th", ordinal_suffix));
-        }
-        s
-    };
+    let fallback = || format!("{digits}{}", style.suffix(digits));
     match numbering {
-        Numbering::Decimal(pattern) => {
-            let mut s = format_digits(digits, pattern);
-            if ordinal {
-                s.push_str(value.map_or("th", ordinal_suffix));
-            }
-            s
-        }
+        Numbering::Decimal(pattern) => format_digits(digits, pattern) + &style.suffix(digits),
         Numbering::Alphabetic(alphabet) => match value {
             Some(v) if v > 0 => alphabetic(v, alphabet),
             _ => fallback(),
@@ -389,16 +386,17 @@ pub(crate) fn format_unsigned(digits: &str, numbering: &Numbering, ordinal: bool
             Some(v) if (1..5000).contains(&v) => roman(v, *upper),
             _ => fallback(),
         },
-        Numbering::Words(case) => value.and_then(|v| words(v, ordinal, *case)).unwrap_or_else(fallback),
+        Numbering::Words(case) => value.and_then(|v| style.words(v, *case)).unwrap_or_else(fallback),
     }
 }
 
 /// A format modifier: `^([co](\(.+\))?)?[at]?$` (§4.6.1). Returns whether
-/// the ordinal form was requested.
-pub(crate) fn format_modifier(modifier: &str) -> Result<bool> {
+/// the ordinal form was requested, and the text in parentheses.
+pub(crate) fn format_modifier(modifier: &str) -> Result<(bool, Option<&str>)> {
     let bad = || picture_error(format!("invalid format modifier '{modifier}'"));
     let mut rest = modifier;
     let mut ordinal = false;
+    let mut variant = None;
     if let Some(r) = rest.strip_prefix('o').or_else(|| rest.strip_prefix('c')) {
         ordinal = rest.starts_with('o');
         rest = r;
@@ -407,11 +405,12 @@ pub(crate) fn format_modifier(modifier: &str) -> Result<bool> {
             if close == 0 {
                 return Err(bad());
             }
+            variant = Some(&r[..close]);
             rest = &r[close + 1..];
         }
     }
     match rest {
-        "" | "a" | "t" => Ok(ordinal),
+        "" | "a" | "t" => Ok((ordinal, variant)),
         _ => Err(bad()),
     }
 }
@@ -420,8 +419,36 @@ pub(crate) fn format_modifier(modifier: &str) -> Result<bool> {
 mod tests {
     use super::*;
 
+    fn styled(n: &str, token: &str, tag: &str, ordinal: bool, variant: Option<&str>) -> String {
+        let language = crate::languages::find(tag).unwrap();
+        format_unsigned(n, &primary_token(token).unwrap(), Style { language, ordinal, variant })
+    }
+
     fn fmt(n: &str, token: &str) -> String {
-        format_unsigned(n, &primary_token(token).unwrap(), false)
+        styled(n, token, "en", false, None)
+    }
+
+    /// The rules of the CLDR agree with the English words of this module,
+    /// and every public rule of every language gives words.
+    #[test]
+    fn rules_of_the_cldr() {
+        let numbers = (0..2_200u128).chain((0..18).flat_map(|e| {
+            let power = 10u128.pow(e);
+            [power, power + 1, 2 * power, 3 * power + 11, 9 * power + 80, 999 * power / 10]
+        }));
+        for n in numbers.filter(|n| *n < 1_000_000_000_000_000_000) {
+            let digits = n.to_string();
+            for (ordinal, set) in [(false, "%spellout-cardinal"), (true, "%spellout-ordinal")] {
+                let own = styled(&digits, "w", "en", ordinal, None);
+                assert_eq!(styled(&digits, "w", "en", ordinal, Some(set)), own);
+                for tag in ["de", "es", "fr", "it"] {
+                    for variant in [None, Some("-a"), Some("-e"), Some("-er"), Some("-s")] {
+                        let words = styled(&digits, "w", tag, ordinal, variant);
+                        assert!(words.chars().all(|c| c.is_alphabetic() || c == ' ' || c == '-'), "{tag} {n}: {words}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -447,19 +474,20 @@ mod tests {
         assert_eq!(fmt("1999", "I"), "MCMXCIX");
         assert_eq!(fmt("123", "w"), "one hundred twenty-three");
         assert_eq!(fmt("0", "Ww"), "Zero");
-        assert_eq!(format_unsigned("100", &primary_token("w").unwrap(), true), "one hundredth");
-        assert_eq!(format_unsigned("21", &primary_token("Ww").unwrap(), true), "Twenty-First");
-        assert_eq!(format_unsigned("12", &primary_token("1").unwrap(), true), "12th");
-        assert_eq!(format_unsigned("22", &primary_token("1").unwrap(), true), "22nd");
+        assert_eq!(styled("100", "w", "en", true, None), "one hundredth");
+        assert_eq!(styled("21", "Ww", "en", true, None), "Twenty-First");
+        assert_eq!(styled("12", "1", "en", true, None), "12th");
+        assert_eq!(styled("22", "1", "en", true, None), "22nd");
         assert_eq!(fmt("3", "\u{2460}"), "\u{2462}");
     }
 
     #[test]
     fn modifiers() {
-        assert!(format_modifier("o").unwrap());
-        assert!(format_modifier("o(-er)").unwrap());
-        assert!(!format_modifier("c").unwrap());
-        assert!(!format_modifier("t").unwrap());
+        assert_eq!(format_modifier("o").unwrap(), (true, None));
+        assert_eq!(format_modifier("o(-er)").unwrap(), (true, Some("-er")));
+        assert_eq!(format_modifier("c(-e)t").unwrap(), (false, Some("-e")));
+        assert!(!format_modifier("c").unwrap().0);
+        assert!(!format_modifier("t").unwrap().0);
         assert!(format_modifier("o(-er)z").is_err());
         assert!(format_modifier("o(").is_err());
         assert!(format_modifier("o()").is_err());

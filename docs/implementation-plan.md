@@ -34,11 +34,11 @@ the context item), B6 (`liberal` in `parse-json`), B7 (`xsi:schemaLocation`).
 
 Nothing may be downloaded without approval. The generators exist or extend
 `tools/unicode-gen`; new data needs an entry in THIRD-PARTY.md. Done: C1
-(tables of Unicode 18.0; case mappings still come from the Rust standard library).
+(tables of Unicode 18.0; case mappings still come from the Rust standard library)
+and C2 (German, French, Spanish and Italian names and number words, from CLDR 49).
 
 | # | Limitation | Data |
 |---|---|---|
-| C2 | Names of months and days, ordinals and number words only in English | CLDR; start with German, French, Spanish and Italian. Number words need rules, not only names |
 | C3 | No tailorings of collations for languages; no `reorder` | CLDR collation rules; `reorder` needs only the scripts (`Scripts.txt` of the Unicode Character Database) |
 
 ### D. Optional features, when someone needs them
@@ -65,5 +65,5 @@ Nothing may be downloaded without approval. The generators exist or extend
 
 ### Suggested order
 
-1. C2 and C3, as soon as the data is there.
+1. C3.
 2. Group D on demand.

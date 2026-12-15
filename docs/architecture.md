@@ -147,6 +147,7 @@ of the innermost failing expression and compute line/column from the source.
 - `collation.rs`: codepoint, HTML ASCII and UCA collations; `uca.rs`: the
   Unicode Collation Algorithm with the table `unicode/ducet.rs` (ADR 0016).
 - `zones/`: IANA time zones for `fn:format-dateTime` (ADR 0017).
+- `languages/`: names of months and days, rules for number words (ADR 0018).
 - `json.rs`: event-based JSON parser with an explicit stack.
 - `format/`: numbering sequences, `format-number`, date/time pictures.
 - `resources.rs`: `Resources` and text decoding.

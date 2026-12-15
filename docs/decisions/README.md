@@ -19,3 +19,4 @@
 | [0015](0015-external-entities.md) | External entities through a resolver of the host |
 | [0016](0016-uca-with-the-ducet.md) | The Unicode Collation Algorithm with the DUCET |
 | [0017](0017-iana-time-zones.md) | IANA time zones for formatting |
+| [0018](0018-language-data-from-cldr.md) | Names and number words from the Unicode CLDR |

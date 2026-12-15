@@ -7,8 +7,10 @@ distribute Pegnix, also as part of a program, keep these notices.
 ## Unicode data
 
 `crates/pegnix-functions/src/unicode/tables.rs` (Unicode Character Database
-18.0.0) and `crates/pegnix-functions/src/unicode/ducet.rs` (Default Unicode
-Collation Element Table 18.0.0) are generated from data files of Unicode, Inc.
+18.0.0), `crates/pegnix-functions/src/unicode/ducet.rs` (Default Unicode
+Collation Element Table 18.0.0) and
+`crates/pegnix-functions/src/languages/table.rs` (Common Locale Data
+Repository 49) are generated from data files of Unicode, Inc.
 
 Copyright (c) 1991-2026 Unicode, Inc. Unicode License V3:
 [LICENSES/Unicode-3.0.txt](LICENSES/Unicode-3.0.txt)
