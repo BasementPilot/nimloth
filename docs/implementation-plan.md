@@ -4,8 +4,8 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-Milestones 0 to 9 are done. The next large step is a language project (XSLT
-or XQuery), which the maintainer has to start. The queue below improves what
+Milestones 0 to 10 are done. The next large step is a language project
+(XQuery), which the maintainer has to start. The queue below improves what
 exists.
 
 ## Plan for the known limitations
@@ -50,8 +50,11 @@ vectors, but the first items are computed without the rest, ADR 0021).
 - Defaulted QNames without a namespace cannot be written where the document has a
   default namespace, as `xmlns=""` would change the names around them.
 - The Static Typing Feature is optional, and limits protect the host.
-- `fn:transform` and `fn:load-xquery-module` come with an XSLT or XQuery
-  processor, which are projects of their own.
+- `fn:load-xquery-module` comes with an XQuery processor, which is a project of
+  its own.
+- XSLT: streaming is optional, and needs an analysis of streamability (§19) and a
+  second way to execute every instruction. `disable-output-escaping` is deprecated
+  and optional; it is ignored.
 - Resources, external entities and environment variables need the consent of
   the host (docs/security.md).
 - Assertions see only built-in types and no other documents, as XSD 1.1 says.

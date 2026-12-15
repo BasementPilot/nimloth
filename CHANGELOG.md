@@ -4,6 +4,22 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (XSLT)
+- XSLT 3.0: `pegnix::xslt` with `Stylesheet` and `Transformation`, and the command
+  `pegnix xslt`. All of the language including packages, schema awareness,
+  `xsl:evaluate` and accumulators; streaming stylesheets run in memory.
+- `fn:transform`, if the host sets `Resources::set_transformer`. `pegnix xpath` does.
+- `xslt-runner` for the W3C XSLT 3.0 test suite, and stylesheets in the fuzzer.
+- Importing the XML namespace needs no schema document any more.
+- `fn:format-integer` knows more numbering sequences, such as circled numbers.
+
+### Fixed (found with XSLT)
+- A schema that declares the built-in types itself, such as the schema for schema
+  documents, no longer replaces those of other schemas.
+- Simple content that comments or processing instructions divide keeps its parts in
+  typed trees.
+- English number words have "and" in lower case in titles, and after hundreds.
+
 ### Added (languages)
 - `fn:format-integer`, `fn:format-date`, `fn:format-dateTime` and
   `fn:format-time` support Danish, Dutch, Norwegian (Bokmål and Nynorsk), Polish,

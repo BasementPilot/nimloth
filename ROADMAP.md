@@ -62,8 +62,8 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Stack-safe handling of arbitrarily nested values
 
 ## Milestone 6 — Functions and operators
-- [x] Every F&O 3.1 function is implemented (`load-xquery-module` and
-      `transform` report the missing XQuery/XSLT processor)
+- [x] Every F&O 3.1 function is implemented (`load-xquery-module`
+      reports the missing XQuery processor)
 - [x] Native W3C regular expressions (matches/replace/tokenize/analyze-string)
 - [x] Unicode 18.0 tables, normalization (NFC/NFD/NFKC/NFKD), collation keys
 - [x] UCA collation URIs with the default Unicode table; default and declared collations
@@ -106,5 +106,15 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Run the W3C XSD test suite (`tools/xsd-runner`): 99.4 %, all failures explained
 - [x] Components of the schema for schemas (`xs:schema` as a type library)
 
+## Milestone 10 — XSLT 3.0
+- [x] Host interface of the XPath engine for languages around it (ADR 0022)
+- [x] Templates, modes, patterns, sequence constructors, variables, functions
+- [x] Grouping, merging, iteration, sorting, numbering, accumulators, keys
+- [x] Packages, schema awareness, backwards and forwards compatible behaviour
+- [x] `xsl:evaluate`, `xsl:try`, result documents, all output methods
+- [x] `fn:transform`; facade (`pegnix::xslt`), `pegnix xslt`
+- [x] W3C XSLT 3.0 test suite (`tools/xslt-runner`), all failures explained; fuzzer
+- [ ] Streaming (optional feature; such stylesheets run in memory)
+
 ## Future
-XSLT 3.0 · XQuery 3.1 · WebAssembly · `pegnix xslt|xquery`
+XQuery 3.1 · WebAssembly · `pegnix xquery`

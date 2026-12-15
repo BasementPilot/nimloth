@@ -2,12 +2,12 @@
 
 What Pegnix does with untrusted input, which limits apply and what stays the
 responsibility of the host. Reviewed for milestone 8 and, for XML
-Schema, milestone 9 on 2026-12-15.
+Schema and XSLT, milestones 9 and 10 on 2026-12-15.
 
 ## Threat model
 
-The XML documents, the XPath expressions and the schemas may come from an
-attacker.
+The XML documents, the XPath expressions, the schemas and the stylesheets may
+come from an attacker.
 Pegnix must then neither crash, nor overflow the stack, nor run or allocate
 without bound, nor reach files, the network or the environment unless the
 host allowed it. The total time is bounded only if the host sets a step limit
@@ -25,7 +25,10 @@ All crates forbid `unsafe` and have no third-party dependencies.
 | Locations in documents (`xsi:schemaLocation`) | ignored | `SchemaBuilder::located_by`, `pegnix validate --use-locations` |
 | Environment variables | hidden | `Resources::set_environment_variables`, `expose_process_environment` |
 | External XML entities, external DTD subsets | never loaded (`PGNX0002`) | `ParseOptions::resolver`, `Resources::set_entity_resolver`, `--entities DIR` |
-| `fn:transform`, `fn:load-xquery-module` | not available | – |
+| `fn:transform` | `FOXT0004` | `Resources::set_transformer` |
+| Modules, schemas and packages of stylesheets | nothing can be read | `StylesheetBuilder::resources`, `package`, `schema` |
+| Writing result documents | never: results are values | the host; `pegnix xslt --output` |
+| `fn:load-xquery-module` | not available | – |
 
 File access is all or nothing: it covers every file the process can read, not
 a directory. Do not enable it for untrusted expressions; register documents
@@ -51,6 +54,12 @@ own checks, and should not access the network for documents from others.
 The command line tool enables file access and exposes the environment: it is
 meant for expressions written by its user.
 
+A stylesheet can read what the `Resources` of its transformation allow, and those of
+its builder while it is compiled. It chooses the URIs of result documents: a host that writes
+them must check these. The command line tool only writes them to the directory of
+the principal result and below, and replaces files there. Function items in raw
+results keep the stylesheet and its resources.
+
 ## Limits
 
 | Resource | Limit | Error |
@@ -66,6 +75,8 @@ meant for expressions written by its user.
 | Static checks of content models | 2 million steps per check, 50 million per schema | `PGNX0001` |
 | Counter states while validating | 20,000 beyond the size of the model | `PGNX0001` |
 | Width modifiers in date pictures | 1,000,000 | `XPDY0130` |
+| Stack of compiling and executing stylesheets | 256 MiB on a thread of their own, measured (`Transformation::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
+| `fn:transform` within `fn:transform` | 16 | `PGNX0001` |
 | Serialized output, indented JSON | string length limit, checked while writing | `XPDY0130` |
 
 Walks over documents, JSON, nested maps and arrays, serialization and regex
@@ -77,7 +88,9 @@ declarations, JSON keys, number and date pictures, decimals with long runs
 of zeros, substring search under collations, repeated `//` steps over nested
 elements, regular expressions with nested quantifiers and back-references,
 schema groups that refer to each other repeatedly, nested occurrence bounds,
-large choices, unions of unions, chains of substitution groups, and keys.
+large choices, unions of unions, chains of substitution groups, and keys. For XSLT:
+all instructions that loop, sort, group, merge, number or copy, `key()`,
+accumulators and patterns (`tools/fuzz/src/xslt.rs`).
 
 Assertions and type alternatives in a schema are XPath expressions: they
 cannot reach files or other documents, but they can take time like any other
@@ -96,7 +109,9 @@ work on input from others, and neither is active by default:
   `--max-steps` on the command line for each of these. Exceeding it raises
   `err:XPDY0130`. A million steps take up to about two seconds in a release
   build, usually far less. Steps do not depend on the machine (ADR 0014).
-- Cancellation from another thread: the same five take a `CancellationToken`
+  For XSLT: `StylesheetBuilder::max_steps` and `Transformation::limits`; steps of
+  `fn:transform` count for the caller.
+- Cancellation from another thread: all of them take a `CancellationToken`
   as `cancellation`. It raises `pgnx:PGNX0008`.
 
 `Document::parse_within`, `XPathBuilder::compile_within`,
@@ -132,4 +147,4 @@ timeouts, and results that a step limit changes; with `-- steps` it looks for
 operations that take more time than steps;
 `tests/integration/tests/steps.rs` covers the step limit and cancellation; `tests/integration/tests/limits.rs` covers the limits above on
 threads with 2 MiB of stack; `crates/pegnix-xsd/tests/hostile.rs` covers
-schemas.
+schemas, and `crates/pegnix-xslt/tests/limits.rs` stylesheets.

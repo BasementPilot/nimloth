@@ -1,7 +1,7 @@
 # Conformance
 
-Pegnix does **not** claim XPath 3.1 conformance. This file records what is
-implemented, how it is tested, and the measured QT3 results.
+Pegnix does **not** claim conformance with any specification. This file records
+what is implemented, how it is tested, and the measured results.
 
 ## QT3 results (XPath 3.1 applicable tests)
 
@@ -10,13 +10,13 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 22,164 |
+| Passed | 22,281 |
 | Failed | 0 |
 | Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 0 |
-| Not applicable (XQuery-only, optional features, other spec versions) | 9,657 |
+| Not applicable (XQuery-only, optional features, other spec versions) | 9,540 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,164 of 22,164).
+Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,281 of 22,281).
 
 The runner lets documents load external entities and DTDs from the suite's
 directory.
@@ -88,7 +88,8 @@ Notes say how something works. What is missing is in "Known limitations" below.
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | Words and ordinals in the same languages as dates |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` also accepts comments, a comma after the last member, strings in single quotes and keys without quotes; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
-| F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
+| F&O §16.3 | `transform` | Done | transform_function | When the host sets a transformer (`Resources::set_transformer`); `FOXT0004` otherwise. The command line tool does |
+| F&O §16.3 | `load-xquery-module` | Not available | misc_functions | Raises `FOQM0006` (no XQuery processor) |
 | Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Bytes with `byte-order-mark` from `serialize_to_bytes`; `fn:serialize` gives a string |
 
 ## Known limitations
@@ -104,12 +105,14 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
 | Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | E |
-| `fn:transform`, `fn:load-xquery-module` | `FOXT0004`, `FOQM0006` | Yes, optional | E |
+| `fn:load-xquery-module` | `FOQM0006` | Yes, optional | E |
+| Streaming in XSLT | Stylesheets that ask for it work, but documents are held in memory; streamability is not checked | Yes, XSLT §27.5 | E |
+| `disable-output-escaping` | Ignored | Yes, XSLT §26.2 | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | E |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
 
-Besides, 245 tests of the XML Schema suite and 4 of the XML suite fail for
-reasons that are explained in their sections.
+Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 65 of the
+XSLT suite fail for reasons that are explained in their sections.
 
 ## XML Schema 1.1
 
@@ -184,6 +187,67 @@ automaton, and the schema reader with the schema for schema documents.
   budget for the static checks of content models. Occurrence bounds
   above about 100,000 in restrictions exceed the last one, unless those of
   the base type are small or unbounded and the restriction has no wildcards.
+
+## XSLT 3.0
+
+The language is implemented except for what is in "Known limitations" above.
+Results of the W3C XSLT 3.0 test suite (https://github.com/w3c/xslt30-test,
+commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-15:
+
+| Status | Tests |
+|---|---|
+| Passed | 8,826 |
+| Failed without a known reason | 0 |
+| Failed for a known reason | 65 |
+| Unsupported | 11 |
+| Not applicable | 5,699 |
+| **Total** | **14,601** |
+
+Pass rate of applicable tests: 99.1 %.
+
+Known reasons are listed with their tests in
+`tools/xslt-runner/src/deviations.txt`; the runner fails if another test does. They
+are no passes. The largest groups:
+
+- 20: the expected result has other whitespace than the stylesheet produces.
+- The rest are codes of errors that the specification names otherwise, choices that
+  it leaves to the processor, and tests that need another processor or the network.
+
+Unsupported are tests whose documents come from the network, need XInclude, do not
+exist or are not valid against their DTD or schema. Not applicable are tests for
+streaming (2,897), for categories of characters in Unicode 6.0 and 9.0 (1,580), for
+XSLT 1.0 or 2.0 only, and for properties that Pegnix does not have or cannot switch
+off.
+
+| Spec section | Feature | Status | Notes |
+|---|---|---|---|
+| §3.5 | Packages: `use-package`, `accept`, `expose`, `override`, visibility, versions | Done | The host gives the packages (`StylesheetBuilder::package`); of several versions the highest one that fits |
+| §3.6–3.13, §9.6 | `import`, `include`, simplified stylesheets, backwards and forwards compatible behaviour, `use-when`, shadow attributes, static variables | Done | XSLT 1.0 behaviour for `version="1.0"` |
+| §3.15, §4.4, §25.4 | Schema awareness: `import-schema`, `validation`, `type`, typed modes, `input-type-annotations` | Done | — |
+| §5.5, §6 | Patterns, templates, modes, conflict resolution, built-in rules, `next-match`, `apply-imports` | Done | — |
+| §7–§9 | Repetition, `iterate`, conditions, `try`, variables, parameters, tunnel parameters | Done | — |
+| §10 | Named templates, attribute sets, functions with `new-each-time`, `evaluate` | Done | The host can turn `evaluate` off |
+| §8.4, §11, §12 | Constructing nodes, `on-empty`, `on-non-empty`, `where-populated`, numbering | Done | Languages as in `format-integer` |
+| §13–§15 | Sorting, grouping, merging | Done | Collations and languages as in XPath |
+| §16–§18 | `analyze-string`, streaming instructions, accumulators | Done, in memory | `source-document`, `fork` and the functions for streaming work without it |
+| §20–§22 | Keys, additional functions, maps and JSON | Done | — |
+| §23, §24 | `message`, `assert`, extension instructions | Done | No extension instructions of its own; `fallback` is used |
+| §25, §26 | Result documents, `xsl:output`, character maps, serialization | Done | All methods of Serialization 3.1 |
+
+Implementation-defined choices (appendix F):
+
+- Transformations start with the initial mode, a template or a function, as the host
+  says; without a source document with `xsl:initial-template`.
+- Secondary results are values with their URIs, relative to the output URI that the
+  host sets; the command line tool uses `--output`.
+- `xsl:try` discards what was written before an error. With `rollback-output="no"`
+  it raises `XTDE3530` if something was written to a final result.
+- Messages and warnings are given to the host. `xsl:message` without a code has
+  `XTMM9000`, and a message that terminates ends the transformation with it.
+- If several errors are in a stylesheet, the one reported is always the same.
+- Limits: a stack of 256 MiB, enough for 20,000 and more nested calls of templates,
+  depth and steps as in XPath (`Transformation::limits`), and 16 nested
+  `fn:transform`.
 
 ## W3C XML test suite
 
@@ -267,7 +331,7 @@ Dynamic errors (such as division by zero) are never raised statically.
 - `generate-id`: `d<tree>n<index>`, for namespace nodes with `s<number>` after it.
 - Namespace nodes of an element are in the order of the declarations, with that of
   `xml` first.
-- `format-*`: the languages `de`, `en`, `es`, `fr` and `it`, with names and
+- `format-*`: the languages of "Known limitations", with names and
   number words of the Unicode CLDR 49 (ADR 0018); regions such as `de-AT` make no
   difference. The default language is `en`. Text in parentheses of a modifier:
   `o(-er)` is the form whose word for 1 ends in `er`, `o(%spellout-ordinal)`

@@ -23,3 +23,4 @@
 | [0019](0019-orders-of-languages.md) | Orders of languages from the rules of the CLDR |
 | [0020](0020-validation-against-dtds.md) | Validation against DTDs while parsing |
 | [0021](0021-first-items-without-the-rest.md) | First items without the rest, but no lazy sequences |
+| [0022](0022-xslt-as-a-tree-of-instructions.md) | XSLT as a tree of instructions around the XPath engine |

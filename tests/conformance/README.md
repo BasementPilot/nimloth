@@ -45,6 +45,19 @@ The report is `tests/conformance/reports/xml-report.txt`. It also lists the
 message of every expected rejection. Known reasons for failures are in
 `tools/xml-runner/src/deviations.txt`.
 
+## XSLT 3.0
+
+```
+git -c core.autocrlf=false clone --depth 1 https://github.com/w3c/xslt30-test.git tests/conformance/xslt30-test
+cargo run --release -p xslt-runner                      # all test sets
+cargo run --release -p xslt-runner -- --filter number   # sets whose name starts with number
+```
+
+With `--streaming` the tests for streaming run as well, in memory. The report is
+`tests/conformance/reports/xslt-report.txt`. Known reasons for failures are in
+`tools/xslt-runner/src/deviations.txt`; only others make the runner fail. Line ends
+must stay as they are in the repository, hence `autocrlf`.
+
 Statuses of all runners: pass, fail, unsupported, not applicable. Expected
 results are never modified. Normal `cargo test` never needs the suites or the
 network.

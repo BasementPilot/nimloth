@@ -11,7 +11,9 @@ pegnix-xdm  ◄── pegnix-xml
                       ▲
                   pegnix-xsd
                       ▲
-pegnix (facade: xdm + xml + functions + xpath + xsd)
+                  pegnix-xslt
+                      ▲
+pegnix (facade: xdm + xml + functions + xpath + xsd + xslt)
     ▲
 pegnix-cli, tools/qt3-runner, tools/bench, tests/integration
 ```
@@ -25,6 +27,7 @@ No cycles. Lower crates never depend on language crates.
 | `pegnix-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, `Resources`, collations, regex engine, Unicode tables, JSON parser, picture formatting, built-ins | Any expression syntax |
 | `pegnix-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator | File I/O |
 | `pegnix-xsd` | Schema documents, components, content models, validation | File I/O (asks a resolver) |
+| `pegnix-xslt` | Stylesheets, packages, patterns, transformations, `fn:transform` | File I/O (reads through `Resources`, returns results as values) |
 | `pegnix` | Ergonomic API, file access for schemas | — |
 
 ## Data model
@@ -109,6 +112,26 @@ a work budget.
 `schemas.xsd` and `functions.xsd` are the built-in schema documents, read
 when a schema imports their namespaces and no other document defines them.
 
+## XSLT
+
+`pegnix-xslt` (ADR 0022) compiles a stylesheet in three stages and executes the last
+one:
+
+1. `loader` — reads modules through `Resources`, evaluates static variables and
+   parameters, applies `use-when` and shadow attributes, and joins the modules in the
+   order of their import precedence.
+2. `compile` — checks elements against the table in `syntax.rs`, finds the winning
+   declarations, applies packages (`packages.rs`), and compiles instructions,
+   patterns and the expressions in them to the `Program` in `ir.rs`. Components are
+   numbered symbols, so that overriding one changes all uses.
+3. `run` — executes instructions with a `Cx` (focus, current rule, group, tunnel
+   parameters and so on) and writes to an `Out`, which builds a tree or a
+   sequence. Global variables, keys and accumulators are computed when needed.
+
+Expressions run in the XPath evaluator with a `Host`, through which the functions of
+XSLT (`current-group()`, `key()`, functions of the stylesheet) reach the `Runtime`.
+Compiling and running happen on a thread with a stack of 256 MiB.
+
 ## Stack safety
 
 Parsing, compiling and evaluating nested expressions is recursive. Each
@@ -131,7 +154,9 @@ of the innermost failing expression and compute line/column from the source.
 
 - Functions: `FunctionLibrary::register` with a `FunctionSignature` and a
   `fn(&mut dyn FunctionContext, &[Sequence]) -> Result<Sequence>`; install via
-  `StaticContext::set_functions`. XSLT/XQuery will add their own libraries.
+  `StaticContext::set_functions`. `pegnix-xslt` adds its functions and those of the
+  stylesheet like this; `FunctionDefinition::of_host` gives them the state of the
+  language around the expression.
 - Parsing: `pegnix_xml::parse_events` with a custom `Sink`.
 - Resources: `Resources` (pegnix-functions) carries host-registered
   documents, text resources, collections, file access and environment
