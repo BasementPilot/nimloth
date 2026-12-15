@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use crate::atomic::{AtomicType, AtomicValue, cast, cast_from_str, cast_string_to_qname};
-use crate::chars::is_xml_whitespace;
+use crate::chars::{collapse_whitespace, is_xml_whitespace, replace_whitespace};
 use crate::error::{Error, Result};
 use crate::namespaces;
 use crate::qname::QName;
@@ -25,6 +25,9 @@ pub trait SimpleType: Send + Sync {
     /// definition) and returns its typed value. Values that are not valid
     /// raise `FORG0001`.
     fn parse(&self, ty: &Arc<SchemaType>, text: &str, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>>;
+
+    /// The text after the whitespace normalization of the type `ty`.
+    fn normalize(&self, ty: &SchemaType, text: &str) -> String;
 
     /// Whether `value`, an instance of the built-in base type, satisfies
     /// the facets that apply to values (enumeration, bounds). Used for
@@ -179,6 +182,29 @@ impl SchemaType {
                 Some(b) => format!("an anonymous type derived from {}", b.describe()),
                 None => "an anonymous type".to_owned(),
             },
+        }
+    }
+
+    /// The *schema normalized value* of `text`: whitespace is preserved,
+    /// replaced or collapsed as the type requires. For unions the member
+    /// type that accepts the text decides.
+    pub fn normalize(&self, text: &str, resolve: &Resolver<'_>) -> String {
+        if let Variety::Union(members) = &self.variety {
+            return match members.iter().find(|m| m.parse(text, resolve).is_ok()) {
+                Some(m) => m.normalize(text, resolve),
+                None => text.to_owned(),
+            };
+        }
+        if let Some(simple) = &self.simple {
+            return simple.normalize(self, text);
+        }
+        match &self.variety {
+            Variety::Atomic(AtomicType::String | AtomicType::UntypedAtomic | AtomicType::AnyAtomic)
+            | Variety::AnySimple
+            | Variety::Any
+            | Variety::Complex(_) => text.to_owned(),
+            Variety::Atomic(AtomicType::NormalizedString) => replace_whitespace(text),
+            _ => collapse_whitespace(text),
         }
     }
 

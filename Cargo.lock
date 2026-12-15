@@ -72,6 +72,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pegnix-xsd"
+version = "0.1.0"
+dependencies = [
+ "pegnix-functions",
+ "pegnix-xdm",
+ "pegnix-xml",
+ "pegnix-xpath",
+]
+
+[[package]]
 name = "qt3-runner"
 version = "0.1.0"
 dependencies = [

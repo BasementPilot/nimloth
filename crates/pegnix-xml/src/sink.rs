@@ -33,6 +33,11 @@ pub trait Sink {
     fn comment(&mut self, text: &str) -> Result<()>;
     /// A processing instruction.
     fn processing_instruction(&mut self, target: &str, data: &str) -> Result<()>;
+    /// An unparsed entity declared in the DTD.
+    fn unparsed_entity(&mut self, name: &str) -> Result<()> {
+        let _ = name;
+        Ok(())
+    }
 }
 
 /// Builds an XDM document.
@@ -86,5 +91,10 @@ impl Sink for TreeSink {
 
     fn processing_instruction(&mut self, target: &str, data: &str) -> Result<()> {
         self.builder.processing_instruction(target, data)
+    }
+
+    fn unparsed_entity(&mut self, name: &str) -> Result<()> {
+        self.builder.unparsed_entity(name);
+        Ok(())
     }
 }

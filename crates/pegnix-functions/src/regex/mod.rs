@@ -32,6 +32,26 @@ pub(crate) struct Regex {
     memoize: bool,
 }
 
+/// A regular expression of an XML Schema `pattern` facet, which matches
+/// whole strings.
+pub struct SchemaPattern(Regex);
+
+impl SchemaPattern {
+    /// Compiles a pattern (`FORX0002` if it is invalid).
+    pub fn new(pattern: &str) -> Result<Self> {
+        let parsed = parse::schema(pattern)?;
+        let program = program::compile(&parsed.root, &Options { dot_all: false, multiline: false })?;
+        let memoize = program.counters == 0;
+        Ok(Self(Regex { program, groups: 0, parents: vec![None], case_insensitive: false, memoize }))
+    }
+
+    /// Whether the pattern matches the whole of `text`.
+    pub fn matches(&self, text: &str) -> Result<bool> {
+        let chars: Vec<char> = text.chars().collect();
+        Ok(self.0.find(&chars, 0)?.is_some())
+    }
+}
+
 /// Capture positions (in characters) of one match: index 0 is the whole
 /// match, index `n` the `n`th group.
 pub(crate) struct Captures {
@@ -190,6 +210,19 @@ mod tests {
     fn is_match(p: &str, flags: &str, s: &str) -> bool {
         let chars: Vec<char> = s.chars().collect();
         Regex::new(p, flags).unwrap().find(&chars, 0).unwrap().is_some()
+    }
+
+    #[test]
+    fn schema_patterns() {
+        let m = |p: &str, s: &str| SchemaPattern::new(p).unwrap().matches(s).unwrap();
+        assert!(m("a|b", "a") && !m("a|b", "ab"));
+        assert!(m("^$", "^$") && !m("^$", ""));
+        assert!(m("[0-9]{3}-[A-Z]*", "123-AB") && !m("[0-9]{3}", "1234"));
+        assert!(m("", "") && !m("", "a"));
+        assert!(m("(ab)+", "abab"));
+        for bad in ["a*?", "(?:a)", "(a)\\1", "\\$", "a**", "(", "["] {
+            assert!(SchemaPattern::new(bad).is_err(), "{bad}");
+        }
     }
 
     fn error(p: &str, flags: &str) -> String {

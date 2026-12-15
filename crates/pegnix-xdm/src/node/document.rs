@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::Node;
+use super::{Node, NodeHandle};
 use crate::qname::QName;
 use crate::schema::SchemaType;
 
@@ -81,6 +81,8 @@ pub(crate) struct DocumentData {
     /// Whether node 1 is the root of the tree: the document node that
     /// holds it is then not part of the data model instance.
     pub parentless: bool,
+    /// Names of the unparsed entities declared in the DTD.
+    pub unparsed_entities: std::collections::HashSet<Box<str>>,
 }
 
 /// The type annotations of a validated document.
@@ -88,7 +90,7 @@ pub(crate) struct DocumentData {
 pub(crate) struct TypedTree {
     pub types: Vec<Arc<SchemaType>>,
     /// Annotation of each element and attribute (index into `types`).
-    pub annotations: std::collections::HashMap<u32, u32>,
+    pub annotations: Vec<u32>,
     pub nilled: std::collections::HashSet<u32>,
 }
 
@@ -117,6 +119,11 @@ impl Document {
         Node::new(self.clone(), u32::from(self.data.parentless))
     }
 
+    /// The node for a handle of the builder that built this document.
+    pub fn node(&self, handle: NodeHandle) -> Option<Node> {
+        ((handle.0 as usize) < self.data.nodes.len()).then(|| Node::new(self.clone(), handle.0))
+    }
+
     /// The element with the ID `id` (from an `xml:id` attribute or an
     /// attribute declared as `ID` in the DTD), if any.
     pub fn element_with_id(&self, id: &str) -> Option<Node> {
@@ -132,6 +139,16 @@ impl Document {
     /// attributes have type annotations.
     pub fn is_typed(&self) -> bool {
         self.data.typed.is_some()
+    }
+
+    /// Whether the DTD declares an unparsed entity `name`.
+    pub fn has_unparsed_entity(&self, name: &str) -> bool {
+        self.data.unparsed_entities.contains(name)
+    }
+
+    /// The names of the unparsed entities declared in the DTD.
+    pub fn unparsed_entities(&self) -> impl Iterator<Item = &str> {
+        self.data.unparsed_entities.iter().map(|n| &**n)
     }
 
     /// The document URI, if one was assigned.

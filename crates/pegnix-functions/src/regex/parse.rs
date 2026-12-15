@@ -61,8 +61,23 @@ pub(crate) struct Parsed {
 }
 
 pub(crate) fn parse(pattern: &str, case_insensitive: bool) -> Result<Parsed> {
+    parse_with(pattern, case_insensitive, false)
+}
+
+/// Parses an XML Schema regular expression (XSD 1.1 Part 2, Appendix G):
+/// no anchors, reluctant quantifiers, non-capturing groups or
+/// back-references. The result is anchored at both ends.
+pub(crate) fn schema(pattern: &str) -> Result<Parsed> {
+    let mut parsed = parse_with(pattern, false, true)?;
+    let body = Node::Group(Box::new(parsed.root), None);
+    parsed.root = Node::Concat(vec![Node::Start, body, Node::End]);
+    Ok(parsed)
+}
+
+fn parse_with(pattern: &str, case_insensitive: bool, schema: bool) -> Result<Parsed> {
     let mut p = Parser {
         case_insensitive,
+        schema,
         chars: pattern.chars().collect(),
         pos: 0,
         groups: 0,
@@ -87,6 +102,8 @@ pub(crate) fn literal(pattern: &str, case_insensitive: bool) -> Parsed {
 
 struct Parser {
     case_insensitive: bool,
+    /// XML Schema syntax instead of the F&O extensions.
+    schema: bool,
     chars: Vec<char>,
     pos: usize,
     groups: usize,
@@ -153,7 +170,7 @@ impl Parser {
             _ => return Ok(atom),
         };
         self.pos += 1;
-        let greedy = if self.peek() == Some('?') {
+        let greedy = if !self.schema && self.peek() == Some('?') {
             self.pos += 1;
             false
         } else {
@@ -204,7 +221,12 @@ impl Parser {
         self.pos += 1;
         match c {
             '(' => {
-                let capture = if self.peek() == Some('?') {
+                let capture = if self.schema && self.peek() != Some('?') {
+                    None
+                } else if self.peek() == Some('?') {
+                    if self.schema {
+                        return Err(invalid("'(?' is not allowed in a schema pattern"));
+                    }
                     if self.peek_at(1) != Some(':') {
                         return Err(invalid("'(?' must be followed by ':'"));
                     }
@@ -232,8 +254,8 @@ impl Parser {
             }
             '[' => Ok(Node::Set(self.class_expr(depth + 1)?)),
             '.' => Ok(Node::Dot),
-            '^' => Ok(Node::Start),
-            '$' => Ok(Node::End),
+            '^' if !self.schema => Ok(Node::Start),
+            '$' if !self.schema => Ok(Node::End),
             '\\' => self.escape_atom(),
             '?' | '*' | '+' | '{' => Err(invalid(format!("quantifier '{c}' without a preceding atom"))),
             ')' | ']' | '}' => Err(invalid(format!("unescaped '{c}'"))),
@@ -243,7 +265,7 @@ impl Parser {
 
     fn escape_atom(&mut self) -> Result<Node> {
         match self.peek() {
-            Some(d @ '1'..='9') => {
+            Some(d @ '1'..='9') if !self.schema => {
                 self.pos += 1;
                 let mut n = d.to_digit(10).map_or(0, |d| d as usize);
                 // Further digits belong to the reference while the group
@@ -277,6 +299,9 @@ impl Parser {
     fn escape(&mut self) -> Result<CharSet> {
         let c = self.peek().ok_or_else(|| invalid("'\\' at the end of the expression"))?;
         self.pos += 1;
+        if c == '$' && self.schema {
+            return Err(invalid("invalid escape '\\$'"));
+        }
         Ok(match c {
             'n' => CharSet::single('\n'),
             'r' => CharSet::single('\r'),
@@ -320,6 +345,10 @@ impl Parser {
         if let Some(block) = name.strip_prefix("Is") {
             if block.is_empty() || !block.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 return Err(invalid(format!("invalid block name '{name}'")));
+            }
+            // XSD 1.1 Part 2 §G.4.2.3: an unknown block matches anything.
+            if self.schema && unicode::block_range(block).is_none() {
+                return Ok(CharSet::empty().complement());
             }
             let (a, b) = unicode::block_range(block).ok_or_else(|| invalid(format!("unknown block '{block}'")))?;
             return Ok(CharSet::from_ranges(vec![(a, b)]));

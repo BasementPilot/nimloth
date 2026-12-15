@@ -1,0 +1,1142 @@
+//! Validation of documents (XSD 1.1 Part 1 §3.3.4, §3.4.4, §5.2).
+//!
+//! One iterative pass walks the source tree, checks every element against
+//! its governing declaration and type, and builds the typed copy. Identity
+//! constraints and assertions need the typed values of whole subtrees, so
+//! they run on the finished copy, and only if everything else is valid.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use pegnix_xdm::chars::{collapse_whitespace, is_qname, is_xml_whitespace};
+use pegnix_xdm::node::{AxisIter, NodeHandle};
+use pegnix_xdm::{
+    AtomicType, AtomicValue, Document, DocumentBuilder, Error, ErrorCategory, Node, NodeKind, PegnixCode, QName,
+    Result, SchemaType, namespaces,
+};
+
+use crate::content::{Attribution, State};
+use crate::facets::values_key;
+use crate::identity;
+use crate::model::{
+    ANY_TYPE, AttributeId, Components, ContentType, Derivations, ElementId, TypeId, TypeKind, ValueConstraint,
+};
+use crate::wildcard::Process;
+
+/// How the document element is treated when the schema does not declare it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RootMode {
+    /// It must be declared or name its type with `xsi:type`.
+    #[default]
+    Strict,
+    /// It is accepted, and only declared descendants are validated.
+    Lax,
+}
+
+/// Options for [`Schema::assess`](crate::Schema::assess).
+#[derive(Clone, Debug)]
+pub struct ValidationOptions {
+    /// Treatment of undeclared document elements.
+    pub root: RootMode,
+    /// Validation stops after this many violations.
+    pub max_violations: usize,
+}
+
+impl Default for ValidationOptions {
+    fn default() -> Self {
+        ValidationOptions { root: RootMode::Strict, max_violations: 100 }
+    }
+}
+
+/// A way in which a document is not valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Violation {
+    /// The violated validation rule of the XSD specification, such as
+    /// `cvc-complex-type.2.4`.
+    pub rule: &'static str,
+    /// What is wrong.
+    pub message: String,
+    /// The path of the element, such as `/order/item[2]`.
+    pub path: String,
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {} (at {})", self.rule, self.message, self.path)
+    }
+}
+
+/// The result of validating a document.
+#[derive(Debug)]
+pub struct Validation {
+    document: Option<Document>,
+    violations: Vec<Violation>,
+}
+
+impl Validation {
+    /// Whether the document is valid.
+    pub fn is_valid(&self) -> bool {
+        self.violations.is_empty()
+    }
+
+    /// What is wrong with the document. Violations of identity constraints
+    /// and assertions are only looked for in documents that are valid
+    /// otherwise.
+    pub fn violations(&self) -> &[Violation] {
+        &self.violations
+    }
+
+    /// The validated copy of the document, with type annotations, default
+    /// values and normalized whitespace.
+    ///
+    /// # Errors
+    ///
+    /// `pgnx:PGNX0007` with the first violation if the document is not valid.
+    pub fn into_document(self) -> Result<Document> {
+        let more = match self.violations.len() {
+            0 | 1 => String::new(),
+            n => format!(" (and {} more)", n - 1),
+        };
+        match (self.document, self.violations.first()) {
+            (Some(document), None) => Ok(document),
+            (_, Some(v)) => Err(Error::pegnix(PegnixCode::InvalidDocument, format!("{v}{more}"))),
+            (None, None) => Err(Error::pegnix(PegnixCode::InvalidDocument, "the document has no document element")),
+        }
+    }
+}
+
+/// The path of a node for messages.
+fn path_of(node: &Node) -> String {
+    let mut steps = Vec::new();
+    let mut current = Some(node.clone());
+    while let Some(n) = current {
+        let parent = n.parent();
+        if let (NodeKind::Element, Some(name)) = (n.kind(), n.name()) {
+            let same = |c: &Node| c.kind() == NodeKind::Element && c.name() == Some(name);
+            let siblings: Vec<Node> = parent.iter().flat_map(Node::children).filter(same).collect();
+            let step = match siblings.iter().position(|s| *s == n) {
+                Some(i) if siblings.len() > 1 => format!("{}[{}]", name.lexical(), i + 1),
+                _ => name.lexical(),
+            };
+            steps.push(step);
+        }
+        current = parent;
+    }
+    steps.reverse();
+    format!("/{}", steps.join("/"))
+}
+
+/// An attribute value handed down to descendants for type alternatives.
+type Inherited = Rc<Vec<(QName, String)>>;
+
+/// What may be inside an element.
+enum Expect {
+    /// Not validated at all.
+    Anything,
+    Nothing,
+    /// Nothing, because of `xsi:nil`.
+    Nil,
+    Text(Arc<SchemaType>),
+    Elements {
+        mixed: bool,
+        /// `None` after a violation.
+        state: Option<State>,
+    },
+}
+
+struct Frame {
+    source: Node,
+    children: AxisIter,
+    handle: NodeHandle,
+    ty: TypeId,
+    declaration: Option<ElementId>,
+    expect: Expect,
+    text: String,
+    has_elements: bool,
+    inherited: Inherited,
+}
+
+/// How an element came to be allowed.
+enum Binding {
+    Root,
+    Declared(ElementId),
+    Wildcard(Process),
+    /// After a violation in the parent's content.
+    Unknown,
+}
+
+struct IdTable {
+    /// The elements an identifier is bound to: the first one, and whether
+    /// there are others.
+    owners: HashMap<String, (Option<NodeHandle>, bool, Node)>,
+    references: Vec<(String, Node)>,
+}
+
+struct Validator<'a> {
+    schema: &'a Components,
+    options: &'a ValidationOptions,
+    document: &'a Document,
+    builder: DocumentBuilder,
+    violations: Vec<Violation>,
+    ids: IdTable,
+    /// Elements whose type has assertions.
+    assertions: Vec<(NodeHandle, TypeId, Node)>,
+    /// Elements with identity constraints, children before parents.
+    constraints: Vec<(NodeHandle, ElementId, Node)>,
+    /// Elements declared nillable.
+    nillable: Vec<NodeHandle>,
+}
+
+/// Splits errors about a value from failures of the processor.
+fn message_of(e: Error) -> Result<String> {
+    if e.category() == ErrorCategory::Limit { Err(e) } else { Ok(e.message().to_owned()) }
+}
+
+pub(crate) fn validate(schema: &Components, document: &Document, options: &ValidationOptions) -> Result<Validation> {
+    let mut v = Validator {
+        schema,
+        options,
+        document,
+        builder: DocumentBuilder::new(),
+        violations: Vec::new(),
+        ids: IdTable { owners: HashMap::new(), references: Vec::new() },
+        assertions: Vec::new(),
+        constraints: Vec::new(),
+        nillable: Vec::new(),
+    };
+    if let Some(uri) = document.document_uri() {
+        v.builder.set_document_uri(uri);
+    }
+    if let Some(uri) = document.base_uri() {
+        v.builder.set_base_uri(uri);
+    }
+    for entity in document.unparsed_entities() {
+        v.builder.unparsed_entity(entity);
+    }
+    v.run()?;
+    v.check_ids();
+    let Validator { builder, mut violations, assertions, constraints, nillable, .. } = v;
+    if !violations.is_empty() {
+        return Ok(Validation { document: None, violations });
+    }
+    let typed = builder.finish()?;
+    let mut post = PostCheck { schema, typed: &typed, violations: &mut violations, options };
+    post.identity_constraints(&constraints, &nillable)?;
+    post.assertions(&assertions)?;
+    Ok(Validation { document: Some(typed), violations })
+}
+
+impl Validator<'_> {
+    fn report(&mut self, rule: &'static str, message: impl Into<String>, node: &Node) {
+        if self.violations.len() < self.options.max_violations.max(1) {
+            self.violations.push(Violation { rule, message: message.into(), path: path_of(node) });
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.violations.len() >= self.options.max_violations.max(1)
+    }
+
+    fn run(&mut self) -> Result<()> {
+        let mut stack: Vec<Frame> = Vec::new();
+        for node in self.document.root().children() {
+            match node.kind() {
+                NodeKind::Element => {
+                    let frame = self.open(&node, Binding::Root, None)?;
+                    stack.push(frame);
+                }
+                NodeKind::Text => self.builder.text(&node.string_value()),
+                _ => self.copy_other(&node)?,
+            }
+            while let Some(frame) = stack.last_mut() {
+                if self.is_full() {
+                    return Ok(());
+                }
+                match frame.children.next() {
+                    Some(child) if child.kind() == NodeKind::Element => {
+                        let binding = self.child_binding(frame, &child)?;
+                        let next = self.open(&child, binding, Some(frame))?;
+                        stack.push(next);
+                    }
+                    Some(child) if child.kind() == NodeKind::Text => self.child_text(frame, &child),
+                    Some(child) => self.copy_other(&child)?,
+                    None => {
+                        let frame = stack.pop();
+                        if let Some(frame) = frame {
+                            let parent = stack.last().map(|p| p.handle);
+                            self.close(frame, parent)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_other(&mut self, node: &Node) -> Result<()> {
+        match node.kind() {
+            NodeKind::Comment => self.builder.comment(&node.string_value()),
+            NodeKind::ProcessingInstruction => {
+                let target = node.name().map(|n| n.local_name().to_owned()).unwrap_or_default();
+                self.builder.processing_instruction(&target, &node.string_value())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn child_text(&mut self, frame: &mut Frame, child: &Node) {
+        let text = child.string_value();
+        match &frame.expect {
+            Expect::Anything | Expect::Elements { mixed: true, .. } => {
+                frame.text.push_str(&text);
+                self.builder.text(&text);
+            }
+            Expect::Text(_) => frame.text.push_str(&text),
+            Expect::Elements { .. } => {
+                if !text.chars().all(is_xml_whitespace) {
+                    self.report("cvc-complex-type.2.3", "text is not allowed in element-only content", &frame.source);
+                }
+            }
+            Expect::Nothing => {
+                self.report("cvc-complex-type.2.1", "the element must be empty", &frame.source);
+                frame.expect = Expect::Anything;
+            }
+            Expect::Nil => {
+                self.report("cvc-elt.3.2.1", "an element with xsi:nil='true' must be empty", &frame.source);
+                frame.expect = Expect::Anything;
+            }
+        }
+    }
+
+    /// What allows `child` within the element of `frame`.
+    fn child_binding(&mut self, frame: &mut Frame, child: &Node) -> Result<Binding> {
+        frame.has_elements = true;
+        let Some(name) = child.name() else { return Ok(Binding::Unknown) };
+        match &mut frame.expect {
+            Expect::Anything => return Ok(Binding::Wildcard(Process::Skip)),
+            Expect::Nothing => {
+                self.report("cvc-complex-type.2.1", "the element must be empty", &frame.source);
+            }
+            Expect::Nil => {
+                self.report("cvc-elt.3.2.1", "an element with xsi:nil='true' must be empty", &frame.source);
+            }
+            Expect::Text(ty) => {
+                let message = format!("{} does not allow child elements", ty.describe());
+                let complex = self.schema.type_def(frame.ty).complex().is_some();
+                self.report(if complex { "cvc-complex-type.2.2" } else { "cvc-type.3.1.2" }, message, &frame.source);
+            }
+            Expect::Elements { state, .. } => {
+                let model = self.schema.type_def(frame.ty).complex().and_then(|c| c.model.as_ref());
+                let (Some(current), Some(model)) = (state.take(), model) else { return Ok(Binding::Unknown) };
+                if let Some((next, attribution)) = model.step(self.schema, &current, name)? {
+                    *state = Some(next);
+                    return Ok(match attribution {
+                        Attribution::Element(id) => Binding::Declared(id),
+                        Attribution::Wildcard(w) => Binding::Wildcard(w.process),
+                    });
+                }
+                let expected = model.expected(self.schema, &current);
+                let expected = if expected.is_empty() {
+                    "no further elements are allowed".to_owned()
+                } else {
+                    format!("expected: {}", expected.join(", "))
+                };
+                let message = format!("the element {} is not allowed here; {expected}", name.readable());
+                self.report("cvc-complex-type.2.4", message, child);
+                return Ok(Binding::Unknown);
+            }
+        }
+        frame.expect = Expect::Anything;
+        Ok(Binding::Wildcard(Process::Skip))
+    }
+
+    /// Determines the governing declaration and type and opens the element.
+    fn open(&mut self, node: &Node, binding: Binding, parent: Option<&Frame>) -> Result<Frame> {
+        let Some(name) = node.name().cloned() else {
+            return Err(Error::limit("an element without a name"));
+        };
+        let inherited = parent.map_or_else(Inherited::default, |p| Rc::clone(&p.inherited));
+        let parent_type = parent.map(|p| p.ty);
+        let global = self.schema.element_names.get(&name).copied();
+        let (declaration, process) = match binding {
+            Binding::Wildcard(Process::Skip) => return self.open_skipped(node, name, inherited),
+            Binding::Declared(id) => (Some(id), Process::Strict),
+            Binding::Wildcard(process) => (global, process),
+            Binding::Root => {
+                (global, if self.options.root == RootMode::Strict { Process::Strict } else { Process::Lax })
+            }
+            Binding::Unknown => {
+                let local = parent_type
+                    .and_then(|t| self.schema.type_def(t).complex())
+                    .and_then(|c| c.local_elements.get(&name).copied());
+                (local.or(global), Process::Lax)
+            }
+        };
+        let specified = self.instance_type(node);
+        let local_type = parent_type.and_then(|t| self.schema.locally_declared(t, &name));
+        let mut nilled = false;
+        let ty = match declaration {
+            Some(id) => {
+                let decl = self.schema.element(id);
+                if decl.is_abstract {
+                    self.report("cvc-elt.2", format!("the element {} is abstract", name.readable()), node);
+                }
+                nilled = self.check_nil(node, id);
+                let selected = self.select_type(node, id, &inherited)?;
+                let ty = self.override_type(node, specified, selected, decl.block);
+                if let Some(local) = local_type.filter(|l| !self.schema.substitutable(ty, *l, Derivations::NONE)) {
+                    let message = format!(
+                        "the type {} is not derived from {}, the type declared for {} in the parent's type",
+                        self.describe(ty),
+                        self.describe(local),
+                        name.readable()
+                    );
+                    self.report("cvc-complex-type.5", message, node);
+                }
+                ty
+            }
+            None => match (local_type, specified) {
+                (Some(local), specified) => self.override_type(node, specified, local, Derivations::NONE),
+                (None, Some(ty)) => ty,
+                (None, None) => {
+                    if process == Process::Strict {
+                        let message = format!("there is no declaration of the element {}", name.readable());
+                        let rule = if parent.is_none() { "cvc-elt.1" } else { "cvc-assess-elt.1" };
+                        self.report(rule, message, node);
+                    }
+                    ANY_TYPE
+                }
+            },
+        };
+        self.start(node, name, declaration, ty, nilled, inherited)
+    }
+
+    fn describe(&self, ty: TypeId) -> String {
+        self.schema.type_def(ty).xdm.describe()
+    }
+
+    /// The type named by `xsi:type`.
+    fn instance_type(&mut self, node: &Node) -> Option<TypeId> {
+        let attribute = node.attribute(Some(namespaces::XSI), "type")?;
+        let text = collapse_whitespace(&attribute.string_value());
+        let (prefix, local) = text.split_once(':').map_or((None, text.as_str()), |(p, l)| (Some(p), l));
+        let uri = node.lookup_namespace(prefix);
+        if !is_qname(&text) || (prefix.is_some() && uri.is_none()) {
+            self.report("cvc-elt.4.1", format!("xsi:type='{text}' is not a valid QName"), node);
+            return None;
+        }
+        let ty = self.schema.type_names.get(&QName::new(uri.as_deref(), local)).copied();
+        if ty.is_none() {
+            self.report("cvc-elt.4.2", format!("the type {text} named by xsi:type is not defined"), node);
+        }
+        ty
+    }
+
+    /// The type after applying `xsi:type` (§3.3.4.2).
+    fn override_type(&mut self, node: &Node, specified: Option<TypeId>, ty: TypeId, block: Derivations) -> TypeId {
+        match specified {
+            Some(s) if self.schema.substitutable(s, ty, block) => s,
+            Some(s) => {
+                let message = format!("the type {} cannot be used in place of {}", self.describe(s), self.describe(ty));
+                self.report("cvc-elt.4.3", message, node);
+                ty
+            }
+            None => ty,
+        }
+    }
+
+    /// Whether the element is nilled.
+    fn check_nil(&mut self, node: &Node, id: ElementId) -> bool {
+        let Some(attribute) = node.attribute(Some(namespaces::XSI), "nil") else { return false };
+        let decl = self.schema.element(id);
+        if !decl.nillable {
+            self.report("cvc-elt.3.1", format!("the element {} is not nillable", decl.name.readable()), node);
+            return false;
+        }
+        // Other values are reported with the attributes.
+        let nilled = matches!(collapse_whitespace(&attribute.string_value()).as_str(), "true" | "1");
+        if nilled && decl.value.as_ref().is_some_and(|v| v.fixed) {
+            self.report("cvc-elt.3.2.2", "an element with a fixed value cannot be nil", node);
+        }
+        nilled
+    }
+
+    /// Conditional type assignment (§3.12.4).
+    fn select_type(&mut self, node: &Node, id: ElementId, inherited: &Inherited) -> Result<TypeId> {
+        let schema = self.schema;
+        let decl = schema.element(id);
+        if decl.alternatives.is_empty() {
+            return Ok(decl.ty);
+        }
+        let mut builder = DocumentBuilder::new();
+        builder.parentless();
+        if let Some(base) = node.base_uri() {
+            builder.set_base_uri(&base);
+        }
+        let mut scope = node.in_scope_namespaces();
+        scope.retain(|(p, _)| p.as_deref() != Some("xml"));
+        let mut attributes: Vec<(QName, String)> =
+            node.attributes().filter_map(|a| a.name().map(|n| (n.clone(), a.string_value()))).collect();
+        for (name, value) in inherited.iter() {
+            if !attributes.iter().any(|(n, _)| n == name) {
+                let name = declare_prefix(name, &mut scope);
+                attributes.push((name, value.clone()));
+            }
+        }
+        let scope: Vec<(Option<&str>, &str)> = scope.iter().map(|(p, u)| (p.as_deref(), u.as_str())).collect();
+        builder.start_element(decl_name(node), &scope)?;
+        for (name, value) in attributes {
+            builder.attribute(name, &value)?;
+        }
+        builder.end_element()?;
+        let tree = builder.finish()?;
+        for alternative in &decl.alternatives {
+            let holds = match &alternative.test {
+                Some(test) => test.holds_for_tree(&tree, &[])?,
+                None => true,
+            };
+            if holds {
+                return Ok(alternative.ty);
+            }
+        }
+        Ok(decl.ty)
+    }
+
+    fn open_skipped(&mut self, node: &Node, name: QName, inherited: Inherited) -> Result<Frame> {
+        self.builder.start_element(name, &node.namespace_declarations())?;
+        let handle = self.builder.last_node();
+        for a in node.attributes() {
+            if let Some(name) = a.name() {
+                self.builder.attribute(name.clone(), &a.string_value())?;
+            }
+        }
+        Ok(Frame {
+            source: node.clone(),
+            children: node.children(),
+            handle,
+            ty: ANY_TYPE,
+            declaration: None,
+            expect: Expect::Anything,
+            text: String::new(),
+            has_elements: false,
+            inherited,
+        })
+    }
+
+    fn start(
+        &mut self,
+        node: &Node,
+        name: QName,
+        declaration: Option<ElementId>,
+        ty: TypeId,
+        nilled: bool,
+        inherited: Inherited,
+    ) -> Result<Frame> {
+        let schema = self.schema;
+        let def = schema.type_def(ty);
+        // Defaulted attributes may need namespace declarations.
+        let mut scope: Vec<(Option<String>, String)> = node.in_scope_namespaces();
+        let known = scope.len();
+        let mut defaults: Vec<(QName, AttributeId, &ValueConstraint, bool)> = Vec::new();
+        for u in def.complex().map_or(&[][..], |c| &c.attributes) {
+            let decl = schema.attribute(u.decl);
+            let present = node.attribute(decl.name.namespace(), decl.name.local_name()).is_some();
+            if u.required && !present {
+                let message = format!("the attribute {} is missing", decl.name.readable());
+                self.report("cvc-complex-type.4", message, node);
+            }
+            if let Some(value) = u.value.as_ref().filter(|_| !present && !u.required) {
+                if decl.name.namespace() != Some(namespaces::XSI) {
+                    defaults.push((declare_prefix(&decl.name, &mut scope), u.decl, value, u.inheritable));
+                }
+            }
+        }
+        let mut declarations: Vec<(Option<&str>, &str)> = node.namespace_declarations();
+        declarations.extend(scope[known..].iter().map(|(p, u)| (p.as_deref(), u.as_str())));
+        self.builder.start_element(name, &declarations)?;
+        let handle = self.builder.last_node();
+        self.builder.annotate(handle, &def.xdm, nilled);
+
+        let mut handed_down: Vec<(QName, String)> = Vec::new();
+        for attribute in node.attributes() {
+            if let Some(name) = attribute.name() {
+                if self.attribute(node, handle, name, &attribute, ty)? {
+                    handed_down.push((name.clone(), attribute.string_value()));
+                }
+            }
+        }
+        for (name, id, value, inheritable) in defaults {
+            self.builder.attribute(name.clone(), &value.text)?;
+            let attribute = self.builder.last_node();
+            let xdm = &schema.type_def(schema.attribute(id).ty).xdm;
+            self.builder.annotate(attribute, xdm, false);
+            match xdm.parse(&value.text, &|p| node.lookup_namespace(p)) {
+                Ok(values) if values_key(&values) == value.key => {
+                    self.record_values(&values, attribute, Some(handle), node);
+                }
+                // A QName whose prefix means something else here.
+                Ok(_) => return Err(unresolvable_default(&name)),
+                Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
+                Err(_) => return Err(unresolvable_default(&name)),
+            }
+            if inheritable {
+                handed_down.push((name, value.text.clone()));
+            }
+        }
+        let inherited = if handed_down.is_empty() {
+            inherited
+        } else {
+            let mut all: Vec<(QName, String)> = inherited.as_ref().clone();
+            all.retain(|(n, _)| !handed_down.iter().any(|(o, _)| o == n));
+            all.extend(handed_down);
+            Rc::new(all)
+        };
+
+        if let Some(decl) = declaration {
+            if schema.element(decl).nillable {
+                self.nillable.push(handle);
+            }
+        }
+        let expect = match &def.kind {
+            _ if nilled => Expect::Nil,
+            TypeKind::Simple(_) => Expect::Text(Arc::clone(&def.xdm)),
+            TypeKind::Complex(c) => {
+                if c.is_abstract {
+                    self.report("cvc-type.2", format!("the type {} is abstract", def.xdm.describe()), node);
+                }
+                match &c.content {
+                    ContentType::Empty => Expect::Nothing,
+                    ContentType::Simple(id) => Expect::Text(Arc::clone(&schema.type_def(*id).xdm)),
+                    ContentType::Complex { mixed, .. } => {
+                        Expect::Elements { mixed: *mixed, state: c.model.as_ref().map(|m| m.start()) }
+                    }
+                }
+            }
+        };
+        if def.complex().is_some_and(|c| !c.assertions.is_empty()) {
+            self.assertions.push((handle, ty, node.clone()));
+        }
+        Ok(Frame {
+            source: node.clone(),
+            children: node.children(),
+            handle,
+            ty,
+            declaration,
+            expect,
+            text: String::new(),
+            has_elements: false,
+            inherited,
+        })
+    }
+
+    /// Validates and copies one attribute; returns whether descendants
+    /// inherit it.
+    fn attribute(&mut self, node: &Node, owner: NodeHandle, name: &QName, source: &Node, ty: TypeId) -> Result<bool> {
+        let schema = self.schema;
+        let text = source.string_value();
+        let complex = schema.type_def(ty).complex();
+        let used = complex.and_then(|c| c.attributes.iter().find(|u| schema.attribute(u.decl).name == *name));
+        let is_instance = name.namespace() == Some(namespaces::XSI)
+            && matches!(name.local_name(), "type" | "nil" | "schemaLocation" | "noNamespaceSchemaLocation");
+        let (id, value, inheritable) = if is_instance {
+            match schema.attribute_names.get(name) {
+                Some(id) => (*id, None, false),
+                None => return Ok(false),
+            }
+        } else if let Some(u) = used {
+            (u.decl, u.value.as_ref(), u.inheritable)
+        } else {
+            let wildcard = complex.and_then(|c| c.wildcard.as_ref());
+            let Some(w) = wildcard.filter(|w| w.allows(name, || schema.is_global_attribute(name))) else {
+                let rule = if complex.is_some() { "cvc-complex-type.3.2.2" } else { "cvc-type.3.1.1" };
+                self.report(rule, format!("the attribute {} is not allowed here", name.readable()), node);
+                return Ok(false);
+            };
+            match schema.attribute_names.get(name).filter(|_| w.process != Process::Skip) {
+                Some(id) => {
+                    let decl = schema.attribute(*id);
+                    let local = schema.locally_declared_attribute(ty, name);
+                    if local.is_some_and(|l| !schema.derives(decl.ty, l, Derivations::NONE)) {
+                        let message =
+                            format!("the type of the attribute {} conflicts with the base type", name.readable());
+                        self.report("cvc-complex-type.5", message, node);
+                    }
+                    (*id, decl.value.as_ref(), decl.inheritable)
+                }
+                None => {
+                    if w.process == Process::Strict {
+                        let message = format!("there is no declaration of the attribute {}", name.readable());
+                        self.report("cvc-complex-type.3.2.2", message, node);
+                    }
+                    self.builder.attribute(name.clone(), &text)?;
+                    return Ok(false);
+                }
+            }
+        };
+        let decl = schema.attribute(id);
+        let xdm = &schema.type_def(decl.ty).xdm;
+        let resolve = |p: Option<&str>| node.lookup_namespace(p);
+        match xdm.parse(&text, &resolve) {
+            Err(e) => {
+                let message = format!("the attribute {} is not valid: {}", name.readable(), message_of(e)?);
+                self.report("cvc-attribute.3", message, node);
+            }
+            Ok(values) => {
+                self.builder.attribute(name.clone(), &xdm.normalize(&text, &resolve))?;
+                let handle = self.builder.last_node();
+                self.builder.annotate(handle, xdm, false);
+                let fixed = [value, decl.value.as_ref()].into_iter().flatten().find(|v| v.fixed && !v.equals(&values));
+                if let Some(v) = fixed {
+                    let message = format!("the attribute {} must have the value '{}'", name.readable(), v.text);
+                    self.report("cvc-au", message, node);
+                }
+                self.record_values(&values, handle, Some(owner), node);
+            }
+        }
+        Ok(inheritable)
+    }
+
+    /// Notes ID, IDREF and ENTITY values.
+    fn record_values(&mut self, values: &[AtomicValue], handle: NodeHandle, owner: Option<NodeHandle>, node: &Node) {
+        let mut references = false;
+        for value in values {
+            let ty = value.atomic_type();
+            if ty.derives_from(AtomicType::Id) {
+                let id = value.string_value();
+                if let (Some(owner), 1) = (owner, values.len()) {
+                    self.builder.mark_id(handle, owner, &id);
+                }
+                let entry = self.ids.owners.entry(id).or_insert_with(|| (owner, false, node.clone()));
+                if owner.is_some() && entry.0 != owner {
+                    if entry.0.is_none() {
+                        entry.0 = owner;
+                    } else if !entry.1 {
+                        entry.1 = true;
+                        entry.2 = node.clone();
+                    }
+                }
+            } else if ty.derives_from(AtomicType::IdRef) {
+                references = true;
+                self.ids.references.push((value.string_value(), node.clone()));
+            } else if ty.derives_from(AtomicType::Entity) && !self.document.has_unparsed_entity(&value.string_value()) {
+                let message = format!("'{}' is not the name of an unparsed entity", value.string_value());
+                self.report("cvc-simple-type.3", message, node);
+            }
+        }
+        if references {
+            self.builder.mark_idrefs(handle);
+        }
+    }
+
+    fn close(&mut self, frame: Frame, parent: Option<NodeHandle>) -> Result<()> {
+        let schema = self.schema;
+        let Frame { source: node, handle, ty, declaration, expect, text, has_elements, .. } = frame;
+        let constraint = declaration.and_then(|d| schema.element(d).value.as_ref());
+        let is_empty = !has_elements && text.is_empty();
+        match expect {
+            Expect::Anything | Expect::Nothing | Expect::Nil => {}
+            Expect::Text(ty) => {
+                let resolve = |p: Option<&str>| node.lookup_namespace(p);
+                let default = constraint.filter(|_| is_empty);
+                let text = default.map_or(text, |d| d.text.clone());
+                match ty.parse(&text, &resolve) {
+                    Err(e) => {
+                        let message = format!("the content is not valid: {}", message_of(e)?);
+                        self.report("cvc-datatype-valid", message, &node);
+                    }
+                    Ok(values) => {
+                        if let Some(v) = constraint.filter(|v| v.fixed && !v.equals(&values)) {
+                            let message = format!("the element must have the value '{}'", v.text);
+                            self.report("cvc-elt.5.2.2", message, &node);
+                        } else if let Some(d) = default.filter(|d| !d.equals(&values)) {
+                            if values
+                                .iter()
+                                .any(|v| matches!(v.plain(), AtomicValue::QName(_) | AtomicValue::Notation(_)))
+                            {
+                                let name = node.name().cloned().unwrap_or_else(|| QName::local(&d.text));
+                                return Err(unresolvable_default(&name));
+                            }
+                        }
+                        self.builder.text(&ty.normalize(&text, &resolve));
+                        self.record_values(&values, handle, parent, &node);
+                    }
+                }
+            }
+            Expect::Elements { mixed, state } => {
+                let model = schema.type_def(ty).complex().and_then(|c| c.model.as_ref());
+                if let (Some(state), Some(model)) = (&state, model) {
+                    if !model.accepts(state) {
+                        let expected = model.expected(schema, state).join(", ");
+                        let message = format!("the content is incomplete; expected: {expected}");
+                        self.report("cvc-complex-type.2.4", message, &node);
+                    }
+                }
+                if let Some(v) = constraint.filter(|_| !is_empty) {
+                    if v.fixed && (has_elements || text != v.text) {
+                        let message = format!("the element must have the value '{}'", v.text);
+                        self.report("cvc-elt.5.2.2", message, &node);
+                    }
+                } else if constraint.is_some() && !mixed {
+                    let message = "the default value does not fit the type given by xsi:type";
+                    self.report("cvc-elt.5.1.1", message, &node);
+                }
+            }
+        }
+        self.builder.end_element()?;
+        if let Some(id) = declaration.filter(|d| !schema.element(*d).constraints.is_empty()) {
+            self.constraints.push((handle, id, node));
+        }
+        Ok(())
+    }
+
+    /// Validation Root Valid (ID/IDREF), §3.3.4.5.
+    fn check_ids(&mut self) {
+        let IdTable { owners, references } =
+            std::mem::replace(&mut self.ids, IdTable { owners: HashMap::new(), references: Vec::new() });
+        let mut problems: Vec<(Node, &'static str, String)> = Vec::new();
+        for (id, (owner, duplicate, node)) in &owners {
+            if owner.is_none() {
+                problems.push((node.clone(), "cvc-id.1", format!("the ID '{id}' has no element to identify")));
+            } else if *duplicate {
+                problems.push((node.clone(), "cvc-id.2", format!("the ID '{id}' is used more than once")));
+            }
+        }
+        for (id, node) in references {
+            if !owners.contains_key(&id) {
+                problems.push((node, "cvc-id.1", format!("there is no element with the ID '{id}'")));
+            }
+        }
+        problems.sort();
+        for (node, rule, message) in problems {
+            self.report(rule, message, &node);
+        }
+    }
+}
+
+fn unresolvable_default(name: &QName) -> Error {
+    Error::unsupported(format!(
+        "the default value of {} is a QName whose prefix is not declared in the document",
+        name.readable()
+    ))
+}
+
+fn decl_name(node: &Node) -> QName {
+    node.name().cloned().unwrap_or_else(|| QName::local("element"))
+}
+
+/// Gives an attribute name a prefix that is bound to its namespace, adding
+/// a declaration to `scope` if necessary.
+fn declare_prefix(name: &QName, scope: &mut Vec<(Option<String>, String)>) -> QName {
+    let Some(uri) = name.namespace() else { return QName::local(name.local_name()) };
+    if uri == namespaces::XML {
+        return QName::with_prefix(Some("xml"), Some(uri), name.local_name());
+    }
+    let known = scope.iter().find(|(p, u)| p.is_some() && u == uri).and_then(|(p, _)| p.clone());
+    let prefix = known.unwrap_or_else(|| {
+        let is_free = |p: &str| !scope.iter().any(|(known, _)| known.as_deref() == Some(p));
+        let mut prefix = name.prefix().filter(|p| is_free(p)).map_or_else(|| "ns0".to_owned(), str::to_owned);
+        let mut n = 0;
+        while !is_free(&prefix) {
+            n += 1;
+            prefix = format!("ns{n}");
+        }
+        scope.push((Some(prefix.clone()), uri.to_owned()));
+        prefix
+    });
+    QName::with_prefix(Some(&prefix), Some(uri), name.local_name())
+}
+
+/// The checks on the typed copy.
+struct PostCheck<'a> {
+    schema: &'a Components,
+    typed: &'a Document,
+    violations: &'a mut Vec<Violation>,
+    options: &'a ValidationOptions,
+}
+
+/// The key sequences known at an element, for each constraint that a
+/// keyref refers to, with the node each one identifies.
+type Tables = HashMap<u32, HashMap<String, Node>>;
+
+/// Combines the tables of sibling elements: key sequences that identify
+/// different nodes in several of them are dropped (§3.11.5).
+fn merge_siblings(tables: Vec<Tables>) -> Tables {
+    let mut tables = tables.into_iter();
+    let Some(mut out) = tables.next() else { return Tables::new() };
+    let mut dropped: Vec<(u32, String)> = Vec::new();
+    for other in tables {
+        for (constraint, entries) in other {
+            let known = out.entry(constraint).or_default();
+            for (key, node) in entries {
+                match known.get(&key) {
+                    Some(n) if *n != node => dropped.push((constraint, key)),
+                    Some(_) => {}
+                    None => {
+                        known.insert(key, node);
+                    }
+                }
+            }
+        }
+    }
+    for (constraint, key) in dropped {
+        if let Some(entries) = out.get_mut(&constraint) {
+            entries.remove(&key);
+        }
+    }
+    out
+}
+
+/// The tables that the descendants of `ancestor` hand up to it.
+fn lift(entries: Vec<(Node, Tables)>, ancestor: &Node) -> Tables {
+    let mut levels: std::collections::BTreeMap<usize, HashMap<Node, Vec<Tables>>> = std::collections::BTreeMap::new();
+    for (node, tables) in entries {
+        let mut depth = 0;
+        let mut current = node.parent();
+        while let Some(n) = current.filter(|n| n != ancestor) {
+            depth += 1;
+            current = n.parent();
+        }
+        levels.entry(depth).or_default().entry(node).or_default().push(tables);
+    }
+    let mut result = Vec::new();
+    while let Some((depth, nodes)) = levels.pop_last() {
+        for (node, tables) in nodes {
+            let merged = merge_siblings(tables);
+            match node.parent().filter(|_| depth > 0) {
+                Some(parent) => levels.entry(depth - 1).or_default().entry(parent).or_default().push(merged),
+                None => result.push(merged),
+            }
+        }
+    }
+    merge_siblings(result)
+}
+
+impl PostCheck<'_> {
+    fn report(&mut self, rule: &'static str, message: String, node: &Node) {
+        if self.violations.len() < self.options.max_violations.max(1) {
+            self.violations.push(Violation { rule, message, path: path_of(node) });
+        }
+    }
+
+    /// Identity-constraint Satisfied (§3.11.4).
+    fn identity_constraints(
+        &mut self,
+        elements: &[(NodeHandle, ElementId, Node)],
+        nillable: &[NodeHandle],
+    ) -> Result<()> {
+        let schema = self.schema;
+        let referenced: std::collections::HashSet<u32> = schema
+            .constraints
+            .iter()
+            .filter_map(|c| match c.kind {
+                identity::ConstraintKind::Keyref(id) => Some(id.0),
+                _ => None,
+            })
+            .collect();
+        let nillable: std::collections::HashSet<Node> = nillable.iter().filter_map(|h| self.typed.node(*h)).collect();
+        // Tables of elements whose parents were not visited yet.
+        let mut open: Vec<(Node, Tables)> = Vec::new();
+        for (handle, declaration, _) in elements {
+            let Some(element) = self.typed.node(*handle) else { continue };
+            let split = open.iter().position(|(n, _)| element.is_ancestor_of(n)).unwrap_or(open.len());
+            let mut tables = lift(open.split_off(split), &element);
+            let constraints = &schema.element(*declaration).constraints;
+            let mut keyrefs = Vec::new();
+            for id in constraints {
+                let constraint = &schema.constraints[id.index()];
+                let keys = self.key_sequences(&element, constraint, &nillable)?;
+                if let identity::ConstraintKind::Keyref(key) = constraint.kind {
+                    keyrefs.push((constraint, key, keys));
+                    continue;
+                }
+                let mut own: HashMap<String, Node> = HashMap::new();
+                for (node, key) in keys {
+                    match own.entry(key) {
+                        Entry::Vacant(e) => {
+                            e.insert(node);
+                        }
+                        Entry::Occupied(_) => {
+                            let message = format!("two nodes have the same values for {}", constraint.name.readable());
+                            self.report("cvc-identity-constraint.4", message, &node);
+                        }
+                    }
+                }
+                if referenced.contains(&id.0) {
+                    tables.entry(id.0).or_default().extend(own);
+                }
+            }
+            for (constraint, key, values) in keyrefs {
+                for (node, value) in values {
+                    if !tables.get(&key.0).is_some_and(|t| t.contains_key(&value)) {
+                        let message = format!("no key matches the reference {}", constraint.name.readable());
+                        self.report("cvc-identity-constraint.4.3", message, &node);
+                    }
+                }
+            }
+            if !tables.is_empty() {
+                open.push((element, tables));
+            }
+        }
+        Ok(())
+    }
+
+    /// The qualified node set with the key sequence of each node.
+    fn key_sequences(
+        &mut self,
+        element: &Node,
+        constraint: &identity::Constraint,
+        nillable: &std::collections::HashSet<Node>,
+    ) -> Result<Vec<(Node, String)>> {
+        let is_key = constraint.kind == identity::ConstraintKind::Key;
+        let name = constraint.name.readable();
+        let mut out = Vec::new();
+        for target in identity::select(&constraint.selector, element) {
+            if is_skipped(&target) {
+                continue;
+            }
+            let mut sequence = Some(String::new());
+            for (i, field) in constraint.fields.iter().enumerate() {
+                let mut value = None;
+                for node in identity::select(field, &target) {
+                    if is_skipped(&node) {
+                        continue;
+                    }
+                    let is_simple = node.type_annotation().is_some_and(|t| t.text_type().is_some());
+                    if !is_simple || value.is_some() {
+                        let message = format!("field {} of {name} does not select a single simple value", i + 1);
+                        self.report("cvc-identity-constraint.3", message, &target);
+                        sequence = None;
+                        break;
+                    }
+                    if is_key && nillable.contains(&node) {
+                        let message = format!("field {} of the key {name} selects a nillable element", i + 1);
+                        self.report("cvc-identity-constraint.4.2.3", message, &target);
+                    }
+                    if !node.is_nilled() {
+                        value = Some(values_key(&node.typed_value()?));
+                    }
+                }
+                match (value, &mut sequence) {
+                    (Some(v), Some(s)) => s.push_str(&format!("{}:{v}", v.len())),
+                    (None, Some(_)) => {
+                        if is_key {
+                            let message = format!("field {} of the key {name} has no value", i + 1);
+                            self.report("cvc-identity-constraint.4.2.1", message, &target);
+                        }
+                        sequence = None;
+                    }
+                    _ => {}
+                }
+                if sequence.is_none() {
+                    break;
+                }
+            }
+            if let Some(s) = sequence {
+                out.push((target, s));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Assertion Satisfied (§3.13.4.1).
+    fn assertions(&mut self, elements: &[(NodeHandle, TypeId, Node)]) -> Result<()> {
+        for (handle, ty, source) in elements {
+            let (Some(node), Some(complex)) = (self.typed.node(*handle), self.schema.type_def(*ty).complex()) else {
+                continue;
+            };
+            let tree = copy_typed(&node)?;
+            let is_simple = matches!(complex.content, ContentType::Simple(_));
+            let value = if is_simple && !node.is_nilled() { node.typed_value()? } else { Vec::new() };
+            for assertion in &complex.assertions {
+                if !assertion.holds_for_tree(&tree, &value)? {
+                    let message = format!("the assertion {} is not satisfied", assertion.source());
+                    self.report("cvc-assertion", message, source);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a node of the typed copy was not validated.
+fn is_skipped(node: &Node) -> bool {
+    node.type_annotation().is_none_or(|t| {
+        t.name.as_ref().is_some_and(|n| {
+            n.is(Some(namespaces::XS), "untyped")
+                || (node.kind() == NodeKind::Attribute && n.is(Some(namespaces::XS), "untypedAtomic"))
+        })
+    })
+}
+
+/// Copies an element of a typed tree as the root of its own, without
+/// comments and processing instructions. The root itself has the type
+/// `xs:anyType`, because its validity is not known yet (§3.13.4.1).
+fn copy_typed(element: &Node) -> Result<Document> {
+    let mut builder = DocumentBuilder::new();
+    builder.parentless();
+    if let Some(base) = element.base_uri() {
+        builder.set_base_uri(&base);
+    }
+    let scope = element.in_scope_namespaces();
+    let mut stack: Vec<(AxisIter, NodeHandle)> = Vec::new();
+    let mut next = Some(element.clone());
+    loop {
+        if let Some(node) = next.take() {
+            let is_root = stack.is_empty();
+            let declarations: Vec<(Option<&str>, &str)> = if is_root {
+                scope
+                    .iter()
+                    .filter(|(p, _)| p.as_deref() != Some("xml"))
+                    .map(|(p, u)| (p.as_deref(), u.as_str()))
+                    .collect()
+            } else {
+                node.namespace_declarations()
+            };
+            builder.start_element(decl_name(&node), &declarations)?;
+            let handle = builder.last_node();
+            if is_root {
+                builder.annotate(handle, &SchemaType::any_type(), false);
+            } else if let Some(ty) = node.type_annotation().filter(|_| !is_skipped(&node)) {
+                builder.annotate(handle, &ty, node.is_nilled());
+            }
+            if let Some((_, parent)) = stack.last().filter(|_| node.is_id()) {
+                builder.mark_id(handle, *parent, &collapse_whitespace(&node.string_value()));
+            }
+            if node.is_idrefs() {
+                builder.mark_idrefs(handle);
+            }
+            for a in node.attributes() {
+                let Some(name) = a.name() else { continue };
+                builder.attribute(name.clone(), &a.string_value())?;
+                let attribute = builder.last_node();
+                if let Some(ty) = a.type_annotation().filter(|_| !is_skipped(&a)) {
+                    builder.annotate(attribute, &ty, false);
+                }
+                if a.is_id() {
+                    builder.mark_id(attribute, handle, &collapse_whitespace(&a.string_value()));
+                }
+                if a.is_idrefs() {
+                    builder.mark_idrefs(attribute);
+                }
+            }
+            stack.push((node.children(), handle));
+        }
+        let Some((children, _)) = stack.last_mut() else { break };
+        match children.next() {
+            Some(child) if child.kind() == NodeKind::Element => next = Some(child),
+            Some(child) if child.kind() == NodeKind::Text => builder.text(&child.string_value()),
+            Some(_) => {}
+            None => {
+                builder.end_element()?;
+                stack.pop();
+                if stack.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    builder.finish()
+}

@@ -1,0 +1,510 @@
+//! Assembling schema documents: include, import, redefine, override and
+//! conditional inclusion (XSD 1.1 Part 1 §4.2).
+
+use std::collections::{HashMap, HashSet};
+
+use pegnix_xdm::atomic::Decimal;
+use pegnix_xdm::chars::collapse_whitespace;
+use pegnix_xdm::{Document, DocumentBuilder, Error, Node, NodeKind, QName, Result, namespaces, uri};
+
+use crate::model::Derivations;
+use crate::syntax::{check_document, is_schema_element, local, schema_children, schema_error};
+
+/// Where schema documents come from.
+pub(crate) trait Source {
+    /// The document at the absolute URI `uri`; `None` if there is none.
+    fn load(&self, uri: &str) -> Option<Result<Document>>;
+    /// A document supplied by the host for `namespace`.
+    fn for_namespace(&self, namespace: Option<&str>) -> Option<Document>;
+}
+
+/// The properties of a schema document that apply to its components.
+pub(crate) struct SchemaDocument {
+    pub root: Node,
+    pub namespace: Option<String>,
+    /// Whether unprefixed references mean the namespace of the including
+    /// document (a "chameleon" include).
+    pub chameleon: bool,
+    pub elements_qualified: bool,
+    pub attributes_qualified: bool,
+    pub block_default: Derivations,
+    pub final_default: Derivations,
+    /// Namespaces that may be referred to.
+    pub visible: HashSet<Option<String>>,
+}
+
+/// The symbol spaces of global components.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Space {
+    Type,
+    Element,
+    Attribute,
+    Group,
+    AttributeGroup,
+    Notation,
+}
+
+impl Space {
+    pub(crate) fn of(element: &str) -> Option<Space> {
+        Some(match element {
+            "simpleType" | "complexType" => Space::Type,
+            "element" => Space::Element,
+            "attribute" => Space::Attribute,
+            "group" => Space::Group,
+            "attributeGroup" => Space::AttributeGroup,
+            "notation" => Space::Notation,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            Space::Type => "type",
+            Space::Element => "element",
+            Space::Attribute => "attribute",
+            Space::Group => "model group",
+            Space::AttributeGroup => "attribute group",
+            Space::Notation => "notation",
+        }
+    }
+}
+
+/// The definition of a global component.
+#[derive(Clone)]
+pub(crate) struct Definition {
+    pub node: Node,
+    /// Index of the document whose defaults apply.
+    pub document: usize,
+    /// The definition this one redefines (`xs:redefine`).
+    pub redefines: Option<Box<Definition>>,
+}
+
+/// A replacement given by `xs:override`.
+#[derive(Clone)]
+struct Override {
+    space: Space,
+    name: String,
+    node: Node,
+}
+
+#[derive(Default)]
+pub(crate) struct Loader {
+    pub documents: Vec<SchemaDocument>,
+    pub definitions: HashMap<(Space, QName), Definition>,
+    /// Names in definition order, for deterministic results.
+    pub order: Vec<(Space, QName)>,
+    /// Schema locations that could not be resolved, for error messages.
+    pub unresolved: Vec<String>,
+    loaded: HashSet<String>,
+    /// Overrides that replaced something.
+    used: HashSet<Node>,
+    depth: usize,
+}
+
+const MAX_NESTING: usize = 200;
+
+pub(crate) fn attribute(node: &Node, name: &str) -> Option<String> {
+    node.attribute(None, name).map(|a| a.string_value())
+}
+
+/// An attribute whose value is whitespace-collapsed.
+pub(crate) fn token(node: &Node, name: &str) -> Option<String> {
+    attribute(node, name).map(|v| collapse_whitespace(&v))
+}
+
+/// A `block` or `final` attribute value; `all` is the meaning of `#all`.
+pub(crate) fn derivations(text: &str, all: Derivations) -> Derivations {
+    if text == "#all" {
+        return all;
+    }
+    let mut out = Derivations::NONE;
+    for word in text.split(' ') {
+        out = out.union(match word {
+            "extension" => Derivations::EXTENSION,
+            "restriction" => Derivations::RESTRICTION,
+            "substitution" => Derivations::SUBSTITUTION,
+            "list" => Derivations::LIST,
+            "union" => Derivations::UNION,
+            _ => Derivations::NONE,
+        });
+    }
+    out
+}
+
+/// Conditional inclusion (§4.2.2): removes the elements whose `vc:`
+/// attributes exclude this processor, which supports version 1.1, the
+/// built-in types and the facets of the specification.
+fn apply_version_control(document: &Document) -> Result<Document> {
+    let has_conditions = document
+        .root()
+        .axis(pegnix_xdm::node::Axis::Descendant)
+        .any(|n| n.attributes().any(|a| a.name().is_some_and(|q| q.namespace() == Some(VERSIONING))));
+    if !has_conditions {
+        return Ok(document.clone());
+    }
+    let mut builder = DocumentBuilder::new();
+    if let Some(uri) = document.document_uri() {
+        builder.set_document_uri(uri);
+    }
+    if let Some(uri) = document.base_uri() {
+        builder.set_base_uri(uri);
+    }
+    enum Event {
+        Enter(Node),
+        Leave,
+    }
+    let mut pending: Vec<Event> = document.root().children().map(Event::Enter).collect();
+    pending.reverse();
+    while let Some(event) = pending.pop() {
+        let node = match event {
+            Event::Leave => {
+                builder.end_element()?;
+                continue;
+            }
+            Event::Enter(node) => node,
+        };
+        match node.kind() {
+            NodeKind::Element => {
+                if !is_included(&node)? {
+                    // An excluded document element leaves an empty schema.
+                    if node.parent().is_some_and(|p| p.kind() == NodeKind::Document) {
+                        let name = node.name().cloned().unwrap_or_else(|| QName::local("schema"));
+                        builder.start_element(name, &node.namespace_declarations())?;
+                        if let Some(target) = attribute(&node, "targetNamespace") {
+                            builder.attribute(QName::local("targetNamespace"), &target)?;
+                        }
+                        builder.end_element()?;
+                    }
+                    continue;
+                }
+                let Some(name) = node.name() else { continue };
+                builder.start_element(name.clone(), &node.namespace_declarations())?;
+                for a in node.attributes() {
+                    if let Some(name) = a.name() {
+                        builder.attribute(name.clone(), &a.string_value())?;
+                    }
+                }
+                pending.push(Event::Leave);
+                let mut children: Vec<Event> = node.children().map(Event::Enter).collect();
+                children.reverse();
+                pending.extend(children);
+            }
+            NodeKind::Text => builder.text(&node.string_value()),
+            _ => {}
+        }
+    }
+    builder.finish()
+}
+
+const VERSIONING: &str = "http://www.w3.org/2007/XMLSchema-versioning";
+
+fn is_included(node: &Node) -> Result<bool> {
+    let get = |name: &str| node.attribute(Some(VERSIONING), name).map(|a| collapse_whitespace(&a.string_value()));
+    let version = Decimal::from_parts(11, 1);
+    let decimal = |name: &str| -> Result<Option<Decimal>> {
+        get(name)
+            .map(|v| {
+                Decimal::parse(&v)
+                    .map_err(|_| schema_error("src-cip", format!("vc:{name} '{v}' is not a decimal number"), node))
+            })
+            .transpose()
+    };
+    if decimal("minVersion")?.is_some_and(|v| v > version) || decimal("maxVersion")?.is_some_and(|v| v <= version) {
+        return Ok(false);
+    }
+    let names = |name: &str| -> Result<Option<Vec<QName>>> {
+        let Some(value) = get(name) else { return Ok(None) };
+        let mut out = Vec::new();
+        for word in value.split(' ').filter(|w| !w.is_empty()) {
+            let (prefix, local) = word.split_once(':').map_or((None, word), |(p, l)| (Some(p), l));
+            let uri = node.lookup_namespace(prefix);
+            if prefix.is_some() && uri.is_none() {
+                return Err(schema_error("src-cip", format!("vc:{name}: undeclared prefix in '{word}'"), node));
+            }
+            out.push(QName::new(uri.as_deref(), local));
+        }
+        Ok(Some(out))
+    };
+    let is_type = |q: &QName| {
+        q.namespace() == Some(namespaces::XS)
+            && pegnix_xdm::SchemaType::builtin(q.local_name()).is_some()
+            && q.local_name() != "untyped"
+            && q.local_name() != "untypedAtomic"
+            || q.is(Some(namespaces::XS), "error")
+    };
+    let is_facet = |q: &QName| {
+        const FACETS: &[&str] = &[
+            "length",
+            "minLength",
+            "maxLength",
+            "pattern",
+            "enumeration",
+            "whiteSpace",
+            "maxInclusive",
+            "maxExclusive",
+            "minInclusive",
+            "minExclusive",
+            "totalDigits",
+            "fractionDigits",
+            "assertion",
+            "explicitTimezone",
+        ];
+        q.namespace() == Some(namespaces::XS) && FACETS.contains(&q.local_name())
+    };
+    Ok(names("typeAvailable")?.is_none_or(|v| v.iter().all(is_type))
+        && names("typeUnavailable")?.is_none_or(|v| !v.iter().all(is_type))
+        && names("facetAvailable")?.is_none_or(|v| v.iter().all(is_facet))
+        && names("facetUnavailable")?.is_none_or(|v| !v.iter().all(is_facet)))
+}
+
+impl Loader {
+    /// Adds a schema document and everything it refers to.
+    pub(crate) fn add(&mut self, source: &dyn Source, document: &Document) -> Result<()> {
+        self.load(source, document, None, &[])
+    }
+
+    /// `including`: the target namespace of the document that includes this
+    /// one (`Some(None)` if it has none).
+    fn load(
+        &mut self,
+        source: &dyn Source,
+        document: &Document,
+        including: Option<Option<&str>>,
+        overrides: &[Override],
+    ) -> Result<()> {
+        let Some(root) = document.root().children().find(|n| n.kind() == NodeKind::Element) else {
+            return Err(schema_error("src-resolve", "the document is empty", &document.root()));
+        };
+        if !is_schema_element(&root, "schema") {
+            let name = root.name().map(QName::readable).unwrap_or_default();
+            return Err(schema_error("src-resolve", format!("{name} is not an xs:schema element"), &root));
+        }
+        let own_namespace = attribute(&root, "targetNamespace");
+        if own_namespace.as_deref() == Some("") {
+            return Err(schema_error("sch-props-correct", "targetNamespace must not be empty", &root));
+        }
+        if let (Some(own), Some(including)) = (&own_namespace, including) {
+            if including != Some(own.as_str()) {
+                let message =
+                    format!("the included schema has the target namespace {own}, not that of the including one");
+                return Err(schema_error("src-include.2.1", message, &root));
+            }
+        }
+        let chameleon = own_namespace.is_none() && including.is_some_and(|n| n.is_some());
+        let namespace = own_namespace.or_else(|| including.flatten().map(str::to_owned));
+
+        // The same document with the same namespace and overrides is read once.
+        let identity = document.document_uri().map_or_else(|| format!("{:?}", root.identity()), str::to_owned);
+        let overriding: Vec<String> = overrides.iter().map(|o| format!("{:?}", o.node.identity())).collect();
+        if !self.loaded.insert(format!("{identity} {namespace:?} {overriding:?}")) {
+            return Ok(());
+        }
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(Error::limit(format!("schema documents are nested more than {MAX_NESTING} levels deep")));
+        }
+        let included = apply_version_control(document)?;
+        let Some(root) = included.root().children().find(|n| n.kind() == NodeKind::Element) else {
+            return Ok(());
+        };
+        check_document(&root)?;
+        let qualified = |name: &str| token(&root, name).as_deref() == Some("qualified");
+        let set = |name: &str, all| token(&root, name).map_or(Derivations::NONE, |v| derivations(&v, all));
+        let mut visible = HashSet::from([namespace.clone(), Some(namespaces::XS.to_owned())]);
+        for import in schema_children(&root).iter().filter(|c| is_schema_element(c, "import")) {
+            visible.insert(attribute(import, "namespace"));
+        }
+        let index = self.documents.len();
+        self.documents.push(SchemaDocument {
+            namespace: namespace.clone(),
+            chameleon,
+            elements_qualified: qualified("elementFormDefault"),
+            attributes_qualified: qualified("attributeFormDefault"),
+            block_default: set(
+                "blockDefault",
+                Derivations::EXTENSION.union(Derivations::RESTRICTION).union(Derivations::SUBSTITUTION),
+            ),
+            final_default: set(
+                "finalDefault",
+                Derivations::EXTENSION
+                    .union(Derivations::RESTRICTION)
+                    .union(Derivations::LIST)
+                    .union(Derivations::UNION),
+            ),
+            visible,
+            root: root.clone(),
+        });
+        for child in schema_children(&root) {
+            match local(&child).as_str() {
+                "include" => self.include(source, &child, &namespace, overrides)?,
+                "import" => self.import(source, &child, &namespace)?,
+                "redefine" => self.redefine(source, &child, &namespace, index, overrides)?,
+                "override" => self.override_schema(source, &child, &namespace, overrides)?,
+                element => {
+                    if let Some(space) = Space::of(element) {
+                        self.define(space, &child, &namespace, index, overrides)?;
+                    }
+                }
+            }
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn define(
+        &mut self,
+        space: Space,
+        node: &Node,
+        namespace: &Option<String>,
+        document: usize,
+        overrides: &[Override],
+    ) -> Result<()> {
+        let name = token(node, "name").unwrap_or_default();
+        let mut node = node.clone();
+        if let Some(o) = overrides.iter().find(|o| o.space == space && o.name == name) {
+            self.used.insert(o.node.clone());
+            node = o.node.clone();
+        }
+        let name = QName::new(namespace.as_deref(), &name);
+        let key = (space, name.clone());
+        if let Some(existing) = self.definitions.get(&key) {
+            if same_definition(&existing.node, &node) {
+                return Ok(());
+            }
+            let message = format!("the {} {} is defined twice", space.describe(), name.readable());
+            return Err(schema_error("sch-props-correct.2", message, &node));
+        }
+        self.definitions.insert(key.clone(), Definition { node, document, redefines: None });
+        self.order.push(key);
+        Ok(())
+    }
+
+    fn resolve(&mut self, source: &dyn Source, node: &Node, location: &str) -> Option<Result<Document>> {
+        let uri = match node.base_uri() {
+            Some(base) => uri::resolve(&base, location).unwrap_or_else(|| location.to_owned()),
+            None => location.to_owned(),
+        };
+        let found = source.load(&uri);
+        if found.is_none() {
+            self.unresolved.push(uri);
+        }
+        found
+    }
+
+    fn include(
+        &mut self,
+        source: &dyn Source,
+        node: &Node,
+        namespace: &Option<String>,
+        overrides: &[Override],
+    ) -> Result<()> {
+        let location = token(node, "schemaLocation").unwrap_or_default();
+        match self.resolve(source, node, &location) {
+            Some(document) => self.load(source, &document?, Some(namespace.as_deref()), overrides),
+            // §4.2.3: it is not an error if the location does not resolve.
+            None => Ok(()),
+        }
+    }
+
+    fn import(&mut self, source: &dyn Source, node: &Node, namespace: &Option<String>) -> Result<()> {
+        let imported = attribute(node, "namespace");
+        if imported == *namespace {
+            let message = match &imported {
+                Some(n) => format!("a schema cannot import its own target namespace {n}"),
+                None => "a schema without target namespace must import a namespace".to_owned(),
+            };
+            return Err(schema_error("src-import.1", message, node));
+        }
+        let mut document = token(node, "schemaLocation").and_then(|l| self.resolve(source, node, &l)).transpose()?;
+        if document.is_none() {
+            document = source.for_namespace(imported.as_deref());
+        }
+        let Some(document) = document else { return Ok(()) };
+        if let Some(root) = document.root().children().find(|n| n.kind() == NodeKind::Element) {
+            let found = attribute(&root, "targetNamespace");
+            if is_schema_element(&root, "schema") && found != imported {
+                let show = |n: &Option<String>| n.clone().unwrap_or_else(|| "no namespace".to_owned());
+                let message = format!("the imported schema is for {}, not {}", show(&found), show(&imported));
+                return Err(schema_error("src-import.3", message, node));
+            }
+        }
+        self.load(source, &document, None, &[])
+    }
+
+    fn redefine(
+        &mut self,
+        source: &dyn Source,
+        node: &Node,
+        namespace: &Option<String>,
+        index: usize,
+        overrides: &[Override],
+    ) -> Result<()> {
+        let location = token(node, "schemaLocation").unwrap_or_default();
+        let children = schema_children(node);
+        match self.resolve(source, node, &location) {
+            Some(document) => self.load(source, &document?, Some(namespace.as_deref()), overrides)?,
+            None if children.is_empty() => return Ok(()),
+            None => {
+                let message = format!("the redefined schema {location} cannot be found");
+                return Err(schema_error("src-redefine.2", message, node));
+            }
+        }
+        for child in children {
+            let Some(space) = Space::of(&local(&child)) else { continue };
+            let name = QName::new(namespace.as_deref(), &token(&child, "name").unwrap_or_default());
+            let Some(previous) = self.definitions.get(&(space, name.clone())) else {
+                let message = format!("there is no {} {} to redefine", space.describe(), name.readable());
+                return Err(schema_error("src-redefine", message, &child));
+            };
+            if same_definition(&previous.node, &child) {
+                continue;
+            }
+            if local(&previous.node) != local(&child) {
+                let message = format!("{} is redefined as a different kind of component", name.readable());
+                return Err(schema_error("src-redefine", message, &child));
+            }
+            let redefines = Some(Box::new(previous.clone()));
+            self.definitions.insert((space, name), Definition { node: child, document: index, redefines });
+        }
+        Ok(())
+    }
+
+    fn override_schema(
+        &mut self,
+        source: &dyn Source,
+        node: &Node,
+        namespace: &Option<String>,
+        outer: &[Override],
+    ) -> Result<()> {
+        // Overrides of this document apply to its own replacements too and
+        // take precedence over them (§4.2.5, Appendix F.2).
+        let mut overrides: Vec<Override> = outer.to_vec();
+        for child in schema_children(node) {
+            let Some(space) = Space::of(&local(&child)) else { continue };
+            let name = token(&child, "name").unwrap_or_default();
+            if !outer.iter().any(|o| o.space == space && o.name == name) {
+                overrides.push(Override { space, name, node: child });
+            }
+        }
+        let location = token(node, "schemaLocation").unwrap_or_default();
+        match self.resolve(source, node, &location) {
+            Some(document) => self.load(source, &document?, Some(namespace.as_deref()), &overrides),
+            None if schema_children(node).is_empty() => Ok(()),
+            None => {
+                let message = format!("the overridden schema {location} cannot be found");
+                Err(schema_error("src-override.1", message, node))
+            }
+        }
+    }
+}
+
+/// Whether two nodes are the same definition: the same node, or the same
+/// place in two copies of the same document (a document that is included
+/// along different paths, or rebuilt by conditional inclusion).
+fn same_definition(a: &Node, b: &Node) -> bool {
+    a == b
+        || (a.identity().1 == b.identity().1
+            && a.document().document_uri().is_some()
+            && a.document().document_uri() == b.document().document_uri()
+            && a.document().node_count() == b.document().node_count())
+}

@@ -11,7 +11,7 @@ use crate::schema::SchemaType;
 
 /// Refers to a node of a tree under construction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NodeHandle(u32);
+pub struct NodeHandle(pub(super) u32);
 
 /// Builds an immutable [`Document`] from a stream of events in document
 /// order. Used by the XML parser and, in the future, by node constructors.
@@ -35,6 +35,7 @@ pub struct DocumentBuilder {
     typed: Option<Box<super::document::TypedTree>>,
     type_index: HashMap<usize, u32>,
     parentless: bool,
+    unparsed_entities: std::collections::HashSet<Box<str>>,
 }
 
 /// The type of an attribute, as far as it matters to `fn:id` and
@@ -82,6 +83,7 @@ impl DocumentBuilder {
             typed: None,
             type_index: HashMap::new(),
             parentless: false,
+            unparsed_entities: std::collections::HashSet::new(),
         };
         b.nodes.push(NodeData {
             kind: NodeKind::Document,
@@ -276,7 +278,11 @@ impl DocumentBuilder {
             typed.types.push(Arc::clone(ty));
             typed.types.len() as u32 - 1
         });
-        typed.annotations.insert(node.0, index);
+        let node_index = node.0 as usize;
+        if typed.annotations.len() <= node_index {
+            typed.annotations.resize(node_index + 1, NONE);
+        }
+        typed.annotations[node_index] = index;
         if nilled {
             typed.nilled.insert(node.0);
         }
@@ -291,9 +297,14 @@ impl DocumentBuilder {
 
     /// Records that a node holds ID references.
     pub fn mark_idrefs(&mut self, node: NodeHandle) {
-        if !self.idrefs.contains(&node.0) {
+        if self.idrefs.last() != Some(&node.0) {
             self.idrefs.push(node.0);
         }
+    }
+
+    /// Records an unparsed entity declared in the DTD.
+    pub fn unparsed_entity(&mut self, name: &str) {
+        self.unparsed_entities.insert(Box::from(name));
     }
 
     /// Makes the document element the root of the tree: the tree then has
@@ -312,6 +323,8 @@ impl DocumentBuilder {
         if let Some(root) = self.nodes.first_mut() {
             root.end = end;
         }
+        // Elements are recognized as ID references when they end.
+        self.idrefs.sort_unstable();
         let base_uri = self.base_uri.or_else(|| self.document_uri.clone());
         Ok(Document::from_data(DocumentData {
             id: next_document_id(),
@@ -326,6 +339,7 @@ impl DocumentBuilder {
             id_attributes: self.id_attributes,
             typed: self.typed,
             parentless: self.parentless && end > 1,
+            unparsed_entities: self.unparsed_entities,
         }))
     }
 }

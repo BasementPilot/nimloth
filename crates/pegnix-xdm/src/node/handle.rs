@@ -49,7 +49,7 @@ impl Node {
 
     /// Whether this node holds ID references (`dm:is-idrefs`).
     pub fn is_idrefs(&self) -> bool {
-        self.doc.data.idrefs.contains(&self.id)
+        self.doc.data.idrefs.binary_search(&self.id).is_ok()
     }
 
     /// A value identifying the node, unique among the nodes alive in this
@@ -115,7 +115,7 @@ impl Node {
             .data
             .typed
             .as_ref()
-            .and_then(|t| t.types.get(*t.annotations.get(&self.id)? as usize).map(Arc::clone));
+            .and_then(|t| t.types.get(*t.annotations.get(self.id as usize)? as usize).map(Arc::clone));
         annotated.or_else(|| SchemaType::builtin(untyped))
     }
 

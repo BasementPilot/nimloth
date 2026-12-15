@@ -93,6 +93,10 @@ pub enum PegnixCode {
     /// `PGNX0005`: an API was used incorrectly (for example an invalid
     /// variable name supplied by the host application).
     InvalidArgument,
+    /// `PGNX0006`: a schema document or the schema it describes is invalid.
+    InvalidSchema,
+    /// `PGNX0007`: a document is not valid against a schema.
+    InvalidDocument,
 }
 
 impl PegnixCode {
@@ -104,6 +108,8 @@ impl PegnixCode {
             PegnixCode::MalformedXml => "PGNX0003",
             PegnixCode::Resource => "PGNX0004",
             PegnixCode::InvalidArgument => "PGNX0005",
+            PegnixCode::InvalidSchema => "PGNX0006",
+            PegnixCode::InvalidDocument => "PGNX0007",
         }
     }
 
@@ -111,7 +117,7 @@ impl PegnixCode {
         match self {
             PegnixCode::LimitExceeded => ErrorCategory::Limit,
             PegnixCode::Unsupported => ErrorCategory::Unsupported,
-            PegnixCode::MalformedXml => ErrorCategory::Input,
+            PegnixCode::MalformedXml | PegnixCode::InvalidSchema | PegnixCode::InvalidDocument => ErrorCategory::Input,
             PegnixCode::Resource | PegnixCode::InvalidArgument => ErrorCategory::Dynamic,
         }
     }

@@ -130,6 +130,9 @@ impl Parser<'_> {
         // The first declaration is binding (§4.2); predefined entities keep
         // their built-in meaning; parameter entities are not used.
         if !parameter && predefined_entity(&name).is_none() && !self.entities.contains_key(&name) {
+            if matches!(entity, Entity::External { unparsed: true }) {
+                self.sink.unparsed_entity(&name)?;
+            }
             self.entities.insert(name, entity);
         }
         Ok(())
