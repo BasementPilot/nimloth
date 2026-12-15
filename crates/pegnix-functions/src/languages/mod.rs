@@ -51,10 +51,21 @@ pub(crate) struct Language {
 /// Numbers from here on have no words in CLDR.
 const LIMIT: u128 = 1_000_000_000_000_000_000;
 
-/// The language of a tag such as `de-AT`, by its primary subtag.
+/// Regions with the Portuguese of Portugal (`parentLocales` of CLDR).
+const PORTUGUESE: [&str; 12] = ["ao", "ch", "cv", "fr", "gq", "gw", "lu", "mo", "mz", "pt", "st", "tl"];
+
+/// The language of a tag such as `de-AT`, by its primary subtag. Only for
+/// Portuguese the region matters, and `nb` is the same as `no`.
 pub(crate) fn find(tag: &str) -> Option<&'static Language> {
-    let primary = tag.trim().split('-').next()?.to_ascii_lowercase();
-    LANGUAGES.binary_search_by(|l| l.code.cmp(&primary)).ok().map(|i| &LANGUAGES[i])
+    let tag = tag.trim().to_ascii_lowercase();
+    let mut subtags = tag.split('-');
+    let code = match subtags.next()? {
+        "nb" => "no",
+        // Extensions and private subtags follow a single character.
+        "pt" if subtags.take_while(|s| s.len() > 1).any(|s| PORTUGUESE.contains(&s)) => "pt-pt",
+        primary => primary,
+    };
+    LANGUAGES.binary_search_by(|l| l.code.cmp(code)).ok().map(|i| &LANGUAGES[i])
 }
 
 /// English, the default language.
@@ -86,7 +97,10 @@ impl Language {
             return Some(set);
         }
         let usual = if ordinal {
-            self.rule_set("%spellout-ordinal").or_else(|| self.rule_set("%spellout-ordinal-masculine"))
+            // In Danish and Swedish, one gender stands for both.
+            ["", "-common", "-reale", "-masculine"]
+                .iter()
+                .find_map(|form| self.rule_set(&format!("%spellout-ordinal{form}")))
         } else {
             self.rule_set("%spellout-numbering")
         };
@@ -187,10 +201,12 @@ impl Language {
     fn plural<'a>(&self, choice: &'a str, n: u64) -> Option<&'a str> {
         let (kind, forms) = choice.split_once(',')?;
         let category = match (kind, self.code) {
-            ("(cardinal", "fr") if n <= 1 => "one{",
+            ("(cardinal", "fr" | "pt") if n <= 1 => "one{",
             ("(cardinal", _) if n == 1 => "one{",
+            ("(cardinal", "pl") if matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14) => "few{",
             ("(ordinal", "fr") if n == 1 => "one{",
             ("(ordinal", "es") if matches!(n % 10, 1 | 3) && n % 100 != 11 => "one{",
+            ("(ordinal", "sv") if matches!(n % 10, 1 | 2) && !matches!(n % 100, 11 | 12) => "one{",
             ("(ordinal", "en") if !matches!(n % 100, 11..=13) => match n % 10 {
                 1 => "one{",
                 2 => "two{",
@@ -199,7 +215,9 @@ impl Language {
             },
             _ => "other{",
         };
-        let start = forms.find(category)? + category.len();
+        // "other" stands for categories that are not there.
+        let form = |category: &str| forms.find(category).map(|start| start + category.len());
+        let start = form(category).or_else(|| form("other{"))?;
         forms[start..].split_once('}').map(|(form, _)| form)
     }
 }

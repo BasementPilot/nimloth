@@ -441,7 +441,7 @@ mod tests {
             for (ordinal, set) in [(false, "%spellout-cardinal"), (true, "%spellout-ordinal")] {
                 let own = styled(&digits, "w", "en", ordinal, None);
                 assert_eq!(styled(&digits, "w", "en", ordinal, Some(set)), own);
-                for tag in ["de", "es", "fr", "it"] {
+                for tag in ["da", "de", "es", "fr", "it", "nl", "nn", "no", "pl", "pt", "pt-PT", "sv"] {
                     for variant in [None, Some("-a"), Some("-e"), Some("-er"), Some("-s")] {
                         let words = styled(&digits, "w", tag, ordinal, variant);
                         assert!(words.chars().all(|c| c.is_alphabetic() || c == ' ' || c == '-'), "{tag} {n}: {words}");

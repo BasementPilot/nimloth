@@ -4,6 +4,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (languages)
+- `fn:format-integer`, `fn:format-date`, `fn:format-dateTime` and
+  `fn:format-time` support Danish, Dutch, Norwegian (Bokmål and Nynorsk), Polish,
+  Portuguese (Brazil and Portugal) and Swedish.
+
 ### Added (encodings)
 - Documents, entities and `fn:unparsed-text` can be in UTF-32, ISO-8859-2 to 16,
   windows-874, windows-1250 to 1258, KOI8-R, KOI8-U, TIS-620 and the code pages

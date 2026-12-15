@@ -10,8 +10,23 @@ use std::path::Path;
 use pegnix_xdm::{Node, NodeKind};
 use pegnix_xml::{ParseOptions, parse_document};
 
-/// The languages of the table. `root.xml` supplies what they lack.
-const LANGUAGES: [&str; 5] = ["de", "en", "es", "fr", "it"];
+/// The languages of the table with their files, sorted by code. A file
+/// supplies what the ones before it lack, and `root.xml` what all lack.
+const LANGUAGES: [(&str, &[&str]); 13] = [
+    ("da", &["da"]),
+    ("de", &["de"]),
+    ("en", &["en"]),
+    ("es", &["es"]),
+    ("fr", &["fr"]),
+    ("it", &["it"]),
+    ("nl", &["nl"]),
+    ("nn", &["nn", "no"]),
+    ("no", &["no"]),
+    ("pl", &["pl"]),
+    ("pt", &["pt"]),
+    ("pt-pt", &["pt_PT", "pt"]),
+    ("sv", &["sv"]),
+];
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 fn read(dir: &Path, kind: &str, language: &str) -> Result<Node, String> {
@@ -55,11 +70,7 @@ const CALENDARS: [(&str, &str, usize); 7] = [
 const CALENDAR: [&str; 4] = ["ldml", "dates", "calendars", "calendar:gregorian"];
 
 /// The names of one of those calendars, from the first of `roots` that has them.
-fn other_calendar(
-    out: &mut String,
-    roots: [&Node; 2],
-    (code, name, months): (&str, &str, usize),
-) -> Result<(), String> {
+fn other_calendar(out: &mut String, roots: &[Node], (code, name, months): (&str, &str, usize)) -> Result<(), String> {
     let step = format!("calendar:{name}");
     let calendars: Vec<Node> = roots.iter().filter_map(|r| find(r, &["ldml", "dates", "calendars", &step])).collect();
     let month = |calendar: &Node, width: &str, number: usize, leap: bool| {
@@ -100,16 +111,17 @@ fn other_calendar(
     Ok(())
 }
 
-fn calendar(root: &Node, path: &[&str]) -> Option<String> {
+/// A text of the Gregorian calendar, from the first of `roots` that has it.
+fn calendar(roots: &[Node], path: &[&str]) -> Option<String> {
     let path: Vec<&str> = CALENDAR.iter().chain(path).copied().collect();
-    find(root, &path).map(|n| n.string_value())
+    roots.iter().find_map(|r| find(r, &path)).map(|n| n.string_value())
 }
 
 /// A name and its abbreviations, without the points that mark them.
-fn names(root: &Node, group: &str, context: &str, width: &str, item: &str, key: &str) -> Result<String, String> {
+fn names(roots: &[Node], group: &str, context: &str, width: &str, item: &str, key: &str) -> Result<String, String> {
     let item = format!("{item}:{key}");
     let get =
-        |ctx: &str, w: &str| calendar(root, &[group, &format!("{context}:{ctx}"), &format!("{width}:{w}"), &item]);
+        |ctx: &str, w: &str| calendar(roots, &[group, &format!("{context}:{ctx}"), &format!("{width}:{w}"), &item]);
     let wide = get("format", "wide").ok_or_else(|| format!("no name of {item}"))?;
     let short: BTreeSet<String> =
         [("stand-alone", "abbreviated"), ("format", "abbreviated"), ("stand-alone", "short"), ("format", "short")]
@@ -217,31 +229,114 @@ fn references(body: &str) -> Result<Vec<String>, String> {
     if bracket { Err(bad()) } else { Ok(names) }
 }
 
-fn language(out: &mut String, dir: &Path, code: &str, root: &(Node, Vec<RuleSet>)) -> Result<(), String> {
-    let main = read(dir, "main", code)?;
+/// Corrects Polish ordinal numbers of the CLDR, which are misspelled there:
+/// `piętdziesiąty` for `pięćdziesiąty` (50), and `dwudziesto dwoma tysięczny`
+/// for `dwudziestodwutysięczny` (22,000). Fails when the rules change.
+fn correct_polish(sets: &mut [RuleSet]) -> Result<(), String> {
+    const ONES: &str = "[ >%%spellout-cardinal-masculine-instrumental-ones> ]";
+    let (mut tens, mut thousands) = (0, 0);
+    for set in sets {
+        if set.name == "%%ordinal-thousands-isolated" {
+            for (_, _, body) in set.rules.iter_mut().filter(|r| r.2.contains(ONES)) {
+                *body = body.replace(ONES, "[>>]");
+                thousands += 1;
+            }
+            set.rules.insert(0, (1, 1, "jedno".to_owned()));
+        }
+        let Some(i) = set.rules.iter().position(|(base, _, body)| *base == 20 && body.starts_with("<%%ordinal-tens<"))
+        else {
+            continue;
+        };
+        let body = &set.rules[i].2;
+        let ending = body.split_once("other{").and_then(|(_, rest)| rest.split_once("})$"));
+        let (ending, rest) = ending.ok_or_else(|| format!("unknown rule for tens {body:?}"))?;
+        let body = format!("<%spellout-cardinal-feminine<{ending}{rest}");
+        set.rules.insert(i + 1, (50, 10, body));
+        tens += 1;
+    }
+    if tens == 11 && thousands == 12 { Ok(()) } else { Err(format!("pl: corrected {tens} and {thousands} rules")) }
+}
+
+/// Corrects the Danish ordinal numbers from 21 to 49: `etogtyvende` for
+/// `enogtyvende`.
+fn correct_danish(sets: &mut [RuleSet]) -> Result<(), String> {
+    let mut corrected = 0;
+    for set in sets.iter_mut().filter(|s| s.name.starts_with("%spellout-ordinal")) {
+        for (_, _, body) in set.rules.iter_mut().filter(|r| matches!(r.0, 20 | 30 | 40)) {
+            for wrong in ["[>%spellout-numbering>", "[>%spellout-cardinal-neuter>"] {
+                if body.starts_with(wrong) {
+                    *body = body.replacen(wrong, "[>%spellout-cardinal-common>", 1);
+                    corrected += 1;
+                }
+            }
+        }
+    }
+    if corrected == 6 { Ok(()) } else { Err(format!("da: corrected {corrected} rules")) }
+}
+
+/// Corrects the Norwegian ordinal number 20: `tjueende` for `tjuende`.
+fn correct_norwegian(sets: &mut [RuleSet]) -> Result<(), String> {
+    let mut corrected = 0;
+    for set in sets.iter_mut().filter(|s| s.name.starts_with("%spellout-ordinal")) {
+        if let Some(i) = set.rules.iter().position(|(base, _, body)| *base == 20 && body.starts_with("tjue>%%ord-")) {
+            set.rules[i].0 = 21;
+            set.rules.insert(i, (20, 10, "tjuende".to_owned()));
+            corrected += 1;
+        }
+    }
+    if corrected == 4 { Ok(()) } else { Err(format!("no: corrected {corrected} rules")) }
+}
+
+/// Drops sets that only rules for fractions use, which Pegnix does not need.
+fn prune(sets: &mut Vec<RuleSet>) -> Result<(), String> {
+    let mut used = BTreeSet::new();
+    let mut open: Vec<&RuleSet> = sets.iter().filter(|s| !s.name.starts_with("%%")).collect();
+    while let Some(set) = open.pop() {
+        if !used.insert(set.name.clone()) {
+            continue;
+        }
+        for (_, _, body) in &set.rules {
+            for name in references(body)? {
+                open.extend(sets.iter().find(|s| s.name == name));
+            }
+        }
+    }
+    sets.retain(|s| used.contains(&s.name));
+    Ok(())
+}
+
+fn language(
+    out: &mut String,
+    dir: &Path,
+    (code, files): (&str, &[&str]),
+    root: &(Node, Vec<RuleSet>),
+) -> Result<(), String> {
+    let mains: Vec<Node> = files.iter().map(|f| read(dir, "main", f)).collect::<Result<_, _>>()?;
+    let mut all = mains.clone();
+    all.push(root.0.clone());
     let _ = writeln!(out, "    Language {{\n        code: {code:?},\n        months: [");
     for month in 1..=12 {
-        let name = names(&main, "months", "monthContext", "monthWidth", "month", &month.to_string())?;
+        let name = names(&mains, "months", "monthContext", "monthWidth", "month", &month.to_string())?;
         let _ = writeln!(out, "            {name},");
     }
     out.push_str("        ],\n        days: [\n");
     for day in DAYS {
-        let name = names(&main, "days", "dayContext", "dayWidth", "day", day)?;
+        let name = names(&mains, "days", "dayContext", "dayWidth", "day", day)?;
         let _ = writeln!(out, "            {name},");
     }
     out.push_str("        ],\n");
     let period = |key: &str| {
         let path = ["dayPeriods", "dayPeriodContext:format", "dayPeriodWidth:abbreviated", key];
-        calendar(&main, &path).or_else(|| calendar(&root.0, &path)).ok_or(format!("no {key}"))
+        calendar(&all, &path).ok_or(format!("no {key}"))
     };
     let _ = writeln!(out, "        halves: [{:?}, {:?}],", period("dayPeriod:am")?, period("dayPeriod:pm")?);
     let era = |key: &str| {
         let path = ["eras", "eraAbbr", key];
-        calendar(&main, &path).or_else(|| calendar(&root.0, &path)).ok_or(format!("no {key}"))
+        calendar(&all, &path).ok_or(format!("no {key}"))
     };
     let _ = writeln!(out, "        eras: [{:?}, {:?}],", era("era:0")?, era("era:1")?);
     let common = |key: &str| {
-        [&main, &root.0].into_iter().find_map(|r| {
+        all.iter().find_map(|r| {
             let path: Vec<&str> = CALENDAR.iter().copied().chain(["eras", "eraAbbr"]).collect();
             let eras: Vec<Node> =
                 elements(&find(r, &path)?).filter(|e| attribute(e, "type").as_deref() == Some(key)).collect();
@@ -254,17 +349,31 @@ fn language(out: &mut String, dir: &Path, code: &str, root: &(Node, Vec<RuleSet>
         writeln!(out, "        common_eras: [{:?}, {:?}],", common("0").ok_or_else(no)?, common("1").ok_or_else(no)?);
     out.push_str("        calendars: &[\n");
     for calendar in CALENDARS {
-        other_calendar(out, [&main, &root.0], calendar)?;
+        other_calendar(out, &all, calendar)?;
     }
     out.push_str("        ],\n");
-    let mut sets = rule_sets(&read(dir, "rbnf", code)?.string_value())?;
+    let mut sets: Vec<RuleSet> = Vec::new();
+    for file in files {
+        for set in rule_sets(&read(dir, "rbnf", file)?.string_value())? {
+            if !sets.iter().any(|s| s.name == set.name) {
+                sets.push(set);
+            }
+        }
+    }
     if !sets.iter().any(|s| s.name == "%digits-ordinal") {
         let inherited = root.1.iter().find(|s| s.name == "%digits-ordinal").ok_or("no digits-ordinal")?;
         sets.push(RuleSet { name: inherited.name.clone(), rules: inherited.rules.clone() });
     }
+    match code {
+        "da" => correct_danish(&mut sets)?,
+        "nn" | "no" => correct_norwegian(&mut sets)?,
+        "pl" => correct_polish(&mut sets)?,
+        _ => {}
+    }
+    prune(&mut sets)?;
     out.push_str("        rule_sets: &[\n");
     for set in &sets {
-        if set.rules.first().is_none_or(|r| r.0 > 1) {
+        if !set.name.starts_with("%%") && set.rules.first().is_none_or(|r| r.0 > 1) {
             return Err(format!("{} has no rule for 1", set.name));
         }
         let _ =
@@ -295,8 +404,8 @@ pub fn generate(dir: &Path) -> Result<String, String> {
          /// Sorted by code.\n\
          pub static LANGUAGES: &[Language] = &[\n",
     );
-    for code in LANGUAGES {
-        language(&mut out, dir, code, &root)?;
+    for entry in LANGUAGES {
+        language(&mut out, dir, entry, &root)?;
     }
     out.push_str("];\n");
     Ok(out)

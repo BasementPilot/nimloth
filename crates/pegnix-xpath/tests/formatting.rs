@@ -71,7 +71,7 @@ fn format_dates() {
         "format-dateTime(xs:dateTime('2002-12-31T15:58:45-05:00'), '[H01]:[m01] [Z] [z]')",
         "15:58 -05:00 GMT-05:00",
     );
-    assert_eval("format-date(xs:date('2002-12-31'), '[Y]', 'nl', (), ())", "[Language: en]2002");
+    assert_eval("format-date(xs:date('2002-12-31'), '[Y]', 'fi', (), ())", "[Language: en]2002");
     assert_eval("format-date(xs:date('2002-12-31'), '[Y]', (), 'CB', ())", "[Calendar: AD]2002");
     assert_eval("format-date((), '[Y]')", "");
     assert_error("format-date(xs:date('2002-12-31'), '[H]')", "FOFD1350");
@@ -135,7 +135,7 @@ fn integers_in_other_languages() {
     integer("2000", "w", "it", "duemila");
     integer("-5", "w", "it", "-cinque");
     // Languages without data use the default language.
-    integer("2", "w", "nl", "two");
+    integer("2", "w", "fi", "two");
     integer("2", "w", "", "two");
     integer("2", "w", "dex", "two");
     // Numbers without words are written in digits.
@@ -224,7 +224,7 @@ fn dates_in_other_languages() {
     date(d, "[EN]", "it", "D.C.");
     date("-0043-03-15T12:00:00", "[ENn]", "fr", "av. J.-C.");
     // Languages without data.
-    date(d, "[MNn]", "nl", "[Language: en]March");
+    date(d, "[MNn]", "fi", "[Language: en]March");
     date(d, "[MNn]", "eng", "[Language: en]March");
 }
 
@@ -323,4 +323,96 @@ fn presentation_of_time_zone_names() {
     assert_eval(&zone("[ZN,2-2]"), "CET|");
     assert_eval(&zone("[Z,8-9]"), "+01:00  |");
     assert_eval(&zone("[Z,*-3]"), "+01:00|");
+}
+
+#[test]
+fn northern_polish_and_portuguese_words() {
+    for (language, cardinal, ordinal, digits) in [
+        ("da", "tusind nihundrede og fireogfirs", "fireogfirsindstyvende", "84."),
+        ("nl", "duizendnegenhonderdvierentachtig", "vierentachtigste", "84e"),
+        ("no", "tusen ni hundre og åttifire", "åttifjerde", "84."),
+        ("nb", "tusen ni hundre og åttifire", "åttifjerde", "84."),
+        ("nn", "eitt tusen og ni hundre og åttifire", "åttifjerde", "84."),
+        ("pl", "tysiąc dziewięćset osiemdziesiąt cztery", "osiemdziesiąty czwarty", "84."),
+        ("pt", "mil novecentos e oitenta e quatro", "octogésimo quarto", "84º"),
+        ("sv", "ettusen niohundraåttiofyra", "åttiofjärde", "84:e"),
+    ] {
+        integer("1984", "w", language, cardinal);
+        integer("84", "w;o", language, ordinal);
+        integer("84", "1;o", language, digits);
+    }
+    // Forms that depend on the number.
+    for (n, words) in [
+        ("1000", "tysiąc"),
+        ("2000", "dwa tysiące"),
+        ("5000", "pięć tysięcy"),
+        ("12000", "dwanaście tysięcy"),
+        ("22000", "dwadzieścia dwa tysiące"),
+        ("21000000", "dwadzieścia jeden milionów"),
+    ] {
+        integer(n, "w", "pl", words);
+    }
+    for (n, digits) in [("1", "1:a"), ("2", "2:a"), ("3", "3:e"), ("11", "11:e"), ("12", "12:e"), ("122", "122:a")] {
+        integer(n, "1;o", "sv", digits);
+    }
+    integer("1000000", "w", "pt", "um milhão");
+    integer("1200", "w", "pt", "mil e duzentos");
+    integer("1201", "w", "pt", "mil duzentos e um");
+    // Genders and cases.
+    integer("2", "w;c(-a)", "pt", "duas");
+    integer("2", "w;o(-a)", "pt", "segunda");
+    integer("2", "1;o(-a)", "pt", "2ª");
+    integer("1", "w;o", "sv", "första");
+    integer("1", "w;o(-e)", "sv", "förste");
+    integer("26", "w;o(%spellout-ordinal-masculine-genitive)", "pl", "dwudziestego szóstego");
+    integer("2", "w;c(%spellout-cardinal-feminine)", "pl", "dwie");
+    // What the generator corrects in the data of the CLDR.
+    integer("50", "w;o", "pl", "pięćdziesiąty");
+    integer("69", "w;o(-a)", "pl", "sześćdziesiąta dziewiąta");
+    integer("99", "w;o(%spellout-ordinal-masculine-personal-plural)", "pl", "dziewięćdziesiąci dziewiąci");
+    integer("22000", "w;o", "pl", "dwudziestodwutysięczny");
+    integer("21", "w;o", "da", "enogtyvende");
+    integer("20", "w;o", "no", "tjuende");
+    integer("20", "w;o", "nn", "tjuende");
+
+    // Portuguese differs between Brazil and other countries.
+    for (language, word, billion) in [
+        ("pt", "dezesseis", "um bilhão"),
+        ("pt-BR", "dezesseis", "um bilhão"),
+        ("pt-x-pt", "dezesseis", "um bilhão"),
+        ("pt-PT", "dezasseis", "um mil milhões"),
+        ("PT-Latn-AO", "dezasseis", "um mil milhões"),
+    ] {
+        integer("16", "w", language, word);
+        integer("1000000000", "w", language, billion);
+    }
+}
+
+#[test]
+fn northern_polish_and_portuguese_names() {
+    let d = "2026-03-04";
+    let date = |picture: &str, language: &str, expected: &str| {
+        assert_eval(&format!("format-date(xs:date('{d}'), '{picture}', '{language}', (), ())"), expected);
+    };
+    for (language, expected) in [
+        ("da", "onsdag 4. marts 2026 e.Kr."),
+        ("nl", "woensdag 4e maart 2026 n.Chr."),
+        ("no", "onsdag 4. mars 2026 e.Kr."),
+        ("nb-NO", "onsdag 4. mars 2026 e.Kr."),
+        ("nn", "onsdag 4. mars 2026 e.Kr."),
+        ("pl", "środa 4. marca 2026 n.e."),
+        ("pt", "quarta-feira 4º março 2026 d.c."),
+        ("pt-PT", "quarta-feira 4º março 2026 d.c."),
+        ("sv", "onsdag 4:e mars 2026 e.kr."),
+    ] {
+        assert_eval(
+            &format!("lower-case(format-date(xs:date('{d}'), '[Fn] [D1o] [Mn] [Y] [En]', '{language}', (), ()))"),
+            &expected.to_lowercase(),
+        );
+    }
+    date("[FNn,*-3] [MNn,*-3]", "nl", "Wo Mrt");
+    date("[FNn,*-3] [MNn,*-3]", "pl", "Śro Mar");
+    // Nynorsk has names of its own, and the rest from Bokmål.
+    assert_eval("format-date(xs:date('2026-03-07'), '[Fn]', 'nn', (), ())", "laurdag");
+    assert_eval("format-date(xs:date('2026-03-07'), '[Fn]', 'no', (), ())", "lørdag");
 }

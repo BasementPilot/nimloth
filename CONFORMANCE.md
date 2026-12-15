@@ -73,7 +73,7 @@ Notes say how something works. What is missing is in "Known limitations" below.
 | F&O §16.2, §16.3, §17 | Higher-order functions, `map:` and `array:` functions, `fn:sort`, `fn:apply`, `random-number-generator` | Done | function_items, misc_functions | — |
 | XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration, schemas | Typed trees come from validation; untyped otherwise |
 | XDM | Atomic types | Done | xdm, datetime | All XSD 1.1 built-in primitive and derived atomic types; list types in casts; NOTATION abstract |
-| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | Names in German, English, French, Italian and Spanish (other languages output `[Language: en]`); calendars `AD`, `ISO`, `CE`, `OS`, `AH`, `AM`, `BE`, `EE`, `JE`, `SE`, `SH` (others output `[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
+| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | Names in Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish (other languages output `[Language: en]`); calendars `AD`, `ISO`, `CE`, `OS`, `AH`, `AM`, `BE`, `EE`, `JE`, `SE`, `SH` (others output `[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
 | F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD, FULLY-NORMALIZED), `contains-token` | Done | functions, regex | Unicode 18.0 tables. |
@@ -86,7 +86,7 @@ Notes say how something works. What is missing is in "Known limitations" below.
 | F&O §16 | Context functions incl. environment variables and `default-language` | Done | functions, resources | Environment variables only when the host exposes them |
 | XML 1.0, XML 1.1 | Parsing & well-formedness, validity | Done | xml, validity tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default). Validation against DTDs on request (`Document::validate_dtd`, ADR 0020). W3C XML test suite: see below |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
-| F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | Words and ordinals in German, English, French, Italian and Spanish |
+| F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | Words and ordinals in the same languages as dates |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` also accepts comments, a comma after the last member, strings in single quotes and keys without quotes; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
 | Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Bytes with `byte-order-mark` from `serialize_to_bytes`; `fn:serialize` gives a string |
@@ -101,7 +101,7 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | References to undeclared entities, where that is only a validity error, without validation | `PGNX0002`, as there is no text to put in place (ADR 0015) | No: such a document is well-formed (XML 1.0 §4.1) | E |
 | Documents in EBCDIC and other rare encodings, such as UTF-7, HZ and EUC-TW | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | E |
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
-| Names and number words in other languages than German, English, French, Italian and Spanish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | F3 |
+| Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
 | Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | E |
 | `fn:transform`, `fn:load-xquery-module` | `FOXT0004`, `FOQM0006` | Yes, optional | E |

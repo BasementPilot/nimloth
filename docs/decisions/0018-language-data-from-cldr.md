@@ -12,8 +12,9 @@ parentheses of a format modifier, to the implementation.
 ## Decision
 
 - `pegnix-unicode-gen --languages` reads the names of months, days, halves of
-  the day and eras and the number rules (RBNF, UTS #35 Part 3) of German,
-  English, Spanish, French and Italian from a release of the CLDR (49). The
+  the day and eras and the number rules (RBNF, UTS #35 Part 3) of Danish, Dutch,
+  English, French, German, Italian, Norwegian, Polish, Portuguese, Spanish and
+  Swedish from a release of the CLDR (49). The
   generated `crates/pegnix-functions/src/languages/table.rs` is committed, the
   release is not.
 - The rules are not translated to code, but interpreted by a small engine
@@ -21,7 +22,16 @@ parentheses of a format modifier, to the implementation.
   know. Another language needs an entry in the generator, and its plural rules
   in `Language::plural` if they differ.
 - A language is found by the primary subtag: `de-AT` is `de`. Regional
-  forms ("Jänner") are not supported.
+  forms ("Jänner") are not supported, except for Portuguese, where Portugal and
+  the regions that follow it in the CLDR have other words than Brazil. `nb` is
+  `no`; `nn` takes from `no` what it lacks, as the CLDR says, so its ordinal
+  numbers are those of Bokmål.
+- The usual ordinal number is the common form in Danish and Swedish (`första`)
+  and the masculine one in other languages with genders.
+- The generator corrects spelling mistakes of the CLDR in ordinal numbers: Polish
+  50 to 99 (`pięćdziesiąty`) and compounds of 1,000 (`dwudziestodwutysięczny`),
+  Danish 21 to 49 (`enogtyvende`) and Norwegian 20 (`tjuende`). It stops if the
+  rules are no longer as expected.
 - Text in parentheses: `%spellout-ordinal-feminine` names a rule set of the CLDR
   as F&O suggests, and `-er` chooses the form whose word for 1 ends in `er`
   (`erster`, so `zweiter` for 2). What matches nothing is ignored, as F&O asks.
@@ -36,6 +46,6 @@ parentheses of a format modifier, to the implementation.
 
 ## Consequences
 
-- The table has about 2,000 lines.
+- The table has about 5,600 lines.
 - Some words follow choices of the CLDR that others would make differently, such
   as `einhunderteins` and `vingt-et-un` (the spelling of 1990).

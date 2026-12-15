@@ -44,6 +44,7 @@ vectors, but the first items are computed without the rest, ADR 0021).
 - References to undeclared entities raise an error without validation, as Pegnix
   never drops them silently (ADR 0015).
 - Case mappings have the Unicode version of the Rust standard library.
+- Languages are added on demand; others use English and say so.
 - EBCDIC and other encodings that hardly any document has are not read.
 - Output has the encodings that every XML processor can read, and ISO-8859-1.
 - Defaulted QNames without a namespace cannot be written where the document has a
@@ -58,12 +59,10 @@ vectors, but the first items are computed without the rest, ADR 0021).
   rules of the specifications.
 - `validate=true` in `json-to-xml` needs a schema, as F&O says.
 
-### F. Gaps that remain
+### F. Gaps that remained
 
-| # | Limitation | Remark |
-|---|---|---|
-| F3 | Other languages in `format-*` | With the CLDR files in `target/` and `tools/unicode-gen`. The maintainer chooses the languages |
-
-### Suggested order
-
-F3 needs a decision of the maintainer.
+All done: F1 (markup across parameter entities), F2 (encodings), F3 (Danish, Dutch,
+Norwegian, Polish, Portuguese and Swedish in `format-*`), F4 (prefixes of defaulted
+QNames) and F5 (identity constraints and assertions after other violations).
+Further languages need an entry in `tools/unicode-gen` (ADR 0018); a reader of the
+language should look at the words, as the CLDR has mistakes.
