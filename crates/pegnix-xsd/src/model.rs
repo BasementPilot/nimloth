@@ -76,6 +76,8 @@ pub(crate) struct ValueConstraint {
     pub text: String,
     /// Key of the typed value.
     pub key: String,
+    /// The prefixes of the QNames in the value, with their namespaces.
+    pub prefixes: Vec<(String, String)>,
 }
 
 impl ValueConstraint {

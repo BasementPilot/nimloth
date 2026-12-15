@@ -12,8 +12,8 @@ use crate::content::{Model, charge, check_attribution, check_restriction};
 use crate::facets::values_key;
 use crate::identity::ConstraintKind;
 use crate::model::{
-    ANY_TYPE, Alternative, AttributeUse, Components, ConstraintId, ContentType, Derivations, ElementId, Term, TypeId,
-    TypeKind, ValueConstraint,
+    ANY_TYPE, Alternative, AttributeUse, ComplexDef, Components, ConstraintId, ContentType, Derivations, ElementId,
+    Particle, Term, TypeId, TypeKind, ValueConstraint,
 };
 use crate::syntax::schema_error;
 use crate::wildcard::{Process, Wildcard};
@@ -134,6 +134,7 @@ impl Builder {
                     fixed: pending.fixed,
                     key: values_key(&[pegnix_xdm::AtomicValue::string(pending.text.as_str())]),
                     text: pending.text,
+                    prefixes: Vec::new(),
                 },
             };
             self.schema.elements[pending.element.index()].value = Some(value);
@@ -325,7 +326,7 @@ impl Builder {
             }
         }
         if is_extension {
-            if let Some(problem) = self.two_step_problem(id) {
+            if let Some(problem) = self.two_step_problem(id)? {
                 let message = format!("the extension conflicts with what a base type restricted: {problem}");
                 return Err(schema_error("cos-ct-extends.1.5", message, node));
             }
@@ -365,10 +366,8 @@ impl Builder {
     /// Clause 1.5 of Derivation Valid (Extension): the type could also be
     /// derived by one extension followed by one restriction. The steps since
     /// `xs:anyType` are collapsed into that extension, leaving out the
-    /// restrictions, and the type must restrict the result. The content
-    /// always does if the element types agree (clause 1.6), so only the
-    /// attributes are left to check.
-    fn two_step_problem(&self, id: TypeId) -> Option<String> {
+    /// restrictions, and the type must restrict the result.
+    fn two_step_problem(&self, id: TypeId) -> Result<Option<String>> {
         let mut steps = Vec::new();
         let mut current = Some(id);
         while let Some(id) = current.filter(|id| *id != ANY_TYPE) {
@@ -377,11 +376,14 @@ impl Builder {
             steps.push(complex);
             current = def.base;
         }
-        let own = steps.first().copied()?;
+        let Some(own) = steps.first().copied() else { return Ok(None) };
         let mut steps = steps.into_iter().rev();
-        let root = steps.next()?;
+        let Some(root) = steps.next() else { return Ok(None) };
         if steps.clone().all(|s| s.method == Derivations::EXTENSION) {
-            return None;
+            return Ok(None);
+        }
+        if let Some(problem) = self.two_step_content_problem(own, root)? {
+            return Ok(Some(problem));
         }
         let name_of = |u: &AttributeUse| &self.schema.attribute(u.decl).name;
         let mut attributes = root.attributes.clone();
@@ -397,7 +399,41 @@ impl Builder {
                 (a, b) => a.or_else(|| b.clone()),
             };
         }
-        self.restricts_attributes((&own.attributes, own.wildcard.as_ref()), (&attributes, wildcard.as_ref()))
+        Ok(self.restricts_attributes((&own.attributes, own.wildcard.as_ref()), (&attributes, wildcard.as_ref())))
+    }
+
+    /// The same for the content. Nothing is known about the extension except
+    /// that it comes after the content of `root`, or beside it in an `all`
+    /// group, so a wildcard for any content stands for it. As particles must
+    /// be unique, an element that can be matched by `root` is matched there,
+    /// and `own` must be as strict about it.
+    ///
+    /// Not covered are a `root` with wildcards (an element of the extension
+    /// would take precedence over them), and an extension that repeats an
+    /// element which `root` can have only before what precedes it in `own`.
+    fn two_step_content_problem(&self, own: &ComplexDef, root: &ComplexDef) -> Result<Option<String>> {
+        let (Some(model), ContentType::Complex { mixed, particle, open: None }) = (&own.model, &root.content) else {
+            return Ok(None);
+        };
+        let mut has_wildcard = false;
+        particle.visit_terms(&mut |p| has_wildcard |= matches!(p.term, Term::Wildcard(_)));
+        if has_wildcard {
+            return Ok(None);
+        }
+        let anything = Particle { min: 0, max: None, term: Term::Wildcard(Arc::new(Wildcard::any(Process::Skip))) };
+        let extended = match &particle.term {
+            Term::All(items) => {
+                let items = items.iter().cloned().chain([anything]).collect();
+                Particle { term: Term::All(Arc::new(items)), ..particle.clone() }
+            }
+            _ => Particle::once(Term::Sequence(Arc::new(vec![particle.clone(), anything]))),
+        };
+        let content = ContentType::Complex { mixed: *mixed, particle: extended, open: None };
+        let subsumes = |derived, base| self.subsumes(base, derived);
+        self.limited(|work| match Model::new(&self.schema, &content, work)? {
+            Some(base) => check_restriction(&self.schema, model, &base, Some(&subsumes), work),
+            None => Ok(None),
+        })
     }
 
     /// Whether the element declaration `general` subsumes `specific`

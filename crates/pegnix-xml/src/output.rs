@@ -119,10 +119,12 @@ impl Default for OutputParams {
 }
 
 impl OutputParams {
-    /// Whether the requested HTML version (§7.4.1: `html-version`, else
-    /// `version`, else 5) is 5.0.
+    /// Whether the requested HTML version is 5.0: `html-version`, else 5. For
+    /// the html method `version` comes before the default (§7.4.1); for
+    /// xhtml it is the version of XML.
     fn is_html5(&self) -> bool {
-        let requested = self.html_version.as_deref().or(self.version.as_deref());
+        let version = self.version.as_deref().filter(|_| self.method == Method::Html);
+        let requested = self.html_version.as_deref().or(version);
         requested.is_none_or(|v| v.trim().parse::<f64>().is_ok_and(|v| v >= 5.0))
     }
 
@@ -399,10 +401,11 @@ fn needs_reference(c: char, max_char: u32) -> bool {
     matches!(cp, 0x7F..=0x9F | 0x2028) || cp > max_char || (cp < 0x20 && !matches!(cp, 0x9 | 0xA | 0xD))
 }
 
-const HTML_VOID: [&str; 18] = [
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
-    "basefont", "frame", "isindex", "keygen",
-];
+/// Elements that are always empty in every version of HTML, then those that
+/// are only before HTML 5, and only in it (§6, §7.1).
+const HTML_VOID: [&str; 11] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param"];
+const HTML_4_VOID: [&str; 3] = ["basefont", "frame", "isindex"];
+const HTML_5_VOID: [&str; 4] = ["keygen", "source", "track", "wbr"];
 
 enum Step {
     /// A node, its depth and whether whitespace is significant around it
@@ -418,6 +421,16 @@ struct Writer<'a> {
     doctype_written: bool,
     cdata: HashSet<(Option<String>, String)>,
     suppress: HashSet<(Option<String>, String)>,
+    /// The namespaces that prefixes were bound to on the open elements, and
+    /// the prefixes with the depth of these. Only used where elements are
+    /// written without their prefixes.
+    bindings: HashMap<Option<String>, Vec<String>>,
+    written: Vec<(usize, Option<String>)>,
+}
+
+/// The namespaces whose elements have no prefix in HTML 5 (§6, §7.1).
+fn is_unprefixed_namespace(uri: &str) -> bool {
+    matches!(uri, namespaces::XHTML | namespaces::SVG | namespaces::MATHML)
 }
 
 /// Whether a child of `head` is `<meta http-equiv="Content-Type">`.
@@ -442,6 +455,8 @@ impl<'a> Writer<'a> {
             doctype_written: false,
             cdata: params.cdata_section_elements.iter().map(key).collect(),
             suppress: params.suppress_indentation.iter().map(key).collect(),
+            bindings: HashMap::new(),
+            written: Vec::new(),
         }
     }
 
@@ -449,12 +464,87 @@ impl<'a> Writer<'a> {
         matches!(self.params.method, Method::Html | Method::Xhtml)
     }
 
+    /// Whether prefixes of elements are dropped: prefix normalization of the
+    /// xhtml method (§6), and the same rule of the html method (§7.1).
+    fn drops_prefixes(&self) -> bool {
+        self.html_like() && self.params.is_html5()
+    }
+
+    /// The name of an element as it is written.
+    fn element_name(&self, node: &Node) -> String {
+        let Some(name) = node.name() else { return String::new() };
+        if self.drops_prefixes() && name.namespace().is_some_and(is_unprefixed_namespace) {
+            return name.local_name().to_owned();
+        }
+        name.lexical()
+    }
+
+    /// The namespace declarations to write for an element.
+    fn declarations(&mut self, node: &Node, depth: usize) -> Vec<(Option<String>, String)> {
+        let own: Vec<(Option<String>, String)> = if depth == 0 {
+            node.in_scope_namespaces().into_iter().filter(|(p, _)| p.as_deref() != Some("xml")).collect()
+        } else {
+            node.namespace_declarations().into_iter().map(|(p, u)| (p.map(str::to_owned), u.to_owned())).collect()
+        };
+        if !self.drops_prefixes() {
+            return own;
+        }
+        while self.written.last().is_some_and(|(d, _)| *d >= depth) {
+            if let Some((_, prefix)) = self.written.pop() {
+                self.bindings.entry(prefix).and_modify(|uris| drop(uris.pop()));
+            }
+        }
+        // What the names need comes first: an unprefixed element has the
+        // default namespace.
+        let mut wanted: Vec<(Option<String>, String)> = Vec::new();
+        if let Some(name) = node.name() {
+            let uri = name.namespace().unwrap_or_default();
+            if name.prefix().is_none() || is_unprefixed_namespace(uri) {
+                wanted.push((None, uri.to_owned()));
+            }
+        }
+        for attribute in node.attributes() {
+            if let Some((prefix, uri)) = attribute.name().and_then(|n| Some((n.prefix()?, n.namespace()?))) {
+                if prefix != "xml" && is_unprefixed_namespace(uri) {
+                    wanted.push((Some(prefix.to_owned()), uri.to_owned()));
+                }
+            }
+        }
+        // Other declarations of the three namespaces are dropped.
+        wanted.extend(own.into_iter().filter(|(_, uri)| !is_unprefixed_namespace(uri)));
+        let mut decided: HashSet<Option<String>> = HashSet::new();
+        wanted.retain(|(prefix, uri)| {
+            // For each prefix, the first one counts.
+            if !decided.insert(prefix.clone()) {
+                return false;
+            }
+            let uris = self.bindings.entry(prefix.clone()).or_default();
+            if uris.last().map_or("", String::as_str) == uri {
+                return false;
+            }
+            uris.push(uri.clone());
+            self.written.push((depth, prefix.clone()));
+            true
+        });
+        wanted
+    }
+
+    /// Whether an HTML element never has content. The html method also counts
+    /// those of earlier versions in HTML 5.
+    fn is_void(&self, local: &str) -> bool {
+        let html5 = self.params.is_html5();
+        HTML_VOID.contains(&local)
+            || (html5 && HTML_5_VOID.contains(&local))
+            || ((!html5 || self.params.method == Method::Html) && HTML_4_VOID.contains(&local))
+    }
+
     /// Whether `node` is an HTML element for the html/xhtml methods: in no
-    /// namespace (html) or in the XHTML namespace.
+    /// namespace (html) or in the XHTML namespace (xhtml, and html from
+    /// version 5.0 on).
     fn is_html_element(&self, node: &Node) -> bool {
         let ns = node.name().and_then(|n| n.namespace().map(str::to_owned));
         match self.params.method {
-            Method::Html => ns.is_none() || ns.as_deref() == Some(namespaces::XHTML),
+            Method::Html => ns.is_none() || (ns.as_deref() == Some(namespaces::XHTML) && self.params.is_html5()),
             // At version 5.0 a name in no namespace also qualifies (§6).
             Method::Xhtml => ns.as_deref() == Some(namespaces::XHTML) || (ns.is_none() && self.params.is_html5()),
             _ => false,
@@ -595,7 +685,7 @@ impl<'a> Writer<'a> {
             return;
         }
         self.doctype_written = true;
-        let name = node.name().map(|n| n.lexical()).unwrap_or_default();
+        let name = self.element_name(node);
         // Only whitespace may precede the first element (§6.1.7, §7.4.6).
         let html5 = self.html_like()
             && self.params.is_html5()
@@ -767,16 +857,10 @@ impl<'a> Writer<'a> {
         if depth == 0 || node.parent().is_none_or(|p| p.kind() == NodeKind::Document) {
             self.doctype(node, out);
         }
-        let name = node.name().map(|n| n.lexical()).unwrap_or_default();
+        let name = self.element_name(node);
         out.push('<');
         self.literal(&name, out)?;
-        let outermost = depth == 0;
-        let declarations: Vec<(Option<String>, String)> = if outermost {
-            node.in_scope_namespaces().into_iter().filter(|(p, _)| p.as_deref() != Some("xml")).collect()
-        } else {
-            node.namespace_declarations().into_iter().map(|(p, u)| (p.map(str::to_owned), u.to_owned())).collect()
-        };
-        for (prefix, uri) in declarations {
+        for (prefix, uri) in self.declarations(node, depth) {
             match prefix {
                 Some(p) => {
                     out.push_str(" xmlns:");
@@ -803,7 +887,7 @@ impl<'a> Writer<'a> {
             _ => preserve,
         } || node.name().is_some_and(|n| self.suppress.contains(&key(n)));
         if children.is_empty() && !meta {
-            if html && HTML_VOID.contains(&local.as_str()) {
+            if html && self.is_void(&local) {
                 out.push_str(if self.params.method == Method::Html { ">" } else { " />" });
             } else if html || (self.params.method == Method::Xhtml) {
                 out.push_str("></");

@@ -454,6 +454,41 @@ fn extensions_after_restrictions() {
     ));
     bad(&types("<xs:sequence><xs:element name='x' type='xs:string'/></xs:sequence>"), "cos-ct-extends.1.6");
     bad(&types("<xs:attribute name='p' type='xs:string'/>"), "cos-ct-extends.1.5");
+    // The same for properties of elements other than the type.
+    let types = |removed: &str, restricted: &str, added: &str| {
+        format!(
+            "<xs:complexType name='a'>{removed}</xs:complexType>
+             <xs:complexType name='b'><xs:complexContent><xs:restriction base='a'>{restricted}</xs:restriction></xs:complexContent></xs:complexType>
+             <xs:complexType name='c'><xs:complexContent><xs:extension base='b'>{added}</xs:extension></xs:complexContent></xs:complexType>"
+        )
+    };
+    let x = |group: &str, attributes: &str| {
+        format!("<xs:{group}><xs:element name='x' type='xs:int' {attributes}/></xs:{group}>")
+    };
+    for group in ["sequence", "all"] {
+        let empty = format!("<xs:{group}/>");
+        let fixed = x(group, "minOccurs='0' fixed='1'");
+        schema(&types(&fixed, &empty, &x(group, "fixed='1'")));
+        schema(&types(&fixed, &empty, &x(group, "fixed='01' minOccurs='0'")));
+        bad(&types(&fixed, &empty, &x(group, "fixed='2'")), "cos-ct-extends.1.5");
+        bad(&types(&fixed, &empty, &x(group, "")), "cos-ct-extends.1.5");
+        let plain = x(group, "minOccurs='0'");
+        schema(&types(&plain, &empty, &x(group, "fixed='2'")));
+        bad(&types(&plain, &empty, &x(group, "nillable='true'")), "cos-ct-extends.1.5");
+        bad(
+            &types(&plain, &empty, &format!("<xs:{group}><xs:any processContents='lax'/></xs:{group}>")),
+            "cos-ct-extends.1.5",
+        );
+        schema(&types(&plain, &empty, &format!("<xs:{group}><xs:any namespace='urn:other'/></xs:{group}>")));
+    }
+    // After what is left of the base type, the element is a new one.
+    let first =
+        "<xs:sequence><xs:element name='x' type='xs:int' minOccurs='0' fixed='1'/><xs:element name='y'/></xs:sequence>";
+    let rest = "<xs:sequence><xs:element name='y'/></xs:sequence>";
+    schema(&types(first, rest, &x("sequence", "fixed='2'")));
+    // A type that allows everything restricts nothing.
+    let any = "<xs:sequence><xs:any minOccurs='0' processContents='lax'/></xs:sequence>";
+    schema(&types(any, "<xs:sequence/>", &x("sequence", "fixed='2'")));
 }
 
 #[test]

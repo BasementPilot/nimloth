@@ -3,8 +3,9 @@
 
 mod common;
 
-use common::{bad, no, ok, schema, wrap_t};
-use pegnix_xdm::Node;
+use common::{bad, doc, no, ok, schema, wrap_t};
+use pegnix_xdm::{AtomicValue, Document, Node};
+use pegnix_xsd::ValidationOptions;
 
 const XSI: &str = "xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns:xs='http://www.w3.org/2001/XMLSchema'";
 
@@ -290,4 +291,76 @@ fn local_declarations_in_other_namespaces() {
         ),
         "src-element.4",
     );
+}
+
+#[test]
+fn default_qnames_declare_their_prefixes() {
+    let s = schema(
+        "<xs:element name='a' type='t'/>
+         <xs:complexType name='t'><xs:sequence>
+           <xs:element name='b' type='xs:QName' default='p:y' minOccurs='0' xmlns:p='urn:p'/>
+           <xs:element name='c' type='xs:QName' minOccurs='0'/>
+           <xs:element name='m' default='text' minOccurs='0'><xs:complexType mixed='true'/></xs:element>
+         </xs:sequence>
+         <xs:attribute name='q' type='xs:QName' default='p:x' xmlns:p='urn:p'/>
+         <xs:attribute name='l' default='p:v p:w' xmlns:p='urn:p'>
+           <xs:simpleType><xs:list itemType='xs:QName'/></xs:simpleType>
+         </xs:attribute></xs:complexType>",
+    );
+    let value = |d: &Document, path: &str| {
+        let node = path.split('/').fold(d.root(), |n, step| match step.strip_prefix('@') {
+            Some(name) => n.attribute(None, name).unwrap(),
+            None => n.children().find(|c| c.name().is_some_and(|q| q.local_name() == step)).unwrap(),
+        });
+        let values = node.typed_value().unwrap();
+        values
+            .iter()
+            .map(|v| match v.plain() {
+                AtomicValue::QName(q) => format!("{}={}", q.lexical(), q.namespace().unwrap_or("")),
+                v => v.string_value(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // Not declared, declared the same, declared on an ancestor.
+    for text in ["<a><b/></a>", "<a xmlns:p='urn:p'><b/></a>", "<a><b xmlns:p='urn:p'/></a>", "<a><b><!--c--></b></a>"]
+    {
+        let d = ok(&s, text);
+        assert_eq!(value(&d, "a/@q"), "p:x=urn:p", "{text}");
+        assert_eq!(value(&d, "a/@l"), "p:v=urn:p p:w=urn:p", "{text}");
+        assert_eq!(value(&d, "a/b"), "p:y=urn:p", "{text}");
+        assert_eq!(first(&d.root()).lookup_namespace(Some("p")).as_deref(), Some("urn:p"));
+    }
+    // Only values that are defaults see the declaration.
+    no(&s, "<a><c>p:z</c></a>", "cvc-datatype-valid");
+    no(&s, "<a><b>p:z</b></a>", "cvc-datatype-valid");
+    no(&s, "<a q='p:z'/>", "cvc-attribute.3");
+    // A prefix with another meaning cannot be declared again.
+    let fails = |text: &str| {
+        let e = s.assess(&doc(text), &ValidationOptions::default()).unwrap_err();
+        assert!(e.is("PGNX0002") || e.to_string().contains("PGNX0002"), "{e}");
+    };
+    fails("<a xmlns:p='urn:other'/>");
+    fails("<a q='a' l=''><b xmlns:p='urn:other'/></a>");
+    assert_eq!(value(&ok(&s, "<a xmlns:p='urn:other' q='p:z' l=''/>"), "a/@q"), "p:z=urn:other");
+    assert_eq!(value(&ok(&s, "<a><m/></a>"), "a/m"), "text");
+
+    // Prefixes for names of attributes avoid those of values.
+    let s = schema(
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:t' xmlns:t='urn:t' xmlns:p='urn:p'>
+           <xs:attribute name='g' type='xs:QName' default='p:x'/>
+           <xs:element name='a'><xs:complexType><xs:attribute ref='t:g'/></xs:complexType></xs:element>
+         </xs:schema>",
+    );
+    for text in ["<a xmlns='urn:t'/>", "<ns0:a xmlns:ns0='urn:t'/>", "<p:a xmlns:p='urn:t'/>"] {
+        let assessed = s.assess(&doc(text), &ValidationOptions::default());
+        if text.starts_with("<p:") {
+            assert!(assessed.is_err());
+            continue;
+        }
+        let d = assessed.unwrap().into_document().unwrap();
+        let g = first(&d.root()).attribute(Some("urn:t"), "g").unwrap();
+        assert!(g.name().unwrap().prefix().is_some());
+        assert!(matches!(g.typed_value().unwrap()[0].plain(), AtomicValue::QName(q) if q.namespace() == Some("urn:p")));
+    }
 }

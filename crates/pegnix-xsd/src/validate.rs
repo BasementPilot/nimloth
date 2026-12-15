@@ -163,7 +163,11 @@ struct Frame {
     text: String,
     has_elements: bool,
     inherited: Inherited,
+    /// Namespaces declared in the copy for default values.
+    added: Declarations,
 }
+
+type Declarations = Vec<(Option<String>, String)>;
 
 /// How an element came to be allowed.
 enum Binding {
@@ -546,6 +550,7 @@ impl Validator<'_> {
             text: String::new(),
             has_elements: false,
             inherited,
+            added: Vec::new(),
         })
     }
 
@@ -560,11 +565,7 @@ impl Validator<'_> {
     ) -> Result<Frame> {
         let schema = self.schema;
         let def = schema.type_def(ty);
-        // Defaulted attributes may need namespace declarations.
-        // Collecting what is in scope is expensive, defaults are rare.
-        let mut scope: Vec<(Option<String>, String)> = Vec::new();
-        let mut known = 0;
-        let mut defaults: Vec<(QName, AttributeId, &ValueConstraint, bool)> = Vec::new();
+        let mut defaults: Vec<(AttributeId, &ValueConstraint, bool)> = Vec::new();
         let uses = def.complex().map_or(&[][..], |c| &c.attributes);
         // Every use is looked up among the attributes and the reverse.
         self.budget.spend_items(uses.len() * (1 + node.attributes().count() / 16))?;
@@ -577,17 +578,49 @@ impl Validator<'_> {
             }
             if let Some(value) = u.value.as_ref().filter(|_| !present && !u.required) {
                 if decl.name.namespace() != Some(namespaces::XSI) {
-                    if known == 0 && decl.name.namespace().is_some() {
-                        scope = node.in_scope_namespaces();
-                        known = scope.len();
-                        self.budget.spend_items(known)?;
-                    }
-                    defaults.push((declare_prefix(&decl.name, &mut scope), u.decl, value, u.inheritable));
+                    defaults.push((u.decl, value, u.inheritable));
                 }
             }
         }
+        let content = declaration.and_then(|d| schema.element(d).value.as_ref()).filter(|v| {
+            let has_content = |n: Node| matches!(n.kind(), NodeKind::Element | NodeKind::Text);
+            !v.prefixes.is_empty() && !nilled && !node.children().any(has_content)
+        });
+        // Default values may need namespace declarations, for the names of
+        // attributes (namespace fixup, §3.4.5.1) and for the prefixes of
+        // QNames, where it is implementation-dependent (§3.3.5.3).
+        // Collecting what is in scope is expensive, defaults are rare.
+        let mut needed: Vec<&(String, String)> = Vec::new();
+        for value in defaults.iter().map(|(_, v, _)| *v).chain(content) {
+            for binding in &value.prefixes {
+                if node.lookup_namespace_within(Some(&binding.0), self.budget)?.is_none() {
+                    needed.push(binding);
+                }
+            }
+        }
+        let mut scope: Declarations = Vec::new();
+        if !needed.is_empty() || defaults.iter().any(|(id, ..)| schema.attribute(*id).name.namespace().is_some()) {
+            scope = node.in_scope_namespaces();
+            // Prefixes that are undeclared here (XML 1.1) are not free.
+            let own = node.namespace_declarations().into_iter().filter(|(p, uri)| p.is_some() && uri.is_empty());
+            scope.extend(own.map(|(p, uri)| (p.map(str::to_owned), uri.to_owned())));
+            self.budget.spend_items(scope.len())?;
+        }
+        let known = scope.len();
+        for (prefix, uri) in needed {
+            if !scope.iter().any(|(p, _)| p.as_ref() == Some(prefix)) {
+                scope.push((Some(prefix.clone()), uri.clone()));
+            }
+        }
+        let defaults: Vec<(QName, AttributeId, &ValueConstraint, bool)> = defaults
+            .into_iter()
+            .map(|(id, value, inheritable)| {
+                (declare_prefix(&schema.attribute(id).name, &mut scope), id, value, inheritable)
+            })
+            .collect();
+        let added = scope.split_off(known);
         let mut declarations: Vec<(Option<&str>, &str)> = node.namespace_declarations();
-        declarations.extend(scope[known..].iter().map(|(p, u)| (p.as_deref(), u.as_str())));
+        declarations.extend(added.iter().map(|(p, u)| (p.as_deref(), u.as_str())));
         self.builder.start_element(name, &declarations)?;
         copy_entity_base(&mut self.builder, node);
         let handle = self.builder.last_node();
@@ -607,7 +640,9 @@ impl Validator<'_> {
             let attribute = self.builder.last_node();
             let xdm = &schema.type_def(schema.attribute(id).ty).xdm;
             self.builder.annotate(attribute, xdm, false);
-            match xdm.parse(&value.text, &ValueContext::new(&|p| resolve_prefix(node, p, self.budget), self.budget)) {
+            match xdm
+                .parse(&value.text, &ValueContext::new(&|p| resolve_default(node, &added, p, self.budget), self.budget))
+            {
                 Ok(values) if values_key(&values) == value.key => {
                     self.record_values(&values, attribute, Some(handle), node);
                 }
@@ -664,6 +699,7 @@ impl Validator<'_> {
             text: String::new(),
             has_elements: false,
             inherited,
+            added,
         })
     }
 
@@ -769,19 +805,26 @@ impl Validator<'_> {
 
     fn close(&mut self, frame: Frame, parent: Option<NodeHandle>) -> Result<()> {
         let schema = self.schema;
-        let Frame { source: node, handle, ty, declaration, expect, text, has_elements, .. } = frame;
+        let Frame { source: node, handle, ty, declaration, expect, text, has_elements, added, .. } = frame;
         let constraint = declaration.and_then(|d| schema.element(d).value.as_ref());
         let is_empty = !has_elements && text.is_empty();
         match expect {
             Expect::Anything | Expect::Nothing | Expect::Nil => {}
             Expect::Text(ty) => {
-                let resolve = |p: Option<&str>| resolve_prefix(&node, p, self.budget);
-                let context = ValueContext::new(&resolve, self.budget);
                 let default = constraint.filter(|_| is_empty);
+                let resolve = |p: Option<&str>| match default {
+                    Some(_) => resolve_default(&node, &added, p, self.budget),
+                    None => resolve_prefix(&node, p, self.budget),
+                };
+                let context = ValueContext::new(&resolve, self.budget);
                 let text = default.map_or(text, |d| d.text.clone());
                 match ty.parse(&text, &context) {
                     Err(e) => {
                         let message = format!("the content is not valid: {}", message_of(e)?);
+                        if default.is_some_and(|d| d.prefixes.iter().any(|(p, _)| resolve(Some(p)).is_none())) {
+                            let name = node.name().cloned().unwrap_or_else(|| QName::local("element"));
+                            return Err(unresolvable_default(&name));
+                        }
                         self.report("cvc-datatype-valid", message, &node);
                     }
                     Ok(values) => {
@@ -826,9 +869,13 @@ impl Validator<'_> {
                         let message = format!("the element must have the value '{}'", v.text);
                         self.report("cvc-elt.5.2.2", message, &node);
                     }
-                } else if constraint.is_some() && !mixed {
-                    let message = "the default value does not fit the type given by xsi:type";
-                    self.report("cvc-elt.5.1.1", message, &node);
+                } else if let Some(v) = constraint {
+                    if mixed {
+                        self.builder.text(&v.text);
+                    } else {
+                        let message = "the default value does not fit the type given by xsi:type";
+                        self.report("cvc-elt.5.1.1", message, &node);
+                    }
                 }
             }
         }
@@ -869,9 +916,18 @@ fn resolve_prefix(node: &Node, prefix: Option<&str>, budget: &WorkBudget) -> Opt
     node.lookup_namespace_within(prefix, budget).ok().flatten()
 }
 
+/// The same for a default value, for which the copy has the declarations
+/// `added`.
+fn resolve_default(node: &Node, added: &Declarations, prefix: Option<&str>, budget: &WorkBudget) -> Option<String> {
+    resolve_prefix(node, prefix, budget).or_else(|| {
+        let added = added.iter().find(|(p, _)| p.is_some() && p.as_deref() == prefix);
+        added.map(|(_, uri)| uri.clone())
+    })
+}
+
 fn unresolvable_default(name: &QName) -> Error {
     Error::unsupported(format!(
-        "the default value of {} is a QName whose prefix is not declared in the document",
+        "the default value of {} is a QName whose prefix has another meaning in the document",
         name.readable()
     ))
 }

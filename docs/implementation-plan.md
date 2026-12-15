@@ -15,13 +15,14 @@ of the groups below. Within a group, the order is the suggested one. An item is
 done when it has tests as AGENTS.md asks for, the suites show no new failures,
 and its limitation is gone from CONFORMANCE.md.
 
-### A. Deviations from a specification (first)
+### A. Deviations from a specification
+
+Done: prefixes in HTML 5 output, `cos-ct-extends.1.5`, defaulted QNames. What
+is left of them:
 
 | # | Limitation | What to do | Where |
 |---|---|---|---|
-| A1 | XHTML output for `html-version` 5.0 keeps prefixes. Serialization 3.1 §6 requires prefix normalization, so the output is wrong without a message | Elements in the XHTML, SVG and MathML namespaces lose their prefix and get a default namespace declaration; other declarations of these namespaces go, unless an attribute needs them. Check whether `html` needs the same | `pegnix-xml/src/output.rs` |
-| A2 | `cos-ct-extends.1.5` is only checked through its consequences | Check the constraint itself, or show that the consequences cover it and drop the remark | `pegnix-xsd/src/build/` |
-| A3 | A defaulted `xs:QName` or `xs:NOTATION` attribute with an unbound prefix raises `PGNX0002` | Find out what Structures §3.4.5.1 asks for, then add the namespace binding or keep the error as a documented choice | `pegnix-xsd/src/validate.rs` |
+| A4 | `cos-ct-extends.1.5` does not check the content if the first type has wildcards or open content, or if the element that comes back follows what it preceded there | Only if a schema needs it: no test of the suite does | `two_step_content_problem` in `pegnix-xsd/src/build/check.rs` |
 
 ### B. Gaps for users, no new data needed
 
@@ -70,7 +71,6 @@ Nothing may be downloaded without approval. The generators exist or extend
 
 ### Suggested order
 
-1. A1, A2, A3: correctness first.
-2. B1, B2, B3: what programs that use Pegnix are most likely to miss.
-3. C1, as soon as the data is there; then C2 and C3.
-4. B4 to B7 and group D on demand.
+1. B1, B2, B3: what programs that use Pegnix are most likely to miss.
+2. C1, as soon as the data is there; then C2 and C3.
+3. B4 to B7 and group D on demand.

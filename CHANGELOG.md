@@ -4,6 +4,22 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Fixed (serialization)
+- The `xhtml` and `html` methods write elements in the XHTML, SVG and MathML
+  namespaces without prefixes for HTML 5, which is the default version.
+- `version` no longer counts as the HTML version of the `xhtml` method.
+- Which elements are always empty depends on the HTML version; before HTML 5,
+  the `html` method writes elements in the XHTML namespace as XML.
+
+### Fixed (XML Schema)
+- An extension that adds back an element which a restriction removed must be
+  compatible with it in all properties, not only in its type
+  (`cos-ct-extends.1.5`).
+- Defaulted `xs:QName` and `xs:NOTATION` values get a declaration for their
+  prefix instead of an error, if the document does not use the prefix otherwise.
+- Default values of empty elements with mixed content appear in the typed
+  document.
+
 ### Added (project)
 - Licenses: MIT or Apache-2.0, with the notices for Unicode and W3C data in
   THIRD-PARTY.md.

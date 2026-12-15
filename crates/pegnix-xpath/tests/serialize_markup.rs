@@ -67,6 +67,79 @@ fn html_rules() {
 }
 
 #[test]
+fn html_5_drops_prefixes() {
+    let xhtml = |xml: &str, options: &str| {
+        eval(&format!("serialize(parse-xml('{xml}'), map{{'method': 'xhtml'{options}}})")).unwrap()
+    };
+    let h = "http://www.w3.org/1999/xhtml";
+    let svg = "http://www.w3.org/2000/svg";
+    let m = "http://www.w3.org/1998/Math/MathML";
+    for (method, options) in [("xhtml", ""), ("xhtml", ", 'html-version': 5.0, 'version': '1.0'"), ("html", "")] {
+        let check = |xml: &str, expected: &str| {
+            let out = if method == "html" { html(xml, options) } else { xhtml(xml, options) };
+            // Elements that are not of HTML are written as XML by the html method.
+            let expected = if method == "html" { expected.replace("></x:e>", "/>") } else { expected.to_owned() };
+            assert_eq!(out, expected, "{method}{options}: {xml}");
+        };
+        check(
+            &format!("<h:html xmlns:h=\"{h}\"><h:p>x</h:p></h:html>"),
+            &format!("<!DOCTYPE html><html xmlns=\"{h}\"><p>x</p></html>"),
+        );
+        // Each namespace is declared where it begins, and again after another.
+        check(
+            &format!(
+                "<h:p xmlns:h=\"{h}\" xmlns:s=\"{svg}\" xmlns:m=\"{m}\"><s:g><h:b/><s:a>1</s:a></s:g><m:mi>x</m:mi><h:i/></h:p>"
+            ),
+            &format!(
+                "<p xmlns=\"{h}\"><g xmlns=\"{svg}\"><b xmlns=\"{h}\"></b><a>1</a></g>\
+                 <mi xmlns=\"{m}\">x</mi><i></i></p>"
+            ),
+        );
+        // Other namespaces keep their prefixes; no namespace stays none.
+        check(
+            &format!("<h:p xmlns:h=\"{h}\" xmlns:x=\"urn:x\" x:a=\"1\"><x:e/><n/><d xmlns=\"urn:d\"><h:b/></d></h:p>"),
+            &format!(
+                "<p xmlns=\"{h}\" xmlns:x=\"urn:x\" x:a=\"1\"><x:e></x:e><n xmlns=\"\"></n>\
+                 <d xmlns=\"urn:d\"><b xmlns=\"{h}\"></b></d></p>"
+            ),
+        );
+        // A prefix that an attribute needs is declared there.
+        check(
+            &format!("<h:p xmlns:h=\"{h}\"><h:b h:a=\"1\"><h:i h:a=\"2\"/></h:b><h:b/></h:p>"),
+            &format!("<p xmlns=\"{h}\"><b xmlns:h=\"{h}\" h:a=\"1\"><i h:a=\"2\"></i></b><b></b></p>"),
+        );
+        // An unused default namespace gives way to that of the element.
+        check(
+            &format!("<h:p xmlns:h=\"{h}\" xmlns=\"urn:d\"><e>1</e></h:p>"),
+            &format!("<p xmlns=\"{h}\"><e xmlns=\"urn:d\">1</e></p>"),
+        );
+        check(&format!("<p xmlns=\"{h}\"><b/></p>"), &format!("<p xmlns=\"{h}\"><b></b></p>"));
+    }
+    // Earlier versions keep them, as does the xml method.
+    let old = format!("<h:p xmlns:h=\"{h}\"><h:b>1</h:b></h:p>");
+    assert_eq!(xhtml(&old, ", 'html-version': 4.01"), old);
+    assert_eq!(html(&old, ", 'html-version': 4.01"), old);
+    assert_eq!(html(&old, ", 'version': '4.01'"), old);
+    // There, the html method writes elements in a namespace as XML.
+    let empty = format!("<p><b xmlns=\"{h}\"/><i/></p>");
+    assert_eq!(html(&empty, ", 'html-version': 4.01"), format!("<p><b xmlns=\"{h}\"/><i></i></p>"));
+    // Which elements are always empty depends on the version.
+    let void = "<p><br/><wbr/><frame/></p>";
+    assert_eq!(html(void, ""), "<p><br><wbr><frame></p>");
+    assert_eq!(html(void, ", 'html-version': 4.01"), "<p><br><wbr></wbr><frame></p>");
+    let void = format!("<p xmlns=\"{h}\"><br/><wbr/><frame/></p>");
+    assert_eq!(xhtml(&void, ""), format!("<p xmlns=\"{h}\"><br /><wbr /><frame></frame></p>"));
+    assert_eq!(xhtml(&void, ", 'html-version': 4"), format!("<p xmlns=\"{h}\"><br /><wbr></wbr><frame /></p>"));
+    // The meta element and void elements follow.
+    assert_eq!(
+        xhtml(&format!("<h:head xmlns:h=\"{h}\"><h:br/></h:head>"), ""),
+        format!(
+            "<head xmlns=\"{h}\"><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\" /><br /></head>"
+        )
+    );
+}
+
+#[test]
 fn optional_functions_keep_their_signatures() {
     assert_error("load-xquery-module('urn:x')", "FOQM0006");
     assert_error("load-xquery-module(0)", "XPTY0004");

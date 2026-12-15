@@ -91,7 +91,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
-| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored); XHTML prefix normalization, which is required for `html-version` 5.0, is missing |
+| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored) |
 
 ## XML Schema 1.1
 
@@ -131,7 +131,7 @@ automaton, and the schema reader with the schema for schema documents.
 | Spec section | Feature | Status | Known limitations |
 |---|---|---|---|
 | Part 1 §4.2 | `include` (with chameleon), `import`, `redefine`, `override`, conditional inclusion (`vc:`) | Done | Documents come from the host, `Schema::from_file` or registered documents; a location that cannot be found is only an error if components are missing |
-| Part 1 §3.2–3.10 | Elements, attributes, complex and simple types, groups, wildcards (`notNamespace`, `notQName`), open content, `defaultAttributes`, all-group extensions, local `targetNamespace` | Done | `cos-ct-extends.1.5` is checked through its consequences for attributes and element types |
+| Part 1 §3.2–3.10 | Elements, attributes, complex and simple types, groups, wildcards (`notNamespace`, `notQName`), open content, `defaultAttributes`, all-group extensions, local `targetNamespace` | Done | `cos-ct-extends.1.5` is not checked in every case, see below |
 | Part 1 §3.3.4 | `xsi:type`, `xsi:nil`, defaults, fixed values, substitution groups, ID/IDREF | Done | `xsi:schemaLocation` is never followed |
 | Part 1 §3.11 | `unique`, `key`, `keyref` | Done | — |
 | Part 1 §3.12, §3.13 | Type alternatives, assertions, inherited attributes | Done | Full XPath 3.1; only built-in types in scope; no access to other documents |
@@ -147,8 +147,15 @@ automaton, and the schema reader with the schema for schema documents.
   declaration (`RootMode::Strict`) or may lack one (`RootMode::Lax`).
 - Identity constraints and assertions are only evaluated for documents that
   are valid otherwise.
-- A defaulted `xs:QName` or `xs:NOTATION` attribute whose prefix is not bound
-  in the document raises `PGNX0002`.
+- An extension that adds back what a restriction removed
+  (`cos-ct-extends.1.5`) is accepted without a check of the content if the
+  first type of the derivation has element wildcards or open content, or if the
+  element that comes back follows elements that it preceded there.
+- The prefix of a defaulted `xs:QName` or `xs:NOTATION` value is declared on the
+  element if the document does not declare it (Structures leaves this open). If
+  it has another meaning in the document, or the value has no prefix and the
+  default namespace differs, validation raises `PGNX0002`, as the value of the
+  schema cannot be written there.
 - An `xs:assert` without `test` is an error, as is the circular
   substitution group that XSD 1.0 already forbade.
 - Limits (`PGNX0001`): 1,000 derivation steps, 200 nested schema documents,

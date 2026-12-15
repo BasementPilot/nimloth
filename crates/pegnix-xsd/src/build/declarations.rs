@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use pegnix_xdm::chars::collapse_whitespace;
 use pegnix_xdm::schema::ValueContext;
-use pegnix_xdm::{AtomicType, Error, ErrorCategory, Node, NodeKind, QName, Result, SchemaType, namespaces};
+use pegnix_xdm::{
+    AtomicType, AtomicValue, Error, ErrorCategory, Node, NodeKind, QName, Result, SchemaType, namespaces,
+};
 
 use super::simple::count;
 use super::{
@@ -80,7 +82,14 @@ impl Builder {
                 node,
             )
         })?;
-        Ok(ValueConstraint { fixed, text: ty.normalize(text, &context), key: values_key(&values) })
+        let prefixes = values.iter().filter_map(|v| match v.plain() {
+            AtomicValue::QName(q) | AtomicValue::Notation(q) => {
+                Some((q.prefix()?.to_owned(), q.namespace()?.to_owned()))
+            }
+            _ => None,
+        });
+        let prefixes = prefixes.collect();
+        Ok(ValueConstraint { fixed, text: ty.normalize(text, &context), key: values_key(&values), prefixes })
     }
 
     /// The `default` or `fixed` attribute.

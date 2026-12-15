@@ -25,6 +25,10 @@ pub const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/co
 
 /// The XHTML namespace.
 pub const XHTML: &str = "http://www.w3.org/1999/xhtml";
+/// SVG.
+pub const SVG: &str = "http://www.w3.org/2000/svg";
+/// MathML.
+pub const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
 
 /// The namespace of serialization parameter elements.
 pub const OUTPUT: &str = "http://www.w3.org/2010/xslt-xquery-serialization";
