@@ -86,7 +86,7 @@ pub(super) fn selected_position(value: &Sequence) -> Option<Option<usize>> {
 }
 
 /// [`selected_position`] of a constant predicate.
-fn constant_position(predicate: &Ir) -> Option<Option<usize>> {
+pub(super) fn constant_position(predicate: &Ir) -> Option<Option<usize>> {
     selected_position(predicate.as_const()?)
 }
 
@@ -135,6 +135,14 @@ fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> {
         ComparisonOp::Ge => (clamp(n.ceil() - 1.0), None),
         ComparisonOp::Ne => return None,
     })
+}
+
+/// Whether a predicate is a constant position or a limit for positions, which
+/// [`needed_prefix`] and the evaluation of filters treat on their own.
+pub(super) fn selects_position(predicate: &Ir) -> bool {
+    constant_position(predicate).is_some()
+        || position_window(predicate).is_some()
+        || matches!(predicate.kind, IrKind::LocalVar { .. })
 }
 
 /// How many leading items decide a positional predicate with a constant
@@ -396,7 +404,7 @@ impl Evaluator<'_> {
     /// Whether a predicate value selects the item at `position` (§3.2.1):
     /// a single numeric value is compared with the position, anything else
     /// is converted to its effective boolean value.
-    fn predicate_truth(value: &Sequence, position: usize) -> Result<bool> {
+    pub(super) fn predicate_truth(value: &Sequence, position: usize) -> Result<bool> {
         if let [Item::Atomic(a)] = value.as_slice() {
             if a.is_numeric() {
                 return value_compare(a, &AtomicValue::from(position), ComparisonOp::Eq, 0);

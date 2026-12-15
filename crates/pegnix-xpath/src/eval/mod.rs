@@ -10,6 +10,7 @@ pub(crate) mod function;
 mod ops;
 mod path;
 mod range;
+mod stream;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -114,12 +115,7 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn eval(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
-        self.depth += 1;
-        if self.depth > self.env.limits.max_depth || self.guard.exhausted() {
-            self.depth -= 1;
-            return Err(Error::dynamic_limit(format!("evaluation depth exceeds {}", self.env.limits.max_depth))
-                .with_span(ir.span));
-        }
+        self.enter(ir)?;
         let result = match self.env.budget.spend(1) {
             Ok(()) => self.eval_inner(ir, focus),
             Err(e) => Err(e),
@@ -127,6 +123,16 @@ impl<'a> Evaluator<'a> {
         let result = result.map_err(|e| e.with_span(ir.span));
         self.depth -= 1;
         result
+    }
+
+    /// Counts a level of nesting, which the caller takes back.
+    fn enter(&mut self, ir: &Ir) -> Result<()> {
+        if self.depth >= self.env.limits.max_depth || self.guard.exhausted() {
+            let message = format!("evaluation depth exceeds {}", self.env.limits.max_depth);
+            return Err(Error::dynamic_limit(message).with_span(ir.span));
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     pub(super) fn ebv(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<bool> {

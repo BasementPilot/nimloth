@@ -4,6 +4,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Changed (evaluation)
+- `some`, `every`, `head`, `exists`, `empty` and predicates such as `[1]` stop at
+  the first items that decide them, also for `for`, `!`, filters and ranges.
+  `(1 to 3000000000)[5]` no longer raises `XPDY0130`.
+
 ### Added (validation against DTDs)
 - `Document::validate_dtd`, `validate_file_dtd` and `validate_dtd_within` check a
   document against its document type definition, with all validity constraints of

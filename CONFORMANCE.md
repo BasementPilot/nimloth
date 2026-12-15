@@ -61,7 +61,7 @@ What is planned for the known limitations, and what stays as it is:
 | XPath §3.1.5.3 | Function coercion | Done | function_items | — |
 | XPath §3.2 | Postfix: predicates, dynamic calls, lookups | Done | xpath, function_items | — |
 | XPath §3.3 | Paths, steps, all axes, node tests | Done | integration | — |
-| XPath §3.4 | Sequence, range, union/intersect/except | Done | xpath, integration | Ranges are lazy only when counted, sliced, iterated by `for` or compared; elsewhere materialized (limit) |
+| XPath §3.4 | Sequence, range, union/intersect/except | Done | xpath, integration | Ranges are not built when they are counted, sliced, compared, filtered or iterated, or when the first items are enough (ADR 0021); as variables and arguments they are, up to the limit for sequences (limit) |
 | XPath §3.5 | Arithmetic | Done (numeric, duration, date/time) | xdm, xpath | — |
 | XPath §3.6 | String concatenation | Done | xpath | — |
 | XPath §3.7 | Value/general/node comparisons | Done (implemented types) | xpath | — |

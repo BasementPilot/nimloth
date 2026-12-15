@@ -1,0 +1,165 @@
+//! Visiting the items of an expression one by one (ADR 0021).
+//!
+//! `some`, `every`, `fn:head`, `fn:exists`, `fn:empty` and predicates such as
+//! `[1]` often need only the first items. Computing all the others first can
+//! take any amount of time, and with ranges more memory than there is. §2.3.4
+//! allows leaving out the rest, with the errors in it.
+
+use pegnix_xdm::{Error, Item, Result, Sequence};
+
+use super::range::integer;
+use super::{Evaluator, Focus, path};
+use crate::compile::infer::reads_position;
+use crate::compile::ir::{Ir, IrKind};
+
+/// Receives items in order, and returns whether that is enough.
+type Stop<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, Item) -> Result<bool>;
+
+/// Whether [`Evaluator::visit_items`] does better than evaluating all of it.
+fn streams(ir: &Ir) -> bool {
+    matches!(
+        ir.kind,
+        IrKind::Range(..)
+            | IrKind::Sequence(_)
+            | IrKind::For { .. }
+            | IrKind::Let { .. }
+            | IrKind::If { .. }
+            | IrKind::SimpleMap { .. }
+            | IrKind::Filter { .. }
+    )
+}
+
+impl<'a> Evaluator<'a> {
+    /// The first `limit` items of an expression, without evaluating the rest
+    /// of it; `None` if it has to be evaluated as a whole.
+    pub(super) fn first_items(&mut self, ir: &Ir, focus: Option<&Focus>, limit: usize) -> Result<Option<Vec<Item>>> {
+        if limit == 0 {
+            return Ok(None);
+        }
+        if let Some(nodes) = self.first_nodes(ir, focus, limit)? {
+            return Ok(Some(nodes));
+        }
+        if !streams(ir) {
+            return Ok(None);
+        }
+        let mut out = Vec::new();
+        self.visit_items(ir, focus, &mut |ev, item| {
+            out.push(item);
+            ev.check_length(out.len())?;
+            Ok(out.len() >= limit)
+        })?;
+        Ok(Some(out))
+    }
+
+    /// Whether an expression yields an item; `None` as for
+    /// [`Evaluator::first_items`].
+    pub(super) fn nonempty(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<bool>> {
+        match self.nonempty_path(ir, focus)? {
+            None if streams(ir) => self.visit_items(ir, focus, &mut |_, _| Ok(true)).map(Some),
+            known => Ok(known),
+        }
+    }
+
+    /// Calls `stop` with the items of an expression until it returns true.
+    /// Returns whether it did.
+    pub(super) fn visit_items(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<bool> {
+        self.enter(ir)?;
+        let result = self.env.budget.spend(1).and_then(|()| self.visit_streamed(ir, focus, stop));
+        self.depth -= 1;
+        result.map_err(|e| e.with_span(ir.span))
+    }
+
+    fn visit_streamed(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<bool> {
+        match &ir.kind {
+            IrKind::Range(..) => self.visit_focused(ir, focus, false, &mut |ev, f| stop(ev, f.item)),
+            IrKind::Sequence(parts) => {
+                for part in parts {
+                    if self.visit_items(part, focus, stop)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            IrKind::For { slot, input, body } => self.visit_items(input, focus, &mut |ev, item| {
+                ev.set_local(*slot, Sequence::one(item));
+                ev.visit_items(body, focus, stop)
+            }),
+            IrKind::Let { slot, value, body } => {
+                let value = self.eval(value, focus)?;
+                self.set_local(*slot, value);
+                self.visit_items(body, focus, stop)
+            }
+            IrKind::If { condition, then_branch, else_branch } => {
+                let branch = if self.ebv(condition, focus)? { then_branch } else { else_branch };
+                self.visit_items(branch, focus, stop)
+            }
+            IrKind::SimpleMap { lhs, rhs } => {
+                self.visit_focused(lhs, focus, reads_position(rhs), &mut |ev, f| ev.visit_items(rhs, Some(&f), stop))
+            }
+            IrKind::Filter { base, predicate } if !path::selects_position(predicate) => {
+                self.visit_filtered(base, predicate, focus, stop)
+            }
+            _ => {
+                let items = self.eval(ir, focus)?;
+                for item in items.iter() {
+                    if stop(self, item.clone())? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Visits the items of `base` that satisfy a predicate.
+    pub(super) fn visit_filtered(
+        &mut self,
+        base: &Ir,
+        predicate: &Ir,
+        focus: Option<&Focus>,
+        stop: Stop<'_, 'a>,
+    ) -> Result<bool> {
+        self.visit_focused(base, focus, reads_position(predicate), &mut |ev, f| {
+            let value = ev.eval(predicate, Some(&f))?;
+            Ok(Self::predicate_truth(&value, f.position)? && stop(ev, f.item)?)
+        })
+    }
+
+    /// Visits the items of `base` with the focus that each has. Its size is
+    /// only right if the caller says that it matters, because that needs all
+    /// items, except for ranges.
+    pub(super) fn visit_focused(
+        &mut self,
+        base: &Ir,
+        focus: Option<&Focus>,
+        needs_size: bool,
+        visit: &mut dyn FnMut(&mut Self, Focus) -> Result<bool>,
+    ) -> Result<bool> {
+        if let Some(bounds) = self.range_of(base, focus)? {
+            let Some(bounds) = bounds else { return Ok(false) };
+            let size = usize::try_from(bounds.len()).map_err(|_| Error::dynamic_limit("the range is too long"))?;
+            for (i, value) in (bounds.from..=bounds.to).enumerate() {
+                self.spend(1)?;
+                if visit(self, Focus { item: Item::Atomic(integer(value)), position: i + 1, size })? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if needs_size {
+            let items = self.eval(base, focus)?;
+            let size = items.len();
+            for (i, item) in items.iter().enumerate() {
+                if visit(self, Focus { item: item.clone(), position: i + 1, size })? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        let mut position = 0;
+        self.visit_items(base, focus, &mut |ev, item| {
+            position += 1;
+            visit(ev, Focus { item, position, size: position })
+        })
+    }
+}

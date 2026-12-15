@@ -97,8 +97,61 @@ fn huge_ranges_do_not_materialize() {
     assert_eq!(eval("'2' = (xs:untypedAtomic('2') cast as xs:untypedAtomic)"), "true");
     let e = error_of("'a' = (1 to 3)");
     assert!(e.is("XPTY0004"));
-    let e = error_of("(1 to 3000000000)[2]");
+    assert_eq!(eval("(1 to 3000000000)[2999999999]"), "2999999999");
+    assert_eq!(eval("count((1 to 3000000000)[3000000001]), (1 to 3000000000)[1.5], (3 to 1)[1]"), "0");
+    let e = error_of("count(reverse(1 to 3000000000))");
     assert!(e.is("XPDY0130"), "{e}");
+}
+
+/// What needs only the first items does not compute the others.
+#[test]
+fn first_items_are_enough() {
+    let many = "(1 to 3000000000)";
+    for (source, expected) in [
+        (format!("some $i in {many} satisfies $i = 5"), "true"),
+        (format!("every $i in {many} satisfies $i < 5"), "false"),
+        (format!("every $i in {many}[. mod 2 = 0] ! (. idiv 2) satisfies $i < 5"), "false"),
+        (format!("head({many})"), "1"),
+        (format!("head({many}[. gt 7])"), "8"),
+        (format!("exists({many}[. mod 7 = 0])"), "true"),
+        (format!("empty({many} ! (if (. lt 3) then () else .))"), "false"),
+        (format!("({many} ! (. + 1))[3]"), "4"),
+        (format!("string-join((for $i in {many}, $j in 1 to 2 return $i * 10 + $j)[position() lt 4], ' ')"), "11 12 21"),
+        (format!("head(let $n := 2 return for $i in {many} return $i * $n)"), "2"),
+        (format!("head((if (true()) then () else 1, {many}))"), "1"),
+        // Positions and sizes are those of the whole sequence.
+        (format!("head({many}[position() = 4])"), "4"),
+        ("head((1 to 9)[last()])".to_owned(), "9"),
+        ("head((1 to 9) ! (last() - position()))".to_owned(), "8"),
+        ("head((for $i in 1 to 9 return $i * 2)[last() - 1])".to_owned(), "16"),
+        ("head((for $i in 1 to 9 return $i * 2)[position() = last()])".to_owned(), "18"),
+        ("string-join(((5, 6, 7) ! (position() * 10 + last()))[position() le 2], ' ')".to_owned(), "13 23"),
+        ("string-join((1 to 10)[. mod 5 = 0], ' ')".to_owned(), "5 10"),
+        ("string-join((1 to 10)[if (. = 3) then 3 else false()], ' ')".to_owned(), "3"),
+        ("let $p := 3 return (11 to 20)[$p]".to_owned(), "13"),
+        // Variables keep their values while items are visited.
+        (
+            "some $x in (for $y in (1, 2), $z in ($y, $y * 10) return $y + $z) satisfies (let $y := 100 return $x = 22)"
+                .to_owned(),
+            "true",
+        ),
+        ("every $x in () satisfies false()".to_owned(), "true"),
+        // Errors behind the first item do not matter, those before it do.
+        ("head((1, error()))".to_owned(), "1"),
+        ("exists(for $i in (1, 0) return 1 idiv $i)".to_owned(), "true"),
+    ] {
+        assert_eq!(eval_string(&source), expected, "{source}");
+    }
+    assert!(error_of("exists(for $i in (0, 1) return 1 idiv $i)").is("FOAR0001"));
+    assert!(error_of("head((1 to 9)[(1, 2)])").is("FORG0006"));
+    // Without a first item the work is limited, and so is the nesting.
+    let options = pegnix::EvaluationLimits { max_steps: 100_000, ..Default::default() };
+    let endless = XPath::compile("exists((1 to 3000000000)[. lt 0])").unwrap();
+    assert!(endless.context().limits(options).evaluate().unwrap_err().is("XPDY0130"));
+    let deep = format!("exists({}1{})", "(1, 2)[exists(".repeat(12), ")]".repeat(12));
+    assert_eq!(eval_string(&deep), "true");
+    let chain = format!("head((1, 2){})", " ! (. + 1)".repeat(40));
+    assert_eq!(eval_string(&chain), "41");
 }
 
 #[test]

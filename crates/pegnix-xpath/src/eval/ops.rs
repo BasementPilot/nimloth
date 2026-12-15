@@ -6,7 +6,7 @@ use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, QName, Res
 
 use super::{Evaluator, Focus, compare, path};
 use crate::ast::CastTarget;
-use crate::compile::ir::{Ir, NodeComparison, SetOp};
+use crate::compile::ir::{Ir, IrKind, NodeComparison, SetOp};
 
 type Value = Result<Sequence>;
 
@@ -41,41 +41,51 @@ impl Evaluator<'_> {
         if let Some(result) = self.call_on_range(function, args, focus)? {
             return Ok(result);
         }
-        // exists/empty/boolean/not over a path stop at the first node.
+        // exists/empty stop at the first item, boolean/not over a path at the
+        // first node.
         let name = function.name();
         if name.namespace() == Some(pegnix_xdm::namespaces::FN) && args.len() == 1 {
-            let negate = match name.local_name() {
-                "exists" | "boolean" => Some(false),
-                "empty" | "not" => Some(true),
+            let known = match name.local_name() {
+                "exists" => self.nonempty(&args[0], focus)?,
+                "empty" => self.nonempty(&args[0], focus)?.map(|b| !b),
+                "boolean" => self.nonempty_path(&args[0], focus)?,
+                "not" => self.nonempty_path(&args[0], focus)?.map(|b| !b),
+                "head" => match self.first_items(&args[0], focus, 1)? {
+                    Some(items) => return Ok(Sequence::from_vec(items)),
+                    None => None,
+                },
                 _ => None,
             };
-            if let Some(negate) = negate {
-                if let Some(nonempty) = self.nonempty_path(&args[0], focus)? {
-                    return Ok(Sequence::from(nonempty != negate));
-                }
-            }
-            if name.local_name() == "head" {
-                if let Some(nodes) = self.first_nodes(&args[0], focus, 1)? {
-                    return Ok(Sequence::from_vec(nodes));
-                }
+            if let Some(known) = known {
+                return Ok(Sequence::from(known));
             }
         }
         self.call(function, args, focus)
     }
 
     pub(super) fn filter(&mut self, base: &Ir, predicate: &Ir, focus: Option<&Focus>) -> Value {
-        // `(path)[3]` and `(path)[position() < 4]` need only a prefix of the
-        // path.
-        if let Some(needed) = super::path::needed_prefix(predicate) {
-            if let Some(items) = self.first_nodes(base, focus, needed)? {
+        if let Some(item) = self.item_of_range(base, predicate, focus)? {
+            return Ok(item);
+        }
+        // `(path)[3]` and `(path)[position() < 4]` need only a prefix.
+        if let Some(needed) = path::needed_prefix(predicate) {
+            if let Some(items) = self.first_items(base, focus, needed)? {
                 return Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?));
             }
         }
+        if matches!(base.kind, IrKind::Range(..)) && !path::selects_position(predicate) {
+            let mut out = Vec::new();
+            self.visit_filtered(base, predicate, focus, &mut |ev, item| {
+                out.push(item);
+                ev.check_length(out.len()).map(|()| false)
+            })?;
+            return Ok(Sequence::from_vec(out));
+        }
         let items = self.eval(base, focus)?;
         // `$items[$i]`: the value does not depend on the item.
-        if matches!(predicate.kind, crate::compile::ir::IrKind::LocalVar { .. }) {
+        if matches!(predicate.kind, IrKind::LocalVar { .. }) {
             let value = self.eval(predicate, None)?;
-            if let Some(position) = super::path::selected_position(&value) {
+            if let Some(position) = path::selected_position(&value) {
                 let item = position.and_then(|p| items.as_slice().get(p - 1));
                 return Ok(item.map_or_else(Sequence::empty, |i| Sequence::one(i.clone())));
             }
@@ -86,14 +96,11 @@ impl Evaluator<'_> {
     }
 
     pub(super) fn simple_map(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Value {
-        let input = self.eval(lhs, focus)?;
-        let size = input.len();
         let mut out = Vec::new();
-        for (i, item) in input.iter().enumerate() {
-            let f = Focus { item: item.clone(), position: i + 1, size };
-            let value = self.eval(rhs, Some(&f))?;
-            self.append(&mut out, &value)?;
-        }
+        self.visit_focused(lhs, focus, true, &mut |ev, f| {
+            let value = ev.eval(rhs, Some(&f))?;
+            ev.append(&mut out, &value).map(|()| false)
+        })?;
         Ok(Sequence::from_vec(out))
     }
 
@@ -236,15 +243,11 @@ impl Evaluator<'_> {
         if let Some(stopped) = self.visit_path(input, focus, super::path::Visit::Distinct, &mut decisive)? {
             return Ok(Sequence::from(if stopped { !every } else { every }));
         }
-        let input = self.eval(input, focus)?;
-        for item in input.iter() {
-            self.set_local(slot, Sequence::one(item.clone()));
-            let satisfied = self.ebv(body, focus)?;
-            if satisfied != every {
-                return Ok(Sequence::from(satisfied));
-            }
-        }
-        Ok(Sequence::from(every))
+        let stopped = self.visit_items(input, focus, &mut |ev, item| {
+            ev.set_local(slot, Sequence::one(item));
+            Ok(ev.ebv(body, focus)? != every)
+        })?;
+        Ok(Sequence::from(stopped != every))
     }
 
     pub(super) fn instance_of(&mut self, expr: &Ir, ty: &SequenceType, focus: Option<&Focus>) -> Value {

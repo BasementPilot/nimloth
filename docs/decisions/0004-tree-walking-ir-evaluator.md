@@ -10,4 +10,4 @@ benchmarks justify them.
 **Consequences.** Easy to verify against the spec. Recursion depth is bounded by
 parser/compiler nesting limits and `EvaluationLimits::max_depth`; the CLI runs on
 a large-stack thread. Sequences are currently eager — huge ranges hit the
-sequence-length limit (see implementation plan: lazy sequences).
+sequence-length limit (see ADR 0021).

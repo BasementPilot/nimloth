@@ -33,11 +33,11 @@ Nothing may be downloaded without approval. The generators exist or extend
 C2 (German, French, Spanish and Italian names and number words) and C3 (orders of
 languages and `reorder` in collations), both from CLDR 49.
 
-### D. Optional features, when someone needs them
+### D. Optional features
 
-| # | Limitation | Remark |
-|---|---|---|
-| D6 | Ranges and sequences are only evaluated lazily in some places | Only if measurements justify it |
+All done: D1 (calendars), D2 (namespace axis), D3 (XML 1.1), D4 (validation
+against DTDs, ADR 0020), D5 (`FULLY-NORMALIZED`) and D6 (measured: sequences stay
+vectors, but the first items are computed without the rest, ADR 0021).
 
 ### E. Stays as it is
 
@@ -52,4 +52,4 @@ languages and `reorder` in collations), both from CLDR 49.
 
 ### Suggested order
 
-Group D on demand.
+Nothing is left of groups A to D.

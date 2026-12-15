@@ -81,5 +81,29 @@ fn main() -> Result<(), pegnix::Error> {
     bench("evaluate sum(for $i in 1 to 100000 ...)", budget, || {
         black_box(arithmetic.evaluate_without_context().ok());
     });
+
+    // What sequences cost that are built as a whole (ADR 0021).
+    println!("\nsequences of 1,000,000 integers");
+    for expression in [
+        "count(for $i in 1 to 1000000 return $i + 1)",
+        "count((1 to 1000000) ! (. + 1))",
+        "count((1 to 1000000)[. mod 7 = 0])",
+        "sum(1 to 1000000)",
+        "let $s := 1 to 1000000 return count($s)",
+        "for-each(1 to 1000000, function($i) { () })",
+        "some $i in 1 to 1000000 satisfies $i = 5",
+        "every $i in 1 to 1000000 satisfies $i > 0",
+        "head(1 to 1000000)",
+        "(1 to 1000000)[5]",
+        "(1 to 1000000)[last()]",
+        "((1 to 1000000) ! (. + 1))[1]",
+        "exists((1 to 1000000)[. mod 7 = 0])",
+        "head(for $i in 1 to 1000000 return $i + 1)",
+    ] {
+        let compiled = XPath::compile(expression)?;
+        bench(&format!("evaluate {expression}"), budget, || {
+            black_box(compiled.evaluate_without_context().ok());
+        });
+    }
     Ok(())
 }

@@ -1,7 +1,8 @@
 //! Range expressions evaluated without materializing them.
 //!
 //! `1 to 3000000000` must not allocate three billion items when it is only
-//! counted, sliced, iterated or compared. These fast paths apply when a range
+//! counted, sliced, iterated or compared. `stream.rs` has the iteration where
+//! the first items can be enough. These fast paths apply when a range
 //! expression appears syntactically in such a position; everywhere else the
 //! range is materialized subject to the sequence-length limit.
 
@@ -25,7 +26,7 @@ impl Bounds {
     }
 }
 
-fn integer(i: i128) -> AtomicValue {
+pub(super) fn integer(i: i128) -> AtomicValue {
     AtomicValue::integer(Integer::from_i128(i))
 }
 
@@ -151,6 +152,22 @@ impl Evaluator<'_> {
             }
         }
         Ok(Some(false))
+    }
+
+    /// `(1 to 5)[2]`: the item of a range at a constant position.
+    pub(super) fn item_of_range(
+        &mut self,
+        base: &Ir,
+        predicate: &Ir,
+        focus: Option<&Focus>,
+    ) -> Result<Option<Sequence>> {
+        let Some(position) = super::path::constant_position(predicate) else { return Ok(None) };
+        let Some(bounds) = self.range_of(base, focus)? else { return Ok(None) };
+        let item = bounds.zip(position).and_then(|(b, p)| {
+            let offset = i128::try_from(p).ok()? - 1;
+            (offset < b.len()).then(|| Sequence::from(integer(b.from + offset)))
+        });
+        Ok(Some(item.unwrap_or_default()))
     }
 
     /// Iterates a `for` clause over a range without materializing it.

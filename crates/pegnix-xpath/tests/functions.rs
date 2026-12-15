@@ -222,7 +222,7 @@ fn literal_limits() {
 
 #[test]
 fn evaluation_limits_use_xpdy0130() {
-    assert_error("(1 to 3000000000)[2]", "XPDY0130");
+    assert_error("reverse(1 to 3000000000)", "XPDY0130");
 }
 
 #[test]
