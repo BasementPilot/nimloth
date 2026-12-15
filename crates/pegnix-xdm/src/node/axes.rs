@@ -3,8 +3,7 @@
 use super::document::{NONE, NodeData};
 use super::{Document, Node, NodeKind};
 
-/// The XPath axes. The namespace axis is not listed because namespace
-/// nodes are not materialized (see the module documentation).
+/// The XPath axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Axis {
     /// `child::`
@@ -15,6 +14,8 @@ pub enum Axis {
     DescendantOrSelf,
     /// `attribute::`
     Attribute,
+    /// `namespace::`
+    Namespace,
     /// `self::`
     SelfAxis,
     /// `following-sibling::`
@@ -41,7 +42,11 @@ impl Axis {
 
     /// The principal node kind of the axis (§3.3.2.1).
     pub fn principal_node_kind(self) -> NodeKind {
-        if self == Axis::Attribute { NodeKind::Attribute } else { NodeKind::Element }
+        match self {
+            Axis::Attribute => NodeKind::Attribute,
+            Axis::Namespace => NodeKind::Namespace,
+            _ => NodeKind::Element,
+        }
     }
 
     /// The axis name as written in XPath.
@@ -51,6 +56,7 @@ impl Axis {
             Axis::Descendant => "descendant",
             Axis::DescendantOrSelf => "descendant-or-self",
             Axis::Attribute => "attribute",
+            Axis::Namespace => "namespace",
             Axis::SelfAxis => "self",
             Axis::FollowingSibling => "following-sibling",
             Axis::Following => "following",
@@ -80,6 +86,16 @@ enum State {
     Ancestors {
         next: u32,
     },
+    /// Namespace nodes of `element`.
+    Namespaces {
+        element: u32,
+        nodes: std::vec::IntoIter<u32>,
+    },
+    /// A namespace node and then its ancestors.
+    NamespaceAndAncestors {
+        element: u32,
+        ns: u32,
+    },
     /// Descending scan for `preceding::` (skips ancestors of `origin`).
     Preceding {
         next: u32,
@@ -104,6 +120,9 @@ impl AxisIter {
         let doc = node.document().clone();
         let id = node.id();
         let mut d = node.data().clone();
+        if node.ns() != 0 {
+            return Self::of_namespace(node, axis);
+        }
         // The hidden document node of a parentless tree is on no axis.
         let first = u32::from(doc.data.parentless);
         if first == 1 && d.parent == 0 {
@@ -121,6 +140,9 @@ impl AxisIter {
             Axis::DescendantOrSelf => State::Range { next: id, end: id + 1, skip_attributes: false },
             Axis::Attribute if d.kind == NodeKind::Element => {
                 State::Range { next: id + 1, end: id + 1 + d.attr_count, skip_attributes: false }
+            }
+            Axis::Namespace if d.kind == NodeKind::Element => {
+                return Self::namespaces(node, node.namespace_indices(&mut 0));
             }
             Axis::FollowingSibling if !is_attribute && d.parent != NONE => {
                 let parent_end = doc.data.nodes[d.parent as usize].end;
@@ -149,6 +171,35 @@ impl AxisIter {
         Self { doc, state }
     }
 
+    /// The namespace nodes with these numbers of an element.
+    pub(crate) fn namespaces(element: &Node, nodes: Vec<u32>) -> Self {
+        let state = State::Namespaces { element: element.id(), nodes: nodes.into_iter() };
+        Self { doc: element.document().clone(), state }
+    }
+
+    /// The axes of a namespace node.
+    fn of_namespace(node: &Node, axis: Axis) -> Self {
+        let element = Node::new(node.document().clone(), node.id());
+        match axis {
+            Axis::SelfAxis | Axis::DescendantOrSelf => Self::namespaces(&element, vec![node.ns()]),
+            Axis::Parent => Self::new(&element, Axis::SelfAxis),
+            Axis::Ancestor => Self::new(&element, Axis::AncestorOrSelf),
+            Axis::AncestorOrSelf => {
+                let state = State::NamespaceAndAncestors { element: node.id(), ns: node.ns() };
+                Self { doc: element.document().clone(), state }
+            }
+            // What is before the element is before its namespaces, and they
+            // are before everything in the element.
+            Axis::Preceding => Self::new(&element, Axis::Preceding),
+            Axis::Following => {
+                let end = node.document().data.nodes.len() as u32;
+                let state = State::Range { next: node.id() + 1, end, skip_attributes: true };
+                Self { doc: element.document().clone(), state }
+            }
+            _ => Self { doc: element.document().clone(), state: State::Done },
+        }
+    }
+
     fn node(&self, id: u32) -> &NodeData {
         &self.doc.data.nodes[id as usize]
     }
@@ -161,6 +212,13 @@ impl Iterator for AxisIter {
         loop {
             let (result, next_state) = match self.state {
                 State::Done => return None,
+                State::Namespaces { element, ref mut nodes } => {
+                    return nodes.next().map(|ns| Node::namespace_node(self.doc.clone(), element, ns));
+                }
+                State::NamespaceAndAncestors { element, ns } => {
+                    self.state = State::Ancestors { next: element };
+                    return Some(Node::namespace_node(self.doc.clone(), element, ns));
+                }
                 State::Range { next, end, skip_attributes } => {
                     if next >= end {
                         (None, State::Done)

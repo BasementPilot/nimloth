@@ -12,7 +12,7 @@ pub(crate) mod tables;
 #[rustfmt::skip]
 pub(crate) mod tailorings;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub use tables::UNICODE_VERSION;
@@ -226,6 +226,26 @@ pub(crate) fn normalize(s: &str, form: NormalizationForm) -> String {
     chars.into_iter().collect()
 }
 
+/// Whether `c` is a composing character (Character Model for the World Wide
+/// Web 1.0: Normalization, §3.2.3): one with a combining class other than 0,
+/// or one that composes with the character before it.
+fn is_composing(c: char) -> bool {
+    static SECOND: OnceLock<HashSet<char>> = OnceLock::new();
+    let cp = u32::from(c);
+    combining_class(c) != 0
+        || (V_BASE..V_BASE + V_COUNT).contains(&cp)
+        || (T_BASE + 1..T_BASE + T_COUNT).contains(&cp)
+        || SECOND.get_or_init(|| composition_map().keys().map(|(_, second)| *second).collect()).contains(&c)
+}
+
+/// Converts `s` to fully normalized form (F&O 3.1 §5.4.6).
+pub(crate) fn fully_normalize(s: &str) -> String {
+    if s.chars().next().is_some_and(is_composing) {
+        return normalize(&format!(" {s}"), NormalizationForm::Nfc);
+    }
+    normalize(s, NormalizationForm::Nfc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +282,23 @@ mod tests {
         assert!(tables::GENERAL_CATEGORY.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 != w[1].1));
         assert!(tables::COMBINING_CLASS.windows(2).all(|w| w[0].1 < w[1].0));
         assert!(tables::DECOMPOSITION.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn full_normalization() {
+        assert_eq!(fully_normalize(""), "");
+        assert_eq!(fully_normalize("abc"), "abc");
+        assert_eq!(fully_normalize("e\u{301}"), "\u{e9}");
+        // By class, by composing with the character before, and Hangul.
+        for c in ['\u{301}', '\u{327}', '\u{9BE}', '\u{1161}', '\u{11A8}', '\u{3099}', '\u{16D67}'] {
+            assert_eq!(fully_normalize(&c.to_string()), format!(" {c}"), "{c:?}");
+        }
+        // Leading consonants, and what only begins the list of trailing ones.
+        for c in ['\u{1100}', '\u{11A7}', '\u{AC00}', '\u{915}'] {
+            assert_eq!(fully_normalize(&c.to_string()), c.to_string(), "{c:?}");
+        }
+        // Only the beginning counts; the rest is put into NFC.
+        assert_eq!(fully_normalize("\u{301}e\u{301}"), " \u{301}\u{e9}");
     }
 
     #[test]

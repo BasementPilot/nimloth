@@ -10,16 +10,15 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 22,127 |
+| Passed | 22,164 |
 | Failed | 0 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 1 |
-| Not applicable (XQuery-only, optional features, other spec versions) | 9,693 |
+| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 0 |
+| Not applicable (XQuery-only, optional features, other spec versions) | 9,657 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,127 of 22,128).
+Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,164 of 22,164).
 
-The unsupported test needs the namespace axis, which XPath 3.1 allows to be
-missing. The runner lets documents load external entities and DTDs from the suite's
+The runner lets documents load external entities and DTDs from the suite's
 directory.
 
 Tests that depend on a schema feature (`schemaImport`, `schemaValidation`,
@@ -61,7 +60,7 @@ What is planned for the known limitations, and what stays as it is:
 | XPath §3.1 | Primary expressions, literals, variables, static and dynamic calls, named function references, inline functions with closures, partial application | Done | xpath, function_items | — |
 | XPath §3.1.5.3 | Function coercion | Done | function_items | — |
 | XPath §3.2 | Postfix: predicates, dynamic calls, lookups | Done | xpath, function_items | — |
-| XPath §3.3 | Paths, steps, all axes, node tests | Done | integration | Namespace axis unsupported (XPST0010), as allowed |
+| XPath §3.3 | Paths, steps, all axes, node tests | Done | integration | — |
 | XPath §3.4 | Sequence, range, union/intersect/except | Done | xpath, integration | Ranges are lazy only when counted, sliced, iterated by `for` or compared; elsewhere materialized (limit) |
 | XPath §3.5 | Arithmetic | Done (numeric, duration, date/time) | xdm, xpath | — |
 | XPath §3.6 | String concatenation | Done | xpath | — |
@@ -78,7 +77,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | Names in German, English, French, Italian and Spanish (other languages output `[Language: en]`); calendars `AD`, `ISO`, `CE`, `OS`, `AH`, `AM`, `BE`, `EE`, `JE`, `SE`, `SH` (others output `[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
-| F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD), `contains-token` | Done | functions, regex | `FULLY-NORMALIZED` raises FOCH0003; Unicode 18.0 tables |
+| F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD, FULLY-NORMALIZED), `contains-token` | Done | functions, regex | Unicode 18.0 tables. The serialization parameter `normalization-form` takes the first four and `none`; `fully-normalized` raises SESU0011 |
 | F&O §5.3 | Collations: codepoint, HTML ASCII case-insensitive, UCA URIs, `collation-key`, default and host-declared collations | Done | misc_functions, collation, QT3 | UCA with the rules of the Unicode CLDR 49 for languages |
 | F&O §7 | Boolean functions | Done | functions | — |
 | F&O §10 | QName functions | Done | functions | — |
@@ -242,7 +241,9 @@ Dynamic errors (such as division by zero) are never raised statically.
   (XPDY0130 beyond); nesting depth 200.
 - `random-number-generator`: SplitMix64 seeded from the seed's type and
   value; without a seed, from the (stable) current dateTime.
-- `generate-id`: `d<tree>n<index>`.
+- `generate-id`: `d<tree>n<index>`, for namespace nodes with `s<number>` after it.
+- Namespace nodes of an element are in the order of the declarations, with that of
+  `xml` first.
 - `format-*`: the languages `de`, `en`, `es`, `fr` and `it`, with names and
   number words of the Unicode CLDR 49 (ADR 0018); regions such as `de-AT` make no
   difference. The default language is `en`. Text in parentheses of a modifier:

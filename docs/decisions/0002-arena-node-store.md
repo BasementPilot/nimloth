@@ -17,4 +17,5 @@ green trees (overkill for immutable input).
 **Consequences.** O(1) identity, order and ancestor tests; child iteration
 by jumping subtrees; trees are immutable (XQuery/XSLT construction will
 build new arenas through `DocumentBuilder`); maximum ~4 billion nodes per tree.
-The namespace axis stays unsupported until namespace nodes are needed.
+Namespace nodes are not stored either: the handle of one has the index of its
+element and the number of the declaration.

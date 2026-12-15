@@ -68,6 +68,9 @@ pub(crate) struct DocumentData {
     pub names: Vec<QName>,
     pub values: Vec<Box<str>>,
     pub namespaces: Vec<NamespaceDecl>,
+    /// The names of namespace nodes: that of `xml`, and the prefixes of the
+    /// declarations.
+    pub prefix_names: Vec<Option<QName>>,
     pub document_uri: Option<Arc<str>>,
     pub base_uri: Option<Arc<str>>,
     /// Elements and processing instructions at the top level of external

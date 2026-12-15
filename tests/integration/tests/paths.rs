@@ -108,7 +108,8 @@ fn all_axes() {
     check("//book[@id='b3']/self::shelf", "");
     check("//book[@id='b1']/attribute::*", "b1 42 2021");
     check("//book[@id='b1']/@*/name()", "id price year");
-    check_error("//book/namespace::*", "XPST0010");
+    check("//book[@id='b1']/namespace::*/name()", "xml x");
+    check_error("//book/namespaces::*", "XPST0003");
 }
 
 #[test]
@@ -398,4 +399,55 @@ fn predicates_that_are_variables() {
     check_error("let $i := (1, 2) return (//book)[$i]", "FORG0006");
     check_error("let $i := xs:date('2020-01-01') return (//book)[$i]", "FORG0006");
     check("let $i := (1, 2) return ()[$i]", "");
+}
+
+#[test]
+fn namespace_axis() {
+    let xml = "<a xmlns='urn:d' xmlns:p='urn:p' x='1'><b xmlns='' xmlns:p='urn:q' p:y='2'><c xmlns:z='urn:z'>t</c></b><!--n--></a>";
+    let doc = pegnix::Document::parse(xml).unwrap();
+    let check = |xpath: &str, expected: &str| match eval(&doc, xpath) {
+        Ok(v) => assert_eq!(v, expected, "{xpath}"),
+        Err(e) => panic!("{xpath}: {e}"),
+    };
+    check(
+        "string-join(sort(/*/namespace::*/(name() || '=' || .)), ' ')",
+        "=urn:d p=urn:p xml=http://www.w3.org/XML/1998/namespace",
+    );
+    // The nearest declaration counts, and the default one can be undone.
+    check("string-join(sort(//b/namespace::* ! name()), ' ')", "p xml");
+    check("string(//c/namespace::p)", "urn:q");
+    check("count(//namespace::*)", "8");
+    check("count(//c/namespace-node())", "3");
+    check("count(//c/namespace::node())", "3");
+    check("count(//c/namespace::element())", "0");
+    check("count(//c/namespace::Q{}p) + count(//c/namespace::Q{urn:q}p) + count(//c/namespace::*:p)", "2");
+    check("count((//c/text(), //@*, //comment(), /)/namespace::*)", "0");
+    // Every element has nodes of its own, with their identity and order.
+    check("/*/namespace::p is /*/namespace::p", "true");
+    check("//c/namespace::p is //b/namespace::p", "false");
+    check("count(//c/namespace::p | //c/namespace::p)", "1");
+    check("generate-id(//c/namespace::p) = (generate-id(//c), generate-id(//b/namespace::p))", "false");
+    check("//b << //b/namespace::p and //b/namespace::p << //b/@* and //b/namespace::p << //c", "true");
+    check("name((//@x | /*/namespace::* | /*)[last()])", "x");
+    // The other axes from a namespace node.
+    check("//c/namespace::z/../name()", "c");
+    check("string-join(//c/namespace::z/ancestor::*/name(), ' ')", "a b c");
+    check("count(//c/namespace::z/ancestor-or-self::node())", "5");
+    check("count(//c/namespace::z/(self::node(), descendant-or-self::node()))", "1");
+    check("count(//c/namespace::z/(child::node(), descendant::node(), @*, namespace::*))", "0");
+    check("count(//c/namespace::z/(following-sibling::node(), preceding-sibling::node()))", "0");
+    check("count(//b/namespace::p/following::node())", "3");
+    check("count(//b/namespace::p/preceding::node())", "0");
+    check("count(//c/namespace::z/root())", "1");
+    // Values and kinds.
+    check("//c/namespace::z instance of namespace-node()", "true");
+    check("//c/namespace::z instance of element()", "false");
+    check("data(//c/namespace::z) instance of xs:string", "true");
+    check("local-name(//c/namespace::z) || namespace-uri(//c/namespace::z)", "z");
+    check("empty(/*/namespace::*[. = 'urn:d']/node-name())", "true");
+    check("ends-with(path(//c/namespace::z), '/namespace::z')", "true");
+    check("deep-equal(//b/namespace::p, //c/namespace::p)", "true");
+    check("deep-equal(/*/namespace::p, //c/namespace::p)", "false");
+    check("count(innermost((//c, //c/namespace::z)))", "1");
+    assert!(eval(&doc, "serialize(//c/namespace::z)").unwrap_err().is("SENR0001"));
 }

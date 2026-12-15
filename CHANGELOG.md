@@ -9,6 +9,14 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   `AM` (Jewish), `BE` (Buddhist), `CE`, `EE` (Ethiopian), `JE` (Japanese), `OS`
   (Julian), `SE` (India) and `SH` (Iran), with names from the Unicode CLDR 49.
 
+### Added (full normalization)
+- `normalize-unicode` with the form `FULLY-NORMALIZED`.
+
+### Added (namespace axis)
+- The axis `namespace::` and the abbreviated step `namespace-node()`.
+- `Node::axis_within`. `Node::identity` has a third part, which is not 0 for
+  namespace nodes.
+
 ### Fixed (schemas)
 - `cos-ct-extends.1.5` is checked for every content model: also if the first type
   of the derivation has wildcards or open content.

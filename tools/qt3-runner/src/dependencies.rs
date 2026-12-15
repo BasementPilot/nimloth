@@ -10,7 +10,6 @@ pub type Reason = String;
 /// Optional features Pegnix does not provide (QT3 feature names).
 const UNSUPPORTED_FEATURES: &[&str] = &[
     "staticTyping",
-    "namespace-axis",
     "xpath-1.0-compatibility",
     "fn-transform-XSLT",
     "fn-transform-XSLT30",
@@ -48,8 +47,9 @@ pub fn check(node: &Node) -> Result<(), Reason> {
             "xsd-version" => value == "1.1",
             "language" => matches!(value.as_str(), "de" | "en" | "es" | "fr" | "it"),
             "default-language" => value.starts_with("en"),
-            // Pegnix implements NFC, NFD, NFKC and NFKD.
-            "unicode-normalization-form" => matches!(value.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD"),
+            "unicode-normalization-form" => {
+                matches!(value.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD" | "FULLY-NORMALIZED")
+            }
             // Tests pinned to an older Unicode version do not apply.
             "unicode-version" => pegnix::UNICODE_VERSION.starts_with(&format!("{value}.")),
             // Sequences Pegnix provides (others fall back to decimal digits).

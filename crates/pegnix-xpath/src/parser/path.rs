@@ -30,6 +30,7 @@ fn axis_from_name(name: &str) -> Option<Axis> {
         "child" => Axis::Child,
         "descendant" => Axis::Descendant,
         "attribute" => Axis::Attribute,
+        "namespace" => Axis::Namespace,
         "self" => Axis::SelfAxis,
         "descendant-or-self" => Axis::DescendantOrSelf,
         "following-sibling" => Axis::FollowingSibling,
@@ -145,9 +146,6 @@ impl Parser<'_> {
                 self.finish_step(Axis::Parent, NodeTest::Kind(KindTest::AnyNode), start)
             }
             Tok::Name(axis_name) if matches!(self.peek_at(1), Tok::Sym(Sym::ColonColon)) => {
-                if axis_name == "namespace" {
-                    return Err(Error::new("XPST0010", "the namespace axis is not supported").with_span(start));
-                }
                 let axis = axis_from_name(&axis_name)
                     .ok_or_else(|| Error::new("XPST0003", format!("unknown axis '{axis_name}'")).with_span(start))?;
                 self.advance();
@@ -169,9 +167,7 @@ impl Parser<'_> {
                     let test = self.kind_test()?;
                     let axis = match &test {
                         KindTest::Attribute(_) => Axis::Attribute,
-                        KindTest::NamespaceNode => {
-                            return Err(Error::new("XQST0134", "the namespace axis is not supported").with_span(start));
-                        }
+                        KindTest::NamespaceNode => Axis::Namespace,
                         _ => Axis::Child,
                     };
                     self.finish_step(axis, NodeTest::Kind(test), start)

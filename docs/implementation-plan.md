@@ -37,10 +37,8 @@ languages and `reorder` in collations), both from CLDR 49.
 
 | # | Limitation | Remark |
 |---|---|---|
-| D2 | Namespace axis | Deprecated; the one QT3 test that is unsupported |
 | D3 | XML 1.1 | 4 tests of the XSD suite, and the tests of the XML suite for it |
 | D4 | Validation against DTDs | Large: content models, attribute types and all validity constraints. XML Schema covers the need |
-| D5 | `FULLY-NORMALIZED` | Follows from the tables of normalization |
 | D6 | Ranges and sequences are only evaluated lazily in some places | Only if measurements justify it |
 
 ### E. Stays as it is

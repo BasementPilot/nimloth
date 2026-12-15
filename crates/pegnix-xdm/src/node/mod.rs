@@ -6,10 +6,9 @@
 //! index, which makes identity, document order and subtree membership
 //! cheap: node `a` is an ancestor of `b` iff `a < b < a.end`.
 //!
-//! Namespace nodes are not materialized; the in-scope namespaces of an
-//! element are computed from the declarations stored on it and its
-//! ancestors. The namespace axis is therefore unsupported (XPath 3.1 makes
-//! it optional, see §3.3.1.1).
+//! Namespace nodes are not stored: the in-scope namespaces of an element are
+//! computed from the declarations on it and its ancestors. The handle of a
+//! namespace node consists of its element and the number of the declaration.
 
 mod axes;
 mod builder;

@@ -10,9 +10,8 @@ Pegnix has an XPath 3.1 engine and an XML Schema 1.1 validator. XSLT 3.0,
 XQuery 3.1 and WebAssembly support are planned on the same foundations.
 
 > **Status:** early development (0.1.0). The XPath 3.1 language and the
-> F&O 3.1 function library are implemented; every applicable QT3 test passes
-> except one that needs the optional namespace axis (reported as
-> unsupported). XML Schema 1.1 is implemented
+> F&O 3.1 function library are implemented; every applicable QT3 test passes,
+> also those for the optional namespace axis. XML Schema 1.1 is implemented
 > and passes 99.4 % of the applicable tests of the W3C XSD test suite; the
 > reason for every other result is documented. Unsupported features fail
 > with the explicit error `pgnx:PGNX0002`. Pegnix does **not** claim

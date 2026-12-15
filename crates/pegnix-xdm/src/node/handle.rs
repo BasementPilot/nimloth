@@ -24,19 +24,32 @@ use crate::schema::{Content, SchemaType, ValueContext, Variety};
 pub struct Node {
     doc: Document,
     id: u32,
+    /// For the namespace nodes of the element `id`: 1 for that of the prefix
+    /// `xml`, others count the declarations of the document from 2. 0 for all
+    /// other nodes.
+    ns: u32,
 }
 
 impl Node {
     pub(crate) fn new(doc: Document, id: u32) -> Self {
-        Self { doc, id }
+        Self { doc, id, ns: 0 }
     }
 
+    pub(crate) fn namespace_node(doc: Document, element: u32, ns: u32) -> Self {
+        Self { doc, id: element, ns }
+    }
+
+    /// The data of the node, or of its element if it is a namespace node.
     pub(crate) fn data(&self) -> &NodeData {
         &self.doc.data.nodes[self.id as usize]
     }
 
     pub(crate) fn id(&self) -> u32 {
         self.id
+    }
+
+    pub(crate) fn ns(&self) -> u32 {
+        self.ns
     }
 
     pub(crate) fn sibling(&self, id: u32) -> Node {
@@ -46,17 +59,18 @@ impl Node {
     /// Whether this node is an ID (`dm:is-id`): an `xml:id` attribute, an
     /// attribute declared `ID`, or an element or attribute of type `xs:ID`.
     pub fn is_id(&self) -> bool {
-        self.doc.data.id_attributes.contains(&self.id)
+        self.ns == 0 && self.doc.data.id_attributes.contains(&self.id)
     }
 
     /// Whether this node holds ID references (`dm:is-idrefs`).
     pub fn is_idrefs(&self) -> bool {
-        self.doc.data.idrefs.binary_search(&self.id).is_ok()
+        self.ns == 0 && self.doc.data.idrefs.binary_search(&self.id).is_ok()
     }
 
     /// A value identifying the node, unique among the nodes alive in this
-    /// process: (tree identity, index in the tree).
-    pub fn identity(&self) -> (u64, u32) {
+    /// process: the identity of the tree, the index in the tree, and for
+    /// namespace nodes, which have that of their element, another one above 0.
+    pub fn identity(&self) -> (u64, u32, u32) {
         self.order_key()
     }
 
@@ -67,17 +81,26 @@ impl Node {
 
     /// The node kind.
     pub fn kind(&self) -> NodeKind {
-        self.data().kind
+        if self.ns == 0 { self.data().kind } else { NodeKind::Namespace }
     }
 
     /// The node name (`dm:node-name`): elements and attributes have their
-    /// QName, processing instructions their target, everything else none.
+    /// QName, processing instructions their target, namespace nodes their
+    /// prefix if there is one, everything else none.
     pub fn name(&self) -> Option<&QName> {
+        if self.ns != 0 {
+            return self.doc.data.prefix_names.get(self.ns as usize - 1)?.as_ref();
+        }
         let n = self.data().name;
         if n == NONE { None } else { self.doc.data.names.get(n as usize) }
     }
 
     fn own_value(&self) -> &str {
+        match self.ns {
+            0 => {}
+            1 => return namespaces::XML,
+            ns => return self.doc.data.namespaces.get(ns as usize - 2).map_or("", |(_, uri)| uri),
+        }
         let v = self.data().value;
         if v == NONE { "" } else { self.doc.data.values.get(v as usize).map_or("", |b| b) }
     }
@@ -135,7 +158,7 @@ impl Node {
     /// Whether this is an element validated with `xsi:nil="true"`
     /// (`dm:nilled`).
     pub fn is_nilled(&self) -> bool {
-        self.doc.data.typed.as_ref().is_some_and(|t| t.nilled.contains(&self.id))
+        self.ns == 0 && self.doc.data.typed.as_ref().is_some_and(|t| t.nilled.contains(&self.id))
     }
 
     /// The typed value (`dm:typed-value`). Nodes of documents that were
@@ -199,6 +222,9 @@ impl Node {
 
     /// The parent node.
     pub fn parent(&self) -> Option<Node> {
+        if self.ns != 0 {
+            return Some(self.sibling(self.id));
+        }
         let p = self.data().parent;
         (p != NONE && !(p == 0 && self.doc.data.parentless)).then(|| self.sibling(p))
     }
@@ -212,6 +238,42 @@ impl Node {
     /// order for reverse axes).
     pub fn axis(&self, axis: Axis) -> AxisIter {
         AxisIter::new(self, axis)
+    }
+
+    /// Like [`Node::axis`], but takes the steps for finding the namespaces in
+    /// scope from `budget`: there can be many declarations on ancestors.
+    pub fn axis_within(&self, axis: Axis, budget: &WorkBudget) -> Result<AxisIter> {
+        if axis == Axis::Namespace && self.kind() == NodeKind::Element {
+            let mut visited = 0_usize;
+            let nodes = self.namespace_indices(&mut visited);
+            budget.spend_items(visited / 32)?;
+            return Ok(AxisIter::namespaces(self, nodes));
+        }
+        Ok(self.axis(axis))
+    }
+
+    /// The namespace nodes of an element, by the numbers they have in
+    /// [`Node`]. Those of the element itself come first. `visited` counts
+    /// ancestors and their declarations.
+    pub(crate) fn namespace_indices(&self, visited: &mut usize) -> Vec<u32> {
+        let data = &self.doc.data;
+        let mut seen: HashSet<Option<&str>> = HashSet::from([Some("xml")]);
+        let mut out = vec![1];
+        let mut next = self.id;
+        while let Some(node) = data.nodes.get(next as usize) {
+            *visited += 1 + node.ns_count as usize;
+            let start = if node.kind == NodeKind::Element { node.ns_start } else { 0 };
+            let end = if node.kind == NodeKind::Element { start + node.ns_count } else { 0 };
+            for i in start..end {
+                let Some((prefix, uri)) = data.namespaces.get(i as usize) else { break };
+                if seen.insert(prefix.as_deref()) && !uri.is_empty() {
+                    out.push(i + 2);
+                }
+            }
+            next = node.parent;
+        }
+        out.sort_unstable();
+        out
     }
 
     /// The children of this node.
@@ -352,6 +414,9 @@ impl Node {
     /// The URI of the external entity that this element or processing
     /// instruction is at the top level of; `None` for all other nodes.
     pub fn entity_base_uri(&self) -> Option<&str> {
+        if self.ns != 0 {
+            return None;
+        }
         let bases = &self.doc.data.entity_bases;
         let i = bases.binary_search_by_key(&self.id, |(node, _)| *node).ok()?;
         bases.get(i).map(|(_, uri)| &**uri)
@@ -364,17 +429,19 @@ impl Node {
 
     /// Whether `self` is an ancestor of `other`.
     pub fn is_ancestor_of(&self, other: &Node) -> bool {
-        self.doc.ptr_eq(&other.doc) && self.id < other.id && other.id < self.data().end
+        let below = self.id < other.id || (self.id == other.id && other.ns != 0);
+        self.ns == 0 && self.doc.ptr_eq(&other.doc) && below && other.id < self.data().end
     }
 
-    fn order_key(&self) -> (u64, u32) {
-        (self.doc.data.id, self.id)
+    /// Namespace nodes come after their element and before its attributes.
+    fn order_key(&self) -> (u64, u32, u32) {
+        (self.doc.data.id, self.id, self.ns)
     }
 }
 
 impl PartialEq for Node {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.doc.ptr_eq(&other.doc)
+        self.id == other.id && self.ns == other.ns && self.doc.ptr_eq(&other.doc)
     }
 }
 

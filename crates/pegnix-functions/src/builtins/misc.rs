@@ -210,8 +210,9 @@ fn node_of(item: Item) -> Result<Node> {
 fn generate_id(node: Option<&Node>) -> Result<Sequence> {
     Ok(Sequence::from(match node {
         Some(n) => {
-            let (tree, index) = n.identity();
-            format!("d{tree}n{index}")
+            let (tree, index, namespace) = n.identity();
+            let namespace = if namespace == 0 { String::new() } else { format!("s{namespace}") };
+            format!("d{tree}n{index}{namespace}")
         }
         None => String::new(),
     }))

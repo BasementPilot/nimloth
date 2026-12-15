@@ -86,6 +86,10 @@ fn normalize_unicode() {
     assert_eval("normalize-unicode(codepoints-to-string(64257), 'nfkc')", "fi");
     assert_eval("normalize-unicode(codepoints-to-string(64257), '')", "\u{FB01}");
     assert_error("normalize-unicode('a', 'NFX')", "FOCH0003");
+    assert_eval("string-to-codepoints(normalize-unicode(codepoints-to-string(2494), ' fully-normalized '))", "32 2494");
+    assert_eval("string-to-codepoints(normalize-unicode(codepoints-to-string((101, 769)), 'FULLY-NORMALIZED'))", "233");
+    assert_eval("normalize-unicode((), 'FULLY-NORMALIZED')", "");
+    assert_error("serialize('a', map { 'normalization-form': 'fully-normalized' })", "SESU0011");
 }
 
 #[test]

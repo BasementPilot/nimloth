@@ -353,7 +353,7 @@ impl Evaluator<'_> {
             return Ok(Visited::Unsuitable);
         }
         let mut previous: Option<Node> = None;
-        for candidate in node.axis(*axis) {
+        for candidate in node.axis_within(*axis, self.env.budget)? {
             self.spend(1)?;
             if !matches(test, *axis, &candidate) {
                 continue;
@@ -440,7 +440,7 @@ impl Evaluator<'_> {
         // Nodes are collected in axis order so that predicate positions are
         // relative to the axis direction (e.g. `ancestor::*[1]` is the parent).
         let mut scanned = 0;
-        let mut matching = node.axis(axis).filter(|n| {
+        let mut matching = node.axis_within(axis, self.env.budget)?.filter(|n| {
             scanned += 1;
             matches(test, axis, n)
         });

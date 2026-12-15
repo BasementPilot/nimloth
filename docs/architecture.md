@@ -40,7 +40,7 @@ Consequences:
 - child/sibling traversal jumps via `end`; `preceding` needs no extra state;
 - names are interned per document; text is stored once per node;
 - namespace nodes are not materialized; in-scope namespaces are computed from
-  declarations on ancestors (the namespace axis is unsupported, as allowed).
+  declarations on ancestors (a namespace node is its element and the number of the declaration).
 
 **Function items, maps and arrays** are `Item` variants. `FunctionItem` is
 a trait defined in XDM (name, arity, signature, downcasting) and implemented

@@ -116,10 +116,6 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome, namespaces: &[(String, Stri
         "error" => {
             let code = attr(assertion, "code").unwrap_or_default();
             match outcome {
-                // Conforming processors need not support the namespace axis.
-                Err(e) if e.code().local_name() == "XPST0010" && code != "XPST0010" => {
-                    Verdict::Unsupported(e.message().to_owned())
-                }
                 Err(e) => verdict(code == "*" || error_matches(e.code(), &code), || {
                     format!("expected error {code}, got {}", e.code().local_name())
                 }),
@@ -175,7 +171,7 @@ fn value_assertion(
         "assert-empty" => verdict(result.is_empty(), fail),
         "assert-count" => verdict(text.trim().parse::<usize>().is_ok_and(|n| n == result.len()), fail),
         "assert-eq" => as_verdict(
-            check(&format!("count($result) = 1 and deep-equal($result, ({text}))"), result, namespaces),
+            check(&format!("count($result) = 1 and deep-equal(data($result), ({text}))"), result, namespaces),
             fail,
         ),
         "assert-deep-eq" => as_verdict(check(&format!("deep-equal($result, ({text}))"), result, namespaces), fail),

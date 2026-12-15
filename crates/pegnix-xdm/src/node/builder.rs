@@ -343,12 +343,21 @@ impl DocumentBuilder {
         self.idrefs.sort_unstable();
         self.entity_bases.sort_by_key(|(node, _)| *node);
         let base_uri = self.base_uri.or_else(|| self.document_uri.clone());
+        // Equal prefixes share their name.
+        let mut known: HashMap<&str, QName> = HashMap::new();
+        let mut prefix_names = vec![Some(QName::local("xml"))];
+        for (prefix, _) in &self.namespaces {
+            let name = prefix.as_deref().map(|p| known.entry(p).or_insert_with(|| QName::local(p)).clone());
+            prefix_names.push(name);
+        }
+        drop(known);
         Ok(Document::from_data(DocumentData {
             id: next_document_id(),
             nodes: self.nodes,
             names: self.names,
             values: self.values,
             namespaces: self.namespaces,
+            prefix_names,
             document_uri: self.document_uri,
             base_uri,
             entity_bases: self.entity_bases,

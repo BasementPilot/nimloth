@@ -7,7 +7,7 @@ use super::Registrar;
 use super::util::{string_arg, string_result};
 use crate::context::FunctionContext;
 use crate::regex::{Captures, Regex};
-use crate::unicode::{NormalizationForm, normalize};
+use crate::unicode::{NormalizationForm, fully_normalize, normalize};
 
 pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("matches", &["xs:string?", "xs:string"], "xs:boolean", fn_matches);
@@ -261,6 +261,7 @@ fn fn_normalize_unicode(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result
         "NFD" => NormalizationForm::Nfd,
         "NFKC" => NormalizationForm::Nfkc,
         "NFKD" => NormalizationForm::Nfkd,
+        "FULLY-NORMALIZED" => return string_result(ctx, fully_normalize(&s)),
         other => {
             return Err(Error::new("FOCH0003", format!("unsupported normalization form '{other}'")));
         }
