@@ -67,6 +67,9 @@ fn main() -> Result<(), pegnix::Error> {
         "exists(//book[@price > 50])",
         "if (//book[author = 'Author 7']/title) then 1 else 0",
         "empty(//book[title = 'none'])",
+        "(//book/title)[1]",
+        "head(//book[@price > 50])",
+        "(//book)[position() < 10]/@id",
     ] {
         let compiled = XPath::compile(expression)?;
         bench(&format!("evaluate {expression}"), budget, || {

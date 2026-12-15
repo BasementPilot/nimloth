@@ -60,6 +60,10 @@ pub(crate) struct Evaluator<'a> {
     env: &'a Environment<'a>,
     locals: Vec<Sequence>,
     pub(crate) depth: usize,
+    /// Set once a path visit had to be given up because of nested context
+    /// nodes: later visits that could fail the same way are not tried, so
+    /// nested predicates cannot multiply the repeated work.
+    pub(crate) nested_contexts: bool,
     pub(crate) guard: pegnix_xdm::stack::StackGuard,
 }
 
@@ -108,7 +112,7 @@ fn single_atomic(seq: Sequence, what: &str) -> Result<Option<AtomicValue>> {
 impl<'a> Evaluator<'a> {
     pub(crate) fn new(env: &'a Environment<'a>, slots: usize) -> Self {
         let guard = pegnix_xdm::stack::StackGuard::new(env.limits.max_stack_bytes);
-        Self { env, locals: vec![Sequence::empty(); slots], depth: 0, guard }
+        Self { env, locals: vec![Sequence::empty(); slots], depth: 0, nested_contexts: false, guard }
     }
 
     pub(crate) fn eval(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {

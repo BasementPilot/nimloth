@@ -122,6 +122,73 @@ fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> {
     })
 }
 
+/// How many leading items decide a positional predicate with a constant
+/// bound, if it does not need the whole sequence.
+pub(super) fn needed_prefix(predicate: &Ir) -> Option<usize> {
+    match constant_position(predicate) {
+        Some(position) => position,
+        None => {
+            let (skip, take) = position_window(predicate)?;
+            take.map(|t| skip.saturating_add(t)).filter(|n| *n > 0)
+        }
+    }
+}
+
+/// What a visit of a path guarantees about the visited nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Visit {
+    /// Nothing: enough to find out whether there is a node.
+    Any,
+    /// Every node is visited once, in any order.
+    Distinct,
+    /// Every node is visited once, in document order.
+    Ordered,
+}
+
+enum Visited {
+    Done,
+    Stopped,
+    Unsuitable,
+}
+
+fn step_axis(ir: &Ir) -> Option<Axis> {
+    match &ir.kind {
+        IrKind::Step { axis, .. } => Some(*axis),
+        _ => None,
+    }
+}
+
+fn descends(ir: &Ir) -> bool {
+    matches!(step_axis(ir), Some(Axis::Descendant | Axis::DescendantOrSelf))
+}
+
+/// Whether `visit_steps` can keep the guarantees of `mode` for these steps
+/// without repeating work: predicates must not depend on positions, and
+/// every step but the last must go down the tree.
+fn suitable_steps(steps: &[&Ir], mode: Visit) -> bool {
+    let position_independent = |s: &&Ir| match &s.kind {
+        IrKind::Step { predicates, .. } => predicates.iter().all(crate::compile::infer::position_independent),
+        _ => false,
+    };
+    let Some((last, init)) = steps.split_last() else {
+        return false;
+    };
+    if !steps.iter().all(position_independent) || !init.iter().all(|s| descends(s) || step_axis(s) == Some(Axis::Child))
+    {
+        return false;
+    }
+    match step_axis(last) {
+        Some(Axis::Child | Axis::Descendant | Axis::DescendantOrSelf | Axis::Attribute | Axis::SelfAxis) => true,
+        // Other axes can reach a node from several contexts.
+        Some(axis) => match mode {
+            Visit::Any => true,
+            Visit::Distinct => init.is_empty(),
+            Visit::Ordered => init.is_empty() && !axis.is_reverse(),
+        },
+        None => false,
+    }
+}
+
 impl Evaluator<'_> {
     /// Whether `ir` yields at least one item, decided without building the
     /// whole sequence when `ir` is a path of axis steps whose predicates do
@@ -129,65 +196,81 @@ impl Evaluator<'_> {
     /// when the shortcut does not apply (the caller evaluates normally, so
     /// errors are reported as usual).
     pub(super) fn nonempty_path(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<bool>> {
-        self.visit_path(ir, focus, &mut |_, _| Ok(true))
+        self.visit_path(ir, focus, Visit::Any, &mut |_, _| Ok(true))
+    }
+
+    /// The first `limit` nodes of a path in document order, without
+    /// evaluating the rest of it; `None` when the shortcut does not apply.
+    pub(super) fn first_nodes(&mut self, ir: &Ir, focus: Option<&Focus>, limit: usize) -> Result<Option<Vec<Item>>> {
+        let mut out = Vec::new();
+        if limit == 0 {
+            return Ok(None);
+        }
+        let visited = self.visit_path(ir, focus, Visit::Ordered, &mut |ev, node| {
+            out.push(Item::Node(node.clone()));
+            ev.check_length(out.len())?;
+            Ok(out.len() >= limit)
+        })?;
+        Ok(visited.map(|_| out))
     }
 
     /// Visits the nodes selected by a path of position-independent axis
-    /// steps, depth first (not in document order, possibly repeating a
-    /// node), until `stop` returns true. Returns whether it stopped, or
-    /// `None` when `ir` is not such a path.
+    /// steps until `stop` returns true, with the guarantees of `mode`.
+    /// Returns whether it stopped, or `None` when the path is not suitable
+    /// (nodes may already have been visited then; the caller starts over
+    /// with the general evaluation).
     pub(super) fn visit_path(
         &mut self,
         ir: &Ir,
         focus: Option<&Focus>,
+        mode: Visit,
         stop: &mut dyn FnMut(&mut Self, &Node) -> Result<bool>,
     ) -> Result<Option<bool>> {
         // Flatten `a/b/c` into a head expression and the axis steps after it.
-        let mut steps: Vec<&Ir> = Vec::new();
         let mut current = ir;
         let mut tail: Vec<&Ir> = Vec::new();
         while let IrKind::Path { lhs, rhs } = &current.kind {
             tail.push(rhs);
             current = lhs;
         }
+        let head = current;
+        let head_is_step = matches!(head.kind, IrKind::Step { .. });
+        let mut steps: Vec<&Ir> = if head_is_step { vec![head] } else { Vec::new() };
         // `tail` holds right operands from the outside in; a right operand
         // may itself be a path of steps.
-        let head = current;
         for rhs in tail.into_iter().rev() {
             if !Self::flatten_steps(rhs, &mut steps) {
                 return Ok(None);
             }
         }
-        let usable = |s: &&Ir| match &s.kind {
-            IrKind::Step { predicates, .. } => predicates.iter().all(crate::compile::infer::position_independent),
-            _ => false,
-        };
-        if !steps.iter().all(usable) {
+        if !suitable_steps(&steps, mode) {
             return Ok(None);
         }
-        if let IrKind::Step { .. } = head.kind {
-            if !usable(&head) {
+        let contexts: Vec<Node> = if head_is_step {
+            match focus.and_then(|f| f.item.as_node()) {
+                Some(node) => vec![node.clone()],
+                None => return Ok(None),
+            }
+        } else {
+            // Evaluating another head twice (here and in the fallback)
+            // must not repeat work or create new nodes.
+            if !matches!(
+                head.kind,
+                IrKind::Root | IrKind::ContextItem | IrKind::LocalVar { .. } | IrKind::ExternalVar { .. }
+            ) {
                 return Ok(None);
             }
-            let Some(node) = focus.and_then(|f| f.item.as_node()).cloned() else {
-                return Ok(None);
-            };
-            let mut all = vec![head];
-            all.extend(steps);
-            return self.visit_steps(&all, &node, stop).map(Some);
-        }
-        if steps.is_empty() {
-            return Ok(None);
-        }
-        let input = self.eval(head, focus)?;
-        if input.iter().any(|i| i.as_node().is_none()) {
-            return Ok(None);
-        }
-        for item in input.iter() {
-            if let Some(node) = item.as_node() {
-                if self.visit_steps(&steps, node, stop)? {
-                    return Ok(Some(true));
-                }
+            let input = self.eval(head, focus)?;
+            match input.iter().map(|i| i.as_node().cloned()).collect::<Option<Vec<Node>>>() {
+                Some(nodes) if nodes.len() <= 1 || mode == Visit::Any => nodes,
+                _ => return Ok(None),
+            }
+        };
+        for node in &contexts {
+            match self.visit_steps(&steps, node, mode, stop)? {
+                Visited::Stopped => return Ok(Some(true)),
+                Visited::Unsuitable => return Ok(None),
+                Visited::Done => {}
             }
         }
         Ok(Some(false))
@@ -206,37 +289,89 @@ impl Evaluator<'_> {
         }
     }
 
-    /// Applies `steps` (position-independent axis steps) from `node`
-    /// depth first, calling `stop` on every node reached by the last step.
+    /// Whether a node reached by a step satisfies its predicates.
+    fn selected(&mut self, node: &Node, predicates: &[Ir]) -> Result<bool> {
+        if predicates.is_empty() {
+            return Ok(true);
+        }
+        let focus = Focus { item: Item::Node(node.clone()), position: 1, size: 1 };
+        for predicate in predicates {
+            if !self.ebv(predicate, Some(&focus))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Applies `steps` from `node`, calling `stop` on every node reached by
+    /// the last step.
+    ///
+    /// The nodes of one step come in document order and without
+    /// repetitions because (1) a node inside an already visited node is
+    /// skipped before a descendant step (its descendants were visited), and
+    /// (2) a child step after nested nodes, whose children would interleave,
+    /// makes the path unsuitable where order matters.
     fn visit_steps(
         &mut self,
         steps: &[&Ir],
         node: &Node,
+        mode: Visit,
         stop: &mut dyn FnMut(&mut Self, &Node) -> Result<bool>,
-    ) -> Result<bool> {
+    ) -> Result<Visited> {
         let Some((first, rest)) = steps.split_first() else {
-            return stop(self, node);
+            return Ok(if stop(self, node)? { Visited::Stopped } else { Visited::Done });
         };
         if self.guard.exhausted() {
             return Err(Error::dynamic_limit("path expression is nested too deeply"));
         }
         let IrKind::Step { axis, test, predicates } = &first.kind else {
-            return Ok(false);
+            return Ok(Visited::Unsuitable);
         };
+        let next_descends = rest.first().is_some_and(|s| descends(s));
+        // Children of nested nodes are out of order; that matters for an
+        // ordered visit and for skipping nested nodes in a later step.
+        let no_nesting = !next_descends
+            && rest.first().is_some_and(|s| step_axis(s) == Some(Axis::Child))
+            && descends(first)
+            && (mode == Visit::Ordered || rest.iter().skip(1).any(|s| descends(s)));
+        if no_nesting && self.nested_contexts {
+            return Ok(Visited::Unsuitable);
+        }
+        let mut previous: Option<Node> = None;
         for candidate in node.axis(*axis).filter(|n| matches(test, *axis, n)) {
-            let candidate_focus = Focus { item: Item::Node(candidate.clone()), position: 1, size: 1 };
-            let mut selected = true;
-            for predicate in predicates {
-                if !self.eval(predicate, Some(&candidate_focus))?.effective_boolean_value()? {
-                    selected = false;
-                    break;
-                }
+            if next_descends && previous.as_ref().is_some_and(|p| p.is_ancestor_of(&candidate)) {
+                continue;
             }
-            if selected && self.visit_steps(rest, &candidate, stop)? {
-                return Ok(true);
+            if !self.selected(&candidate, predicates)? {
+                continue;
+            }
+            if no_nesting {
+                // Look one node ahead: in document order, a node inside
+                // `p` would come right after it.
+                if let Some(p) = previous.replace(candidate.clone()) {
+                    if p.is_ancestor_of(&candidate) {
+                        self.nested_contexts = true;
+                        return Ok(Visited::Unsuitable);
+                    }
+                    match self.visit_steps(rest, &p, mode, stop)? {
+                        Visited::Done => {}
+                        other => return Ok(other),
+                    }
+                }
+                continue;
+            }
+            match self.visit_steps(rest, &candidate, mode, stop)? {
+                Visited::Done => {}
+                other => return Ok(other),
+            }
+            if next_descends {
+                previous = Some(candidate);
             }
         }
-        Ok(false)
+        match previous {
+            Some(last) if no_nesting => self.visit_steps(rest, &last, mode, stop),
+            _ => Ok(Visited::Done),
+        }
     }
 
     /// Whether a predicate value selects the item at `position` (§3.2.1):

@@ -54,11 +54,23 @@ impl Evaluator<'_> {
                     return Ok(Sequence::from(nonempty != negate));
                 }
             }
+            if name.local_name() == "head" {
+                if let Some(nodes) = self.first_nodes(&args[0], focus, 1)? {
+                    return Ok(Sequence::from_vec(nodes));
+                }
+            }
         }
         self.call(function, args, focus)
     }
 
     pub(super) fn filter(&mut self, base: &Ir, predicate: &Ir, focus: Option<&Focus>) -> Value {
+        // `(path)[3]` and `(path)[position() < 4]` need only a prefix of the
+        // path.
+        if let Some(needed) = super::path::needed_prefix(predicate) {
+            if let Some(items) = self.first_nodes(base, focus, needed)? {
+                return Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?));
+            }
+        }
         let items = self.eval(base, focus)?.to_vec();
         Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?))
     }
@@ -189,13 +201,13 @@ impl Evaluator<'_> {
         focus: Option<&Focus>,
     ) -> Value {
         // Over a path of axis steps the bound nodes are visited without
-        // building the sequence; order and repetitions do not change the
-        // result of `some`/`every`.
+        // building the sequence; their order does not change the result of
+        // `some`/`every`.
         let mut decisive = |ev: &mut Self, node: &pegnix_xdm::Node| -> Result<bool> {
             ev.set_local(slot, Sequence::one(pegnix_xdm::Item::Node(node.clone())));
             Ok(ev.ebv(body, focus)? != every)
         };
-        if let Some(stopped) = self.visit_path(input, focus, &mut decisive)? {
+        if let Some(stopped) = self.visit_path(input, focus, super::path::Visit::Distinct, &mut decisive)? {
             return Ok(Sequence::from(if stopped { !every } else { every }));
         }
         let input = self.eval(input, focus)?;

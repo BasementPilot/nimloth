@@ -290,3 +290,88 @@ fn quantifiers_over_paths_match_full_evaluation() {
         }
     }
 }
+
+/// A small deterministic generator for documents with heavily nested
+/// elements of few names.
+fn nested_document(seed: u64, nodes: usize) -> pegnix::Document {
+    let mut state = seed;
+    let mut next = move |n: u64| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 33) % n
+    };
+    let mut xml = String::from("<r>");
+    let mut open: Vec<&str> = Vec::new();
+    for i in 0..nodes {
+        if next(5) < 2 {
+            if let Some(name) = open.pop() {
+                xml.push_str(&format!("</{name}>"));
+            }
+        }
+        let name = ["a", "b", "c"][next(3) as usize];
+        xml.push_str(&format!("<{name} id=\"{i}\">"));
+        open.push(name);
+    }
+    while let Some(name) = open.pop() {
+        xml.push_str(&format!("</{name}>"));
+    }
+    xml.push_str("</r>");
+    pegnix::Document::parse(&xml).unwrap()
+}
+
+/// Every shortcut over paths must agree with the general evaluation, which
+/// `(path, ())` forces, also where context nodes are nested.
+#[test]
+fn path_shortcuts_agree_on_nested_documents() {
+    let steps = ["/a", "//a", "//b", "/c", "//*", "/descendant-or-self::b", "/descendant::c[@id]", "//a[b]"];
+    let last = ["", "/@id", "/self::a", "/..", "/ancestor::b", "/following-sibling::*", "/following::c"];
+    for seed in 1..6 {
+        let doc = nested_document(seed, 40);
+        for first in ["/r", "/"] {
+            for s1 in steps {
+                for s2 in steps {
+                    for l in last {
+                        let first = if first == "/" { "" } else { first };
+                        let path = format!("{first}{s1}{s2}{l}");
+                        // Pairs of (shortcut, general) with positions as output.
+                        let general = format!("({path}, ())");
+                        let ids = "! (@id, .)[1] ! string()";
+                        for template in [
+                            format!("head(PATH) {ids}"),
+                            format!("(PATH)[1] {ids}"),
+                            format!("(PATH)[3] {ids}"),
+                            format!("(PATH)[position() < 4] {ids}"),
+                            format!("(PATH)[position() = 2] {ids}"),
+                            format!("(PATH)[position() > 2] {ids}"),
+                            "exists(PATH)".to_owned(),
+                            "some $x in PATH satisfies $x/@id = '7'".to_owned(),
+                            "every $x in PATH satisfies name($x) != 'b'".to_owned(),
+                        ] {
+                            let fast = template.replace("PATH", &path);
+                            let slow = template.replace("PATH", &general);
+                            assert_eq!(
+                                pegnix_integration_tests::eval(&doc, &fast).unwrap(),
+                                pegnix_integration_tests::eval(&doc, &slow).unwrap(),
+                                "seed {seed}: {fast}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Repeated descendant steps over deeply nested elements must not visit
+/// nodes once per combination of ancestors.
+#[test]
+fn nested_descendant_steps_stay_polynomial() {
+    let doc = pegnix::Document::parse(&format!("{}{}", "<a>".repeat(400), "</a>".repeat(400))).unwrap();
+    let path = "//a".repeat(8);
+    for (expression, expected) in [
+        (format!("exists({path}/b)"), "false"),
+        (format!("every $x in {path} satisfies name($x) = 'a'"), "true"),
+        (format!("count({path})"), "393"),
+    ] {
+        assert_eq!(pegnix_integration_tests::eval(&doc, &expression).unwrap(), expected, "{expression}");
+    }
+}
