@@ -55,6 +55,15 @@ impl NamespaceSet {
         }
     }
 
+    /// All other namespaces.
+    pub(crate) fn complement(&self) -> NamespaceSet {
+        match self {
+            NamespaceSet::Any => NamespaceSet::Only(BTreeSet::new()),
+            NamespaceSet::Not(set) => NamespaceSet::Only(set.clone()),
+            NamespaceSet::Only(set) => NamespaceSet::not(set.clone()),
+        }
+    }
+
     fn is_subset(&self, other: &NamespaceSet) -> bool {
         use NamespaceSet::*;
         match (self, other) {

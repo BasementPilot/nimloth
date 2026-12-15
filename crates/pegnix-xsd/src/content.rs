@@ -604,11 +604,26 @@ pub(crate) fn check_attribution(
     let Some(model) = Model::compile(schema, content, true, work)? else {
         return Ok(None);
     };
+    let mut found = None;
+    visit_rivals(&model, work, &mut |leaves, work| {
+        found = model.conflict(leaves, work)?;
+        Ok(found.is_none())
+    })?;
+    Ok(found)
+}
+
+/// Calls `visit` with the leaves that can match the next child, for every
+/// state of the model, until it returns `false`.
+fn visit_rivals(
+    model: &Model,
+    work: &mut usize,
+    visit: &mut dyn FnMut(&[usize], &mut usize) -> Result<bool>,
+) -> Result<()> {
     let Body::Program { code, minimums, follow, .. } = &model.body else {
         let all: Vec<usize> = (0..model.leaves.len()).collect();
-        return model.conflict(&all, work);
+        return visit(&all, work).map(drop);
     };
-    let State::Sequence(start) = model.start() else { return Ok(None) };
+    let State::Sequence(start) = model.start() else { return Ok(()) };
     // Sets from the table are shared, so comparing addresses is enough.
     let mut tabulated: HashSet<*const Positions> = HashSet::new();
     let mut seen: HashSet<Arc<Positions>> = HashSet::from([Arc::clone(&start)]);
@@ -629,8 +644,8 @@ pub(crate) fn check_attribution(
                 _ => None,
             })
             .collect();
-        if let Some(conflict) = model.conflict(&leaves, work)? {
-            return Ok(Some(conflict));
+        if !visit(&leaves, work)? {
+            return Ok(());
         }
         for (pc, list) in by_pc {
             if let Some(next) = follow.get(pc as usize) {
@@ -649,7 +664,7 @@ pub(crate) fn check_attribution(
             }
         }
     }
-    Ok(None)
+    Ok(())
 }
 
 impl Model {
@@ -763,9 +778,28 @@ pub(crate) fn check_restriction(
     schema: &Components,
     derived: &Model,
     base: &Model,
-    subsumes: Option<&dyn Fn(ElementId, ElementId) -> Option<String>>,
+    subsumes: Option<&Subsumes<'_>>,
     work: &mut usize,
 ) -> Result<Option<String>> {
+    Ok(find_violation(schema, derived, base, subsumes, work)?.map(|v| v.problem))
+}
+
+/// Says what is wrong if the first declaration is not subsumed by the second.
+type Subsumes<'a> = dyn Fn(ElementId, ElementId) -> Option<String> + 'a;
+
+struct Violation {
+    /// The child that is not allowed, unless children are missing.
+    name: Option<QName>,
+    problem: String,
+}
+
+fn find_violation(
+    schema: &Components,
+    derived: &Model,
+    base: &Model,
+    subsumes: Option<&Subsumes<'_>>,
+    work: &mut usize,
+) -> Result<Option<Violation>> {
     let names = representative_names(schema, [derived, base]);
     let start = (derived.start(), base.start());
     let mut seen = HashSet::from([start.clone()]);
@@ -781,7 +815,8 @@ pub(crate) fn check_restriction(
         similar.truncate(COMPARED);
         if derived.accepts(&d) && !base.accepts(&b) {
             let missing = base.expected(schema, &b).join(", ");
-            return Ok(Some(format!("the base type requires more content ({missing})")));
+            let problem = format!("the base type requires more content ({missing})");
+            return Ok(Some(Violation { name: None, problem }));
         }
         charge(work, names.len())?;
         for name in &names {
@@ -791,7 +826,8 @@ pub(crate) fn check_restriction(
                 continue;
             }
             let Some((next_b, bound_b)) = base.step(schema, &b, name, work)? else {
-                return Ok(Some(format!("the base type does not allow {} here", shown(name))));
+                let problem = format!("the base type does not allow {} here", shown(name));
+                return Ok(Some(Violation { name: Some(name.clone()), problem }));
             };
             let problem = match (binding(schema, &bound_d, name), binding(schema, &bound_b, name)) {
                 _ if subsumes.is_none() => None,
@@ -813,7 +849,8 @@ pub(crate) fn check_restriction(
                 }
             };
             if let Some(problem) = problem {
-                return Ok(Some(format!("{} is less constrained than in the base type: {problem}", shown(name))));
+                let problem = format!("{} is less constrained than in the base type: {problem}", shown(name));
+                return Ok(Some(Violation { name: Some(name.clone()), problem }));
             }
             let next = (next_d, next_b);
             if seen.insert(next.clone()) {
@@ -825,4 +862,195 @@ pub(crate) fn check_restriction(
         }
     }
     Ok(None)
+}
+
+/// Whether some extension of a type with the content `root` has a restriction
+/// with the content `own` (clause 1.5 of Derivation Valid (Extension)).
+/// Returns a description of what stands against it.
+///
+/// The best extension is built here. Its open content allows everything that
+/// the rest does not match, which skip wildcards do without any condition.
+/// After `root` comes again anything, but there the particles must be unique:
+/// its first element can be matched
+///
+/// - by a wildcard for the namespaces of which `root` has no wildcard there;
+/// - by a declaration, which takes precedence over the wildcards of `root`. That
+///   is never worse than leaving the element to them, as everything may follow,
+///   but such a declaration is not as general as a skip wildcard of `own`.
+///
+/// `same_type` says whether the type of the first declaration is a restriction
+/// of that of the second, which must be the one for all particles of that name.
+pub(crate) fn check_two_steps(
+    schema: &Components,
+    own: &Model,
+    root: &ContentType,
+    subsumes: &Subsumes<'_>,
+    same_type: &dyn Fn(ElementId, ElementId) -> bool,
+    work: &mut usize,
+) -> Result<Option<String>> {
+    let ContentType::Complex { particle, .. } = root else { return Ok(None) };
+    let all = match &particle.term {
+        Term::All(items) => Some(items),
+        _ => None,
+    };
+    let rivals = Rivals::new(schema, particle, work)?;
+    // The declarations of `root`, which those of the same name must agree with.
+    let mut known: HashMap<QName, ElementId> = HashMap::new();
+    let mut ids: HashSet<ElementId> = HashSet::new();
+    particle.visit_terms(&mut |p| {
+        if let Term::Element(id) = &p.term {
+            ids.insert(*id);
+            known.extend(schema.names_of(*id).iter().map(|(name, id)| (name.clone(), *id)));
+        }
+    });
+    let mut first: Vec<(QName, ElementId)> = own.declared(schema, work)?;
+    first.retain(|(name, id)| {
+        rivals.wildcards.iter().any(|w| w.namespaces.allows(name.namespace()))
+            && !rivals.names.contains(name)
+            && !schema.element(*id).is_abstract
+            && known.get(name).is_none_or(|r| r == id || same_type(*id, *r))
+    });
+    let subsumes = |specific: ElementId, general: ElementId| {
+        let added = !ids.contains(&general) && first.iter().any(|(_, id)| *id == general);
+        if added { None } else { subsumes(specific, general) }
+    };
+    let attempt = |first: &[(QName, ElementId)], work: &mut usize| {
+        let base = Model::extended(schema, particle, &rivals, first, work)?;
+        find_violation(schema, own, &base, Some(&subsumes), work)
+    };
+    // A declaration that does not fit does not fit either if there are fewer
+    // others, so it has to go.
+    let mut chosen = first.clone();
+    let violation = loop {
+        let Some(violation) = attempt(&chosen, work)? else { return Ok(None) };
+        let count = chosen.len();
+        chosen.retain(|(name, _)| violation.name.as_ref() != Some(name));
+        if chosen.len() == count {
+            break violation;
+        }
+    };
+    // In an `all` group, wildcards may need the elements that a declaration
+    // takes away from them.
+    let needs = |items: &Vec<Particle>| {
+        particle.min == 0 || items.iter().any(|p| p.min > 0 && matches!(p.term, Term::Wildcard(_)))
+    };
+    if all.is_some_and(|items| needs(items)) {
+        if first.len() > 16 {
+            return Err(too_complex());
+        }
+        for mask in 0..(1u32 << first.len()) {
+            let chosen: Vec<_> =
+                first.iter().enumerate().filter(|(i, _)| mask >> i & 1 == 1).map(|(_, f)| f.clone()).collect();
+            if attempt(&chosen, work)?.is_none() {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(violation.problem))
+}
+
+/// What competes with particles that are added to a content model.
+struct Rivals {
+    names: HashSet<QName>,
+    wildcards: Vec<Arc<Wildcard>>,
+}
+
+fn anything() -> Particle {
+    Particle { min: 0, max: None, term: Term::Wildcard(Arc::new(Wildcard::any(Process::Skip))) }
+}
+
+impl Rivals {
+    fn new(schema: &Components, root: &Particle, work: &mut usize) -> Result<Rivals> {
+        let particle = match &root.term {
+            Term::All(items) => {
+                let items = items.iter().cloned().chain([anything()]).collect();
+                Particle { term: Term::All(Arc::new(items)), ..root.clone() }
+            }
+            _ => Particle::once(Term::Sequence(Arc::new(vec![root.clone(), anything()]))),
+        };
+        let content = ContentType::Complex { mixed: false, particle, open: None };
+        let mut rivals = Rivals { names: HashSet::new(), wildcards: Vec::new() };
+        let Some(model) = Model::compile(schema, &content, true, work)? else { return Ok(rivals) };
+        // What was added is the last leaf.
+        let added = model.leaves.len().saturating_sub(1);
+        let mut known = HashSet::new();
+        visit_rivals(&model, work, &mut |leaves, work| {
+            if leaves.contains(&added) {
+                for i in leaves.iter().filter(|i| **i != added) {
+                    let Some(leaf) = model.leaves.get(*i).filter(|_| known.insert(*i)) else { continue };
+                    charge(work, leaf.names.len())?;
+                    rivals.names.extend(leaf.names.keys().cloned());
+                    rivals.wildcards.extend(leaf.wildcard.clone());
+                }
+            }
+            Ok(true)
+        })?;
+        Ok(rivals)
+    }
+}
+
+impl Model {
+    /// The names for which the model has declarations, also those that its
+    /// wildcards use.
+    fn declared(&self, schema: &Components, work: &mut usize) -> Result<Vec<(QName, ElementId)>> {
+        let mut out: HashMap<QName, ElementId> = HashMap::new();
+        for leaf in &self.leaves {
+            charge(work, leaf.names.len())?;
+            out.extend(leaf.names.iter().map(|(name, id)| (name.clone(), *id)));
+        }
+        for w in self.wildcards().filter(|w| w.process != Process::Skip) {
+            charge(work, schema.element_names.len())?;
+            for (name, id) in schema.element_names.iter().filter(|(name, _)| w.allows(name, || true)) {
+                out.entry(name.clone()).or_insert(*id);
+            }
+        }
+        let mut out: Vec<_> = out.into_iter().collect();
+        out.sort_by(|a, b| by_name(&a.0, &b.0));
+        Ok(out)
+    }
+
+    /// The content `root` with what [`check_two_steps`] adds to it. `first`
+    /// are the declarations.
+    fn extended(
+        schema: &Components,
+        root: &Particle,
+        rivals: &Rivals,
+        first: &[(QName, ElementId)],
+        work: &mut usize,
+    ) -> Result<Model> {
+        let declarations = first.iter().map(|(_, id)| Particle::once(Term::Element(*id)));
+        let particle = match &root.term {
+            Term::All(items) => {
+                let declarations = declarations.map(|p| Particle { min: 0, max: None, ..p });
+                Particle {
+                    term: Term::All(Arc::new(items.iter().cloned().chain(declarations).collect())),
+                    ..root.clone()
+                }
+            }
+            _ => {
+                let taken = rivals.wildcards.iter().map(|w| w.namespaces.clone()).reduce(|a, b| a.union(&b));
+                let mut wildcard = Wildcard::any(Process::Skip);
+                if let Some(taken) = taken {
+                    wildcard.namespaces = taken.complement();
+                }
+                // The declarations are last, see below.
+                let choice = [Particle::once(Term::Wildcard(Arc::new(wildcard)))].into_iter().chain(declarations);
+                let choice = Particle::once(Term::Choice(Arc::new(choice.collect())));
+                let added = Term::Sequence(Arc::new(vec![choice, anything()]));
+                let added = Particle { min: 0, ..Particle::once(added) };
+                Particle::once(Term::Sequence(Arc::new(vec![root.clone(), added])))
+            }
+        };
+        let open = OpenContent { suffix: false, wildcard: Arc::new(Wildcard::any(Process::Skip)) };
+        let content = ContentType::Complex { mixed: false, particle, open: Some(open) };
+        let mut model = Self::new(schema, &content, work)?.ok_or_else(too_complex)?;
+        // They are local ones: substitutes do not count.
+        let after = usize::from(!matches!(root.term, Term::All(_)));
+        let end = model.leaves.len().saturating_sub(after);
+        let start = end.saturating_sub(first.len());
+        for (leaf, (name, id)) in model.leaves[start..end].iter_mut().zip(first) {
+            leaf.names = Arc::new(HashMap::from([(name.clone(), *id)]));
+        }
+        Ok(model)
+    }
 }

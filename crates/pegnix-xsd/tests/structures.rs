@@ -489,6 +489,50 @@ fn extensions_after_restrictions() {
     // A type that allows everything restricts nothing.
     let any = "<xs:sequence><xs:any minOccurs='0' processContents='lax'/></xs:sequence>";
     schema(&types(any, "<xs:sequence/>", &x("sequence", "fixed='2'")));
+
+    // Wildcards in the first type.
+    for group in ["sequence", "all"] {
+        let particles = |inner: &str| format!("<xs:{group}>{inner}</xs:{group}>");
+        let empty = particles("");
+        let strict = particles("<xs:any namespace='urn:o' minOccurs='0'/>");
+        // Where the wildcard was, there may be another one that is as strict,
+        // or one for other namespaces, or a declaration.
+        schema(&types(&strict, &empty, &particles("<xs:any namespace='urn:o'/>")));
+        schema(&types(&strict, &empty, &particles("<xs:any namespace='urn:p' processContents='skip'/>")));
+        schema(&types(&strict, &empty, &x(group, "")));
+        for mode in ["lax", "skip"] {
+            let weaker = particles(&format!("<xs:any namespace='urn:o' processContents='{mode}'/>"));
+            bad(&types(&strict, &empty, &weaker), "cos-ct-extends.1.5");
+            // Names that the wildcard excludes are no exception.
+            let without = strict.replace("minOccurs", "notQName='q:x' xmlns:q='urn:o' minOccurs");
+            bad(&types(&without, &empty, &weaker), "cos-ct-extends.1.5");
+        }
+        // Elements beside the wildcard.
+        let both = particles(
+            "<xs:any namespace='urn:o' minOccurs='0'/><xs:element name='x' type='xs:int' fixed='1' minOccurs='0'/>",
+        );
+        schema(&types(&both, &empty, &x(group, "fixed='1'")));
+        bad(&types(&both, &empty, &x(group, "fixed='2'")), "cos-ct-extends.1.5");
+        // A declaration takes precedence over a strict wildcard, which has no
+        // use for an element without a global declaration.
+        let all = particles("<xs:any minOccurs='0'/>");
+        schema(&types(&all, &empty, &x(group, "fixed='2'")));
+        bad(&types(&all, &empty, &particles("<xs:any processContents='lax'/>")), "cos-ct-extends.1.5");
+        // But not over a wildcard that needs the element.
+        let needed = particles("<xs:any processContents='lax'/>");
+        schema(&types(&needed, &x(group, ""), &particles("<xs:element name='y'/>")));
+        // Open content.
+        let open = |inner: &str| format!("<xs:openContent><xs:any namespace='urn:o'/></xs:openContent>{inner}");
+        let fixed = x(group, "minOccurs='0' fixed='1'");
+        schema(&types(&open(&fixed), &empty, &x(group, "fixed='1'")));
+        schema(&types(&open(&fixed), &open(&empty), &open("<xs:sequence/>")));
+        bad(&types(&open(&fixed), &empty, &x(group, "fixed='2'")), "cos-ct-extends.1.5");
+    }
+    // An element that follows what it preceded is new.
+    let (a, b) = ("<xs:element name='a' type='xs:int' minOccurs='0'/>", "<xs:element name='b' minOccurs='0'/>");
+    let (ab, b) = (format!("<xs:sequence>{a}{b}</xs:sequence>"), format!("<xs:sequence>{b}</xs:sequence>"));
+    schema(&types(&ab, &b, &x("sequence", "").replace("'x'", "'a'")));
+    bad(&types(&ab, &b, &x("sequence", "nillable='true'").replace("'x'", "'a'")), "cos-ct-extends.1.5");
 }
 
 #[test]

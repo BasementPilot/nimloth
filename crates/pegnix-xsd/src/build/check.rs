@@ -8,12 +8,12 @@ use pegnix_xdm::schema::{AttributeDeclaration, ElementDeclaration, SchemaType};
 use pegnix_xdm::{Error, ErrorCategory, Node, QName, Result};
 
 use super::{AttributeSet, Builder};
-use crate::content::{Model, charge, check_attribution, check_restriction};
+use crate::content::{Model, charge, check_attribution, check_restriction, check_two_steps};
 use crate::facets::values_key;
 use crate::identity::ConstraintKind;
 use crate::model::{
     ANY_TYPE, Alternative, AttributeUse, ComplexDef, Components, ConstraintId, ContentType, Derivations, ElementId,
-    Particle, Term, TypeId, TypeKind, ValueConstraint,
+    Term, TypeId, TypeKind, ValueConstraint,
 };
 use crate::syntax::schema_error;
 use crate::wildcard::{Process, Wildcard};
@@ -433,38 +433,15 @@ impl Builder<'_> {
         Ok(self.restricts_attributes((&own.attributes, own.wildcard.as_ref()), (&attributes, wildcard.as_ref())))
     }
 
-    /// The same for the content. Nothing is known about the extension except
-    /// that it comes after the content of `root`, or beside it in an `all`
-    /// group, so a wildcard for any content stands for it. As particles must
-    /// be unique, an element that can be matched by `root` is matched there,
-    /// and `own` must be as strict about it.
-    ///
-    /// Not covered are a `root` with wildcards (an element of the extension
-    /// would take precedence over them), and an extension that repeats an
-    /// element which `root` can have only before what precedes it in `own`.
+    /// The same for the content, where any extension counts.
     fn two_step_content_problem(&self, own: &ComplexDef, root: &ComplexDef) -> Result<Option<String>> {
-        let (Some(model), ContentType::Complex { mixed, particle, open: None }) = (&own.model, &root.content) else {
-            return Ok(None);
+        let Some(model) = &own.model else { return Ok(None) };
+        let subsumes = |specific, general| self.subsumes(general, specific);
+        let same_type = |specific, general| {
+            let (s, g) = (self.schema.element(specific), self.schema.element(general));
+            self.schema.substitutable(s.ty, g.ty, AS_RESTRICTION) && equivalent(&s.alternatives, &g.alternatives)
         };
-        let mut has_wildcard = false;
-        particle.visit_terms(&mut |p| has_wildcard |= matches!(p.term, Term::Wildcard(_)));
-        if has_wildcard {
-            return Ok(None);
-        }
-        let anything = Particle { min: 0, max: None, term: Term::Wildcard(Arc::new(Wildcard::any(Process::Skip))) };
-        let extended = match &particle.term {
-            Term::All(items) => {
-                let items = items.iter().cloned().chain([anything]).collect();
-                Particle { term: Term::All(Arc::new(items)), ..particle.clone() }
-            }
-            _ => Particle::once(Term::Sequence(Arc::new(vec![particle.clone(), anything]))),
-        };
-        let content = ContentType::Complex { mixed: *mixed, particle: extended, open: None };
-        let subsumes = |derived, base| self.subsumes(base, derived);
-        self.limited(|work| match Model::new(&self.schema, &content, work)? {
-            Some(base) => check_restriction(&self.schema, model, &base, Some(&subsumes), work),
-            None => Ok(None),
-        })
+        self.limited(|work| check_two_steps(&self.schema, model, &root.content, &subsumes, &same_type, work))
     }
 
     /// Whether the element declaration `general` subsumes `specific`

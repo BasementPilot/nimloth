@@ -131,7 +131,7 @@ automaton, and the schema reader with the schema for schema documents.
 | Spec section | Feature | Status | Known limitations |
 |---|---|---|---|
 | Part 1 §4.2 | `include` (with chameleon), `import`, `redefine`, `override`, conditional inclusion (`vc:`) | Done | Documents come from the host, `Schema::from_file` or registered documents; a location that cannot be found is only an error if components are missing |
-| Part 1 §3.2–3.10 | Elements, attributes, complex and simple types, groups, wildcards (`notNamespace`, `notQName`), open content, `defaultAttributes`, all-group extensions, local `targetNamespace` | Done | `cos-ct-extends.1.5` is not checked in every case, see below |
+| Part 1 §3.2–3.10 | Elements, attributes, complex and simple types, groups, wildcards (`notNamespace`, `notQName`), open content, `defaultAttributes`, all-group extensions, local `targetNamespace` | Done | — |
 | Part 1 §3.3.4 | `xsi:type`, `xsi:nil`, defaults, fixed values, substitution groups, ID/IDREF | Done | `xsi:schemaLocation` is only used if the host asks for it (`SchemaBuilder::located_by`) |
 | Part 1 §3.11 | `unique`, `key`, `keyref` | Done | — |
 | Part 1 §3.12, §3.13 | Type alternatives, assertions, inherited attributes | Done | Full XPath 3.1; only built-in types in scope; no access to other documents |
@@ -148,9 +148,8 @@ automaton, and the schema reader with the schema for schema documents.
 - Identity constraints and assertions are only evaluated for documents that
   are valid otherwise.
 - An extension that adds back what a restriction removed
-  (`cos-ct-extends.1.5`) is accepted without a check of the content if the
-  first type of the derivation has element wildcards or open content, or if the
-  element that comes back follows elements that it preceded there.
+  (`cos-ct-extends.1.5`) is checked against the most general extension of the
+  first type of the derivation, as the rule only asks whether there is one.
 - The prefix of a defaulted `xs:QName` or `xs:NOTATION` value is declared on the
   element if the document does not declare it (Structures leaves this open). If
   it has another meaning in the document, or the value has no prefix and the

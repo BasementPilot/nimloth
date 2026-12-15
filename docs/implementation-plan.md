@@ -17,12 +17,7 @@ and its limitation is gone from CONFORMANCE.md.
 
 ### A. Deviations from a specification
 
-Done: prefixes in HTML 5 output, `cos-ct-extends.1.5`, defaulted QNames. What
-is left of them:
-
-| # | Limitation | What to do | Where |
-|---|---|---|---|
-| A4 | `cos-ct-extends.1.5` does not check the content if the first type has wildcards or open content, or if the element that comes back follows what it preceded there | Only if a schema needs it: no test of the suite does | `two_step_content_problem` in `pegnix-xsd/src/build/check.rs` |
+All done: prefixes in HTML 5 output, `cos-ct-extends.1.5`, defaulted QNames.
 
 ### B. Gaps for users, no new data needed
 

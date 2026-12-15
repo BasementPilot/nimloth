@@ -4,6 +4,10 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Fixed (schemas)
+- `cos-ct-extends.1.5` is checked for every content model: also if the first type
+  of the derivation has wildcards or open content.
+
 ### Added (languages)
 - UCA collations honour `lang`, with the rules of the Unicode CLDR 49 for about
   100 languages and other kinds of order such as `de-u-co-phonebk`, and `reorder`.
