@@ -26,6 +26,9 @@ pub struct ParseOptions {
     pub max_entity_nesting: usize,
     /// Document URI assigned to the resulting document node.
     pub document_uri: Option<String>,
+    /// Base URI of the document node when it differs from the document
+    /// URI (for example `fn:parse-xml`, which has no document URI).
+    pub base_uri: Option<String>,
     /// Resolver for external resources. Unused for now: external entities
     /// and external DTD subsets are never loaded.
     pub resolver: Option<Arc<dyn ResourceResolver>>,
@@ -39,6 +42,7 @@ impl Default for ParseOptions {
             max_expanded_bytes: 16 * 1024 * 1024,
             max_entity_nesting: 32,
             document_uri: None,
+            base_uri: None,
             resolver: None,
         }
     }
@@ -52,6 +56,7 @@ impl fmt::Debug for ParseOptions {
             .field("max_expanded_bytes", &self.max_expanded_bytes)
             .field("max_entity_nesting", &self.max_entity_nesting)
             .field("document_uri", &self.document_uri)
+            .field("base_uri", &self.base_uri)
             .field("resolver", &self.resolver.is_some())
             .finish()
     }

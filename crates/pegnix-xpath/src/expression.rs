@@ -21,6 +21,7 @@ pub struct DynamicContext {
     limits: EvaluationLimits,
     implicit_timezone: i16,
     current_date_time: Option<DateTime>,
+    resources: Arc<pegnix_functions::Resources>,
 }
 
 impl DynamicContext {
@@ -52,6 +53,18 @@ impl DynamicContext {
     /// The evaluation limits.
     pub fn limits(&self) -> &EvaluationLimits {
         &self.limits
+    }
+
+    /// Sets the external resources (documents, text resources,
+    /// collections, environment variables) available to `fn:doc` and
+    /// friends. By default there are none.
+    pub fn set_resources(&mut self, resources: Arc<pegnix_functions::Resources>) {
+        self.resources = resources;
+    }
+
+    /// The external resources.
+    pub fn resources(&self) -> &pegnix_functions::Resources {
+        &self.resources
     }
 
     /// Sets the implicit timezone in minutes east of UTC (default 0, UTC).
@@ -167,6 +180,8 @@ impl CompiledExpression {
             current_date_time: &now,
             functions: &self.functions,
             decimal_formats: &self.decimal_formats,
+            resources: Some(&context.resources),
+            documents: std::cell::RefCell::new(HashMap::new()),
         };
         let focus = context.context_item.clone().map(|item| Focus { item, position: 1, size: 1 });
         Evaluator::new(&env, self.slots).eval(&self.ir, focus.as_ref()).map_err(|e| e.locate(&self.source))

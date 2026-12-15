@@ -1,0 +1,249 @@
+//! External resources available to `fn:doc`, `fn:unparsed-text`,
+//! `fn:collection` and friends (F&O 3.1 §14.6, §14.8).
+//!
+//! Pegnix never touches the file system, the network or the process
+//! environment unless the host opts in: documents, text resources and
+//! collections are registered explicitly, `file:` URIs are read only when
+//! [`Resources::allow_file_access`] is enabled, and environment variables
+//! are visible only when the host supplies them.
+
+use std::collections::HashMap;
+
+use pegnix_xdm::{Document, Error, Item, Result};
+
+/// The resources of a dynamic context.
+#[derive(Clone, Default)]
+pub struct Resources {
+    documents: HashMap<String, Document>,
+    texts: HashMap<String, Vec<u8>>,
+    collections: HashMap<Option<String>, Vec<Item>>,
+    uri_collections: HashMap<Option<String>, Vec<String>>,
+    file_access: bool,
+    environment: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for Resources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resources")
+            .field("documents", &self.documents.keys().collect::<Vec<_>>())
+            .field("texts", &self.texts.keys().collect::<Vec<_>>())
+            .field("file_access", &self.file_access)
+            .finish()
+    }
+}
+
+impl Resources {
+    /// No resources.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes `document` available to `fn:doc` under the absolute `uri`.
+    pub fn add_document(&mut self, uri: &str, document: Document) {
+        self.documents.insert(uri.to_owned(), document);
+    }
+
+    /// Makes a text resource (raw bytes) available to `fn:unparsed-text`
+    /// and `fn:json-doc` under the absolute `uri`; it is also parsed on
+    /// demand by `fn:doc`.
+    pub fn add_text(&mut self, uri: &str, bytes: Vec<u8>) {
+        self.texts.insert(uri.to_owned(), bytes);
+    }
+
+    /// Defines a collection (`None` for the default collection).
+    pub fn add_collection(&mut self, uri: Option<&str>, items: Vec<Item>) {
+        self.collections.insert(uri.map(str::to_owned), items);
+    }
+
+    /// Defines a URI collection (`None` for the default one).
+    pub fn add_uri_collection(&mut self, uri: Option<&str>, uris: Vec<String>) {
+        self.uri_collections.insert(uri.map(str::to_owned), uris);
+    }
+
+    /// Allows `file:` URIs to be read from the file system.
+    pub fn allow_file_access(&mut self, allow: bool) {
+        self.file_access = allow;
+    }
+
+    /// Sets the environment variables visible to
+    /// `fn:environment-variable` (none by default).
+    pub fn set_environment_variables(&mut self, variables: Vec<(String, String)>) {
+        self.environment = variables;
+    }
+
+    /// Exposes the variables of the current process.
+    pub fn expose_process_environment(&mut self) {
+        self.environment = std::env::vars().collect();
+    }
+
+    /// A registered document, or a document of a collection whose
+    /// document URI is `uri`.
+    pub fn document(&self, uri: &str) -> Option<pegnix_xdm::Node> {
+        if let Some(d) = self.documents.get(uri) {
+            return Some(d.root());
+        }
+        self.collections.values().flatten().find_map(|i| match i {
+            Item::Node(n) if n.document_uri() == Some(uri) => Some(n.clone()),
+            _ => None,
+        })
+    }
+
+    /// The raw bytes of a resource: registered text, or a file when file
+    /// access is allowed. `None` when the resource is unknown.
+    pub fn bytes(&self, uri: &str) -> Option<std::result::Result<Vec<u8>, String>> {
+        if let Some(b) = self.texts.get(uri) {
+            return Some(Ok(b.clone()));
+        }
+        if self.file_access {
+            if let Some(path) = file_path(uri) {
+                return Some(std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}")));
+            }
+        }
+        None
+    }
+
+    /// A collection: a registered one or, with file access, a directory
+    /// (`file:` URI ending in `/`) whose files are parsed as XML.
+    pub fn collection(&self, uri: Option<&str>) -> Option<Result<Vec<Item>>> {
+        if let Some(items) = self.collections.get(&uri.map(str::to_owned)) {
+            return Some(Ok(items.clone()));
+        }
+        let uri = uri.filter(|u| self.file_access && u.ends_with('/'))?;
+        let dir = file_path(uri)?;
+        let entries = std::fs::read_dir(&dir).ok()?;
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        let mut items = Vec::with_capacity(names.len());
+        for name in names {
+            let file_uri = format!("{uri}{name}");
+            let parsed = std::fs::read(format!("{dir}{name}"))
+                .map_err(|e| Error::new("FODC0002", format!("cannot read {name}: {e}")))
+                .and_then(|bytes| {
+                    let options = pegnix_xml::ParseOptions {
+                        document_uri: Some(file_uri),
+                        ..pegnix_xml::ParseOptions::default()
+                    };
+                    pegnix_xml::parse_document(&bytes, &options)
+                        .map_err(|e| Error::new("FODC0002", format!("{name} is not well-formed XML: {}", e.message())))
+                });
+            match parsed {
+                Ok(d) => items.push(Item::Node(d.root())),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        Some(Ok(items))
+    }
+
+    /// A URI collection; collections of documents also serve as URI
+    /// collections (their document URIs).
+    pub fn uri_collection(&self, uri: Option<&str>) -> Option<Vec<String>> {
+        if let Some(u) = self.uri_collections.get(&uri.map(str::to_owned)) {
+            return Some(u.clone());
+        }
+        self.collections.get(&uri.map(str::to_owned)).map(|items| {
+            items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Node(n) => n.document_uri().map(str::to_owned),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// The visible environment variables.
+    pub fn environment(&self) -> &[(String, String)] {
+        &self.environment
+    }
+}
+
+/// The file-system path of a `file:` URI (percent-decoded).
+fn file_path(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://").or_else(|| uri.strip_prefix("file:"))?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    // `file:///C:/x` → `C:/x` on Windows; keep the leading slash elsewhere.
+    let rest = match rest.as_bytes() {
+        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => &rest[1..],
+        _ => rest,
+    };
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Decodes a text resource (F&O 3.1 §14.8.1): a byte order mark wins,
+/// otherwise `encoding` (default UTF-8) is used. Supported encodings are
+/// UTF-8, UTF-16 (LE/BE), ISO-8859-1 and US-ASCII. Characters that are
+/// not XML characters raise `FOUT1190`.
+pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
+    let bad = |m: &str| Error::new("FOUT1190", m.to_owned());
+    let (bytes, encoding) = match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => (rest, "UTF-8".to_owned()),
+        [0xFF, 0xFE, rest @ ..] => (rest, "UTF-16LE".to_owned()),
+        [0xFE, 0xFF, rest @ ..] => (rest, "UTF-16BE".to_owned()),
+        _ => (bytes, encoding.map_or_else(|| "UTF-8".to_owned(), |e| e.trim().to_ascii_uppercase())),
+    };
+    let text = match encoding.replace('_', "-").as_str() {
+        "UTF-8" | "UTF8" => String::from_utf8(bytes.to_vec()).map_err(|_| bad("the resource is not valid UTF-8"))?,
+        "UTF-16" | "UTF-16BE" | "UTF-16LE" => {
+            if bytes.len() % 2 != 0 {
+                return Err(bad("the resource is not valid UTF-16"));
+            }
+            let little = encoding.ends_with("LE");
+            let units: Vec<u16> = bytes
+                .chunks(2)
+                .map(|c| if little { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+                .collect();
+            String::from_utf16(&units).map_err(|_| bad("the resource is not valid UTF-16"))?
+        }
+        "ISO-8859-1" | "LATIN1" | "ISO-LATIN-1" => bytes.iter().map(|b| char::from(*b)).collect(),
+        "US-ASCII" | "ASCII" => {
+            if bytes.iter().any(|b| *b > 0x7F) {
+                return Err(bad("the resource is not valid US-ASCII"));
+            }
+            bytes.iter().map(|b| char::from(*b)).collect()
+        }
+        other => return Err(bad(&format!("unsupported encoding {other}"))),
+    };
+    if let Some(c) = text.chars().find(|c| !pegnix_xdm::chars::is_xml_char(*c)) {
+        return Err(bad(&format!("the resource contains the non-XML character U+{:04X}", u32::from(c))));
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_paths() {
+        assert_eq!(file_path("file:///C:/a%20b/c.txt").as_deref(), Some("C:/a b/c.txt"));
+        assert_eq!(file_path("file:///tmp/x").as_deref(), Some("/tmp/x"));
+        assert_eq!(file_path("http://x/y"), None);
+    }
+
+    #[test]
+    fn decoding() {
+        assert_eq!(decode_text(b"\xEF\xBB\xBFabc", None).unwrap(), "abc");
+        assert_eq!(decode_text(b"\xFF\xFEa\x00", None).unwrap(), "a");
+        assert_eq!(decode_text(b"\xE9", Some("iso-8859-1")).unwrap(), "\u{e9}");
+        assert!(decode_text(b"\xE9", None).unwrap_err().is("FOUT1190"));
+        assert!(decode_text(b"a", Some("EBCDIC")).unwrap_err().is("FOUT1190"));
+        assert!(decode_text(b"\x01", None).unwrap_err().is("FOUT1190"));
+    }
+}

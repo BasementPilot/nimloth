@@ -44,6 +44,10 @@ pub(crate) struct Environment<'a> {
     pub functions: &'a pegnix_functions::FunctionLibrary,
     /// Decimal formats for `fn:format-number`.
     pub decimal_formats: &'a HashMap<Option<pegnix_xdm::QName>, pegnix_functions::DecimalFormat>,
+    /// External resources (absent during constant folding).
+    pub resources: Option<&'a pegnix_functions::Resources>,
+    /// Documents loaded by `fn:doc` during this evaluation, by URI.
+    pub documents: std::cell::RefCell<HashMap<String, pegnix_xdm::Node>>,
 }
 
 pub(crate) struct Evaluator<'a> {
@@ -69,6 +73,8 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
         current_date_time: &epoch,
         functions: context.functions(),
         decimal_formats: context.decimal_formats(),
+        resources: None,
+        documents: std::cell::RefCell::new(HashMap::new()),
     };
     Evaluator::new(&env, 0).eval(ir, None)
 }

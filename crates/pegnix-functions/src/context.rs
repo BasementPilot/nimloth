@@ -79,6 +79,20 @@ pub trait FunctionContext {
     /// Looks up a function by name and arity for `fn:function-lookup`;
     /// `None` when no such function exists.
     fn lookup_function(&mut self, name: &pegnix_xdm::QName, arity: usize) -> Result<Option<Item>>;
+    /// The external resources of the dynamic context.
+    fn resources(&self) -> Option<&crate::Resources> {
+        None
+    }
+    /// A document already loaded by `fn:doc` during this evaluation (so
+    /// that repeated calls return the same node, §14.6.1).
+    fn cached_document(&self, uri: &str) -> Option<pegnix_xdm::Node> {
+        let _ = uri;
+        None
+    }
+    /// Remembers a document loaded by `fn:doc`.
+    fn cache_document(&mut self, uri: &str, document: pegnix_xdm::Node) {
+        let _ = (uri, document);
+    }
     /// The namespace URI bound to `prefix` in the static context.
     fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
         let _ = prefix;

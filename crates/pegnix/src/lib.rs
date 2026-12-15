@@ -53,10 +53,11 @@ mod xpath;
 
 pub use document::Document;
 /// The Unicode version of Pegnix's character property tables.
-pub use pegnix_functions::{DecimalFormat, UNICODE_VERSION};
+pub use pegnix_functions::{DecimalFormat, Resources, UNICODE_VERSION};
 pub use pegnix_xdm::atomic::{DateTime, Duration};
 pub use pegnix_xdm::node::Axis;
 pub use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};
+pub use pegnix_xdm::uri;
 pub use pegnix_xdm::{
     AtomicType, AtomicValue, Decimal, Error, ErrorCategory, Integer, Item, Location, Node, NodeKind, PegnixCode, QName,
     Result, Sequence, Span,

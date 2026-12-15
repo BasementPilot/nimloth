@@ -98,7 +98,8 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
     if let Some(ns) = &env.default_element_namespace {
         builder = builder.default_element_namespace(ns);
     }
-    if let Some(uri) = &env.static_base_uri {
+    // "#UNDEFINED" stands for an absent static base URI.
+    if let Some(uri) = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED") {
         builder = builder.base_uri(uri);
     }
     for (name, format) in &env.decimal_formats {
@@ -107,7 +108,26 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
     let compiled = builder.compile(expression)?;
     let limits =
         EvaluationLimits { max_sequence_length: 2_000_000, max_string_length: 64 << 20, ..EvaluationLimits::default() };
-    let mut evaluation = compiled.context().limits(limits);
+    let mut resources = pegnix::Resources::new();
+    resources.allow_file_access(true);
+    let base = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED");
+    let absolute = |uri: &str| -> String {
+        if pegnix::uri::is_absolute(uri) {
+            uri.to_owned()
+        } else {
+            base.and_then(|b| pegnix::uri::resolve(b, uri)).unwrap_or_else(|| uri.to_owned())
+        }
+    };
+    for (uri, resource) in &env.resources {
+        match resource {
+            environment::Resource::Text(bytes) => resources.add_text(&absolute(uri), bytes.clone()),
+            environment::Resource::Document(d) => resources.add_document(&absolute(uri), d.as_xdm().clone()),
+        }
+    }
+    for (uri, items) in &env.collections {
+        resources.add_collection(uri.as_deref().map(absolute).as_deref(), items.clone());
+    }
+    let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources));
     if let Some(item) = &env.context_item {
         evaluation = evaluation.item(item.clone());
     }
@@ -118,7 +138,7 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
 }
 
 /// The `file:` URI of a path.
-fn file_uri(path: &Path) -> String {
+pub(crate) fn file_uri(path: &Path) -> String {
     let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let text = absolute.to_string_lossy().replace(char::from(92), "/");
     let text = text.strip_prefix("//?/").unwrap_or(&text);
@@ -199,7 +219,7 @@ impl Runner {
                 Some(assertion) => {
                     let run = catch_unwind(AssertUnwindSafe(|| {
                         let outcome = run_expression(&expression, &env);
-                        assertions::evaluate(&assertion, &outcome)
+                        assertions::evaluate(&assertion, &outcome, &env.namespaces)
                     }));
                     run.unwrap_or_else(|_| Verdict::Fail("PANIC during evaluation".into()))
                 }

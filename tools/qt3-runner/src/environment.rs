@@ -15,10 +15,25 @@ pub struct Environment {
     pub namespaces: Vec<(String, String)>,
     pub default_element_namespace: Option<String>,
     pub static_base_uri: Option<String>,
+    /// Text resources (`<resource>`) and documents with a URI (`<source
+    /// uri>`), by URI as written (relative URIs are resolved per test).
+    pub resources: Vec<(String, Resource)>,
+    /// Collections (`None` for the default collection).
+    pub collections: Vec<(Option<String>, Vec<Item>)>,
     /// Decimal formats as (EQName or `None` for the default, format).
     pub decimal_formats: Vec<(Option<String>, pegnix::DecimalFormat)>,
     /// Set when the environment needs a feature Pegnix lacks.
     pub unsupported: Option<String>,
+}
+
+/// An external resource of an environment.
+#[derive(Clone)]
+pub enum Resource {
+    /// Raw text bytes (already transcoded to UTF-8 if the environment
+    /// states an encoding).
+    Text(Vec<u8>),
+    /// A parsed document.
+    Document(Document),
 }
 
 /// Caches parsed source documents by path.
@@ -45,7 +60,7 @@ fn evaluate_select(select: &str) -> Result<Sequence, String> {
 /// Builds an environment from an `<environment>` element.
 pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environment {
     let mut env = Environment::default();
-    for unsupported in ["schema", "collation", "resource"] {
+    for unsupported in ["schema", "collation"] {
         if children(node, unsupported).next().is_some() {
             env.unsupported = Some(format!("environment uses <{unsupported}>"));
             return env;
@@ -69,9 +84,67 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
             Some(r) if r.starts_with('$') => {
                 env.variables.push((r[1..].to_owned(), Sequence::from(document.root())));
             }
-            // Documents only reachable through fn:doc are not supported yet.
             _ => {}
         }
+        if let Some(uri) = attr(&source, "uri") {
+            env.resources.push((uri, Resource::Document(document)));
+        }
+    }
+    for resource in children(node, "resource") {
+        let (Some(uri), Some(file)) = (attr(&resource, "uri"), attr(&resource, "file")) else {
+            continue;
+        };
+        let bytes = match std::fs::read(directory.join(&file)) {
+            Ok(b) => b,
+            Err(e) => {
+                env.unsupported = Some(format!("resource {file}: {e}"));
+                return env;
+            }
+        };
+        // An encoding stated by the environment is external encoding
+        // information: transcode to UTF-8.
+        let bytes = match attr(&resource, "encoding") {
+            Some(enc) if !enc.eq_ignore_ascii_case("utf-8") => match transcode(&bytes, &enc) {
+                Some(text) => text.into_bytes(),
+                None => {
+                    env.unsupported = Some(format!("resource {file}: encoding {enc}"));
+                    return env;
+                }
+            },
+            _ => bytes,
+        };
+        env.resources.push((uri, Resource::Text(bytes)));
+    }
+    for collection in children(node, "collection") {
+        let uri = attr(&collection, "uri").filter(|u| !u.is_empty());
+        let mut items = Vec::new();
+        for source in children(&collection, "source") {
+            let Some(file) = attr(&source, "file") else { continue };
+            match cache.get(&directory.join(&file)) {
+                Ok(d) => items.push(Item::Node(d.root())),
+                Err(e) => {
+                    env.unsupported = Some(format!("collection source {file}: {e}"));
+                    return env;
+                }
+            }
+        }
+        for query in children(&collection, "query") {
+            let base = crate::file_uri(&directory.join("environment"));
+            let mut resources = pegnix::Resources::new();
+            resources.allow_file_access(true);
+            let result = XPath::builder()
+                .base_uri(&base)
+                .compile(&query.string_value())
+                .and_then(|e| e.context().resources(std::sync::Arc::new(resources)).evaluate());
+            match result {
+                Ok(v) => items.extend(v.iter().cloned()),
+                Err(e) => {
+                    env.unsupported = Some(format!("collection query: {e}"));
+                    return env;
+                }
+            }
+        }
+        env.collections.push((uri, items));
     }
     for param in children(node, "param") {
         let (Some(name), Some(select)) = (attr(&param, "name"), attr(&param, "select")) else {
@@ -137,4 +210,25 @@ fn decimal_format(node: &Node) -> Result<(Option<String>, pegnix::DecimalFormat)
         }
     }
     Ok((name, format))
+}
+
+/// Decodes bytes in a single-byte or UTF-16 encoding.
+fn transcode(bytes: &[u8], encoding: &str) -> Option<String> {
+    match encoding.to_ascii_lowercase().as_str() {
+        "iso-8859-1" | "latin1" | "us-ascii" => Some(bytes.iter().map(|b| char::from(*b)).collect()),
+        "utf-16" | "utf-16le" | "utf-16be" => {
+            let (body, little) = match bytes {
+                [0xFF, 0xFE, rest @ ..] => (rest, true),
+                [0xFE, 0xFF, rest @ ..] => (rest, false),
+                _ => (bytes, encoding.to_ascii_lowercase().ends_with("le")),
+            };
+            let units: Vec<u16> = body
+                .chunks(2)
+                .filter(|c| c.len() == 2)
+                .map(|c| if little { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+                .collect();
+            String::from_utf16(&units).ok()
+        }
+        _ => None,
+    }
 }

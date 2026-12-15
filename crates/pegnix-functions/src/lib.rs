@@ -21,6 +21,7 @@ mod json;
 mod known;
 mod library;
 mod regex;
+mod resources;
 mod signature;
 mod unicode;
 
@@ -29,5 +30,6 @@ pub use conversion::{CoercedFunction, convert_argument};
 pub use format::DecimalFormat;
 pub use known::is_specified_function;
 pub use library::{FunctionDefinition, FunctionLibrary, NativeFunction};
+pub use resources::Resources;
 pub use signature::{FunctionSignature, parse_sequence_type};
 pub use unicode::UNICODE_VERSION;

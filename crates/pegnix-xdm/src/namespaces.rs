@@ -22,3 +22,9 @@ pub const ERR: &str = "http://www.w3.org/2005/xqt-errors";
 pub const PEGNIX_ERR: &str = "urn:pegnix:errors";
 /// The Unicode codepoint collation, the default collation of Pegnix.
 pub const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
+
+/// The XHTML namespace.
+pub const XHTML: &str = "http://www.w3.org/1999/xhtml";
+
+/// The namespace of serialization parameter elements.
+pub const OUTPUT: &str = "http://www.w3.org/2010/xslt-xquery-serialization";

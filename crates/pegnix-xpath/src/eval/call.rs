@@ -57,6 +57,18 @@ impl FunctionContext for CallContext<'_, '_> {
         self.eval.lookup_function(name, arity, self.focus)
     }
 
+    fn resources(&self) -> Option<&pegnix_functions::Resources> {
+        self.eval.env.resources
+    }
+
+    fn cached_document(&self, uri: &str) -> Option<pegnix_xdm::Node> {
+        self.eval.env.documents.borrow().get(uri).cloned()
+    }
+
+    fn cache_document(&mut self, uri: &str, document: pegnix_xdm::Node) {
+        self.eval.env.documents.borrow_mut().insert(uri.to_owned(), document);
+    }
+
     fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
         self.eval.env.namespaces.get(prefix).map(String::as_str)
     }

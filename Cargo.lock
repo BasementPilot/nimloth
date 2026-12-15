@@ -31,6 +31,7 @@ name = "pegnix-functions"
 version = "0.1.0"
 dependencies = [
  "pegnix-xdm",
+ "pegnix-xml",
 ]
 
 [[package]]

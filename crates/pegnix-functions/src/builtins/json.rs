@@ -16,8 +16,8 @@ use crate::json::{self, Event, JsonString, Unit, escape_sequence, is_special};
 use crate::signature::parse_sequence_type;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
-    r.add("parse-json", &["xs:string?"], "item()?", fn_parse_json);
-    r.add("parse-json", &["xs:string?", "map(*)"], "item()?", fn_parse_json);
+    r.add("parse-json", &["xs:string?"], "item()?", parse_json);
+    r.add("parse-json", &["xs:string?", "map(*)"], "item()?", parse_json);
     r.add("json-to-xml", &["xs:string?"], "document-node()?", fn_json_to_xml);
     r.add("json-to-xml", &["xs:string?", "map(*)"], "document-node()?", fn_json_to_xml);
     r.add("xml-to-json", &["node()?"], "xs:string?", fn_xml_to_json);
@@ -26,7 +26,7 @@ pub(super) fn register(r: &mut Registrar<'_>) {
 
 /// The value of an option, converted to `ty` with the function conversion
 /// rules (§1.5: wrong types raise `XPTY0004`).
-pub(crate) fn option(options: Option<&Sequence>, name: &str, ty: &str) -> Result<Option<Sequence>> {
+pub(super) fn option(options: Option<&Sequence>, name: &str, ty: &str) -> Result<Option<Sequence>> {
     let Some(Item::Map(map)) = options.and_then(Sequence::first) else {
         return Ok(None);
     };
@@ -150,7 +150,7 @@ fn duplicate_key(key: &str) -> Error {
     Error::new("FOJS0003", format!("duplicate key '{key}' in a JSON object"))
 }
 
-fn fn_parse_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
+pub(super) fn parse_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let options = json_options(a.get(1), false)?;
     let Some(text) = opt_string(&a[0]) else {
         return Ok(Sequence::empty());

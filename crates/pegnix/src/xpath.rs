@@ -204,6 +204,16 @@ impl Evaluation<'_> {
         self
     }
 
+    /// Makes external resources (documents, text resources, collections,
+    /// environment variables) available to `fn:doc`, `fn:unparsed-text`,
+    /// `fn:collection` and friends. Without this, those functions find
+    /// nothing; see [`crate::Resources`].
+    #[must_use]
+    pub fn resources(mut self, resources: std::sync::Arc<crate::Resources>) -> Self {
+        self.dynamic.set_resources(resources);
+        self
+    }
+
     /// Sets evaluation limits.
     #[must_use]
     pub fn limits(mut self, limits: EvaluationLimits) -> Self {

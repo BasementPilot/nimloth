@@ -16,7 +16,9 @@ mod node;
 mod numeric;
 mod qname;
 mod regex;
+mod resources;
 mod sequence;
+mod serialize;
 mod string;
 mod util;
 
@@ -48,7 +50,9 @@ pub(crate) fn register_all(library: &mut FunctionLibrary) -> Vec<String> {
     numeric::register(&mut r);
     qname::register(&mut r);
     regex::register(&mut r);
+    resources::register(&mut r);
     sequence::register(&mut r);
+    serialize::register(&mut r);
     string::register(&mut r);
     r.failures
 }

@@ -7,9 +7,12 @@ use crate::{Outcome, Verdict};
 use pegnix::Node;
 
 /// Evaluates an XPath assertion expression with `$result` bound.
-fn check(expression: &str, result: &Sequence) -> Result<bool, String> {
-    let compiled = XPath::builder()
-        .variable("result")
+fn check(expression: &str, result: &Sequence, namespaces: &[(String, String)]) -> Result<bool, String> {
+    let mut builder = XPath::builder().variable("result");
+    for (prefix, uri) in namespaces {
+        builder = builder.and_then(|b| b.namespace(prefix, uri));
+    }
+    let compiled = builder
         .and_then(|b| b.compile(expression))
         .map_err(|e| format!("cannot compile assertion '{expression}': {e}"))?;
     let value = compiled
@@ -40,7 +43,7 @@ fn verdict(ok: bool, message: impl FnOnce() -> String) -> Verdict {
 }
 
 /// Evaluates the assertion element `assertion` against the outcome.
-pub fn evaluate(assertion: &Node, outcome: &Outcome) -> Verdict {
+pub fn evaluate(assertion: &Node, outcome: &Outcome, namespaces: &[(String, String)]) -> Verdict {
     // A feature Pegnix does not support yet never counts as pass or fail,
     // whatever the expected result is.
     if let Err(e) = outcome {
@@ -55,7 +58,7 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome) -> Verdict {
             let mut failures = Vec::new();
             let mut unsupported = false;
             for a in element_children(assertion) {
-                match evaluate(&a, outcome) {
+                match evaluate(&a, outcome, namespaces) {
                     Verdict::Pass => return Verdict::Pass,
                     Verdict::Fail(m) => failures.push(m),
                     Verdict::Unsupported(m) => {
@@ -73,14 +76,14 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome) -> Verdict {
         }
         "all-of" => {
             for a in element_children(assertion) {
-                let v = evaluate(&a, outcome);
+                let v = evaluate(&a, outcome, namespaces);
                 if !matches!(v, Verdict::Pass) {
                     return v;
                 }
             }
             Verdict::Pass
         }
-        "not" => match element_children(assertion).first().map(|a| evaluate(a, outcome)) {
+        "not" => match element_children(assertion).first().map(|a| evaluate(a, outcome, namespaces)) {
             Some(Verdict::Pass) => Verdict::Fail("negated assertion passed".into()),
             Some(Verdict::Fail(_)) => Verdict::Pass,
             Some(other) => other,
@@ -101,7 +104,7 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome) -> Verdict {
                 Err(e) if e.code().local_name() == "PGNX0002" => return Verdict::Unsupported(e.to_string()),
                 Err(e) => return Verdict::Fail(format!("unexpected error {e}")),
             };
-            value_assertion(&name, assertion, &text, result)
+            value_assertion(&name, assertion, &text, result, namespaces)
         }
     }
 }
@@ -127,21 +130,28 @@ fn as_verdict(r: Result<bool, String>, message: impl FnOnce() -> String) -> Verd
     }
 }
 
-fn value_assertion(name: &str, assertion: &Node, text: &str, result: &Sequence) -> Verdict {
+fn value_assertion(
+    name: &str,
+    assertion: &Node,
+    text: &str,
+    result: &Sequence,
+    namespaces: &[(String, String)],
+) -> Verdict {
     let fail = || format!("{name} '{text}' failed; result {}", describe(result));
     match name {
-        "assert" => as_verdict(check(text, result), fail),
+        "assert" => as_verdict(check(text, result, namespaces), fail),
         "assert-true" => verdict(matches!(result.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))]), fail),
         "assert-false" => {
             verdict(matches!(result.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(false))]), fail)
         }
         "assert-empty" => verdict(result.is_empty(), fail),
         "assert-count" => verdict(text.trim().parse::<usize>().is_ok_and(|n| n == result.len()), fail),
-        "assert-eq" => {
-            as_verdict(check(&format!("count($result) = 1 and deep-equal($result, ({text}))"), result), fail)
-        }
-        "assert-deep-eq" => as_verdict(check(&format!("deep-equal($result, ({text}))"), result), fail),
-        "assert-type" => as_verdict(check(&format!("$result instance of {text}"), result), fail),
+        "assert-eq" => as_verdict(
+            check(&format!("count($result) = 1 and deep-equal($result, ({text}))"), result, namespaces),
+            fail,
+        ),
+        "assert-deep-eq" => as_verdict(check(&format!("deep-equal($result, ({text}))"), result, namespaces), fail),
+        "assert-type" => as_verdict(check(&format!("$result instance of {text}"), result, namespaces), fail),
         "assert-permutation" => as_verdict(
             check(
                 &format!(
@@ -149,6 +159,7 @@ fn value_assertion(name: &str, assertion: &Node, text: &str, result: &Sequence) 
                      (every $i in $e satisfies some $j in $result satisfies deep-equal($i, $j))"
                 ),
                 result,
+                namespaces,
             ),
             fail,
         ),

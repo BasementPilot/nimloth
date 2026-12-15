@@ -44,6 +44,9 @@ impl TreeSink {
         if let Some(uri) = &options.document_uri {
             builder.set_document_uri(uri);
         }
+        if let Some(uri) = &options.base_uri {
+            builder.set_base_uri(uri);
+        }
         Self { builder }
     }
 

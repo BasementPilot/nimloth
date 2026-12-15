@@ -1,0 +1,101 @@
+//! External resources: fn:doc, fn:unparsed-text, fn:collection,
+//! fn:json-doc, fn:parse-xml and the environment variable functions.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use pegnix::{Document, Item, Resources, XPath};
+
+fn run(expression: &str, resources: Resources) -> pegnix::Result<String> {
+    let result = XPath::builder()
+        .base_uri("http://example.org/base/")
+        .compile(expression)?
+        .context()
+        .resources(Arc::new(resources))
+        .evaluate()?;
+    let parts: Vec<String> = result.iter().map(|i| i.string_value().unwrap()).collect();
+    Ok(parts.join(" "))
+}
+
+fn code(e: &pegnix::Error) -> String {
+    e.code().local_name().to_owned()
+}
+
+fn sample() -> Resources {
+    let mut r = Resources::new();
+    r.add_document(
+        "http://example.org/base/a.xml",
+        Document::parse("<a><b>1</b><b>2</b></a>").unwrap().as_xdm().clone(),
+    );
+    r.add_text("http://example.org/base/t.txt", b"line 1\r\nline 2\n".to_vec());
+    r.add_text("http://example.org/base/d.json", br#"{"x": [1, 2]}"#.to_vec());
+    r.add_text("http://example.org/base/raw.xml", b"<r>raw</r>".to_vec());
+    r.add_text("http://example.org/base/latin1.txt", vec![0xE9]);
+    let items = vec![Item::Node(Document::parse("<c/>").unwrap().root())];
+    r.add_collection(None, items.clone());
+    r.add_collection(Some("http://example.org/base/coll"), items);
+    r.set_environment_variables(vec![("PEGNIX_TEST".into(), "yes".into())]);
+    r
+}
+
+#[test]
+fn documents() {
+    assert_eq!(run("sum(doc('a.xml')//b)", sample()).unwrap(), "3");
+    assert_eq!(run("doc('a.xml') is doc('http://example.org/base/a.xml')", sample()).unwrap(), "true");
+    assert_eq!(run("doc('raw.xml')/r/string()", sample()).unwrap(), "raw");
+    assert_eq!(run("doc-available('missing.xml')", sample()).unwrap(), "false");
+    assert_eq!(code(&run("doc('missing.xml')", sample()).unwrap_err()), "FODC0002");
+    assert_eq!(code(&run("doc('t.txt')", sample()).unwrap_err()), "FODC0002");
+    assert_eq!(code(&run("doc('a b<.xml')", sample()).unwrap_err()), "FODC0005");
+    // Nothing is available without resources.
+    assert_eq!(code(&run("doc('a.xml')", Resources::new()).unwrap_err()), "FODC0002");
+}
+
+#[test]
+fn text() {
+    assert_eq!(run("unparsed-text('t.txt') => string-length()", sample()).unwrap(), "15");
+    assert_eq!(run("string-join(unparsed-text-lines('t.txt'), '|')", sample()).unwrap(), "line 1|line 2");
+    assert_eq!(run("unparsed-text('latin1.txt', 'iso-8859-1')", sample()).unwrap(), "\u{e9}");
+    assert_eq!(run("unparsed-text-available('latin1.txt')", sample()).unwrap(), "false");
+    assert_eq!(code(&run("unparsed-text('latin1.txt')", sample()).unwrap_err()), "FOUT1190");
+    assert_eq!(code(&run("unparsed-text('t.txt#frag')", sample()).unwrap_err()), "FOUT1170");
+    assert_eq!(code(&run("unparsed-text('nope.txt')", sample()).unwrap_err()), "FOUT1170");
+    assert_eq!(run("json-doc('d.json')?x?2", sample()).unwrap(), "2");
+}
+
+#[test]
+fn collections() {
+    assert_eq!(run("count(collection())", sample()).unwrap(), "1");
+    assert_eq!(run("count(collection('coll'))", sample()).unwrap(), "1");
+    assert_eq!(code(&run("collection('nope')", sample()).unwrap_err()), "FODC0002");
+    assert_eq!(code(&run("collection()", Resources::new()).unwrap_err()), "FODC0002");
+}
+
+#[test]
+fn parsing() {
+    assert_eq!(run("parse-xml('<a x=\"1\"/>')/a/@x/string()", Resources::new()).unwrap(), "1");
+    assert_eq!(run("base-uri(parse-xml('<a/>'))", Resources::new()).unwrap(), "http://example.org/base/");
+    assert_eq!(run("count(parse-xml-fragment('a<b/>c<d/>')/node())", Resources::new()).unwrap(), "4");
+    assert_eq!(
+        run("parse-xml-fragment('<?xml version=\"1.0\" encoding=\"UTF-8\"?><x/>')/x => name()", Resources::new())
+            .unwrap(),
+        "x"
+    );
+    assert_eq!(code(&run("parse-xml('<a>')", Resources::new()).unwrap_err()), "FODC0006");
+    assert_eq!(code(&run("parse-xml('<a/><b/>')", Resources::new()).unwrap_err()), "FODC0006");
+    assert_eq!(code(&run("parse-xml-fragment('<a>')", Resources::new()).unwrap_err()), "FODC0006");
+    assert_eq!(
+        code(&run("parse-xml-fragment('<?xml version=\"1.0\"?><a/>')", Resources::new()).unwrap_err()),
+        "FODC0006"
+    );
+}
+
+#[test]
+fn environment_variables() {
+    assert_eq!(run("environment-variable('PEGNIX_TEST')", sample()).unwrap(), "yes");
+    assert_eq!(run("count(environment-variable('OTHER'))", sample()).unwrap(), "0");
+    assert_eq!(run("available-environment-variables()", sample()).unwrap(), "PEGNIX_TEST");
+    // Hidden unless the host exposes them.
+    assert_eq!(run("count(available-environment-variables())", Resources::new()).unwrap(), "0");
+}
