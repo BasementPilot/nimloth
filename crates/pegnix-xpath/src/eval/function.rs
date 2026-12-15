@@ -238,6 +238,15 @@ impl Evaluator<'_> {
                 partial.bound.iter().map(|b| b.clone().or_else(|| supplied.next()).unwrap_or_default()).collect();
             return self.call_item(&partial.base, full);
         }
+        if let Some(native) = any.downcast_ref::<pegnix_functions::NativeClosure>() {
+            let mut values = native.captured.clone();
+            for (a, t) in args.into_iter().zip(&native.params) {
+                values.push(convert_argument(a, t)?);
+            }
+            let mut context = super::call::CallContext { eval: self, focus: None };
+            let result = (native.function)(&mut context, &values)?;
+            return convert_argument(result, &native.result);
+        }
         if let Some(coerced) = any.downcast_ref::<CoercedFunction>() {
             let converted = args
                 .into_iter()

@@ -75,13 +75,13 @@ impl Evaluator<'_> {
         }
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
-        Ok(Sequence::from(compare::general(op, &l, &r, self.env.implicit_timezone)?))
+        Ok(Sequence::from(compare::general(op, &l, &r, self.env.implicit_timezone, self.env.collation)?))
     }
 
     pub(super) fn value_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
-        compare::value(op, &l, &r, self.env.implicit_timezone)
+        compare::value(op, &l, &r, self.env.implicit_timezone, self.env.collation)
     }
 
     pub(super) fn node_comparison(&mut self, op: NodeComparison, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {

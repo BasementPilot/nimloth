@@ -6,6 +6,21 @@ use crate::catalog::{attr, child};
 use crate::{Outcome, Verdict};
 use pegnix::Node;
 
+/// The directory of the test set being run (for `assert-xml file=`).
+static DIRECTORY: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// Sets the directory against which assertion files are resolved.
+pub fn set_directory(directory: &std::path::Path) {
+    if let Ok(mut d) = DIRECTORY.lock() {
+        *d = Some(directory.to_path_buf());
+    }
+}
+
+fn read_assertion_file(file: &str) -> Option<String> {
+    let dir = DIRECTORY.lock().ok()?.clone()?;
+    std::fs::read_to_string(dir.join(file)).ok()
+}
+
 /// Evaluates an XPath assertion expression with `$result` bound.
 fn check(expression: &str, result: &Sequence, namespaces: &[(String, String)]) -> Result<bool, String> {
     let mut builder = XPath::builder().variable("result");
@@ -175,7 +190,14 @@ fn value_assertion(
         }
         "assert-xml" => {
             let expected = match attr(assertion, "file") {
-                Some(_) => return Verdict::Unsupported("assert-xml with file".into()),
+                Some(file) => match read_assertion_file(&file) {
+                    // The file may start with an XML declaration.
+                    Some(content) => match content.trim_start().strip_prefix("<?xml") {
+                        Some(rest) => rest.split_once("?>").map(|(_, body)| body.to_owned()).unwrap_or_default(),
+                        None => content,
+                    },
+                    None => return Verdict::Unsupported(format!("cannot read assertion file {file}")),
+                },
                 None => text.to_owned(),
             };
             // Compare structurally: parse the expected fragment and use

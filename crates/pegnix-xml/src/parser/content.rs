@@ -192,7 +192,13 @@ impl Parser<'_> {
             if resolved.iter().any(|a| a.name == qname) {
                 return Err(self.error(c, format!("duplicate attribute {}", qname.eqname())));
             }
-            resolved.push(Attribute { name: qname, value });
+            let ty = self
+                .attribute_defaults
+                .get(name)
+                .and_then(|defs| defs.iter().find(|d| d.name == attribute))
+                .map(|d| d.ty)
+                .unwrap_or_default();
+            resolved.push(Attribute { name: qname, value, ty });
         }
         let decls: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), u.as_str())).collect();
         self.sink.start_element(element, &decls, resolved)

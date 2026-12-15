@@ -94,6 +94,21 @@ impl XPathBuilder {
         self
     }
 
+    /// Declares a collation URI that stands for a supported collation
+    /// (`target`: the codepoint, HTML ASCII case-insensitive or a UCA
+    /// collation URI).
+    pub fn collation(mut self, uri: &str, target: &str) -> Self {
+        self.context.declare_collation(uri, target);
+        self
+    }
+
+    /// Sets the default collation (a supported collation URI, or one
+    /// declared with [`XPathBuilder::collation`]); `FOCH0002` if unsupported.
+    pub fn default_collation(mut self, uri: &str) -> Result<Self> {
+        self.context.set_default_collation(uri)?;
+        Ok(self)
+    }
+
     /// Declares a decimal format for `fn:format-number`. `name` is `None`
     /// for the default decimal format, or a name (`name`, `prefix:name`
     /// or `Q{uri}name`).

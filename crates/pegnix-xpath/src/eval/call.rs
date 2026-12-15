@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, convert_argument};
-use pegnix_xdm::{Error, Item, QName, Result, Sequence, namespaces};
+use pegnix_xdm::{Error, Item, QName, Result, Sequence};
 
 use super::{Evaluator, Focus};
 use crate::compile::ir::Ir;
@@ -34,7 +34,7 @@ impl FunctionContext for CallContext<'_, '_> {
     }
 
     fn default_collation(&self) -> &str {
-        namespaces::CODEPOINT_COLLATION
+        self.eval.env.default_collation
     }
 
     fn static_base_uri(&self) -> Option<&str> {
@@ -55,6 +55,10 @@ impl FunctionContext for CallContext<'_, '_> {
 
     fn lookup_function(&mut self, name: &QName, arity: usize) -> Result<Option<Item>> {
         self.eval.lookup_function(name, arity, self.focus)
+    }
+
+    fn collation_alias(&self, uri: &str) -> Option<&str> {
+        self.eval.env.collations.get(uri).map(String::as_str)
     }
 
     fn resources(&self) -> Option<&pegnix_functions::Resources> {

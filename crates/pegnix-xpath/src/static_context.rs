@@ -23,6 +23,8 @@ pub struct StaticContext {
     base_uri: Option<String>,
     max_stack_bytes: usize,
     decimal_formats: HashMap<Option<QName>, DecimalFormat>,
+    collations: HashMap<String, String>,
+    default_collation: String,
 }
 
 impl Default for StaticContext {
@@ -49,6 +51,8 @@ impl Default for StaticContext {
             base_uri: None,
             max_stack_bytes: pegnix_xdm::stack::DEFAULT_STACK_BUDGET,
             decimal_formats: HashMap::new(),
+            collations: HashMap::new(),
+            default_collation: namespaces::CODEPOINT_COLLATION.to_owned(),
         }
     }
 }
@@ -157,6 +161,42 @@ impl StaticContext {
     /// the default (unnamed) decimal format.
     pub fn set_decimal_format(&mut self, name: Option<QName>, format: DecimalFormat) {
         self.decimal_formats.insert(name, format);
+    }
+
+    /// Declares a statically known collation URI `uri` that stands for the
+    /// supported collation `target` (the codepoint, HTML ASCII
+    /// case-insensitive or a UCA collation URI).
+    pub fn declare_collation(&mut self, uri: &str, target: &str) {
+        self.collations.insert(uri.to_owned(), target.to_owned());
+    }
+
+    /// Sets the default collation (XPath 3.1 §2.1.1). It must be a
+    /// supported collation URI or a declared one (`FOCH0002` otherwise).
+    pub fn set_default_collation(&mut self, uri: &str) -> Result<()> {
+        let target = self.collations.get(uri).map_or(uri, String::as_str);
+        pegnix_functions::Collation::from_uri(target)?;
+        self.default_collation = uri.to_owned();
+        Ok(())
+    }
+
+    /// The default collation URI.
+    pub fn default_collation(&self) -> &str {
+        &self.default_collation
+    }
+
+    /// The default collation, if it is not the codepoint collation.
+    pub(crate) fn default_collation_object(&self) -> Option<pegnix_functions::Collation> {
+        let target =
+            self.collations.get(&self.default_collation).map_or(self.default_collation.as_str(), String::as_str);
+        match pegnix_functions::Collation::from_uri(target) {
+            Ok(pegnix_functions::Collation::Codepoint) | Err(_) => None,
+            Ok(c) => Some(c),
+        }
+    }
+
+    /// The collation URIs declared with [`StaticContext::declare_collation`].
+    pub fn collations(&self) -> &HashMap<String, String> {
+        &self.collations
     }
 
     /// The decimal formats declared with [`StaticContext::set_decimal_format`].

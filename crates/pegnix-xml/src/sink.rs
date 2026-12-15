@@ -1,6 +1,6 @@
 //! Parse event consumers.
 
-use pegnix_xdm::{Document, DocumentBuilder, QName, Result};
+use pegnix_xdm::{AttributeType, Document, DocumentBuilder, QName, Result};
 
 use crate::options::ParseOptions;
 
@@ -11,6 +11,8 @@ pub struct Attribute {
     pub name: QName,
     /// The normalized value.
     pub value: String,
+    /// The type declared in the DTD (`xml:id` is always an ID).
+    pub ty: AttributeType,
 }
 
 /// Receives parse events in document order.
@@ -64,7 +66,7 @@ impl Sink for TreeSink {
     ) -> Result<()> {
         self.builder.start_element(name, namespaces)?;
         for a in attributes {
-            self.builder.attribute(a.name, &a.value)?;
+            self.builder.typed_attribute(a.name, &a.value, a.ty)?;
         }
         Ok(())
     }

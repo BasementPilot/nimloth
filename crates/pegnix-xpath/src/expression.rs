@@ -114,6 +114,9 @@ pub struct CompiledExpression {
     base_uri: Option<String>,
     functions: Arc<pegnix_functions::FunctionLibrary>,
     decimal_formats: HashMap<Option<QName>, pegnix_functions::DecimalFormat>,
+    collations: HashMap<String, String>,
+    default_collation: String,
+    collation: Option<pegnix_functions::Collation>,
 }
 
 impl fmt::Debug for CompiledExpression {
@@ -136,6 +139,9 @@ pub fn compile(source: &str, context: &StaticContext) -> Result<CompiledExpressi
         base_uri: context.base_uri().map(str::to_owned),
         functions: context.functions().clone(),
         decimal_formats: context.decimal_formats().clone(),
+        collations: context.collations().clone(),
+        default_collation: context.default_collation().to_owned(),
+        collation: context.default_collation_object(),
     })
 }
 
@@ -180,6 +186,9 @@ impl CompiledExpression {
             current_date_time: &now,
             functions: &self.functions,
             decimal_formats: &self.decimal_formats,
+            default_collation: &self.default_collation,
+            collation: self.collation.as_ref(),
+            collations: &self.collations,
             resources: Some(&context.resources),
             documents: std::cell::RefCell::new(HashMap::new()),
         };

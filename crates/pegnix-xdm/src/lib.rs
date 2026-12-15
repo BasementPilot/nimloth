@@ -33,6 +33,6 @@ pub use atomic::{AtomicType, AtomicValue, Decimal, Integer};
 pub use error::{Error, ErrorCategory, Location, PegnixCode, Result, Span};
 pub use function::{FunctionItem, XdmArray, XdmMap, drop_items, same_key};
 pub use item::Item;
-pub use node::{Document, DocumentBuilder, Node, NodeKind};
+pub use node::{AttributeType, Document, DocumentBuilder, Node, NodeKind};
 pub use qname::QName;
 pub use sequence::Sequence;

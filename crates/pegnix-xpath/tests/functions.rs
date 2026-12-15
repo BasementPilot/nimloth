@@ -158,7 +158,8 @@ fn collations() {
         "compare('ABC', 'abd', 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')",
         "-1",
     );
-    assert_error("compare('a', 'b', 'http://www.w3.org/2013/collation/UCA?lang=en')", "FOCH0002");
+    assert_eval("compare('a', 'b', 'http://www.w3.org/2013/collation/UCA?lang=en')", "-1");
+    assert_error("compare('a', 'b', 'http://www.w3.org/2013/collation/UCA?lang=en;fallback=no')", "FOCH0002");
 }
 
 #[test]

@@ -69,6 +69,12 @@ pub(crate) struct DocumentData {
     pub namespaces: Vec<NamespaceDecl>,
     pub document_uri: Option<Arc<str>>,
     pub base_uri: Option<Arc<str>>,
+    /// ID values and the elements that own them (first occurrence wins).
+    pub ids: std::collections::HashMap<Arc<str>, u32>,
+    /// Attribute nodes of type IDREF or IDREFS.
+    pub idrefs: Vec<u32>,
+    /// ID attribute nodes.
+    pub id_attributes: std::collections::HashSet<u32>,
 }
 
 /// Monotonic source of document identities. Document order between nodes
@@ -94,6 +100,17 @@ impl Document {
     /// The root node of the tree (a document node for parsed documents).
     pub fn root(&self) -> Node {
         Node::new(self.clone(), 0)
+    }
+
+    /// The element with the ID `id` (from an `xml:id` attribute or an
+    /// attribute declared as `ID` in the DTD), if any.
+    pub fn element_with_id(&self, id: &str) -> Option<Node> {
+        self.data.ids.get(id).map(|i| Node::new(self.clone(), *i))
+    }
+
+    /// The attributes of type IDREF or IDREFS, in document order.
+    pub fn idref_attributes(&self) -> Vec<Node> {
+        self.data.idrefs.iter().map(|i| Node::new(self.clone(), *i)).collect()
     }
 
     /// The document URI, if one was assigned.

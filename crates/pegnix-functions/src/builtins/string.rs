@@ -129,49 +129,46 @@ fn fn_codepoints_to_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Res
 fn fn_compare(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let c = collation(ctx, a.get(2))?;
     Ok(match (opt_string(&a[0]), opt_string(&a[1])) {
-        (Some(x), Some(y)) => Sequence::from(c.fold(&x).cmp(&c.fold(&y)) as i64),
+        (Some(x), Some(y)) => Sequence::from(c.compare(&x, &y) as i64),
         _ => Sequence::empty(),
     })
 }
 
-/// The two string arguments and the folded forms used for matching.
+/// The two string arguments and the collation used for matching.
 struct Pair {
-    original: String,
-    folded: String,
+    input: String,
     search: String,
+    collation: crate::collation::Collation,
 }
 
 fn pair(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Pair> {
-    let c = collation(ctx, a.get(2))?;
-    let original = string_arg(&a[0]);
-    let folded = c.fold(&original).into_owned();
-    let search = c.fold(&string_arg(&a[1])).into_owned();
-    Ok(Pair { original, folded, search })
+    let collation = collation(ctx, a.get(2))?;
+    Ok(Pair { input: string_arg(&a[0]), search: string_arg(&a[1]), collation })
 }
 
 fn fn_contains(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let p = pair(ctx, a)?;
-    Ok(Sequence::from(p.folded.contains(p.search.as_str())))
+    Ok(Sequence::from(p.collation.find(&p.input, &p.search).is_some()))
 }
 
 fn fn_starts_with(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let p = pair(ctx, a)?;
-    Ok(Sequence::from(p.folded.starts_with(p.search.as_str())))
+    Ok(Sequence::from(p.collation.starts_with(&p.input, &p.search)))
 }
 
 fn fn_ends_with(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let p = pair(ctx, a)?;
-    Ok(Sequence::from(p.folded.ends_with(p.search.as_str())))
+    Ok(Sequence::from(p.collation.ends_with(&p.input, &p.search)))
 }
 
 fn fn_substring_before(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let p = pair(ctx, a)?;
-    let out = p.folded.find(p.search.as_str()).map(|i| p.original[..i].to_owned()).unwrap_or_default();
+    let out = p.collation.find(&p.input, &p.search).map(|(start, _)| p.input[..start].to_owned()).unwrap_or_default();
     string_result(ctx, out)
 }
 
 fn fn_substring_after(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let p = pair(ctx, a)?;
-    let out = p.folded.find(p.search.as_str()).map(|i| p.original[i + p.search.len()..].to_owned()).unwrap_or_default();
+    let out = p.collation.find(&p.input, &p.search).map(|(_, end)| p.input[end..].to_owned()).unwrap_or_default();
     string_result(ctx, out)
 }

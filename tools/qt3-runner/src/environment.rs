@@ -20,6 +20,11 @@ pub struct Environment {
     pub resources: Vec<(String, Resource)>,
     /// Collections (`None` for the default collection).
     pub collections: Vec<(Option<String>, Vec<Item>)>,
+    /// Collation URIs declared by the environment, mapped to supported
+    /// collations.
+    pub collations_declared: Vec<(String, String)>,
+    /// The default collation, if the environment sets one.
+    pub default_collation: Option<String>,
     /// Decimal formats as (EQName or `None` for the default, format).
     pub decimal_formats: Vec<(Option<String>, pegnix::DecimalFormat)>,
     /// Set when the environment needs a feature Pegnix lacks.
@@ -60,11 +65,10 @@ fn evaluate_select(select: &str) -> Result<Sequence, String> {
 /// Builds an environment from an `<environment>` element.
 pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environment {
     let mut env = Environment::default();
-    for unsupported in ["schema", "collation"] {
-        if children(node, unsupported).next().is_some() {
-            env.unsupported = Some(format!("environment uses <{unsupported}>"));
-            return env;
-        }
+    // Schema-aware processing is not supported.
+    if children(node, "schema").next().is_some() {
+        env.unsupported = Some("environment uses <schema>".to_owned());
+        return env;
     }
     for source in children(node, "source") {
         let role = attr(&source, "role");
@@ -74,6 +78,9 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
         };
         let document = match cache.get(&directory.join(&file)) {
             Ok(d) => d,
+            // Malformed documents only reachable through fn:doc are part
+            // of error tests: fn:doc reads (and rejects) them itself.
+            Err(_) if role.is_none() => continue,
             Err(e) => {
                 env.unsupported = Some(format!("source {file}: {e}"));
                 return env;
@@ -175,6 +182,20 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
     }
     for base in children(node, "static-base-uri") {
         env.static_base_uri = attr(&base, "uri");
+    }
+    for collation in children(node, "collation") {
+        let Some(uri) = attr(&collation, "uri") else { continue };
+        let target = match uri.as_str() {
+            // The test suite's case-blind collation.
+            "http://www.w3.org/2010/09/qt-fots-catalog/collation/caseblind" => {
+                "http://www.w3.org/2013/collation/UCA?strength=secondary".to_owned()
+            }
+            other => other.to_owned(),
+        };
+        if attr(&collation, "default").is_some_and(|d| d == "true" || d == "1") {
+            env.default_collation = Some(uri.clone());
+        }
+        env.collations_declared.push((uri, target));
     }
     for df in children(node, "decimal-format") {
         match decimal_format(&df) {

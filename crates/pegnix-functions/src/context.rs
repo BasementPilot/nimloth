@@ -93,6 +93,12 @@ pub trait FunctionContext {
     fn cache_document(&mut self, uri: &str, document: pegnix_xdm::Node) {
         let _ = (uri, document);
     }
+    /// The collation a statically known collation URI stands for (hosts
+    /// may declare their own collation URIs as aliases of supported ones).
+    fn collation_alias(&self, uri: &str) -> Option<&str> {
+        let _ = uri;
+        None
+    }
     /// The namespace URI bound to `prefix` in the static context.
     fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
         let _ = prefix;

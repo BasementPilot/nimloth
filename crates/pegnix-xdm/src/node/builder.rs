@@ -24,6 +24,24 @@ pub struct DocumentBuilder {
     accepting_attributes: bool,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
+    ids: HashMap<Arc<str>, u32>,
+    idrefs: Vec<u32>,
+    id_attributes: std::collections::HashSet<u32>,
+}
+
+/// The type of an attribute, as far as it matters to `fn:id` and
+/// `fn:idref` (from the DTD; `xml:id` is always an ID).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttributeType {
+    /// CDATA or undeclared.
+    #[default]
+    Untyped,
+    /// `ID`
+    Id,
+    /// `IDREF` or `IDREFS`
+    Idrefs,
+    /// Any other declared type.
+    Other,
 }
 
 fn misuse(message: &str) -> Error {
@@ -50,6 +68,9 @@ impl DocumentBuilder {
             accepting_attributes: false,
             document_uri: None,
             base_uri: None,
+            ids: HashMap::new(),
+            idrefs: Vec::new(),
+            id_attributes: std::collections::HashSet::new(),
         };
         b.nodes.push(NodeData {
             kind: NodeKind::Document,
@@ -145,16 +166,42 @@ impl DocumentBuilder {
     /// Adds an attribute to the element just opened. Attributes must be
     /// added before any child content.
     pub fn attribute(&mut self, name: QName, value: &str) -> Result<()> {
+        self.typed_attribute(name, value, AttributeType::Untyped)
+    }
+
+    /// Adds an attribute of a known type (see [`AttributeType`]).
+    pub fn typed_attribute(&mut self, name: QName, value: &str, ty: AttributeType) -> Result<()> {
+        let is_xml_id = name.namespace() == Some(crate::namespaces::XML) && name.local_name() == "id";
+        let ty = if is_xml_id { AttributeType::Id } else { ty };
         if !self.accepting_attributes {
             return Err(misuse("attributes must directly follow start_element"));
         }
         let owner = self.current_parent();
         let id = self.next_id()?;
         let name = self.intern(name);
+        // xml:id values are normalized like ID attributes (xml:id §4).
+        let normalized;
+        let value = if is_xml_id {
+            normalized = crate::chars::collapse_whitespace(value);
+            normalized.as_str()
+        } else {
+            value
+        };
         let value = self.store_value(value);
         self.nodes.push(leaf(NodeKind::Attribute, owner, id, name, value));
         if let Some(element) = self.nodes.get_mut(owner as usize) {
             element.attr_count += 1;
+        }
+        match ty {
+            AttributeType::Id => {
+                let key = self.values.get(value as usize).map(|v| crate::chars::collapse_whitespace(v));
+                if let Some(key) = key {
+                    self.ids.entry(Arc::from(key.as_str())).or_insert(owner);
+                }
+                self.id_attributes.insert(id);
+            }
+            AttributeType::Idrefs => self.idrefs.push(id),
+            _ => {}
         }
         Ok(())
     }
@@ -222,6 +269,9 @@ impl DocumentBuilder {
             namespaces: self.namespaces,
             document_uri: self.document_uri,
             base_uri,
+            ids: self.ids,
+            idrefs: self.idrefs,
+            id_attributes: self.id_attributes,
         }))
     }
 }

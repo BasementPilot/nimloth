@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod builtins;
+mod collation;
 mod context;
 mod conversion;
 mod format;
@@ -25,11 +26,12 @@ mod resources;
 mod signature;
 mod unicode;
 
+pub use collation::Collation;
 pub use context::{EvaluationLimits, FunctionContext};
 pub use conversion::{CoercedFunction, convert_argument};
 pub use format::DecimalFormat;
 pub use known::is_specified_function;
-pub use library::{FunctionDefinition, FunctionLibrary, NativeFunction};
+pub use library::{FunctionDefinition, FunctionLibrary, NativeClosure, NativeFunction};
 pub use resources::Resources;
 pub use signature::{FunctionSignature, parse_sequence_type};
 pub use unicode::UNICODE_VERSION;

@@ -125,14 +125,14 @@ pub(super) fn boolean_result(value: &Sequence) -> Result<bool> {
 
 /// Orders two sort keys (sequences of atomic values) as F&O §14.2.4
 /// prescribes: item by item, NaN before other values, shorter first.
-fn compare_keys(a: &[AtomicValue], b: &[AtomicValue], c: Collation, tz: i16) -> Result<Ordering> {
+fn compare_keys(a: &[AtomicValue], b: &[AtomicValue], c: &Collation, tz: i16) -> Result<Ordering> {
     for (x, y) in a.iter().zip(b) {
         let ordering = match (x.is_nan(), y.is_nan()) {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
             _ => match (x.as_str(), y.as_str()) {
-                (Some(s), Some(t)) => c.fold(s).cmp(&c.fold(t)),
+                (Some(s), Some(t)) => c.compare(s, t),
                 _ => match compare(x, y, tz)? {
                     Some(o) => o,
                     None => {
@@ -164,7 +164,7 @@ pub(super) fn sort_items(
 ) -> Result<Vec<Item>> {
     let c = match collation_arg {
         Some(arg) if !arg.is_empty() => collation(ctx, Some(arg))?,
-        _ => Collation::Codepoint,
+        _ => collation(ctx, None)?,
     };
     let tz = ctx.implicit_timezone();
     let mut keyed = Vec::with_capacity(items.len());
@@ -175,7 +175,7 @@ pub(super) fn sort_items(
         };
         keyed.push((k, item));
     }
-    let sorted = merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, c, tz))?;
+    let sorted = merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, &c, tz))?;
     Ok(sorted.into_iter().map(|(_, item)| item).collect())
 }
 
@@ -188,7 +188,7 @@ pub(super) fn sort_members(
 ) -> Result<XdmArray> {
     let c = match collation_arg {
         Some(arg) if !arg.is_empty() => collation(ctx, Some(arg))?,
-        _ => Collation::Codepoint,
+        _ => collation(ctx, None)?,
     };
     let tz = ctx.implicit_timezone();
     let mut keyed = Vec::with_capacity(array.len());
@@ -199,7 +199,7 @@ pub(super) fn sort_members(
         };
         keyed.push((k, member.clone()));
     }
-    let sorted = merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, c, tz))?;
+    let sorted = merge_sort(keyed, &mut |a: &Vec<AtomicValue>, b: &Vec<AtomicValue>| compare_keys(a, b, &c, tz))?;
     Ok(XdmArray::new(sorted.into_iter().map(|(_, m)| m).collect()))
 }
 

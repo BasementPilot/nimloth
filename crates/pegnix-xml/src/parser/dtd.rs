@@ -182,7 +182,8 @@ impl Parser<'_> {
             }
             let name = c.name().ok_or_else(|| self.error(c, "expected an attribute name"))?.to_owned();
             self.require_ws(c)?;
-            let cdata = self.attribute_type(c)?;
+            let ty = self.attribute_type(c)?;
+            let cdata = ty == pegnix_xdm::AttributeType::Untyped;
             self.require_ws(c)?;
             let default = if c.eat("#REQUIRED") || c.eat("#IMPLIED") {
                 None
@@ -194,19 +195,28 @@ impl Parser<'_> {
             };
             let defs = self.attribute_defaults.entry(element.clone()).or_default();
             if !defs.iter().any(|d| d.name == name) {
-                defs.push(AttributeDefault { name, cdata, default });
+                defs.push(AttributeDefault { name, cdata, ty, default });
             }
         }
     }
 
-    /// Parses an `AttType`; returns whether it is `CDATA`.
-    fn attribute_type(&mut self, c: &mut Cursor<'_>) -> Result<bool> {
+    /// Parses an `AttType` (`Untyped` stands for `CDATA`).
+    fn attribute_type(&mut self, c: &mut Cursor<'_>) -> Result<pegnix_xdm::AttributeType> {
+        use pegnix_xdm::AttributeType;
         if c.eat("CDATA") {
-            return Ok(true);
+            return Ok(AttributeType::Untyped);
         }
-        for keyword in ["IDREFS", "IDREF", "ID", "ENTITY", "ENTITIES", "NMTOKENS", "NMTOKEN"] {
+        for (keyword, ty) in [
+            ("IDREFS", AttributeType::Idrefs),
+            ("IDREF", AttributeType::Idrefs),
+            ("ID", AttributeType::Id),
+            ("ENTITY", AttributeType::Other),
+            ("ENTITIES", AttributeType::Other),
+            ("NMTOKENS", AttributeType::Other),
+            ("NMTOKEN", AttributeType::Other),
+        ] {
             if c.eat(keyword) {
-                return Ok(false);
+                return Ok(ty);
             }
         }
         if c.eat("NOTATION") {
@@ -220,7 +230,7 @@ impl Parser<'_> {
         if !list.split('|').all(|t| is_nmtoken(pegnix_xdm::chars::trim_xml_whitespace(t))) {
             return Err(self.error(c, "invalid enumerated attribute type"));
         }
-        Ok(false)
+        Ok(AttributeType::Other)
     }
 
     /// Skips an element or notation declaration, honoring quoted literals.

@@ -6,7 +6,7 @@ use pegnix_xdm::atomic::{ArithmeticOp, arithmetic, cast, cast_from_str, compare}
 use pegnix_xdm::{AtomicType, AtomicValue, Error, Result, Sequence};
 
 use super::Registrar;
-use super::util::check_collation;
+use super::util::{Collation, collation};
 use crate::context::FunctionContext;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
@@ -132,7 +132,7 @@ fn family(v: &AtomicValue) -> Option<&'static str> {
 }
 
 fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -> Result<Sequence> {
-    check_collation(ctx, args.get(1))?;
+    let c = collation(ctx, args.get(1))?;
     let tz = ctx.implicit_timezone();
     let mut values = Vec::with_capacity(args[0].len());
     for v in args[0].atomize()? {
@@ -158,7 +158,11 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
         if best.is_nan() {
             break;
         }
-        if compare(v, &best, tz)? == Some(wanted) {
+        let ordering = match (v.as_str(), best.as_str()) {
+            (Some(x), Some(y)) if c != Collation::Codepoint => Some(c.compare(x, y)),
+            _ => compare(v, &best, tz)?,
+        };
+        if ordering == Some(wanted) {
             best = v.clone();
         }
     }

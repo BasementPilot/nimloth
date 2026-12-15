@@ -1,0 +1,97 @@
+//! URI escaping, tokens, collations, random numbers and node functions
+//! added with milestone 6.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+use common::{assert_error, assert_eval};
+
+use pegnix_xpath::{DynamicContext, StaticContext, compile};
+
+const UCA: &str = "http://www.w3.org/2013/collation/UCA";
+
+#[test]
+fn uri_functions() {
+    assert_eval("encode-for-uri('100% organic/é')", "100%25%20organic%2F%C3%A9");
+    assert_eval("iri-to-uri('http://x/a b/é?q=<1>')", "http://x/a%20b/%C3%A9?q=%3C1%3E");
+    assert_eval("escape-html-uri('http://x/a b/é')", "http://x/a b/%C3%A9");
+    assert_eval("encode-for-uri(())", "");
+}
+
+#[test]
+fn tokens() {
+    assert_eval("contains-token('red green blue', 'green')", "true");
+    assert_eval("contains-token(('a b', 'c'), ' c ')", "true");
+    assert_eval("contains-token('red green', 'gre')", "false");
+    assert_eval("contains-token('red', '')", "false");
+    assert_eval(
+        "contains-token('RED', 'red', 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')",
+        "true",
+    );
+}
+
+#[test]
+fn uca_fallback_collation() {
+    assert_eval(&format!("compare('database', 'DATABASE', '{UCA}?strength=secondary')"), "0");
+    assert_eval(&format!("compare('database', 'DÂTABASE', '{UCA}?strength=secondary')"), "-1");
+    assert_eval(&format!("compare('Strasse', 'Straße', '{UCA}?lang=de;strength=primary')"), "0");
+    assert_eval(&format!("compare('Chap2', 'Chap10', '{UCA}?numeric=yes')"), "-1");
+    assert_eval(&format!("contains('dâtabase', 'TAB', '{UCA}?strength=primary')"), "true");
+    assert_eval(&format!("substring-before('dâtabase', 'TAB', '{UCA}?strength=primary')"), "dâ");
+    assert_eval(&format!("substring-after('dâtabase', 'TAB', '{UCA}?strength=primary')"), "ase");
+    assert_eval(&format!("distinct-values(('a', 'A', 'b'), '{UCA}?strength=primary') => count()"), "2");
+    assert_eval(&format!("index-of(('a', 'A', 'b'), 'a', '{UCA}?strength=secondary')"), "1 2");
+    assert_eval(&format!("sort(('b', 'A', 'a'), '{UCA}') => string-join()"), "aAb");
+    assert_eval(&format!("max(('b', 'C', 'a'), '{UCA}')"), "C");
+    assert_eval(&format!("deep-equal(('a', 'b'), ('A', 'B'), '{UCA}?strength=primary')"), "true");
+    assert_error(&format!("compare('a', 'b', '{UCA}?fallback=no')"), "FOCH0002");
+    assert_error("compare('a', 'b', 'http://example.com/no-such-collation')", "FOCH0002");
+}
+
+#[test]
+fn default_collation() {
+    let mut context = StaticContext::default();
+    context.set_default_collation(&format!("{UCA}?strength=primary")).unwrap();
+    let eval = |source: &str| {
+        let expr = compile(source, &context).unwrap();
+        let result = expr.evaluate(&DynamicContext::new()).unwrap();
+        result.iter().map(|i| i.string_value().unwrap()).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(eval("'abc' eq 'ABC'"), "true");
+    assert_eq!(eval("'abc' = ('x', 'ABC')"), "true");
+    assert_eq!(eval("compare('a', 'A')"), "0");
+    assert_eq!(eval("default-collation()"), format!("{UCA}?strength=primary"));
+    assert!(StaticContext::default().set_default_collation("http://example.com/x").is_err());
+}
+
+#[test]
+fn random_number_generator() {
+    assert_eval("random-number-generator(42)?number = random-number-generator(42)?number", "true");
+    assert_eval("random-number-generator(42)?number ne random-number-generator(43)?number", "true");
+    assert_eval("let $n := random-number-generator(1)?number return $n ge 0 and $n lt 1", "true");
+    assert_eval("random-number-generator(1)?next()?number ne random-number-generator(1)?number", "true");
+    assert_eval("sort(random-number-generator(7)?permute(1 to 20)) = 1 to 20", "true");
+    assert_eval("count(random-number-generator(7)?permute(1 to 20))", "20");
+    assert_eval("random-number-generator()?number = random-number-generator()?number", "true");
+}
+
+#[test]
+fn node_functions() {
+    let doc = "parse-xml('<!DOCTYPE r [<!ATTLIST e id ID #IMPLIED ref IDREFS #IMPLIED>]><r><e id=\"a\"/><e id=\"b\" ref=\"a c\"/><f xml:id=\" c \"/></r>')";
+    assert_eval(&format!("id('a b', {doc}) ! @id/string()"), "a b");
+    assert_eval(&format!("id('c', {doc}) ! name()"), "f");
+    assert_eval(&format!("element-with-id('b', {doc}) ! @id/string()"), "b");
+    assert_eval(&format!("idref('a', {doc}) ! name()"), "ref");
+    assert_eval(&format!("({doc})//f/@xml:id/string()"), "c");
+    assert_eval(&format!("path(({doc})//e[2]/@id)"), "/Q{}r[1]/Q{}e[2]/@id");
+    assert_eval(&format!("path({doc})"), "/");
+    assert_eval(&format!("path(({doc})//text())"), "");
+    assert_eval(&format!("nilled(({doc})/r)"), "false");
+    assert_eval(&format!("count(nilled(({doc})/r/@x))"), "0");
+    assert_eval(&format!("let $d := {doc} return generate-id($d/r) = generate-id($d/r)"), "true");
+    assert_eval(&format!("let $d := {doc} return generate-id($d/r) = generate-id($d/r/e[1])"), "false");
+    assert_eval("generate-id(())", "");
+    assert_eval("default-language()", "en");
+    assert_error("load-xquery-module('urn:x')", "FOQM0006");
+    assert_error("transform(map{})", "FOXT0004");
+}

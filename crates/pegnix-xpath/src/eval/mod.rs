@@ -44,6 +44,12 @@ pub(crate) struct Environment<'a> {
     pub functions: &'a pegnix_functions::FunctionLibrary,
     /// Decimal formats for `fn:format-number`.
     pub decimal_formats: &'a HashMap<Option<pegnix_xdm::QName>, pegnix_functions::DecimalFormat>,
+    /// The default collation URI.
+    pub default_collation: &'a str,
+    /// The default collation when it is not the codepoint collation.
+    pub collation: Option<&'a pegnix_functions::Collation>,
+    /// Collation URIs declared by the host, mapped to supported ones.
+    pub collations: &'a HashMap<String, String>,
     /// External resources (absent during constant folding).
     pub resources: Option<&'a pegnix_functions::Resources>,
     /// Documents loaded by `fn:doc` during this evaluation, by URI.
@@ -63,6 +69,7 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
     // Folding never evaluates context-dependent expressions (see fold.rs),
     // so the clock and timezone used here are irrelevant placeholders.
     let epoch = pegnix_xdm::atomic::DateTime::from_unix_seconds(&pegnix_xdm::Decimal::ZERO, 0)?;
+    let default_collation = context.default_collation_object();
     let env = Environment {
         externals: &[],
         limits: &limits,
@@ -73,6 +80,9 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
         current_date_time: &epoch,
         functions: context.functions(),
         decimal_formats: context.decimal_formats(),
+        default_collation: context.default_collation(),
+        collation: default_collation.as_ref(),
+        collations: context.collations(),
         resources: None,
         documents: std::cell::RefCell::new(HashMap::new()),
     };

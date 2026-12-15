@@ -26,6 +26,7 @@ pub(crate) enum Entity {
 pub(crate) struct AttributeDefault {
     name: String,
     cdata: bool,
+    ty: pegnix_xdm::AttributeType,
     default: Option<String>,
 }
 

@@ -158,3 +158,58 @@ impl FunctionLibrary {
         errors
     }
 }
+
+/// A function item implemented natively with captured arguments: calling
+/// it calls `function` with the captured values followed by the supplied
+/// arguments (converted to `params`). Used for function items returned by
+/// built-in functions, such as those of `fn:random-number-generator`.
+pub struct NativeClosure {
+    /// The function name, if any.
+    pub name: Option<pegnix_xdm::QName>,
+    /// The parameter types of the supplied arguments.
+    pub params: Vec<pegnix_xdm::types::SequenceType>,
+    /// The result type.
+    pub result: pegnix_xdm::types::SequenceType,
+    /// Values passed before the supplied arguments.
+    pub captured: Vec<pegnix_xdm::Sequence>,
+    /// The implementation.
+    pub function: NativeFunction,
+}
+
+impl std::fmt::Debug for NativeClosure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeClosure").field("arity", &self.params.len()).finish()
+    }
+}
+
+impl pegnix_xdm::FunctionItem for NativeClosure {
+    fn name(&self) -> Option<pegnix_xdm::QName> {
+        self.name.clone()
+    }
+
+    fn arity(&self) -> usize {
+        self.params.len()
+    }
+
+    fn parameter_types(&self) -> Vec<pegnix_xdm::types::SequenceType> {
+        self.params.clone()
+    }
+
+    fn return_type(&self) -> pegnix_xdm::types::SequenceType {
+        self.result.clone()
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn detach_items(&mut self) -> Vec<pegnix_xdm::Item> {
+        std::mem::take(&mut self.captured).into_iter().flat_map(|mut s| s.take_items()).collect()
+    }
+}
+
+impl Drop for NativeClosure {
+    fn drop(&mut self) {
+        pegnix_xdm::drop_items(pegnix_xdm::FunctionItem::detach_items(self));
+    }
+}

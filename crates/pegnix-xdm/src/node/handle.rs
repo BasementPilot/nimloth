@@ -39,6 +39,22 @@ impl Node {
         Node::new(self.doc.clone(), id)
     }
 
+    /// Whether this is an ID attribute (`xml:id` or declared `ID`).
+    pub fn is_id(&self) -> bool {
+        self.kind() == NodeKind::Attribute && self.doc.data.id_attributes.contains(&self.id)
+    }
+
+    /// Whether this is an IDREF or IDREFS attribute.
+    pub fn is_idrefs(&self) -> bool {
+        self.kind() == NodeKind::Attribute && self.doc.data.idrefs.contains(&self.id)
+    }
+
+    /// A value identifying the node, unique among the nodes alive in this
+    /// process: (tree identity, index in the tree).
+    pub fn identity(&self) -> (u64, u32) {
+        self.order_key()
+    }
+
     /// The tree containing this node.
     pub fn document(&self) -> &Document {
         &self.doc

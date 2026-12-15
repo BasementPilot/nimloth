@@ -102,6 +102,12 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
     if let Some(uri) = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED") {
         builder = builder.base_uri(uri);
     }
+    for (uri, target) in &env.collations_declared {
+        builder = builder.collation(uri, target);
+    }
+    if let Some(uri) = &env.default_collation {
+        builder = builder.default_collation(uri)?;
+    }
     for (name, format) in &env.decimal_formats {
         builder = builder.decimal_format(name.as_deref(), format.clone())?;
     }
@@ -219,6 +225,7 @@ impl Runner {
                 Some(assertion) => {
                     let run = catch_unwind(AssertUnwindSafe(|| {
                         let outcome = run_expression(&expression, &env);
+                        assertions::set_directory(directory);
                         assertions::evaluate(&assertion, &outcome, &env.namespaces)
                     }));
                     run.unwrap_or_else(|_| Verdict::Fail("PANIC during evaluation".into()))

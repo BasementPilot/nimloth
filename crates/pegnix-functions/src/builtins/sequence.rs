@@ -1,10 +1,9 @@
 //! Functions on sequences (F&O 3.1 §14.1–§14.3).
 
-use pegnix_xdm::atomic::values_equal_for_grouping;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
 
 use super::Registrar;
-use super::util::{check_collation, double_arg, integer_arg, opt_atomic, round_half_up};
+use super::util::{Collation, atomic_equal, collation, double_arg, integer_arg, opt_atomic, round_half_up};
 use crate::context::FunctionContext;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
@@ -93,7 +92,10 @@ enum GroupKey {
     Name(Option<String>, String),
 }
 
-fn group_key(v: &AtomicValue, tz: i16) -> GroupKey {
+fn group_key(v: &AtomicValue, tz: i16, c: &Collation) -> GroupKey {
+    if let (Some(s), false) = (v.as_str(), *c == Collation::Codepoint) {
+        return GroupKey::Text(c.key(s).into_owned());
+    }
     if let Some(f) = v.to_f64() {
         let f = if f.is_nan() {
             f64::NAN
@@ -115,14 +117,14 @@ fn group_key(v: &AtomicValue, tz: i16) -> GroupKey {
 }
 
 fn fn_distinct_values(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    check_collation(ctx, a.get(1))?;
+    let c = collation(ctx, a.get(1))?;
     let tz = ctx.implicit_timezone();
     let mut buckets: std::collections::HashMap<GroupKey, Vec<usize>> = std::collections::HashMap::new();
     let mut kept: Vec<AtomicValue> = Vec::new();
     for item in a[0].iter() {
         if let Item::Atomic(v) = item {
-            let bucket = buckets.entry(group_key(v, tz)).or_default();
-            if !bucket.iter().any(|&i| values_equal_for_grouping(&kept[i], v, tz)) {
+            let bucket = buckets.entry(group_key(v, tz, &c)).or_default();
+            if !bucket.iter().any(|&i| atomic_equal(&c, &kept[i], v, tz)) {
                 bucket.push(kept.len());
                 kept.push(v.clone());
             }
@@ -132,7 +134,7 @@ fn fn_distinct_values(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<S
 }
 
 fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    check_collation(ctx, a.get(2))?;
+    let c = collation(ctx, a.get(2))?;
     let tz = ctx.implicit_timezone();
     let Some(search) = opt_atomic(&a[1]) else {
         return Ok(Sequence::empty());
@@ -142,21 +144,21 @@ fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
         .enumerate()
         .filter(|(_, item)| {
             // NaN is not equal to itself for fn:index-of (it uses `eq`).
-            item.as_atomic().is_some_and(|v| !v.is_nan() && values_equal_for_grouping(v, search, tz))
+            item.as_atomic().is_some_and(|v| !v.is_nan() && atomic_equal(&c, v, search, tz))
         })
         .map(|(i, _)| Item::Atomic(AtomicValue::from(i + 1)))
         .collect())
 }
 
 fn fn_deep_equal(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
-    check_collation(ctx, a.get(2))?;
-    Ok(Sequence::from(sequences_deep_equal(&a[0], &a[1], ctx.implicit_timezone())?))
+    let c = collation(ctx, a.get(2))?;
+    Ok(Sequence::from(sequences_deep_equal(&a[0], &a[1], ctx.implicit_timezone(), &c)?))
 }
 
 /// `fn:deep-equal` on two sequences (F&O 3.1 §14.2.3). Maps and arrays are
 /// compared entry by entry; function items raise `FOTY0015`. Uses a work
 /// list so deeply nested maps and arrays cannot overflow the stack.
-pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16) -> Result<bool> {
+pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16, c: &Collation) -> Result<bool> {
     let mut pending = vec![(a.clone(), b.clone())];
     while let Some((x, y)) = pending.pop() {
         if x.len() != y.len() {
@@ -165,12 +167,12 @@ pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16) -> Resul
         for (p, q) in x.iter().zip(y.iter()) {
             match (p, q) {
                 (Item::Atomic(m), Item::Atomic(n)) => {
-                    if !values_equal_for_grouping(m, n, tz) {
+                    if !atomic_equal(c, m, n, tz) {
                         return Ok(false);
                     }
                 }
                 (Item::Node(m), Item::Node(n)) => {
-                    if !nodes_deep_equal(m, n) {
+                    if !nodes_deep_equal(m, n, c) {
                         return Ok(false);
                     }
                 }
@@ -207,7 +209,7 @@ fn significant_children(n: &Node) -> Vec<Node> {
 
 /// Node comparison for `fn:deep-equal`, using an explicit work list so that
 /// deep trees cannot overflow the call stack.
-fn nodes_deep_equal(a: &Node, b: &Node) -> bool {
+fn nodes_deep_equal(a: &Node, b: &Node, c: &Collation) -> bool {
     let mut pending = vec![(a.clone(), b.clone())];
     while let Some((a, b)) = pending.pop() {
         if a.kind() != b.kind() {
@@ -215,7 +217,7 @@ fn nodes_deep_equal(a: &Node, b: &Node) -> bool {
         }
         match a.kind() {
             NodeKind::Document | NodeKind::Element => {
-                if a.kind() == NodeKind::Element && !element_shells_equal(&a, &b) {
+                if a.kind() == NodeKind::Element && !element_shells_equal(&a, &b, c) {
                     return false;
                 }
                 let ca = significant_children(&a);
@@ -226,12 +228,12 @@ fn nodes_deep_equal(a: &Node, b: &Node) -> bool {
                 pending.extend(ca.into_iter().zip(cb));
             }
             NodeKind::Attribute | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
-                if a.name() != b.name() || a.string_value() != b.string_value() {
+                if a.name() != b.name() || !c.equal(&a.string_value(), &b.string_value()) {
                     return false;
                 }
             }
             NodeKind::Text | NodeKind::Comment => {
-                if a.string_value() != b.string_value() {
+                if !c.equal(&a.string_value(), &b.string_value()) {
                     return false;
                 }
             }
@@ -241,12 +243,14 @@ fn nodes_deep_equal(a: &Node, b: &Node) -> bool {
 }
 
 /// Element names and attribute sets (in any order) are equal.
-fn element_shells_equal(a: &Node, b: &Node) -> bool {
+fn element_shells_equal(a: &Node, b: &Node, c: &Collation) -> bool {
     if a.name() != b.name() {
         return false;
     }
     let attrs_a: Vec<Node> = a.attributes().collect();
     let attrs_b: Vec<Node> = b.attributes().collect();
     attrs_a.len() == attrs_b.len()
-        && attrs_a.iter().all(|x| attrs_b.iter().any(|y| x.name() == y.name() && x.string_value() == y.string_value()))
+        && attrs_a
+            .iter()
+            .all(|x| attrs_b.iter().any(|y| x.name() == y.name() && c.equal(&x.string_value(), &y.string_value())))
 }

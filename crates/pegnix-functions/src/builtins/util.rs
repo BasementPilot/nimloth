@@ -54,37 +54,14 @@ pub(crate) fn string_result(ctx: &dyn FunctionContext, s: String) -> Result<Sequ
     Ok(Sequence::from(AtomicValue::string(s)))
 }
 
-/// The collations Pegnix supports (F&O 3.1 §5.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Collation {
-    /// The Unicode codepoint collation (§5.3.2).
-    Codepoint,
-    /// The HTML ASCII case-insensitive collation (§5.3.5).
-    HtmlAsciiCaseInsensitive,
-}
+pub(crate) use crate::collation::Collation;
 
-/// URI of the HTML ASCII case-insensitive collation.
-const HTML_ASCII_CASE_INSENSITIVE: &str =
-    "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive";
-
-impl Collation {
-    /// Applies the collation's folding; both supported collations compare
-    /// the folded strings by codepoint. ASCII case folding preserves byte
-    /// offsets, so positions in the folded string are valid in the original.
-    pub(crate) fn fold<'a>(self, s: &'a str) -> std::borrow::Cow<'a, str> {
-        match self {
-            Collation::Codepoint => std::borrow::Cow::Borrowed(s),
-            Collation::HtmlAsciiCaseInsensitive => std::borrow::Cow::Owned(s.to_ascii_lowercase()),
-        }
-    }
-}
-
-/// Resolves a collation argument. Unsupported collation URIs (including the
-/// optional UCA family) raise `FOCH0002`.
+/// Resolves a collation argument (an absent argument means the default
+/// collation). Unsupported collation URIs raise `FOCH0002`.
 pub(crate) fn collation(ctx: &dyn FunctionContext, arg: Option<&Sequence>) -> Result<Collation> {
     let uri = match arg {
         Some(a) => string_arg(a),
-        None => return Ok(Collation::Codepoint),
+        None => ctx.default_collation().to_owned(),
     };
     // A relative collation URI is resolved against the static base URI
     // (F&O §5.3.1).
@@ -93,23 +70,16 @@ pub(crate) fn collation(ctx: &dyn FunctionContext, arg: Option<&Sequence>) -> Re
     } else {
         ctx.static_base_uri().and_then(|base| pegnix_xdm::uri::resolve(base, &uri)).unwrap_or(uri)
     };
-    if uri == namespaces::CODEPOINT_COLLATION || uri == ctx.default_collation() {
-        Ok(Collation::Codepoint)
-    } else if uri == HTML_ASCII_CASE_INSENSITIVE {
-        Ok(Collation::HtmlAsciiCaseInsensitive)
-    } else {
-        Err(Error::new("FOCH0002", format!("unsupported collation '{uri}'")))
-    }
+    let uri = ctx.collation_alias(&uri).map_or(uri, str::to_owned);
+    crate::collation::by_uri(&uri, namespaces::CODEPOINT_COLLATION)
 }
 
-/// Validates a collation argument for functions that only support the
-/// codepoint collation semantics.
-pub(crate) fn check_collation(ctx: &dyn FunctionContext, arg: Option<&Sequence>) -> Result<()> {
-    match collation(ctx, arg)? {
-        Collation::Codepoint => Ok(()),
-        Collation::HtmlAsciiCaseInsensitive => {
-            Err(Error::unsupported("the HTML ASCII case-insensitive collation is not supported by this function yet"))
-        }
+/// Equality of atomic values for `fn:distinct-values`, `fn:index-of` and
+/// `fn:deep-equal`: strings compare under the collation.
+pub(crate) fn atomic_equal(c: &Collation, a: &AtomicValue, b: &AtomicValue, tz: i16) -> bool {
+    match (a.as_str(), b.as_str()) {
+        (Some(x), Some(y)) if *c != Collation::Codepoint => c.equal(x, y),
+        _ => pegnix_xdm::atomic::values_equal_for_grouping(a, b, tz),
     }
 }
 

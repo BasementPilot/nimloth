@@ -31,17 +31,54 @@ fn value_operand(seq: &Sequence) -> Result<Option<AtomicValue>> {
     }
 }
 
+/// Compares two atomic values; strings use the default collation when it
+/// is not the codepoint collation (§3.7.1).
+fn compare_atomic(
+    a: &AtomicValue,
+    b: &AtomicValue,
+    op: ComparisonOp,
+    tz: i16,
+    collation: Option<&pegnix_functions::Collation>,
+) -> Result<bool> {
+    if let (Some(c), Some(x), Some(y)) = (collation, a.as_str(), b.as_str()) {
+        if !matches!(a, AtomicValue::UntypedAtomic(_)) && !matches!(b, AtomicValue::UntypedAtomic(_)) {
+            let ordering = c.compare_strings(x, y);
+            return Ok(match op {
+                ComparisonOp::Eq => ordering.is_eq(),
+                ComparisonOp::Ne => ordering.is_ne(),
+                ComparisonOp::Lt => ordering.is_lt(),
+                ComparisonOp::Le => ordering.is_le(),
+                ComparisonOp::Gt => ordering.is_gt(),
+                ComparisonOp::Ge => ordering.is_ge(),
+            });
+        }
+    }
+    value_compare(a, b, op, tz)
+}
+
 /// `eq`, `ne`, `lt`, `le`, `gt`, `ge`.
-pub(super) fn value(op: ComparisonOp, l: &Sequence, r: &Sequence, tz: i16) -> Result<Sequence> {
+pub(super) fn value(
+    op: ComparisonOp,
+    l: &Sequence,
+    r: &Sequence,
+    tz: i16,
+    collation: Option<&pegnix_functions::Collation>,
+) -> Result<Sequence> {
     match (value_operand(l)?, value_operand(r)?) {
-        (Some(a), Some(b)) => Ok(Sequence::from(value_compare(&a, &b, op, tz)?)),
+        (Some(a), Some(b)) => Ok(Sequence::from(compare_atomic(&a, &b, op, tz, collation)?)),
         _ => Ok(Sequence::empty()),
     }
 }
 
 /// Applies the untyped-value conversions of general comparisons (§3.7.2)
 /// to one pair of atomic values.
-fn general_pair(op: ComparisonOp, a: &AtomicValue, b: &AtomicValue, tz: i16) -> Result<bool> {
+fn general_pair(
+    op: ComparisonOp,
+    a: &AtomicValue,
+    b: &AtomicValue,
+    tz: i16,
+    collation: Option<&pegnix_functions::Collation>,
+) -> Result<bool> {
     fn convert(untyped: &str, other: &AtomicValue) -> Result<AtomicValue> {
         match other {
             AtomicValue::UntypedAtomic(_) | AtomicValue::String(..) | AtomicValue::AnyUri(_) => {
@@ -59,19 +96,25 @@ fn general_pair(op: ComparisonOp, a: &AtomicValue, b: &AtomicValue, tz: i16) -> 
                 AtomicValue::UntypedAtomic(s) => AtomicValue::string(s.clone()),
                 other => other.clone(),
             };
-            value_compare(&x, &y, op, tz)
+            compare_atomic(&x, &y, op, tz, collation)
         }
         (_, AtomicValue::UntypedAtomic(y)) => {
             let y = convert(y, a)?;
-            value_compare(a, &y, op, tz)
+            compare_atomic(a, &y, op, tz, collation)
         }
-        _ => value_compare(a, b, op, tz),
+        _ => compare_atomic(a, b, op, tz, collation),
     }
 }
 
 /// `=`, `!=`, `<`, `<=`, `>`, `>=`: existentially quantified over the
 /// atomized operands.
-pub(super) fn general(op: ComparisonOp, l: &Sequence, r: &Sequence, tz: i16) -> Result<bool> {
+pub(super) fn general(
+    op: ComparisonOp,
+    l: &Sequence,
+    r: &Sequence,
+    tz: i16,
+    collation: Option<&pegnix_functions::Collation>,
+) -> Result<bool> {
     let left = l.atomize()?;
     if left.is_empty() {
         return Ok(false);
@@ -79,7 +122,7 @@ pub(super) fn general(op: ComparisonOp, l: &Sequence, r: &Sequence, tz: i16) -> 
     let right = r.atomize()?;
     for a in &left {
         for b in &right {
-            if general_pair(op, a, b, tz)? {
+            if general_pair(op, a, b, tz, collation)? {
                 return Ok(true);
             }
         }
