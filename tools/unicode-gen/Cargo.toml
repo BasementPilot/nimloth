@@ -1,6 +1,6 @@
 [package]
 name = "pegnix-unicode-gen"
-description = "Generates Pegnix's Unicode property tables from Unicode Character Database files"
+description = "Generates Pegnix's tables from Unicode data files and the IANA time zone database"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+pegnix-xdm.workspace = true
 
 [lints]
 workspace = true

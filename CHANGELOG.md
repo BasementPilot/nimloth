@@ -4,6 +4,14 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (time zones)
+- The `$place` argument of `fn:format-dateTime`, `fn:format-date` and
+  `fn:format-time`: names of IANA time zones (database 2026f) adjust the value,
+  and `[ZN]` gives names such as `CEST`, also for country codes.
+
+### Fixed (time zones)
+- Timezones are padded to the minimum width of their marker.
+
 ### Changed (collations)
 - UCA collations follow the Unicode Collation Algorithm with the Default
   Unicode Collation Element Table 18.0 instead of an approximation.

@@ -10,18 +10,16 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 22,102 |
+| Passed | 22,110 |
 | Failed | 0 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 9 |
+| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 1 |
 | Not applicable (XQuery-only, optional features, other spec versions) | 9,710 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,102 of 22,111).
+Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,110 of 22,111).
 
-The unsupported tests: 8 format dates in IANA time zones (`America/New_York`,
-`Europe/Paris`; Pegnix has no time zone database and raises `PGNX0002`),
-and 1 needs the namespace axis, which XPath 3.1 allows to be missing. The
-runner lets documents load external entities and DTDs from the suite's
+The unsupported test needs the namespace axis, which XPath 3.1 allows to be
+missing. The runner lets documents load external entities and DTDs from the suite's
 directory.
 
 Tests that depend on a schema feature (`schemaImport`, `schemaValidation`,
@@ -74,7 +72,7 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 | F&O §16.2, §16.3, §17 | Higher-order functions, `map:` and `array:` functions, `fn:sort`, `fn:apply`, `random-number-generator` | Done | function_items, misc_functions | — |
 | XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration, schemas | Typed trees come from validation; untyped otherwise |
 | XDM | Atomic types | Done | xdm, datetime | All XSD 1.1 built-in primitive and derived atomic types; list types in casts; NOTATION abstract |
-| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | English names only (other languages output `[Language: en]`); Gregorian calendar only (`[Calendar: AD]`); IANA place names raise PGNX0002 |
+| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | English names only (other languages output `[Language: en]`); Gregorian calendar only (`[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
 | F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD), `contains-token` | Done | functions, regex | `FULLY-NORMALIZED` raises FOCH0003; Unicode 15.0 tables |
@@ -217,6 +215,8 @@ Dynamic errors (such as division by zero) are never raised statically.
   `strength` to `tertiary`. `lang` and `reorder` have no effect; with
   `fallback=no` they raise `FOCH0002`, except the languages `de`, `en`, `fr`,
   `ga`, `id`, `it`, `nl` and `pt`, whose order is that of the table.
+- Time zones: IANA database 2026f, part of the library (ADR 0017). The default
+  place is none. Formatting an `xs:time` in a zone uses its standard time.
 - Unicode data: version 15.0.0 tables (categories, blocks, decompositions);
   case mappings from the Rust standard library.
 - Regular expressions: step budget of 300 million per input string

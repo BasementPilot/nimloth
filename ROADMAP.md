@@ -74,7 +74,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] First full run recorded in CONFORMANCE.md
 - [x] `assert-xml` with prefix checking (`ignore-prefixes`), assertion files;
       `serialization-matches`, `assert-serialization(-error)` via `fn:serialize`
-- [x] Systematic failure resolution (0 failures; 9 unsupported)
+- [x] Systematic failure resolution (0 failures; 1 unsupported)
 - [x] Runner support for `<resource>`, `<collection>`, `<collation>`, `<decimal-format>`
 
 ## Milestone 8 — Optimization and stabilization

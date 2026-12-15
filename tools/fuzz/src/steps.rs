@@ -212,6 +212,8 @@ const OPERATIONS: &[&str] = &[
     "xml-to-json(json-to-xml($json))",
     "current-dateTime()",
     "format-date(current-date(), '[Y0001]-[M01]-[D01]')",
+    "format-dateTime(current-dateTime(), '[H01] [ZN]', (), (), $s)",
+    "format-dateTime(current-dateTime(), '[H01] [ZN]', (), (), 'America/New_York')",
     "xs:dateTime('2020-01-01T00:00:00') + xs:dayTimeDuration('P1D')",
     "xs:base64Binary($hex)",
     "xs:hexBinary($hex)",

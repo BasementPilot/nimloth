@@ -10,5 +10,4 @@ exists.
 
 ## Queue
 
-1. IANA time zone data for the `$place` argument of `format-dateTime`.
-2. Fully lazy sequences, if measurements justify them.
+1. Fully lazy sequences, if measurements justify them.

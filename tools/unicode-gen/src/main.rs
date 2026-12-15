@@ -13,10 +13,15 @@
 //! `pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>` generates
 //! `crates/pegnix-functions/src/unicode/ducet.rs` from the Default Unicode
 //! Collation Element Table (<https://www.unicode.org/Public/UCA/>).
+//!
+//! `pegnix-unicode-gen --zones <tzdb directory> <output.rs>` generates
+//! `crates/pegnix-functions/src/zones/table.rs` from a release of the IANA
+//! time zone database (<https://www.iana.org/time-zones>, `tzdb-*.tar.lz`).
 
 #![forbid(unsafe_code)]
 
 mod ducet;
+mod zones;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -35,10 +40,12 @@ fn main() -> ExitCode {
             let text = std::fs::read_to_string(table).map_err(|e| format!("cannot read {table}: {e}"));
             (text.and_then(|t| ducet::generate(&t)), out)
         }
+        [option, dir, out] if option == "--zones" => (zones::generate(Path::new(dir)), out),
         [dir, out] => (generate(Path::new(dir)), out),
         _ => {
             eprintln!("usage: pegnix-unicode-gen <unicore-dir> <output.rs>");
             eprintln!("       pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>");
+            eprintln!("       pegnix-unicode-gen --zones <tzdb directory> <output.rs>");
             return ExitCode::from(2);
         }
     };

@@ -18,3 +18,4 @@
 | [0014](0014-work-budget.md) | A budget of steps instead of a clock |
 | [0015](0015-external-entities.md) | External entities through a resolver of the host |
 | [0016](0016-uca-with-the-ducet.md) | The Unicode Collation Algorithm with the DUCET |
+| [0017](0017-iana-time-zones.md) | IANA time zones for formatting |

@@ -12,8 +12,9 @@
 mod schema;
 mod steps;
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pegnix::{
@@ -178,6 +179,7 @@ const XPATH_SEEDS: &[&str] = &[
     "filter(1 to 10, function($n) { $n mod 2 = 0 }) => sum()",
     "matches('abcabc', '^(a(b)c)+\\1?$', 'i') and replace('aXbX', '(x)', '[$1]', 'i') = tokenize('a b', ' ')",
     "analyze-string('2024-05-06', '(\\d+)-(\\d+)')//*:group[@nr = 2] ! string()",
+    "format-dateTime(current-dateTime(), '[H01]:[m01] [ZN,6] [z]', 'en', (), 'Europe/Paris') || format-time(xs:time('12:00:00Z'), '[H] [ZN]', (), (), 'us')",
     "format-number(1234.5678, '#,##0.00;(#)') || format-integer(42, 'Ww;o') || format-date(current-date(), '[D1o] [MNn] [Y]')",
     "parse-json('{\"a\": [1, {\"b\": null}]}')?a?2 => serialize(map{'method': 'json'})",
     "xml-to-json(json-to-xml('[1, \"x\", {\"k\": true}]')) || serialize(parse-xml('<a b=\"1\"><c/></a>'), map{'indent': true()})",
@@ -408,17 +410,25 @@ fn main() {
     }
 }
 
+/// Expressions such as `for $x in 1 to 10000000000000000000 return ()` need a
+/// limit of steps to end.
+const MAX_STEPS: u64 = 20_000_000;
+
 /// An evaluation with as many steps as it takes must have the same outcome
 /// as one without limit; with fewer it must report the limit, and never
-/// another error or a wrong result.
+/// another error or a wrong result. Nothing is checked if it takes more than
+/// [`MAX_STEPS`].
 fn check_steps<'a>(evaluation: impl Fn() -> Evaluation<'a>, position: u64) -> Result<(), String> {
     let render = |outcome: Result<Sequence, Error>| match outcome {
         Ok(v) => v.iter().map(serialize_adaptive).collect::<Vec<_>>().join("\n"),
         Err(e) => e.to_string(),
     };
-    let unlimited = WorkBudget::unlimited();
-    let expected = render(evaluation().evaluate_within(&unlimited));
-    let spent = unlimited.spent();
+    let ample = WorkBudget::new(MAX_STEPS);
+    let expected = render(evaluation().evaluate_within(&ample));
+    let spent = ample.spent();
+    if spent >= MAX_STEPS {
+        return Ok(());
+    }
     let exact = render(evaluation().evaluate_within(&WorkBudget::new(spent)));
     if exact != expected {
         return Err(format!("{exact} with {spent} steps instead of {expected}"));
@@ -433,7 +443,25 @@ fn check_steps<'a>(evaluation: impl Fn() -> Evaluation<'a>, position: u64) -> Re
     Ok(())
 }
 
+/// The input that is being worked on, and since when.
+static CURRENT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+
+/// Ends the program with a report if an input takes far too long.
+fn watch() {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let Ok(current) = CURRENT.lock() else { return };
+        if let Some((start, input)) = current.as_ref() {
+            if start.elapsed() > Duration::from_secs(60) {
+                println!("HANG {input:?}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
 fn run(iterations: usize, seed: u64) -> usize {
+    std::thread::spawn(watch);
     std::panic::set_hook(Box::new(|_| {}));
     let mut rng = Rng(seed);
     let mut problems = 0;
@@ -460,6 +488,10 @@ fn run(iterations: usize, seed: u64) -> usize {
             ("xpath", random_xpath(&mut rng))
         };
         let start = Instant::now();
+        if let Ok(mut current) = CURRENT.lock() {
+            *current = Some((start, input.clone()));
+        }
+        let capped = Cell::new(false);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             if kind == "xml" {
                 let _ = Document::parse_with(&input, &options);
@@ -479,11 +511,14 @@ fn run(iterations: usize, seed: u64) -> usize {
                         check_steps(|| expr.context().document(doc).limits(limits.clone()), position)?;
                     }
                 }
+                let budget = WorkBudget::new(MAX_STEPS);
                 if let Some(doc) = &library {
-                    let _ = expr.context().document(doc).limits(limits.clone()).evaluate();
+                    let _ = expr.context().document(doc).limits(limits.clone()).evaluate_within(&budget);
                 }
+                capped.set(budget.spent() >= MAX_STEPS);
                 for d in &docs {
-                    let _ = expr.context().document(d).limits(limits.clone()).evaluate();
+                    let budget = WorkBudget::new(MAX_STEPS);
+                    let _ = expr.context().document(d).limits(limits.clone()).evaluate_within(&budget);
                 }
                 Ok(())
             } else {
@@ -497,10 +532,13 @@ fn run(iterations: usize, seed: u64) -> usize {
         } else if let Ok(Err(message)) = outcome {
             problems += 1;
             println!("STEPS {message} [{kind}] {input:?}");
-        } else if elapsed > slow {
+        } else if elapsed > slow && !capped.get() {
             problems += 1;
             println!("SLOW {elapsed:?} [{kind}] {input:?}");
         }
+    }
+    if let Ok(mut current) = CURRENT.lock() {
+        *current = None;
     }
     problems
 }

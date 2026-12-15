@@ -145,6 +145,7 @@ of the innermost failing expression and compute line/column from the source.
 - `regex/`: parser → tree → program → backtracking machine (ADR 0010).
 - `collation.rs`: codepoint, HTML ASCII and UCA collations; `uca.rs`: the
   Unicode Collation Algorithm with the table `unicode/ducet.rs` (ADR 0016).
+- `zones/`: IANA time zones for `fn:format-dateTime` (ADR 0017).
 - `json.rs`: event-based JSON parser with an explicit stack.
 - `format/`: numbering sequences, `format-number`, date/time pictures.
 - `resources.rs`: `Resources` and text decoding.

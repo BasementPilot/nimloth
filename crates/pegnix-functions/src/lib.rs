@@ -26,6 +26,7 @@ mod resources;
 mod signature;
 mod uca;
 mod unicode;
+mod zones;
 
 pub use collation::Collation;
 pub use context::{EvaluationLimits, FunctionContext};

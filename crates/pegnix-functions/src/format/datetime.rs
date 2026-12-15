@@ -8,6 +8,8 @@ use pegnix_xdm::atomic::DateTime;
 use pegnix_xdm::atomic::{civil_from_days, days_from_civil};
 use pegnix_xdm::{Error, Result};
 
+use crate::zones::{self, Place};
+
 use super::numbering::{self, Numbering, ordinal_suffix};
 
 fn picture_error(message: impl Into<String>) -> Error {
@@ -282,7 +284,7 @@ fn format_timezone(tz: Option<i16>, gmt: bool, presentation: &str, traditional: 
     if traditional && minutes == 0 && !gmt {
         return "Z".to_owned();
     }
-    // Time zone names need a time zone database: use the numeric form.
+    // Without a name: use the numeric form.
     if matches!(presentation, "N" | "n" | "Nn") {
         return format_timezone(tz, gmt, "01:01", traditional);
     }
@@ -451,12 +453,23 @@ fn format_number(n: i64, marker: &Marker, presentation: &str) -> Result<String> 
     Ok(out)
 }
 
-fn format_component(marker: &Marker, value: &DateTime, kind: Kind) -> Result<String> {
+fn format_component(marker: &Marker, value: &DateTime, kind: Kind, zone: Option<&str>) -> Result<String> {
     let presentation = marker.presentation.clone().unwrap_or_else(|| default_presentation(marker.component).to_owned());
     let v = component_value(marker, value, kind)?;
     let name_presentation = matches!(presentation.as_str(), "n" | "N" | "Nn");
     match v {
-        Value::Timezone(tz, gmt) => Ok(format_timezone(tz, gmt, &presentation, marker.second == Some('t'))),
+        Value::Timezone(tz, gmt) => {
+            let mut out = match zone {
+                Some(name) if name_presentation && tz.is_some() => apply_case(name, &presentation),
+                _ => format_timezone(tz, gmt, &presentation, marker.second == Some('t')),
+            };
+            // Padded, but never shortened (§9.8.4.6).
+            if !out.is_empty() {
+                let missing = marker.min_width.unwrap_or(0).saturating_sub(out.chars().count());
+                out.extend(std::iter::repeat_n(' ', missing));
+            }
+            Ok(out)
+        }
         Value::Name(name) => {
             let p = if name_presentation { presentation.as_str() } else { "n" };
             Ok(fit_name(apply_case(&name, p), marker))
@@ -513,6 +526,41 @@ fn check_calendar(calendar: &str) -> Result<bool> {
     }
 }
 
+/// Seconds from 1970-01-01T00:00:00 to the value, in its own time zone.
+fn local_seconds(value: &DateTime) -> i64 {
+    let time = i64::from(value.hour()) * 3600 + i64::from(value.minute()) * 60;
+    let seconds = value.second().trunc_to_integer().to_i64().unwrap_or(0);
+    days_from_civil(value.year(), value.month(), value.day()).saturating_mul(86_400).saturating_add(time + seconds)
+}
+
+/// The value as seen at `place`, and the name of its time zone (§9.8.4.8).
+///
+/// If the place is a time zone, the value is adjusted to the offset of the
+/// zone at that time, or to its standard time if the value has no date. A
+/// value without a timezone gets the offset, as with
+/// `fn:adjust-dateTime-to-timezone`. A country only gives names to offsets.
+/// Other places are ignored, as the default place is none.
+fn at_place(value: &DateTime, kind: Kind, place: Option<&str>) -> Result<(DateTime, Option<&'static str>)> {
+    let time = (kind != Kind::Time).then(|| local_seconds(value));
+    let offset = value.timezone();
+    let utc = time.map(|t| t.saturating_sub(i64::from(offset.unwrap_or(0)) * 60));
+    match place.map(str::trim).and_then(Place::find) {
+        None => Ok((value.clone(), None)),
+        Some(Place::Country(zones)) => {
+            let name = offset.and_then(|offset| zones::name_in_country(zones, offset, utc));
+            Ok((value.clone(), name))
+        }
+        Some(Place::Zone(zone)) => {
+            let local = match (time, utc) {
+                (Some(time), _) if offset.is_none() => zone.at_local(time),
+                (_, Some(utc)) => zone.at(utc),
+                _ => zone.standard(),
+            };
+            Ok((value.adjust_timezone_public(Some(local.offset()), 0)?, local.name()))
+        }
+    }
+}
+
 /// Formats a date/time value with `picture`.
 pub(crate) fn format(
     value: &DateTime,
@@ -523,11 +571,7 @@ pub(crate) fn format(
     place: Option<&str>,
 ) -> Result<String> {
     let pieces = parse_picture(picture)?;
-    // Time zone names (`America/New_York`) need a time zone database,
-    // which Pegnix does not have; country codes only affect names.
-    if let Some(place) = place.map(str::trim).filter(|p| p.contains('/')) {
-        return Err(Error::unsupported(format!("time zone '{place}' (no time zone database)")));
-    }
+    let (value, zone) = at_place(value, kind, place)?;
     let mut out = String::new();
     let calendar_supported = match calendar {
         Some(c) => check_calendar(c)?,
@@ -542,7 +586,7 @@ pub(crate) fn format(
     for piece in &pieces {
         match piece {
             Piece::Literal(l) => out.push_str(l),
-            Piece::Marker(m) => out.push_str(&format_component(m, value, kind)?),
+            Piece::Marker(m) => out.push_str(&format_component(m, &value, kind, zone)?),
         }
     }
     Ok(out)
