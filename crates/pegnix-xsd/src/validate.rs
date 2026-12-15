@@ -751,7 +751,17 @@ impl Validator<'_> {
                         self.report("cvc-datatype-valid", message, &node);
                     }
                     Ok(values) => {
-                        if let Some(v) = constraint.filter(|v| v.fixed && !v.equals(&values)) {
+                        // Without a lexical mapping for the declared type,
+                        // the constraint means what its text means for the
+                        // actual type.
+                        let equals = |v: &ValueConstraint| {
+                            let unspecified =
+                                declaration.is_some_and(|d| schema.has_unspecified_values(schema.element(d).ty));
+                            v.equals(&values)
+                                || (unspecified
+                                    && ty.parse(&v.text, &resolve).is_ok_and(|w| values_key(&w) == values_key(&values)))
+                        };
+                        if let Some(v) = constraint.filter(|v| v.fixed && !equals(v)) {
                             let message = format!("the element must have the value '{}'", v.text);
                             self.report("cvc-elt.5.2.2", message, &node);
                         } else if let Some(d) = default.filter(|d| !d.equals(&values)) {

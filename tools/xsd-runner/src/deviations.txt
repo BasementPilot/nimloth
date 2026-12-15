@@ -1,0 +1,282 @@
+# Failures of the W3C XML Schema test suite with a known reason. They count
+# as failures; only others make the runner fail. A reason starts with `=`; the
+# lines after it name the tests as in the report: test set, group/test.
+
+= XSD 1.1 §3.4.6.4 (Content Type Restricts) and §3.4.6.3 (attributes): the expectation is that of XSD 1.0. In the base type the name is matched by a strict wildcard without a global declaration, so nothing in the base type is as constrained as the declaration of the restriction. W3C bug 4067 confirms that such schemas are invalid in XSD 1.1.
+Assert assert_029/assert_029_1
+Assert assert_029/assert_029_2
+Assert assert_029/assert_029_3
+MS-ComplexType2006-07-15 ctD029/ctD029
+MS-ComplexType2006-07-15 ctD029/ctD029.v
+MS-ComplexType2006-07-15 ctD030/ctD030
+MS-ComplexType2006-07-15 ctD030/ctD030.v
+MS-ComplexType2006-07-15 ctD031/ctD031
+MS-ComplexType2006-07-15 ctD031/ctD031.v
+MS-ComplexType2006-07-15 ctD032/ctD032
+MS-ComplexType2006-07-15 ctD032/ctD032.v
+MS-ComplexType2006-07-15 ctD035/ctD035
+MS-ComplexType2006-07-15 ctD035/ctD035.v
+MS-ComplexType2006-07-15 ctG001/ctG001
+MS-ComplexType2006-07-15 ctG001/ctG001.v
+MS-ComplexType2006-07-15 ctG007/ctG007
+MS-ComplexType2006-07-15 ctG007/ctG007.v
+MS-ComplexType2006-07-15 ctG008/ctG008
+MS-ComplexType2006-07-15 ctG008/ctG008.v
+MS-ComplexType2006-07-15 ctG009/ctG009
+MS-ComplexType2006-07-15 ctG009/ctG009.v
+MS-ComplexType2006-07-15 ctG010/ctG010
+MS-ComplexType2006-07-15 ctG010/ctG010.v
+MS-ComplexType2006-07-15 ctG011/ctG011
+MS-ComplexType2006-07-15 ctG011/ctG011.v
+MS-ComplexType2006-07-15 ctG019/ctG019
+MS-ComplexType2006-07-15 ctG019/ctG019.v
+MS-ComplexType2006-07-15 ctG020/ctG020
+MS-ComplexType2006-07-15 ctG020/ctG020.v
+MS-ComplexType2006-07-15 ctG021/ctG021
+MS-ComplexType2006-07-15 ctG021/ctG021.v
+MS-ComplexType2006-07-15 ctG022/ctG022
+MS-ComplexType2006-07-15 ctG022/ctG022.v
+MS-ComplexType2006-07-15 ctG031/ctG031
+MS-ComplexType2006-07-15 ctG031/ctG031.v
+MS-ComplexType2006-07-15 ctG032/ctG032
+MS-ComplexType2006-07-15 ctG032/ctG032.v
+MS-ComplexType2006-07-15 ctG033/ctG033
+MS-ComplexType2006-07-15 ctG033/ctG033.v
+MS-ComplexType2006-07-15 ctG034/ctG034
+MS-ComplexType2006-07-15 ctG034/ctG034.v
+MS-ComplexType2006-07-15 ctG043/ctG043
+MS-ComplexType2006-07-15 ctG043/ctG043.v
+MS-ComplexType2006-07-15 ctG044/ctG044
+MS-ComplexType2006-07-15 ctG044/ctG044.v
+MS-ComplexType2006-07-15 ctG045/ctG045
+MS-ComplexType2006-07-15 ctG045/ctG045.v
+MS-ComplexType2006-07-15 ctG046/ctG046
+MS-ComplexType2006-07-15 ctG046/ctG046.v
+MS-ComplexType2006-07-15 ctG049/ctG049
+MS-ComplexType2006-07-15 ctG049/ctG049.v
+MS-ComplexType2006-07-15 ctG055/ctG055
+MS-ComplexType2006-07-15 ctG055/ctG055.v
+MS-ComplexType2006-07-15 ctG056/ctG056
+MS-ComplexType2006-07-15 ctG056/ctG056.v
+MS-ComplexType2006-07-15 ctG057/ctG057
+MS-ComplexType2006-07-15 ctG057/ctG057.v
+MS-ComplexType2006-07-15 ctG058/ctG058
+MS-ComplexType2006-07-15 ctG058/ctG058.v
+MS-ComplexType2006-07-15 ctG060/ctG060
+MS-ComplexType2006-07-15 ctG060/ctG060.v
+MS-ComplexType2006-07-15 ctG066/ctG066
+MS-ComplexType2006-07-15 ctG066/ctG066.v
+MS-ComplexType2006-07-15 ctG067/ctG067
+MS-ComplexType2006-07-15 ctG067/ctG067.v
+MS-ComplexType2006-07-15 ctG068/ctG068
+MS-ComplexType2006-07-15 ctG068/ctG068.v
+MS-ComplexType2006-07-15 ctG069/ctG069
+MS-ComplexType2006-07-15 ctG069/ctG069.v
+MS-ComplexType2006-07-15 ctO003/ctO003
+MS-ComplexType2006-07-15 ctO003/ctO003.v
+MS-Particles2006-07-15 particlesHa020/particlesHa020
+MS-Particles2006-07-15 particlesHa022/particlesHa022
+MS-Particles2006-07-15 particlesHa070/particlesHa070
+MS-Particles2006-07-15 particlesHa080/particlesHa080
+MS-Particles2006-07-15 particlesHa084/particlesHa084
+MS-Particles2006-07-15 particlesHa100/particlesHa100
+MS-Particles2006-07-15 particlesJa001/particlesJa001
+MS-Particles2006-07-15 particlesJa001/particlesJa001.v
+MS-Particles2006-07-15 particlesJa002/particlesJa002
+MS-Particles2006-07-15 particlesJa002/particlesJa002.v
+MS-Particles2006-07-15 particlesJa004/particlesJa004
+MS-Particles2006-07-15 particlesJa004/particlesJa004.v
+MS-Particles2006-07-15 particlesJa005/particlesJa005
+MS-Particles2006-07-15 particlesJa005/particlesJa005.v
+MS-Particles2006-07-15 particlesJa007/particlesJa007
+MS-Particles2006-07-15 particlesJa007/particlesJa007.v
+MS-Particles2006-07-15 particlesJa008/particlesJa008
+MS-Particles2006-07-15 particlesJa008/particlesJa008.v
+MS-Particles2006-07-15 particlesJa009/particlesJa009
+MS-Particles2006-07-15 particlesJa009/particlesJa009.v
+MS-Particles2006-07-15 particlesJa010/particlesJa010
+MS-Particles2006-07-15 particlesJa010/particlesJa010.v
+MS-Particles2006-07-15 particlesJa011/particlesJa011
+MS-Particles2006-07-15 particlesJa011/particlesJa011.v
+MS-Particles2006-07-15 particlesJb002/particlesJb002
+MS-Particles2006-07-15 particlesJb002/particlesJb002.v
+MS-Particles2006-07-15 particlesJb003/particlesJb003
+MS-Particles2006-07-15 particlesJb003/particlesJb003.v
+MS-Particles2006-07-15 particlesJb004/particlesJb004
+MS-Particles2006-07-15 particlesJb004/particlesJb004.v
+MS-Particles2006-07-15 particlesJb008/particlesJb008
+MS-Particles2006-07-15 particlesJb008/particlesJb008.v
+MS-Particles2006-07-15 particlesJb011/particlesJb011
+MS-Particles2006-07-15 particlesJb011/particlesJb011.v
+MS-Particles2006-07-15 particlesJb013/particlesJb013
+MS-Particles2006-07-15 particlesJb013/particlesJb013.v
+MS-Particles2006-07-15 particlesJb015/particlesJb015
+MS-Particles2006-07-15 particlesJb015/particlesJb015.v
+MS-Particles2006-07-15 particlesJb016/particlesJb016
+MS-Particles2006-07-15 particlesJb016/particlesJb016.v
+MS-Particles2006-07-15 particlesJc001/particlesJc001
+MS-Particles2006-07-15 particlesJc001/particlesJc001.v
+MS-Particles2006-07-15 particlesJc002/particlesJc002
+MS-Particles2006-07-15 particlesJc002/particlesJc002.v
+MS-Particles2006-07-15 particlesJc004/particlesJc004
+MS-Particles2006-07-15 particlesJc004/particlesJc004.v
+MS-Particles2006-07-15 particlesJc005/particlesJc005
+MS-Particles2006-07-15 particlesJc005/particlesJc005.v
+MS-Particles2006-07-15 particlesJc007/particlesJc007
+MS-Particles2006-07-15 particlesJc007/particlesJc007.v
+MS-Particles2006-07-15 particlesJc008/particlesJc008
+MS-Particles2006-07-15 particlesJc008/particlesJc008.v
+MS-Particles2006-07-15 particlesJc009/particlesJc009
+MS-Particles2006-07-15 particlesJc009/particlesJc009.v
+MS-Particles2006-07-15 particlesJc010/particlesJc010
+MS-Particles2006-07-15 particlesJc010/particlesJc010.v
+MS-Particles2006-07-15 particlesJc011/particlesJc011
+MS-Particles2006-07-15 particlesJc011/particlesJc011.v
+MS-Particles2006-07-15 particlesJd001/particlesJd001
+MS-Particles2006-07-15 particlesJd001/particlesJd001.v
+MS-Particles2006-07-15 particlesJd002/particlesJd002
+MS-Particles2006-07-15 particlesJd002/particlesJd002.v
+MS-Particles2006-07-15 particlesJd003/particlesJd003
+MS-Particles2006-07-15 particlesJd003/particlesJd003.v
+MS-Particles2006-07-15 particlesJd004/particlesJd004
+MS-Particles2006-07-15 particlesJd004/particlesJd004.v
+MS-Particles2006-07-15 particlesJd008/particlesJd008
+MS-Particles2006-07-15 particlesJd008/particlesJd008.v
+MS-Particles2006-07-15 particlesJd010/particlesJd010
+MS-Particles2006-07-15 particlesJd010/particlesJd010.v
+MS-Particles2006-07-15 particlesJd011/particlesJd011
+MS-Particles2006-07-15 particlesJd011/particlesJd011.v
+MS-Particles2006-07-15 particlesJd013/particlesJd013
+MS-Particles2006-07-15 particlesJd013/particlesJd013.v
+MS-Particles2006-07-15 particlesJd015/particlesJd015
+MS-Particles2006-07-15 particlesJd015/particlesJd015.v
+MS-Particles2006-07-15 particlesJd016/particlesJd016
+MS-Particles2006-07-15 particlesJd016/particlesJd016.v
+MS-Particles2006-07-15 particlesJu001/particlesJu001
+MS-Particles2006-07-15 particlesJu001/particlesJu001.v
+MS-Particles2006-07-15 particlesP002/particlesP002
+MS-Particles2006-07-15 particlesP002/particlesP002.v
+MS-Particles2006-07-15 particlesQ001/particlesQ001
+MS-Particles2006-07-15 particlesQ001/particlesQ001.v
+MS-Particles2006-07-15 particlesQ002/particlesQ002
+MS-Particles2006-07-15 particlesQ002/particlesQ002.v
+MS-Particles2006-07-15 particlesQ003/particlesQ003
+MS-Particles2006-07-15 particlesQ003/particlesQ003.v
+MS-Particles2006-07-15 particlesQ004/particlesQ004
+MS-Particles2006-07-15 particlesQ004/particlesQ004.v
+MS-Particles2006-07-15 particlesQ005/particlesQ005
+MS-Particles2006-07-15 particlesQ005/particlesQ005.v
+MS-Particles2006-07-15 particlesQ007/particlesQ007
+MS-Particles2006-07-15 particlesQ007/particlesQ007.v
+MS-Particles2006-07-15 particlesQ011/particlesQ011
+MS-Particles2006-07-15 particlesQ011/particlesQ011.v
+MS-Particles2006-07-15 particlesQ013/particlesQ013
+MS-Particles2006-07-15 particlesQ013/particlesQ013.v
+MS-Particles2006-07-15 particlesQ024/particlesQ024
+MS-Particles2006-07-15 particlesQ024/particlesQ024.v
+MS-Particles2006-07-15 particlesR001/particlesR001
+MS-Particles2006-07-15 particlesR001/particlesR001.v
+MS-Particles2006-07-15 particlesR002/particlesR002
+MS-Particles2006-07-15 particlesR002/particlesR002.v
+MS-Particles2006-07-15 particlesR003/particlesR003
+MS-Particles2006-07-15 particlesR003/particlesR003.v
+MS-Particles2006-07-15 particlesR004/particlesR004
+MS-Particles2006-07-15 particlesR004/particlesR004.v
+MS-Particles2006-07-15 particlesR005/particlesR005
+MS-Particles2006-07-15 particlesR005/particlesR005.v
+MS-Particles2006-07-15 particlesR007/particlesR007
+MS-Particles2006-07-15 particlesR007/particlesR007.v
+MS-Particles2006-07-15 particlesR008/particlesR008
+MS-Particles2006-07-15 particlesR008/particlesR008.v
+MS-Particles2006-07-15 particlesR009/particlesR009
+MS-Particles2006-07-15 particlesR009/particlesR009.v
+MS-Particles2006-07-15 particlesR011/particlesR011
+MS-Particles2006-07-15 particlesR011/particlesR011.v
+MS-Particles2006-07-15 particlesR012/particlesR012
+MS-Particles2006-07-15 particlesR012/particlesR012.v
+MS-Particles2006-07-15 particlesR013/particlesR013
+MS-Particles2006-07-15 particlesR013/particlesR013.v
+TargetNS targetNamespace_005/targetNamespace_005_1
+TargetNS targetNamespace_005/targetNamespace_005_2
+
+= XSD 1.1 §3.3.6.1 clause 4: the type of a substitute must be validly substitutable for the type of the head, which takes {prohibited substitutions} of that type into account. XSD 1.0 only applied it to instances.
+ElemDecl disallowedsubst00503m3/Negative
+ElemDecl disallowedsubst00503m3/disallowedSubst00503m3
+ElemDecl disallowedsubst00503m4/Negative
+ElemDecl disallowedsubst00503m4/disallowedSubst00503m4
+ElemDecl disallowedsubst00503m5/Negative
+ElemDecl disallowedsubst00503m5/disallowedSubst00503m5
+
+= W3C bug 4078 (queried): expects that xsi:schemaLocation hints for a namespace that is already known are used, or rejected. Using hints is up to the processor (§4.3.2).
+MS-Additional2006-07-15 addB159/addB159.i
+MS-Additional2006-07-15 addB161/addB161.i
+MS-Additional2006-07-15 addB162/addB162.i
+MS-Additional2006-07-15 addB164/addB164.i
+MS-Additional2006-07-15 addB166/addB166.i
+
+= W3C bug 4113 (queried): the patterns of these tests do match the values that the suite calls invalid.
+MS-Regex2006-07-15 reJ11/reJ11.i
+MS-Regex2006-07-15 reJ13/reJ13.i
+MS-Regex2006-07-15 reJ19/reJ19.i
+MS-Regex2006-07-15 reJ21/reJ21.i
+MS-Regex2006-07-15 reJ23/reJ23.i
+MS-Regex2006-07-15 reJ25/reJ25.i
+MS-Regex2006-07-15 reJ29/reJ29.i
+MS-Regex2006-07-15 reJ31/reJ31.i
+MS-Regex2006-07-15 reJ33/reJ33.i
+MS-Regex2006-07-15 reJ35/reJ35.i
+MS-Regex2006-07-15 reJ61/reJ61.i
+MS-Regex2006-07-15 reJ69/reJ69.i
+MS-Regex2006-07-15 reJ75/reJ75.i
+MS-Regex2006-07-15 reJ77/reJ77.i
+MS-Regex2006-07-15 reL98/reL98.i
+MS-Regex2006-07-15 reL99/reL99.i
+MS-Regex2006-07-15 reM98/reM98.i
+MS-Regex2006-07-15 reN99/reN99.i
+MS-Regex2006-07-15 reS21/reS21.i
+MS-Regex2006-07-15 reS42/reS42.i
+MS-Regex2006-07-15 reT63/reT63.i
+MS-Regex2006-07-15 reT84/reT84.i
+
+= The current schema for the XML namespace allows xml:lang=""; the expectation is older.
+MS-Annotations2006-07-15 annotF001/annotF001
+
+= XSD 1.1 §3.6.6: circular references of attribute groups are allowed (XSD 1.0 had forbidden them).
+defaultAttributesApply s3_4_2_4si03/s3_4_2_4si03s
+
+= XSD 1.1 §3.4.6.4: restrictions are compared by the content they accept, not by the structure of the particles as in XSD 1.0. Every content of the restriction is allowed by the base type.
+MS-Particles2006-07-15 particlesK006/particlesK006
+
+= XSD 1.1 §3.8.6.4: an element declaration may compete with a wildcard, which XSD 1.0 had forbidden.
+MS-Particles2006-07-15 particlesZ033_g/particlesZ033_g
+
+= XSD 1.1 Part 2 §3.3.19: xs:NOTATION cannot validate literals directly, not as the member of a union either.
+MS-Particles2006-07-15 particlesZ007/particlesZ007
+MS-Particles2006-07-15 particlesZ007/particlesZ007.i
+
+= W3C bug 4135 (disputed): redefines an attribute group that does not exist, which src-redefine forbids.
+MS-Schema2006-07-15 schU1/schU1
+
+= W3C bug 4681 (queried): XSD 1.1 Part 2 §4.3.1.4 forbids length together with new values of minLength or maxLength.
+MS-Errata102006-07-15 errF001/errF001
+MS-Errata102006-07-15 errF001/errF001.i
+
+= W3C bug 4957 (queried): a union that contains itself is an error (§3.16.6.1).
+MS-SimpleType2006-07-15 ste110/ste110
+MS-SimpleType2006-07-15 ste110/ste110.i
+
+= W3C bug 6901 (queried): --MM-- is the form of xs:gMonth from before the first errata of XSD 1.0.
+MS-DataTypes2006-07-15 gMonth002_2061/gMonth002_2061.v
+MS-DataTypes2006-07-15 gMonth004_2063/gMonth004_2063.v
+
+= W3C bug 4126 (queried): every string is in the lexical space of xs:anyURI (Part 2 §3.3.17).
+MS-DataTypes2006-07-15 anyURI_a004_1339/anyURI_a004_1339.i
+
+= W3C bug 4146 (queried): by XSD 1.1 §3.4.6.4 restrictions are compared by the content they accept, and the schema is not in error.
+MS-Element2006-07-15 elemZ026/elemZ026
+
+= W3C bug 4680 (queried): by XSD 1.1 §3.4.6.4 restrictions are compared by the content they accept, and the schema is not in error.
+MS-Element2006-07-15 elemZ027_c/elemZ027_c
+
+= W3C bug 4147 (queried): by XSD 1.1 §3.4.6.4 restrictions are compared by the content they accept, and the schema is not in error.
+MS-Particles2006-07-15 particlesV020/particlesV020

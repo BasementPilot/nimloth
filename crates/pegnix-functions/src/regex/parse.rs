@@ -346,9 +346,20 @@ impl Parser {
             if block.is_empty() || !block.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 return Err(invalid(format!("invalid block name '{name}'")));
             }
-            // XSD 1.1 Part 2 §G.4.2.3: an unknown block matches anything.
-            if self.schema && unicode::block_range(block).is_none() {
-                return Ok(CharSet::empty().complement());
+            // Names of Unicode 3.1 that later versions changed
+            // (XSD 1.1 Part 2 §G.4.2.3).
+            if self.schema {
+                match block {
+                    "Greek" => return Ok(CharSet::from_ranges(vec![(0x370, 0x3FF)])),
+                    "CombiningMarksforSymbols" => return Ok(CharSet::from_ranges(vec![(0x20D0, 0x20FF)])),
+                    "PrivateUse" => {
+                        let ranges = vec![(0xE000, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)];
+                        return Ok(CharSet::from_ranges(ranges));
+                    }
+                    // An unknown block matches anything (§G.4.2.4).
+                    _ if unicode::block_range(block).is_none() => return Ok(CharSet::empty().complement()),
+                    _ => {}
+                }
             }
             let (a, b) = unicode::block_range(block).ok_or_else(|| invalid(format!("unknown block '{block}'")))?;
             return Ok(CharSet::from_ranges(vec![(a, b)]));
@@ -397,12 +408,21 @@ impl Parser {
                 _ => {}
             }
             parts += 1;
+            let start_is_hyphen = c == '-';
             match self.class_atom()? {
                 ClassAtom::Set(s) => set = set.union(&s),
                 ClassAtom::Char(first) => {
-                    // A range `a-z`; a hyphen before `]` or `[` is literal.
-                    if self.peek() == Some('-') && !matches!(self.peek_at(1), Some(']' | '[') | None) {
+                    // A range `a-z`; a hyphen before `]`, `[` or `-[` is
+                    // not part of one. Neither end can be an unescaped
+                    // hyphen (XSD 1.1 Part 2 §G.4.1).
+                    let is_range = self.peek() == Some('-')
+                        && !matches!(self.peek_at(1), Some(']' | '[') | None)
+                        && !(self.peek_at(1) == Some('-') && self.peek_at(2) == Some('['));
+                    if is_range {
                         self.pos += 1;
+                        if start_is_hyphen || self.peek() == Some('-') {
+                            return Err(invalid("an unescaped hyphen cannot start or end a range"));
+                        }
                         let last = match self.class_atom()? {
                             ClassAtom::Char(c) => c,
                             ClassAtom::Set(_) => {

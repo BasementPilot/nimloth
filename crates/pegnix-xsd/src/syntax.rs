@@ -8,8 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use pegnix_functions::SchemaPattern;
+use pegnix_xdm::atomic::cast_from_str;
 use pegnix_xdm::chars::{collapse_whitespace, is_ncname, is_qname, is_xml_whitespace};
-use pegnix_xdm::{Error, Node, NodeKind, PegnixCode, Result, namespaces};
+use pegnix_xdm::{AtomicType, Error, Node, NodeKind, PegnixCode, Result, namespaces};
 
 /// The error for an invalid schema; `rule` names the violated constraint.
 pub(crate) fn schema_error(rule: &str, message: impl AsRef<str>, node: &Node) -> Error {
@@ -84,7 +85,12 @@ fn content_model(node: &Node) -> Option<String> {
             format!("annotation?,(simpleType?,{FACETS}),{ATTRIBUTES},assert*")
         }
         "extension" if parent == "simpleContent" => format!("annotation?,{ATTRIBUTES},assert*"),
-        "restriction" | "extension" => format!("annotation?,openContent?,{GROUPS},{ATTRIBUTES},assert*"),
+        // Unlike the summary in §3.4.2.3, the schema for schema documents
+        // requires a model group after openContent in a restriction.
+        "restriction" => {
+            format!("annotation?,(openContent?,(group|all|choice|sequence))?,{ATTRIBUTES},assert*")
+        }
+        "extension" => format!("annotation?,openContent?,{GROUPS},{ATTRIBUTES},assert*"),
         "complexType" => {
             format!("annotation?,(simpleContent|complexContent|(openContent?,{GROUPS},{ATTRIBUTES},assert*))")
         }
@@ -250,6 +256,9 @@ fn attributes_of(node: &Node) -> Vec<(&'static str, Kind, bool)> {
         }
         _ => vec![],
     };
+    if matches!(name.as_str(), "appinfo" | "documentation") {
+        return vec![("source", Text, false)];
+    }
     out.push(("id", NcName, false));
     out
 }
@@ -286,6 +295,16 @@ fn check_attributes(node: &Node) -> Result<()> {
             None => {}
             Some(namespaces::XS) => {
                 return Err(schema_error("s4s-att-not-allowed", format!("attribute {name} is not allowed"), node));
+            }
+            // The schema for schema documents imports the declaration of
+            // `xml:lang`: a language or nothing.
+            Some(namespaces::XML) if name.local_name() == "lang" => {
+                let value = attribute.string_value();
+                if !value.is_empty() && cast_from_str(&value, AtomicType::Language).is_err() {
+                    let message = format!("'{value}' is not a valid value of attribute 'xml:lang'");
+                    return Err(schema_error("s4s-att-invalid-value", message, node));
+                }
+                continue;
             }
             Some(_) => continue,
         }
@@ -433,12 +452,14 @@ pub(crate) fn check_document(schema: &Node) -> Result<()> {
                 return Err(schema_error("s4s-id", format!("the id '{}' is not unique", id.string_value()), &node));
             }
         }
-        check_children(&node)?;
-        if !is_schema_element(&node, "annotation") {
-            pending.extend(node.children().filter(|c| {
-                c.kind() == NodeKind::Element && c.name().is_some_and(|n| n.namespace() == Some(namespaces::XS))
-            }));
+        if matches!(local(&node).as_str(), "appinfo" | "documentation") {
+            // These contain anything.
+            continue;
         }
+        check_children(&node)?;
+        pending.extend(node.children().filter(|c| {
+            c.kind() == NodeKind::Element && c.name().is_some_and(|n| n.namespace() == Some(namespaces::XS))
+        }));
     }
     Ok(())
 }

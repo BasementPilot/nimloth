@@ -185,7 +185,9 @@ impl Builder {
                 !matches!(local(c).as_str(), "simpleType" | "attribute" | "attributeGroup" | "anyAttribute" | "assert")
             })
             .collect();
-        if facets.is_empty() {
+        // The restriction always defines a simple type, so the special types
+        // cannot be restricted even without facets (§3.4.2.2 clause 1).
+        if facets.is_empty() && !super::simple::is_special(&self.xdm(start)) {
             return Ok(ContentType::Simple(start));
         }
         let def = self.restrict(start, &facets, &scope.plain(), None, Derivations::NONE, node)?;

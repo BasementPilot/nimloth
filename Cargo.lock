@@ -88,3 +88,10 @@ version = "0.1.0"
 dependencies = [
  "pegnix",
 ]
+
+[[package]]
+name = "xsd-runner"
+version = "0.1.0"
+dependencies = [
+ "pegnix",
+]

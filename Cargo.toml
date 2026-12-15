@@ -10,6 +10,7 @@ members = [
     "crates/pegnix-cli",
     "tests/integration",
     "tools/qt3-runner",
+    "tools/xsd-runner",
     "tools/bench",
     "tools/fuzz",
     "tools/unicode-gen",

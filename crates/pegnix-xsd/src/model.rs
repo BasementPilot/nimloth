@@ -300,6 +300,24 @@ impl Components {
         &self.attributes[id.index()]
     }
 
+    /// Whether the (content) type is `xs:anySimpleType` or
+    /// `xs:anyAtomicType`, which do not say which value a text stands for
+    /// (§2.2.1.2).
+    pub(crate) fn has_unspecified_values(&self, id: TypeId) -> bool {
+        use pegnix_xdm::schema::Variety;
+        let simple = match &self.type_def(id).kind {
+            TypeKind::Simple(_) => id,
+            TypeKind::Complex(c) => match c.content {
+                ContentType::Simple(id) => id,
+                _ => return false,
+            },
+        };
+        matches!(
+            self.type_def(simple).xdm.variety,
+            Variety::AnySimple | Variety::Atomic(pegnix_xdm::AtomicType::AnyAtomic)
+        )
+    }
+
     /// The element itself and the elements that may be substituted for it.
     pub(crate) fn substitution_group(&self, id: ElementId) -> Vec<ElementId> {
         let mut out = vec![id];

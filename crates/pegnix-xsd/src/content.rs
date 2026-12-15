@@ -65,8 +65,17 @@ pub(crate) enum State {
 }
 
 enum Body {
-    Program { code: Vec<Inst>, counters: usize, start: Arc<Positions>, follow: Vec<Arc<Positions>> },
-    All { members: Vec<(usize, u32, Option<u32>)>, optional: bool },
+    /// `minimums` are the minimum occurrences of the counted loops.
+    Program {
+        code: Vec<Inst>,
+        minimums: Vec<u32>,
+        start: Arc<Positions>,
+        follow: Vec<Arc<Positions>>,
+    },
+    All {
+        members: Vec<(usize, u32, Option<u32>)>,
+        optional: bool,
+    },
 }
 
 /// A compiled content model.
@@ -102,7 +111,8 @@ struct Compiler<'a> {
     siblings: &'a [QName],
     leaves: Vec<Leaf>,
     code: Vec<Inst>,
-    counters: usize,
+    /// The minimum occurrences for each counter.
+    minimums: Vec<u32>,
     /// Reduce counter ranges to the smallest with the same choices.
     shrink: bool,
 }
@@ -148,7 +158,11 @@ impl Compiler<'_> {
         // An emptiable body satisfies any minimum without consuming.
         let nullable = Particle { min: 1, ..p.clone() }.is_emptiable();
         let min = if nullable { 0 } else { p.min };
-        match (min, p.max) {
+        // After one iteration such a loop can be repeated and left, just like
+        // an unbounded one; further iterations only lose choices. So it has
+        // conflicts exactly if the unbounded loop has.
+        let max = if self.shrink && min <= 1 && p.max != Some(1) { None } else { p.max };
+        match (min, max) {
             (1, Some(1)) => self.term(&p.term)?,
             (0, Some(1)) => {
                 let split = self.push(Inst::Accept)?;
@@ -169,8 +183,8 @@ impl Compiler<'_> {
             (min, max) => {
                 let (min, max) = if self.shrink { shrink(min, max) } else { (min, max) };
                 let split = if min == 0 { Some(self.push(Inst::Accept)?) } else { None };
-                let counter = self.counters;
-                self.counters += 1;
+                let counter = self.minimums.len();
+                self.minimums.push(min);
                 self.push(Inst::Init(counter))?;
                 let body = self.code.len();
                 self.term(&p.term)?;
@@ -249,8 +263,14 @@ impl Model {
             siblings.extend(schema.names_of(id).keys().cloned());
         }
         let copies = if excludes { siblings.len() } else { 0 };
-        let mut compiler =
-            Compiler { schema, siblings: &siblings, leaves: Vec::new(), code: Vec::new(), counters: 0, shrink };
+        let mut compiler = Compiler {
+            schema,
+            siblings: &siblings,
+            leaves: Vec::new(),
+            code: Vec::new(),
+            minimums: Vec::new(),
+            shrink,
+        };
         let open =
             open.as_ref().map(|o| OpenContent { suffix: o.suffix, wildcard: compiler.resolve_siblings(&o.wildcard) });
         if let Term::All(items) = &particle.term {
@@ -262,9 +282,9 @@ impl Model {
         compiler.push(Inst::Accept)?;
         let wildcards = compiler.leaves.iter().filter(|l| l.wildcard.is_some()).count();
         charge(work, compiler.code.len() + wildcards.saturating_mul(copies))?;
-        let Compiler { leaves, code, counters, .. } = compiler;
+        let Compiler { leaves, code, minimums, .. } = compiler;
         let mut model =
-            Model { leaves, body: Body::Program { code, counters, start: Arc::default(), follow: Vec::new() }, open };
+            Model { leaves, body: Body::Program { code, minimums, start: Arc::default(), follow: Vec::new() }, open };
         model.prepare(work)?;
         Ok(Some(model))
     }
@@ -272,10 +292,10 @@ impl Model {
     /// Computes the start positions and, for models without counters, the
     /// positions after each leaf.
     fn prepare(&mut self, work: &mut usize) -> Result<()> {
-        let Body::Program { code, counters, .. } = &self.body else { return Ok(()) };
-        let start = closure(code, [(0, vec![0; *counters])], work)?;
+        let Body::Program { code, minimums, .. } = &self.body else { return Ok(()) };
+        let start = closure(code, minimums, [(0, vec![0; minimums.len()])], work)?;
         let mut follow = Vec::new();
-        if *counters == 0 {
+        if minimums.is_empty() {
             // The positions after a leaf only depend on where it continues.
             let mut known: HashMap<usize, Arc<Positions>> = HashMap::new();
             let none = Arc::new(Positions::default());
@@ -295,7 +315,7 @@ impl Model {
                     None => {
                         let available = left.min(*work);
                         let mut rest = available;
-                        let Ok(positions) = closure(code, [(next, Vec::new())], &mut rest) else {
+                        let Ok(positions) = closure(code, minimums, [(next, Vec::new())], &mut rest) else {
                             // Too large to tabulate: computed on demand.
                             follow.clear();
                             break;
@@ -375,7 +395,7 @@ impl Model {
         work: &mut usize,
     ) -> Result<Option<(State, Attribution)>> {
         match (&self.body, state) {
-            (Body::Program { code, follow, .. }, State::Sequence(positions)) => {
+            (Body::Program { code, minimums, follow, .. }, State::Sequence(positions)) => {
                 charge(work, positions.configurations.len())?;
                 let candidates =
                     positions.configurations.iter().filter_map(|(pc, counters)| match code.get(*pc as usize) {
@@ -390,7 +410,8 @@ impl Model {
                         return Ok(Some((State::Sequence(Arc::clone(next)), attribution)));
                     }
                 }
-                let next = closure(code, matched.into_iter().map(|(pc, counters)| (pc + 1, counters.clone())), work)?;
+                let starts = matched.into_iter().map(|(pc, counters)| (pc + 1, counters.clone()));
+                let next = closure(code, minimums, starts, work)?;
                 Ok(Some((State::Sequence(Arc::new(next)), attribution)))
             }
             (Body::All { members, .. }, State::All(counts)) => {
@@ -487,7 +508,12 @@ impl Model {
 }
 
 /// Follows the program from `starts` without consuming an element.
-fn closure(code: &[Inst], starts: impl IntoIterator<Item = (usize, Counters)>, work: &mut usize) -> Result<Positions> {
+fn closure(
+    code: &[Inst],
+    minimums: &[u32],
+    starts: impl IntoIterator<Item = (usize, Counters)>,
+    work: &mut usize,
+) -> Result<Positions> {
     let mut out = Positions::default();
     // Loops entered without consuming since: re-entering one would be an
     // empty iteration, which never adds matches.
@@ -541,7 +567,29 @@ fn closure(code: &[Inst], starts: impl IntoIterator<Item = (usize, Counters)>, w
     }
     out.configurations.sort_unstable();
     out.configurations.dedup();
+    if !minimums.is_empty() && out.configurations.len() > 1 {
+        charge(work, out.configurations.len())?;
+        let mut kept: Vec<(u32, Counters)> = Vec::new();
+        for (pc, counters) in std::mem::take(&mut out.configurations) {
+            let mut recent = kept.iter().rev().take(COMPARED).take_while(|(p, _)| *p == pc);
+            if !recent.any(|(_, c)| covers(minimums, c, &counters)) {
+                kept.push((pc, counters));
+            }
+        }
+        out.configurations = kept;
+    }
     Ok(out)
+}
+
+/// With how many similar states a new one is compared. Leaving out states
+/// that others cover only saves work, so this need not be exhaustive.
+const COMPARED: usize = 16;
+
+/// Whether everything that can follow at `b` can follow at `a`, the same
+/// position with other counters: once a loop may be left, having counted
+/// less only leaves more choices.
+fn covers(minimums: &[u32], a: &Counters, b: &Counters) -> bool {
+    a.iter().zip(b).zip(minimums).all(|((a, b), min)| a == b || (a < b && a.saturating_add(1) >= *min))
 }
 
 /// Unique Particle Attribution (§3.8.6.4): no child can be matched by two
@@ -555,7 +603,7 @@ pub(crate) fn check_attribution(
     let Some(model) = Model::compile(schema, content, true, work)? else {
         return Ok(None);
     };
-    let Body::Program { code, follow, .. } = &model.body else {
+    let Body::Program { code, minimums, follow, .. } = &model.body else {
         let all: Vec<usize> = (0..model.leaves.len()).collect();
         return model.conflict(&all, work);
     };
@@ -590,7 +638,7 @@ pub(crate) fn check_attribution(
                 }
                 continue;
             }
-            let next = closure(code, list.into_iter().map(|c| (pc as usize + 1, c.clone())), work)?;
+            let next = closure(code, minimums, list.into_iter().map(|c| (pc as usize + 1, c.clone())), work)?;
             let next = Arc::new(next);
             if seen.insert(Arc::clone(&next)) {
                 if seen.len() > MAX_STATES {
@@ -622,6 +670,24 @@ impl Model {
             }
         }
         Ok(None)
+    }
+
+    /// Whether everything that can follow at `b` can follow at `a`.
+    /// Elements take precedence over wildcards, so with those more choices
+    /// do not mean more valid content.
+    fn covers(&self, a: &State, b: &State) -> bool {
+        if self.wildcards().next().is_some() {
+            return a == b;
+        }
+        let (Body::Program { minimums, .. }, State::Sequence(a), State::Sequence(b)) = (&self.body, a, b) else {
+            return a == b;
+        };
+        (a.accepts || !b.accepts)
+            && a.configurations.len() == b.configurations.len()
+            && a.configurations
+                .iter()
+                .zip(&b.configurations)
+                .all(|((pa, ca), (pb, cb))| pa == pb && covers(minimums, ca, cb))
     }
 
     fn wildcards(&self) -> impl Iterator<Item = &Arc<Wildcard>> {
@@ -683,19 +749,29 @@ fn binding(schema: &Components, attribution: &Attribution, name: &QName) -> Bind
 
 /// Content Type Restricts, complex content (§3.4.6.4): every sequence of
 /// children valid for `derived` is valid for `base`, and each child is
-/// bound at least as strictly. Returns a description of the violation.
+/// bound at least as strictly, which `subsumes` decides for declarations;
+/// without it, only the sequences matter. Returns a description of the
+/// violation.
 pub(crate) fn check_restriction(
     schema: &Components,
     derived: &Model,
     base: &Model,
-    subsumes: &dyn Fn(ElementId, ElementId) -> Option<String>,
+    subsumes: Option<&dyn Fn(ElementId, ElementId) -> Option<String>>,
     work: &mut usize,
 ) -> Result<Option<String>> {
     let names = representative_names(schema, [derived, base]);
     let start = (derived.start(), base.start());
     let mut seen = HashSet::from([start.clone()]);
     let mut pending = VecDeque::from([start]);
+    // Latest states of `derived` by state of `base`.
+    let mut recent: HashMap<State, VecDeque<State>> = HashMap::new();
     while let Some((d, b)) = pending.pop_front() {
+        let similar = recent.entry(b.clone()).or_default();
+        if similar.iter().any(|known| derived.covers(known, &d)) {
+            continue;
+        }
+        similar.push_front(d.clone());
+        similar.truncate(COMPARED);
         if derived.accepts(&d) && !base.accepts(&b) {
             let missing = base.expected(schema, &b).join(", ");
             return Ok(Some(format!("the base type requires more content ({missing})")));
@@ -711,6 +787,7 @@ pub(crate) fn check_restriction(
                 return Ok(Some(format!("the base type does not allow {} here", shown(name))));
             };
             let problem = match (binding(schema, &bound_d, name), binding(schema, &bound_b, name)) {
+                _ if subsumes.is_none() => None,
                 (_, Binding::Keyword(Process::Skip)) => None,
                 (Binding::Keyword(Process::Skip), _) => Some("skip wildcard".to_owned()),
                 (_, Binding::Keyword(Process::Lax)) => None,
@@ -724,7 +801,7 @@ pub(crate) fn check_restriction(
                     if x == y {
                         None
                     } else {
-                        subsumes(x, y)
+                        subsumes.and_then(|s| s(x, y))
                     }
                 }
             };

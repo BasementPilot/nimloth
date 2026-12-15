@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Stands in for http://www.w3.org/XML/2008/06/xlink.xsd, which the schema
+     of the test suite imports: the declarations that it refers to. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://www.w3.org/1999/xlink">
+  <xs:attribute name="type">
+    <xs:simpleType>
+      <xs:restriction base="xs:token">
+        <xs:enumeration value="simple"/>
+        <xs:enumeration value="extended"/>
+        <xs:enumeration value="title"/>
+        <xs:enumeration value="resource"/>
+        <xs:enumeration value="locator"/>
+        <xs:enumeration value="arc"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:attribute>
+  <xs:attribute name="href" type="xs:anyURI"/>
+</xs:schema>

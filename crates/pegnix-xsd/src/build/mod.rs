@@ -18,9 +18,9 @@ use std::sync::Arc;
 
 use pegnix_xdm::schema::{Content, Variety};
 use pegnix_xdm::stack::{DEFAULT_STACK_BUDGET, StackGuard};
-use pegnix_xdm::{AtomicType, Error, Node, QName, Result, SchemaType, namespaces};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, Integer, Node, QName, Result, SchemaType, namespaces};
 
-use crate::facets::{Facet, Facets, Timezone, WhiteSpace};
+use crate::facets::{Bound, Facet, Facets, Timezone, WhiteSpace};
 use crate::identity::Constraint;
 use crate::loader::{Definition, Loader, Space};
 use crate::model::{
@@ -214,8 +214,15 @@ impl Builder {
                     t if t.derives_from(AtomicType::String) => Facet { value: WhiteSpace::Collapse, fixed: false },
                     _ => Facet { value: WhiteSpace::Collapse, fixed: true },
                 };
+                let (min, max) = t.integer_bounds();
+                let bound = |value: Option<i128>| {
+                    let value = AtomicValue::Integer(Integer::from_i128(value?), AtomicType::Integer);
+                    Some(Facet { value: Bound { value, inclusive: true }, fixed: false })
+                };
                 let facets = Facets {
                     white_space: Some(white_space),
+                    min: bound(min),
+                    max: bound(max),
                     fraction_digits: t.is_integer().then_some(Facet { value: 0, fixed: true }),
                     timezone: (*t == AtomicType::DateTimeStamp)
                         .then_some(Facet { value: Timezone::Required, fixed: true }),
@@ -394,7 +401,16 @@ impl Builder {
             },
             Space::Group => self.group(name).map(|_| ()),
             Space::AttributeGroup => self.attribute_group(name),
-            Space::Notation => Ok(()),
+            Space::Notation => {
+                // §3.14.1: one of the identifiers is required.
+                match self.loader.definitions.get(&(space, name.clone())).map(|d| &d.node) {
+                    Some(n) if n.attribute(None, "public").is_none() && n.attribute(None, "system").is_none() => {
+                        let message = "a notation needs a public or a system identifier";
+                        Err(schema_error("n-props-correct.1", message, n))
+                    }
+                    _ => Ok(()),
+                }
+            }
         }
     }
 

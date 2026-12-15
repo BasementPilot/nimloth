@@ -2,3 +2,5 @@
 # Official W3C QT3 test suite checkout (fetched manually, never committed).
 /tests/conformance/qt3tests/
 /tests/conformance/reports/
+# W3C XML Schema test suite checkout (fetched manually, never committed).
+/tests/conformance/xsdtests/

@@ -223,6 +223,19 @@ mod tests {
         for bad in ["a*?", "(?:a)", "(a)\\1", "\\$", "a**", "(", "["] {
             assert!(SchemaPattern::new(bad).is_err(), "{bad}");
         }
+        // Hyphens in character classes (XSD 1.1 Part 2 §G.4.1).
+        assert!(m("[-a]+", "a-") && m("[a-]+", "a-") && m("[a-c-]+", "b-"));
+        assert!(m("[a\\-c]+", "a-c") && !m("[a\\-c]+", "b") && m("[--[a]]", "-"));
+        for bad in ["[--a]", "[+--]", "[a--]", "[a--c]"] {
+            assert!(SchemaPattern::new(bad).is_err(), "{bad}");
+        }
+        // Block names of Unicode 3.1, and unknown ones, which match anything
+        // (§G.4.2.3 and §G.4.2.4).
+        assert!(m("\\p{IsGreek}", "\u{3B1}") && !m("\\p{IsGreek}", "a"));
+        assert!(m("\\p{IsCombiningMarksforSymbols}", "\u{20D0}"));
+        assert!(m("\\p{IsPrivateUse}", "\u{E000}") && m("\\p{IsPrivateUse}", "\u{100000}"));
+        assert!(m("\\p{IsNoSuchBlock}+", "a\u{3B1}"));
+        assert!(Regex::compile("\\p{IsNoSuchBlock}", "").is_err());
     }
 
     fn error(p: &str, flags: &str) -> String {

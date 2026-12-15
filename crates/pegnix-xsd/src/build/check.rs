@@ -52,8 +52,7 @@ impl Builder {
                 self.limited(|work| Model::new(&self.schema, &content, work))
             };
             if let (Some(own), Some(previous)) = (model(own)?, model(previous)?) {
-                let problem =
-                    self.limited(|work| check_restriction(&self.schema, &own, &previous, &|_, _| None, work))?;
+                let problem = self.limited(|work| check_restriction(&self.schema, &own, &previous, None, work))?;
                 if let Some(problem) = problem {
                     let message = format!("the group is not a restriction of the one it redefines: {problem}");
                     return Err(schema_error("src-redefine.6.2.2", message, &node));
@@ -345,7 +344,7 @@ impl Builder {
                 }
                 if let (Some(a), Some(b)) = (&own.model, &base.model) {
                     let subsumes = |derived, base| self.subsumes(base, derived);
-                    let problem = self.limited(|work| check_restriction(&self.schema, a, b, &subsumes, work))?;
+                    let problem = self.limited(|work| check_restriction(&self.schema, a, b, Some(&subsumes), work))?;
                     if let Some(problem) = problem {
                         let message =
                             format!("the content model is not a restriction of that of the base type: {problem}");

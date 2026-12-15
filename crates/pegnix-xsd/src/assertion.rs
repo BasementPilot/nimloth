@@ -1,21 +1,31 @@
 //! Assertions and type alternatives: the XPath parts of XSD 1.1
 //! (Part 1 §3.12, §3.13; Part 2 §4.3.13).
 
+use std::sync::{Arc, OnceLock};
+
+use pegnix_functions::Resources;
 use pegnix_xdm::{AtomicValue, Document, Error, Item, Node, QName, Result, Sequence};
 use pegnix_xpath::{CompiledExpression, DynamicContext, StaticContext, compile};
 
 /// A compiled test of `xs:assert`, `xs:assertion` or `xs:alternative`.
 pub(crate) struct Assertion {
     test: CompiledExpression,
-    /// The namespace bindings and default element namespace.
-    context: (Vec<(Option<String>, String)>, Option<String>),
+    context: TestContext,
+}
+
+/// What else the meaning of a test depends on.
+#[derive(PartialEq)]
+struct TestContext {
+    namespaces: Vec<(Option<String>, String)>,
+    default_namespace: Option<String>,
+    base_uri: Option<String>,
 }
 
 impl Assertion {
     /// Compiles `test` in the static context that `element`, the schema
     /// element carrying it, provides (§3.13.6.2). Only the
-    /// built-in types and, for assertions, `$value` are in scope; `base_uri` is not exposed to keep
-    /// schemas from reading files.
+    /// built-in types and, for assertions, `$value` are in scope. No
+    /// documents are available, so that schemas cannot read files.
     pub(crate) fn compile(
         test: &str,
         element: &Node,
@@ -32,12 +42,19 @@ impl Assertion {
             }
         }
         context.set_default_element_namespace(default_namespace);
+        let base_uri = element.base_uri();
+        context.set_base_uri(base_uri.as_deref());
         if has_value {
             context.declare_variable(QName::local("value"));
         }
         let mut bindings = element.in_scope_namespaces();
         bindings.sort();
-        Ok(Self { test: compile(test, &context)?, context: (bindings, default_namespace.map(str::to_owned)) })
+        // The base URI matters only for tests that can ask for it.
+        let base_uri =
+            base_uri.filter(|_| ["-uri", "collection", "doc", "json", "parse"].iter().any(|f| test.contains(f)));
+        let test = compile(test, &context)?;
+        let default_namespace = default_namespace.map(str::to_owned);
+        Ok(Self { test, context: TestContext { namespaces: bindings, default_namespace, base_uri } })
     }
 
     pub(crate) fn source(&self) -> &str {
@@ -53,6 +70,7 @@ impl Assertion {
         let mut context = DynamicContext::new();
         context.set_context_item(context_item);
         context.set_variable(QName::local("value"), value);
+        context.set_resources(resources());
         match self.test.evaluate(&context).and_then(|v| v.effective_boolean_value()) {
             Ok(holds) => Ok(holds),
             // A dynamic error means the test is not satisfied, except that
@@ -72,6 +90,16 @@ impl Assertion {
     pub(crate) fn holds_for_tree(&self, tree: &Document, values: &[AtomicValue]) -> Result<bool> {
         self.evaluate(Some(Item::Node(tree.root())), values.iter().cloned().map(Item::Atomic).collect())
     }
+}
+
+/// The default collection is empty (§3.13.4.1); there is nothing else.
+fn resources() -> Arc<Resources> {
+    static RESOURCES: OnceLock<Arc<Resources>> = OnceLock::new();
+    Arc::clone(RESOURCES.get_or_init(|| {
+        let mut resources = Resources::default();
+        resources.add_collection(None, Vec::new());
+        Arc::new(resources)
+    }))
 }
 
 /// Wraps an error in the schema's expression as a schema error.

@@ -15,7 +15,7 @@ use super::{
 };
 use crate::facets::values_key;
 use crate::identity::{self, Constraint, ConstraintKind};
-use crate::loader::{Space, attribute, derivations, token};
+use crate::loader::{Definition, Space, attribute, derivations, token};
 use crate::model::{
     ANY_SIMPLE_TYPE, ANY_TYPE, Alternative, AttributeDecl, AttributeId, AttributeUse, Derivations, ElementId, Particle,
     Term, TypeId, ValueConstraint,
@@ -278,8 +278,7 @@ impl Builder {
                         let message = "a redefined group must refer to itself exactly once";
                         return Err(schema_error("src-redefine.6.1.2", message, node));
                     }
-                    let scope = self.scope_of(Space::Group, &name, &r.previous);
-                    self.group_definition(&r.previous.node, &scope)?
+                    self.redefined_group(&name, &r.previous)?
                 } else {
                     if !self.loader.definitions.contains_key(&(Space::Group, name.clone())) {
                         return Err(self.not_found("model group", &name, node));
@@ -380,13 +379,21 @@ impl Builder {
             None => {}
         }
         self.groups.insert(name.clone(), None);
-        let scope = self.scope_of(Space::Group, name, &definition);
+        let particle = self.redefined_group(name, &definition)?;
+        self.groups.insert(name.clone(), Some(particle.clone()));
+        Ok(particle)
+    }
+
+    /// Reads a group definition and, if it is a redefinition, the ones
+    /// before it, which have to satisfy the constraints as well.
+    fn redefined_group(&mut self, name: &QName, definition: &Definition) -> Result<Particle> {
+        self.check_stack()?;
+        let scope = self.scope_of(Space::Group, name, definition);
         let particle = self.group_definition(&definition.node, &scope)?;
         if let Some(r) = &scope.redefinition {
             match r.used.get() {
                 0 => {
-                    let inner = self.scope_of(Space::Group, name, &r.previous);
-                    let previous = self.group_definition(&r.previous.node, &inner)?;
+                    let previous = self.redefined_group(name, &r.previous)?;
                     self.group_restrictions.push((particle.clone(), previous, definition.node.clone()));
                 }
                 1 => {}
@@ -396,7 +403,6 @@ impl Builder {
                 }
             }
         }
-        self.groups.insert(name.clone(), Some(particle.clone()));
         Ok(particle)
     }
 
@@ -764,8 +770,17 @@ impl Builder {
     /// Reads the global attribute group `name` to check it.
     pub(super) fn attribute_group(&mut self, name: &QName) -> Result<()> {
         let key = (Space::AttributeGroup, name.clone());
-        let Some(definition) = self.loader.definitions.get(&key).cloned() else { return Ok(()) };
-        let scope = self.scope_of(Space::AttributeGroup, name, &definition);
+        let mut current = self.loader.definitions.get(&key).cloned();
+        // Earlier redefinitions have to satisfy the constraints as well.
+        while let Some(definition) = current {
+            self.attribute_group_definition(name, &definition)?;
+            current = definition.redefines.map(|previous| *previous);
+        }
+        Ok(())
+    }
+
+    fn attribute_group_definition(&mut self, name: &QName, definition: &Definition) -> Result<()> {
+        let scope = self.scope_of(Space::AttributeGroup, name, definition);
         let set = self.attribute_set(&definition.node, &scope, false)?;
         let Some(r) = &scope.redefinition else { return Ok(()) };
         let references = schema_children(&definition.node)

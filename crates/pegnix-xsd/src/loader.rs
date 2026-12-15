@@ -1,11 +1,14 @@
 //! Assembling schema documents: include, import, redefine, override and
 //! conditional inclusion (XSD 1.1 Part 1 §4.2).
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use pegnix_xdm::atomic::Decimal;
 use pegnix_xdm::chars::collapse_whitespace;
 use pegnix_xdm::{Document, DocumentBuilder, Error, Node, NodeKind, QName, Result, namespaces, uri};
+use pegnix_xml::serialize_node;
 
 use crate::model::Derivations;
 use crate::syntax::{check_document, is_schema_element, local, schema_children, schema_error};
@@ -31,6 +34,8 @@ pub(crate) struct SchemaDocument {
     pub final_default: Derivations,
     /// Namespaces that may be referred to.
     pub visible: HashSet<Option<String>>,
+    /// The documents it includes, redefines or overrides.
+    parts: Vec<usize>,
 }
 
 /// The symbol spaces of global components.
@@ -85,6 +90,8 @@ struct Override {
     space: Space,
     name: String,
     node: Node,
+    /// The namespaces that the overriding document imports.
+    visible: Rc<HashSet<Option<String>>>,
 }
 
 #[derive(Default)]
@@ -95,7 +102,10 @@ pub(crate) struct Loader {
     pub order: Vec<(Space, QName)>,
     /// Schema locations that could not be resolved, for error messages.
     pub unresolved: Vec<String>,
-    loaded: HashSet<String>,
+    /// The index of each document that was read.
+    loaded: HashMap<String, usize>,
+    /// Documents from files by location in lower case.
+    files: HashMap<String, Vec<Document>>,
     /// Overrides that replaced something.
     used: HashSet<Node>,
     depth: usize,
@@ -216,6 +226,9 @@ fn is_included(node: &Node) -> Result<bool> {
         let Some(value) = get(name) else { return Ok(None) };
         let mut out = Vec::new();
         for word in value.split(' ').filter(|w| !w.is_empty()) {
+            if !pegnix_xdm::chars::is_qname(word) {
+                return Err(schema_error("src-cip", format!("vc:{name}: '{word}' is not a QName"), node));
+            }
             let (prefix, local) = word.split_once(':').map_or((None, word), |(p, l)| (Some(p), l));
             let uri = node.lookup_namespace(prefix);
             if prefix.is_some() && uri.is_none() {
@@ -260,18 +273,18 @@ fn is_included(node: &Node) -> Result<bool> {
 impl Loader {
     /// Adds a schema document and everything it refers to.
     pub(crate) fn add(&mut self, source: &dyn Source, document: &Document) -> Result<()> {
-        self.load(source, document, None, &[])
+        self.load(source, document, None, &[]).map(|_| ())
     }
 
     /// `including`: the target namespace of the document that includes this
-    /// one (`Some(None)` if it has none).
+    /// one (`Some(None)` if it has none). Returns the index of the document.
     fn load(
         &mut self,
         source: &dyn Source,
         document: &Document,
         including: Option<Option<&str>>,
         overrides: &[Override],
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let Some(root) = document.root().children().find(|n| n.kind() == NodeKind::Element) else {
             return Err(schema_error("src-resolve", "the document is empty", &document.root()));
         };
@@ -294,10 +307,12 @@ impl Loader {
         let namespace = own_namespace.or_else(|| including.flatten().map(str::to_owned));
 
         // The same document with the same namespace and overrides is read once.
-        let identity = document.document_uri().map_or_else(|| format!("{:?}", root.identity()), str::to_owned);
+        let identity = self.identity(document).unwrap_or_else(|| format!("{:?}", root.identity()));
         let overriding: Vec<String> = overrides.iter().map(|o| format!("{:?}", o.node.identity())).collect();
-        if !self.loaded.insert(format!("{identity} {namespace:?} {overriding:?}")) {
-            return Ok(());
+        let index = self.documents.len();
+        match self.loaded.entry(format!("{identity} {namespace:?} {overriding:?}")) {
+            Entry::Occupied(known) => return Ok(*known.get()),
+            Entry::Vacant(entry) => _ = entry.insert(index),
         }
         self.depth += 1;
         if self.depth > MAX_NESTING {
@@ -305,7 +320,7 @@ impl Loader {
         }
         let included = apply_version_control(document)?;
         let Some(root) = included.root().children().find(|n| n.kind() == NodeKind::Element) else {
-            return Ok(());
+            return Ok(index);
         };
         check_document(&root)?;
         let qualified = |name: &str| token(&root, name).as_deref() == Some("qualified");
@@ -314,7 +329,6 @@ impl Loader {
         for import in schema_children(&root).iter().filter(|c| is_schema_element(c, "import")) {
             visible.insert(attribute(import, "namespace"));
         }
-        let index = self.documents.len();
         self.documents.push(SchemaDocument {
             namespace: namespace.clone(),
             chameleon,
@@ -333,13 +347,14 @@ impl Loader {
             ),
             visible,
             root: root.clone(),
+            parts: Vec::new(),
         });
         for child in schema_children(&root) {
             match local(&child).as_str() {
-                "include" => self.include(source, &child, &namespace, overrides)?,
+                "include" => self.include(source, &child, &namespace, index, overrides)?,
                 "import" => self.import(source, &child, &namespace)?,
                 "redefine" => self.redefine(source, &child, &namespace, index, overrides)?,
-                "override" => self.override_schema(source, &child, &namespace, overrides)?,
+                "override" => self.override_schema(source, &child, &namespace, index, overrides)?,
                 element => {
                     if let Some(space) = Space::of(element) {
                         self.define(space, &child, &namespace, index, overrides)?;
@@ -348,7 +363,28 @@ impl Loader {
             }
         }
         self.depth -= 1;
-        Ok(())
+        Ok(index)
+    }
+
+    /// The location of a document. Where file names are not case sensitive
+    /// several locations lead to the same file, so one that only differs
+    /// in case and has the same content counts as the same.
+    fn identity(&mut self, document: &Document) -> Option<String> {
+        let uri = document.document_uri()?;
+        if !uri.starts_with("file:") {
+            return Some(uri.to_owned());
+        }
+        let known = self.files.entry(uri.to_ascii_lowercase()).or_default();
+        let same = |d: &&Document| {
+            d.document_uri() == Some(uri)
+                || (d.node_count() == document.node_count()
+                    && serialize_node(&d.root()) == serialize_node(&document.root()))
+        };
+        if let Some(uri) = known.iter().find(same).and_then(Document::document_uri) {
+            return Some(uri.to_owned());
+        }
+        known.push(document.clone());
+        Some(uri.to_owned())
     }
 
     fn define(
@@ -360,10 +396,11 @@ impl Loader {
         overrides: &[Override],
     ) -> Result<()> {
         let name = token(node, "name").unwrap_or_default();
-        let mut node = node.clone();
+        let (mut node, mut document) = (node.clone(), document);
         if let Some(o) = overrides.iter().find(|o| o.space == space && o.name == name) {
             self.used.insert(o.node.clone());
             node = o.node.clone();
+            document = self.overridden(document, &o.visible);
         }
         let name = QName::new(namespace.as_deref(), &name);
         let key = (space, name.clone());
@@ -377,6 +414,56 @@ impl Loader {
         self.definitions.insert(key.clone(), Definition { node, document, redefines: None });
         self.order.push(key);
         Ok(())
+    }
+
+    /// The document whose properties apply to a replaced definition: the
+    /// overridden one, with the imports of the overriding one (W3C bug
+    /// 17574: without those, the replacement could not use them).
+    fn overridden(&mut self, document: usize, imports: &HashSet<Option<String>>) -> usize {
+        let Some(d) = self.documents.get(document) else { return document };
+        if imports.is_subset(&d.visible) {
+            return document;
+        }
+        let copy = SchemaDocument {
+            root: d.root.clone(),
+            namespace: d.namespace.clone(),
+            visible: d.visible.union(imports).cloned().collect(),
+            parts: vec![document],
+            ..*d
+        };
+        self.documents.push(copy);
+        self.documents.len() - 1
+    }
+
+    /// Whether the document `part` is `whole` or belongs to it through
+    /// include, redefine and override.
+    fn is_part_of(&self, part: usize, whole: usize) -> bool {
+        let mut seen = HashSet::from([whole]);
+        let mut pending = vec![whole];
+        while let Some(index) = pending.pop() {
+            if index == part {
+                return true;
+            }
+            let parts = self.documents.get(index).map_or(&[][..], |d| &d.parts);
+            pending.extend(parts.iter().filter(|p| seen.insert(**p)));
+        }
+        false
+    }
+
+    /// Reads a document that is part of the one at `index`.
+    fn load_part(
+        &mut self,
+        source: &dyn Source,
+        document: &Document,
+        namespace: &Option<String>,
+        index: usize,
+        overrides: &[Override],
+    ) -> Result<usize> {
+        let part = self.load(source, document, Some(namespace.as_deref()), overrides)?;
+        if let Some(d) = self.documents.get_mut(index) {
+            d.parts.push(part);
+        }
+        Ok(part)
     }
 
     fn resolve(&mut self, source: &dyn Source, node: &Node, location: &str) -> Option<Result<Document>> {
@@ -396,11 +483,12 @@ impl Loader {
         source: &dyn Source,
         node: &Node,
         namespace: &Option<String>,
+        index: usize,
         overrides: &[Override],
     ) -> Result<()> {
         let location = token(node, "schemaLocation").unwrap_or_default();
         match self.resolve(source, node, &location) {
-            Some(document) => self.load(source, &document?, Some(namespace.as_deref()), overrides),
+            Some(document) => self.load_part(source, &document?, namespace, index, overrides).map(|_| ()),
             // §4.2.3: it is not an error if the location does not resolve.
             None => Ok(()),
         }
@@ -408,6 +496,9 @@ impl Loader {
 
     fn import(&mut self, source: &dyn Source, node: &Node, namespace: &Option<String>) -> Result<()> {
         let imported = attribute(node, "namespace");
+        if imported.as_deref() == Some("") {
+            return Err(schema_error("src-import.1", "the empty string is not a namespace name", node));
+        }
         if imported == *namespace {
             let message = match &imported {
                 Some(n) => format!("a schema cannot import its own target namespace {n}"),
@@ -428,7 +519,7 @@ impl Loader {
                 return Err(schema_error("src-import.3", message, node));
             }
         }
-        self.load(source, &document, None, &[])
+        self.load(source, &document, None, &[]).map(|_| ())
     }
 
     fn redefine(
@@ -441,14 +532,14 @@ impl Loader {
     ) -> Result<()> {
         let location = token(node, "schemaLocation").unwrap_or_default();
         let children = schema_children(node);
-        match self.resolve(source, node, &location) {
-            Some(document) => self.load(source, &document?, Some(namespace.as_deref()), overrides)?,
+        let redefined = match self.resolve(source, node, &location) {
+            Some(document) => self.load_part(source, &document?, namespace, index, overrides)?,
             None if children.is_empty() => return Ok(()),
             None => {
                 let message = format!("the redefined schema {location} cannot be found");
                 return Err(schema_error("src-redefine.2", message, node));
             }
-        }
+        };
         for child in children {
             let Some(space) = Space::of(&local(&child)) else { continue };
             let name = QName::new(namespace.as_deref(), &token(&child, "name").unwrap_or_default());
@@ -458,6 +549,12 @@ impl Loader {
             };
             if same_definition(&previous.node, &child) {
                 continue;
+            }
+            // Only definitions of the redefined schema can be replaced, not
+            // another redefinition of them.
+            if !self.is_part_of(previous.document, redefined) {
+                let message = format!("the {} {} is redefined twice", space.describe(), name.readable());
+                return Err(schema_error("sch-props-correct.2", message, &child));
             }
             if local(&previous.node) != local(&child) {
                 let message = format!("{} is redefined as a different kind of component", name.readable());
@@ -474,21 +571,28 @@ impl Loader {
         source: &dyn Source,
         node: &Node,
         namespace: &Option<String>,
+        index: usize,
         outer: &[Override],
     ) -> Result<()> {
         // Overrides of this document apply to its own replacements too and
         // take precedence over them (§4.2.5, Appendix F.2).
         let mut overrides: Vec<Override> = outer.to_vec();
+        let visible = Rc::new(self.documents.get(index).map(|d| d.visible.clone()).unwrap_or_default());
+        let mut own: HashSet<(Space, String)> = HashSet::new();
         for child in schema_children(node) {
             let Some(space) = Space::of(&local(&child)) else { continue };
             let name = token(&child, "name").unwrap_or_default();
+            if !own.insert((space, name.clone())) {
+                let message = format!("the {} {name} is overridden twice", space.describe());
+                return Err(schema_error("sch-props-correct.2", message, &child));
+            }
             if !outer.iter().any(|o| o.space == space && o.name == name) {
-                overrides.push(Override { space, name, node: child });
+                overrides.push(Override { space, name, node: child, visible: Rc::clone(&visible) });
             }
         }
         let location = token(node, "schemaLocation").unwrap_or_default();
         match self.resolve(source, node, &location) {
-            Some(document) => self.load(source, &document?, Some(namespace.as_deref()), &overrides),
+            Some(document) => self.load_part(source, &document?, namespace, index, &overrides).map(|_| ()),
             None if schema_children(node).is_empty() => Ok(()),
             None => {
                 let message = format!("the overridden schema {location} cannot be found");

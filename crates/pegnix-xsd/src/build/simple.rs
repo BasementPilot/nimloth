@@ -91,8 +91,7 @@ impl Builder {
         node: &Node,
     ) -> Result<TypeDef> {
         let base_xdm = self.xdm(base);
-        let special = matches!(base_xdm.variety, Variety::AnySimple | Variety::Atomic(AtomicType::AnyAtomic));
-        if special {
+        if is_special(&base_xdm) {
             let message = format!("{} cannot be restricted by a user-defined type", base_xdm.describe());
             return Err(schema_error("cos-st-restricts.1.1", message, node));
         }
@@ -140,7 +139,7 @@ impl Builder {
         };
         let item_xdm = self.xdm(item);
         self.check_notation(&item_xdm, node)?;
-        if !is_list_item(&item_xdm) {
+        if is_special(&item_xdm) || !is_list_item(&item_xdm) {
             let message = format!("{} cannot be the item type of a list", item_xdm.describe());
             return Err(schema_error("cos-st-restricts.2.1", message, node));
         }
@@ -178,7 +177,7 @@ impl Builder {
         for member in &members {
             let xdm = self.xdm(*member);
             self.check_notation(&xdm, node)?;
-            if matches!(xdm.variety, Variety::AnySimple) {
+            if is_special(&xdm) {
                 let message = format!("{} cannot be a member of a union", xdm.describe());
                 return Err(schema_error("cos-st-restricts.3.1", message, node));
             }
@@ -358,6 +357,19 @@ impl Builder {
                 return Err(schema_error(&format!("{facet}-valid-restriction"), message, node));
             }
         }
+        // The other bound of the base type must leave something over
+        // (Part 2 §4.3.7.3 to §4.3.10.3).
+        if let Some(b) = if is_min { &base.max } else { &base.min } {
+            let possible = match schema_order(&value, &b.value.value) {
+                Some(Ordering::Equal) => inclusive && b.value.inclusive,
+                Some(o) => o == if is_min { Ordering::Less } else { Ordering::Greater },
+                None => false,
+            };
+            if !possible {
+                let message = format!("{facet} {text} excludes every value of the base type");
+                return Err(schema_error(&format!("{facet}-valid-restriction"), message, node));
+            }
+        }
         let bound = Some(Facet { value: Bound { value, inclusive }, fixed });
         if is_min {
             out.min = bound;
@@ -366,6 +378,12 @@ impl Builder {
         }
         Ok(())
     }
+}
+
+/// The special types `xs:anySimpleType` and `xs:anyAtomicType`, which
+/// user-defined simple types cannot be built from (§3.16.6.2).
+pub(super) fn is_special(ty: &SchemaType) -> bool {
+    matches!(ty.variety, Variety::AnySimple | Variety::Atomic(AtomicType::AnyAtomic))
 }
 
 /// Whether the definition is one of the specification, not user-defined.
