@@ -21,7 +21,7 @@ use crate::identity::{self, Constraint, ConstraintKind};
 use crate::loader::{ComponentKind, Definition, attribute, derivations, token};
 use crate::model::{
     ANY_SIMPLE_TYPE, ANY_TYPE, Alternative, AttributeDecl, AttributeId, AttributeUse, Derivations, ElementId, Particle,
-    Term, TypeId, ValueConstraint,
+    Term, TypeId, ValueConstraint, ValueName,
 };
 use crate::syntax::{is_schema_element, local, schema_children, schema_error};
 use crate::wildcard::{Namespace, NamespaceSet, Process, Wildcard};
@@ -85,14 +85,16 @@ impl Builder<'_> {
                 node,
             )
         })?;
-        let prefixes = values.iter().filter_map(|v| match v.plain() {
-            AtomicValue::QName(q) | AtomicValue::Notation(q) => {
-                Some((q.prefix()?.to_owned(), q.namespace()?.to_owned()))
-            }
+        let names = values.iter().enumerate().filter_map(|(index, v)| match v.plain() {
+            AtomicValue::QName(q) | AtomicValue::Notation(q) => Some(ValueName {
+                index,
+                prefix: q.prefix().map(str::to_owned),
+                namespace: q.namespace().unwrap_or_default().to_owned(),
+            }),
             _ => None,
         });
-        let prefixes = prefixes.collect();
-        Ok(ValueConstraint { fixed, text, key: values_key(&values), prefixes })
+        let names = names.collect();
+        Ok(ValueConstraint { fixed, text, key: values_key(&values), names })
     }
 
     /// The `default` or `fixed` attribute.

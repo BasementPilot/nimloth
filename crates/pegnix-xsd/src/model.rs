@@ -76,8 +76,18 @@ pub(crate) struct ValueConstraint {
     pub text: String,
     /// Key of the typed value.
     pub key: String,
-    /// The prefixes of the QNames in the value, with their namespaces.
-    pub prefixes: Vec<(String, String)>,
+    /// The QNames in the value.
+    pub names: Vec<ValueName>,
+}
+
+/// A QName in a default value.
+#[derive(Clone)]
+pub(crate) struct ValueName {
+    /// The item of the list that it is, or 0.
+    pub index: usize,
+    pub prefix: Option<String>,
+    /// Empty for none.
+    pub namespace: String,
 }
 
 impl ValueConstraint {

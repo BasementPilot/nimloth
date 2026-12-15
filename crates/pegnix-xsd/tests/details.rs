@@ -5,7 +5,7 @@ mod common;
 
 use common::{bad, doc, no, ok, schema, wrap_t};
 use pegnix_xdm::{AtomicValue, Document, Node};
-use pegnix_xsd::ValidationOptions;
+use pegnix_xsd::{Schema, ValidationOptions};
 
 const XSI: &str = "xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns:xs='http://www.w3.org/2001/XMLSchema'";
 
@@ -335,13 +335,20 @@ fn default_qnames_declare_their_prefixes() {
     no(&s, "<a><c>p:z</c></a>", "cvc-datatype-valid");
     no(&s, "<a><b>p:z</b></a>", "cvc-datatype-valid");
     no(&s, "<a q='p:z'/>", "cvc-attribute.3");
-    // A prefix with another meaning cannot be declared again.
-    let fails = |text: &str| {
-        let e = s.assess(&doc(text), &ValidationOptions::default()).unwrap_err();
-        assert!(e.is("PGNX0002") || e.to_string().contains("PGNX0002"), "{e}");
-    };
-    fails("<a xmlns:p='urn:other'/>");
-    fails("<a q='a' l=''><b xmlns:p='urn:other'/></a>");
+    // A prefix with another meaning cannot be declared again: another one is
+    // used, which the document may have already.
+    let d = ok(&s, "<a xmlns:p='urn:other'><b/></a>");
+    assert_eq!(value(&d, "a/@q"), "ns0:x=urn:p");
+    assert_eq!(value(&d, "a/@l"), "ns0:v=urn:p ns0:w=urn:p");
+    assert_eq!(value(&d, "a/b"), "ns0:y=urn:p");
+    assert_eq!(first(&d.root()).lookup_namespace(Some("p")).as_deref(), Some("urn:other"));
+    assert_eq!(first(&d.root()).attribute(None, "l").unwrap().string_value(), "ns0:v ns0:w");
+    let d = ok(&s, "<a q='a' l='' xmlns:ns0='urn:0' xmlns:o='urn:p'><b xmlns:p='urn:other'/></a>");
+    assert_eq!(value(&d, "a/b"), "o:y=urn:p");
+    let d = ok(&s, "<a xmlns:ns0='urn:0' xmlns:p='urn:other' l=''/>");
+    assert_eq!(value(&d, "a/@q"), "ns1:x=urn:p");
+    let d = ok(&s, "<?xml version='1.1'?><a xmlns:p='urn:p' q='p:a' l=''><b xmlns:p=''/></a>");
+    assert_eq!(value(&d, "a/b"), "ns0:y=urn:p");
     assert_eq!(value(&ok(&s, "<a xmlns:p='urn:other' q='p:z' l=''/>"), "a/@q"), "p:z=urn:other");
     assert_eq!(value(&ok(&s, "<a><m/></a>"), "a/m"), "text");
 
@@ -353,14 +360,65 @@ fn default_qnames_declare_their_prefixes() {
          </xs:schema>",
     );
     for text in ["<a xmlns='urn:t'/>", "<ns0:a xmlns:ns0='urn:t'/>", "<p:a xmlns:p='urn:t'/>"] {
-        let assessed = s.assess(&doc(text), &ValidationOptions::default());
-        if text.starts_with("<p:") {
-            assert!(assessed.is_err());
-            continue;
-        }
-        let d = assessed.unwrap().into_document().unwrap();
+        let d = ok(&s, text);
         let g = first(&d.root()).attribute(Some("urn:t"), "g").unwrap();
         assert!(g.name().unwrap().prefix().is_some());
         assert!(matches!(g.typed_value().unwrap()[0].plain(), AtomicValue::QName(q) if q.namespace() == Some("urn:p")));
     }
+}
+
+#[test]
+fn default_qnames_in_other_namespaces() {
+    let t = |body: &str| {
+        schema(&format!(
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns='urn:d' xmlns:p='urn:p'>
+               <xs:notation name='n' public='n'/>
+               <xs:simpleType name='any'><xs:union memberTypes='xs:int xs:QName xs:string'/></xs:simpleType>{body}</xs:schema>"
+        ))
+    };
+    let names = |node: &Node| {
+        let values = node.typed_value().unwrap();
+        let name = |v: &AtomicValue| match v.plain() {
+            AtomicValue::QName(q) => format!("{{{}}}{}", q.namespace().unwrap_or(""), q.local_name()),
+            v => v.string_value(),
+        };
+        values.iter().map(name).collect::<Vec<_>>().join(" ")
+    };
+    let fails = |s: &Schema, text: &str| {
+        let e = s.assess(&doc(text), &ValidationOptions::default()).unwrap_err();
+        assert!(e.to_string().contains("PGNX0002"), "{e}");
+    };
+    // Without a prefix, the name is in the default namespace of the schema.
+    let s = t("<xs:element name='a' type='xs:QName' default='x'/>");
+    for text in ["<a/>", "<a xmlns:ns0='urn:0'/>", "<a xmlns:q='urn:d'/>"] {
+        assert_eq!(names(&first(&ok(&s, text).root())), "{urn:d}x", "{text}");
+    }
+    // Only the names among the items change.
+    let s = t("<xs:element name='a' default='1 p:x 2 y p:'><xs:simpleType><xs:list>
+                 <xs:simpleType><xs:union memberTypes='xs:int xs:QName xs:string'/></xs:simpleType>
+               </xs:list></xs:simpleType></xs:element>");
+    let d = ok(&s, "<a xmlns:p='urn:other'/>");
+    assert_eq!(names(&first(&d.root())), "1 {urn:p}x 2 {urn:d}y p:");
+    assert_eq!(d.root().string_value(), "1 ns0:x 2 ns1:y p:");
+    // A name without a namespace cannot be written where there is a default
+    // one, nor can one where a pattern wants the prefix.
+    let s = schema(
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:t'>
+           <xs:element name='a' type='xs:QName' default='x'/></xs:schema>",
+    );
+    fails(&s, "<a xmlns='urn:t'/>");
+    assert_eq!(names(&first(&ok(&s, "<t:a xmlns:t='urn:t'/>").root())), "{}x");
+    let pattern =
+        "<xs:simpleType><xs:restriction base='xs:QName'><xs:pattern value='p:.*'/></xs:restriction></xs:simpleType>";
+    let s = t(&format!("<xs:element name='a' default='p:x'>{pattern}</xs:element>
+        <xs:element name='b'><xs:complexType><xs:attribute name='c' default='p:x'>{pattern}</xs:attribute></xs:complexType></xs:element>"));
+    assert_eq!(names(&first(&ok(&s, "<a/>").root())), "{urn:p}x");
+    fails(&s, "<a xmlns:p='urn:other'/>");
+    fails(&s, "<b xmlns:p='urn:other'/>");
+    // The type given by xsi:type does not allow the value at all.
+    let s = t("<xs:element name='a' type='xs:QName' default='p:x'/>
+        <xs:simpleType name='q'><xs:restriction base='xs:QName'><xs:pattern value='q:.*'/></xs:restriction></xs:simpleType>");
+    let instance = "xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='q'";
+    no(&s, &format!("<a {instance}/>"), "cvc-datatype-valid");
+    no(&s, &format!("<a {instance} xmlns:p='urn:other'/>"), "cvc-datatype-valid");
 }

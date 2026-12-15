@@ -102,7 +102,7 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Documents in EBCDIC and in encodings with several bytes for a character, such as Shift_JIS, EUC-JP and GB18030 | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | F2 |
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than German, English, French, Italian and Spanish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | F3 |
-| A defaulted `xs:QName` or `xs:NOTATION` value whose prefix means something else in the document | `PGNX0002` in validation | Left open by XSD 1.1 | F4 |
+| A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
 | Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | E |
 | `fn:transform`, `fn:load-xquery-module` | `FOXT0004`, `FOQM0006` | Yes, optional | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | E |
@@ -173,8 +173,9 @@ automaton, and the schema reader with the schema for schema documents.
 - The prefix of a defaulted `xs:QName` or `xs:NOTATION` value is declared on the
   element if the document does not declare it (Structures leaves this open). If
   it has another meaning in the document, or the value has no prefix and the
-  default namespace differs, validation raises `PGNX0002`, as the value of the
-  schema cannot be written there.
+  default namespace differs, the value gets another prefix for its namespace:
+  one that the document has, or a new one. So the string value can differ from
+  the schema, but the typed value does not.
 - An `xs:assert` without `test` is an error, as is the circular
   substitution group that XSD 1.0 already forbade.
 - Limits (`PGNX0001`): 1,000 derivation steps, 200 nested schema documents,

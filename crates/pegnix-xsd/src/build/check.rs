@@ -157,7 +157,7 @@ impl Builder<'_> {
                     fixed: pending.fixed,
                     key: values_key(&[pegnix_xdm::AtomicValue::string(pending.text.as_str())]),
                     text: pending.text,
-                    prefixes: Vec::new(),
+                    names: Vec::new(),
                 },
             };
             self.schema.elements[pending.element.index()].value = Some(value);

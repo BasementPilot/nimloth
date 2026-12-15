@@ -9,6 +9,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   windows-874, windows-1250 to 1258, KOI8-R, KOI8-U, TIS-620 and the code pages
   437, 850, 852 and 866.
 
+### Changed (default values of schemas)
+- A defaulted `xs:QName` or `xs:NOTATION` value whose prefix or default namespace
+  means something else in the document gets another prefix, instead of raising
+  `PGNX0002`.
+
 ### Fixed (document type declarations)
 - What follows the end of a declaration or the start of a conditional section in a
   parameter entity is read, instead of raising `PGNX0002`.

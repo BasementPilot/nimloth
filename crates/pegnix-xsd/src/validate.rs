@@ -5,6 +5,7 @@
 //! constraints and assertions need the typed values of whole subtrees, so
 //! they run on the finished copy, and only if everything else is valid.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -24,6 +25,7 @@ use crate::facets::values_key;
 use crate::identity;
 use crate::model::{
     ANY_TYPE, AttributeId, Components, ContentType, Derivations, ElementId, TypeId, TypeKind, ValueConstraint,
+    ValueName,
 };
 use crate::wildcard::Process;
 
@@ -164,6 +166,8 @@ struct Frame {
     text: String,
     has_elements: bool,
     inherited: Inherited,
+    /// The default value with the prefixes of the copy, if it has others.
+    default: Option<String>,
     /// Namespaces declared in the copy for default values.
     added: Declarations,
 }
@@ -600,6 +604,7 @@ impl Validator<'_> {
             text: String::new(),
             has_elements: false,
             inherited,
+            default: None,
             added: Vec::new(),
         })
     }
@@ -634,18 +639,17 @@ impl Validator<'_> {
         }
         let content = declaration.and_then(|d| schema.element(d).value.as_ref()).filter(|v| {
             let has_content = |n: Node| matches!(n.kind(), NodeKind::Element | NodeKind::Text);
-            !v.prefixes.is_empty() && !nilled && !node.children().any(has_content)
+            !v.names.is_empty() && !nilled && !node.children().any(has_content)
         });
         // Default values may need namespace declarations, for the names of
         // attributes (namespace fixup, §3.4.5.1) and for the prefixes of
         // QNames, where it is implementation-dependent (§3.3.5.3).
         // Collecting what is in scope is expensive, defaults are rare.
-        let mut needed: Vec<&(String, String)> = Vec::new();
-        for value in defaults.iter().map(|(_, v, _)| *v).chain(content) {
-            for binding in &value.prefixes {
-                if node.lookup_namespace_within(Some(&binding.0), self.budget)?.is_none() {
-                    needed.push(binding);
-                }
+        let mut needed: Vec<&ValueName> = Vec::new();
+        for name in defaults.iter().map(|(_, v, _)| *v).chain(content).flat_map(|v| &v.names) {
+            let bound = node.lookup_namespace_within(name.prefix.as_deref(), self.budget)?;
+            if bound.unwrap_or_default() != name.namespace {
+                needed.push(name);
             }
         }
         let mut scope: Declarations = Vec::new();
@@ -657,17 +661,24 @@ impl Validator<'_> {
             self.budget.spend_items(scope.len())?;
         }
         let known = scope.len();
-        for (prefix, uri) in needed {
-            if !scope.iter().any(|(p, _)| p.as_ref() == Some(prefix)) {
-                scope.push((Some(prefix.clone()), uri.clone()));
+        // Prefixes of values stay as they are, if possible.
+        let other = !needed.is_empty();
+        for name in needed {
+            self.budget.spend_items(scope.len())?;
+            if name.prefix.is_some() && !scope.iter().any(|(p, _)| *p == name.prefix) {
+                scope.push((name.prefix.clone(), name.namespace.clone()));
             }
         }
-        let defaults: Vec<(QName, AttributeId, &ValueConstraint, bool)> = defaults
-            .into_iter()
-            .map(|(id, value, inheritable)| {
-                (declare_prefix(&schema.attribute(id).name, &mut scope), id, value, inheritable)
-            })
-            .collect();
+        let content = match content.filter(|_| other) {
+            Some(value) => value_in_scope(value, &mut scope, self.budget)?,
+            None => None,
+        };
+        let mut renamed: Vec<(QName, AttributeId, &ValueConstraint, String, bool)> = Vec::new();
+        for (id, value, inheritable) in defaults {
+            let text = if other { value_in_scope(value, &mut scope, self.budget)? } else { None };
+            let name = declare_prefix(&schema.attribute(id).name, &mut scope);
+            renamed.push((name, id, value, text.unwrap_or_else(|| value.text.clone()), inheritable));
+        }
         let added = scope.split_off(known);
         let mut declarations: Vec<(Option<&str>, &str)> = node.namespace_declarations();
         declarations.extend(added.iter().map(|(p, u)| (p.as_deref(), u.as_str())));
@@ -685,24 +696,23 @@ impl Validator<'_> {
                 }
             }
         }
-        for (name, id, value, inheritable) in defaults {
-            self.builder.attribute(name.clone(), &value.text)?;
+        for (name, id, value, text, inheritable) in renamed {
+            self.builder.attribute(name.clone(), &text)?;
             let attribute = self.builder.last_node();
             let xdm = &schema.type_def(schema.attribute(id).ty).xdm;
             self.builder.annotate(attribute, xdm, false);
-            match xdm
-                .parse(&value.text, &ValueContext::new(&|p| resolve_default(node, &added, p, self.budget), self.budget))
+            match xdm.parse(&text, &ValueContext::new(&|p| resolve_default(node, &added, p, self.budget), self.budget))
             {
                 Ok(values) if values_key(&values) == value.key => {
                     self.record_values(&values, attribute, Some(handle), node);
                 }
-                // A QName whose prefix means something else here.
+                // A QName that cannot be written here.
                 Ok(_) => return Err(unresolvable_default(&name)),
                 Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
                 Err(_) => return Err(unresolvable_default(&name)),
             }
             if inheritable {
-                handed_down.push((name, value.text.clone()));
+                handed_down.push((name, text));
             }
         }
         let inherited = if handed_down.is_empty() {
@@ -749,6 +759,7 @@ impl Validator<'_> {
             text: String::new(),
             has_elements: false,
             inherited,
+            default: content,
             added,
         })
     }
@@ -855,7 +866,9 @@ impl Validator<'_> {
 
     fn close(&mut self, frame: Frame, parent: Option<NodeHandle>) -> Result<()> {
         let schema = self.schema;
-        let Frame { source: node, handle, ty, declaration, expect, text, has_elements, added, .. } = frame;
+        let Frame {
+            source: node, handle, ty, declaration, expect, text, has_elements, added, default: renamed, ..
+        } = frame;
         let constraint = declaration.and_then(|d| schema.element(d).value.as_ref());
         let is_empty = !has_elements && text.is_empty();
         match expect {
@@ -867,11 +880,11 @@ impl Validator<'_> {
                     None => resolve_prefix(&node, p, self.budget),
                 };
                 let context = ValueContext::new(&resolve, self.budget);
-                let text = default.map_or(text, |d| d.text.clone());
+                let text = default.map_or(text, |d| renamed.unwrap_or_else(|| d.text.clone()));
                 match ty.parse(&text, &context) {
                     Err(e) => {
                         let message = format!("the content is not valid: {}", message_of(e)?);
-                        if default.is_some_and(|d| d.prefixes.iter().any(|(p, _)| resolve(Some(p)).is_none())) {
+                        if default.is_some_and(|d| is_valid_in_schema(&ty, d, self.budget)) {
                             let name = node.name().cloned().unwrap_or_else(|| QName::local("element"));
                             return Err(unresolvable_default(&name));
                         }
@@ -981,9 +994,43 @@ fn resolve_default(node: &Node, added: &Declarations, prefix: Option<&str>, budg
 
 fn unresolvable_default(name: &QName) -> Error {
     Error::unsupported(format!(
-        "the default value of {} is a QName whose prefix has another meaning in the document",
+        "the default value of {} has a QName that cannot be written in this place of the document",
         name.readable()
     ))
+}
+
+/// Whether a default value is valid for the actual type with the namespaces
+/// of the schema document.
+fn is_valid_in_schema(ty: &Arc<SchemaType>, value: &ValueConstraint, budget: &WorkBudget) -> bool {
+    let resolve = |prefix: Option<&str>| {
+        let name = value.names.iter().find(|n| n.prefix.as_deref() == prefix);
+        name.map(|n| n.namespace.clone()).filter(|uri| !uri.is_empty())
+    };
+    !value.names.is_empty() && ty.parse(&value.text, &ValueContext::new(&resolve, budget)).is_ok()
+}
+
+/// The text of a default value with other prefixes where those of the schema
+/// document mean something else in `scope`; `None` if it stays the same. Names
+/// without a namespace cannot have a prefix and are left alone.
+fn value_in_scope(value: &ValueConstraint, scope: &mut Declarations, budget: &WorkBudget) -> Result<Option<String>> {
+    let mut items: Vec<Cow<'_, str>> = Vec::new();
+    for name in value.names.iter().filter(|n| !n.namespace.is_empty()) {
+        budget.spend_items(scope.len())?;
+        let bound = scope.iter().find(|(p, _)| *p == name.prefix).map(|(_, uri)| uri);
+        if bound == Some(&name.namespace) || name.prefix.as_deref() == Some("xml") {
+            continue;
+        }
+        if items.is_empty() {
+            budget.spend_text(value.text.len())?;
+            items = value.text.split_ascii_whitespace().map(Cow::Borrowed).collect();
+        }
+        if let Some(item) = items.get_mut(name.index) {
+            let local = item.split_once(':').map_or(item.as_ref(), |(_, local)| local);
+            let name = QName::with_prefix(name.prefix.as_deref(), Some(&name.namespace), local);
+            *item = Cow::Owned(declare_prefix(&name, scope).lexical());
+        }
+    }
+    Ok(if items.is_empty() { None } else { Some(items.join(" ")) })
 }
 
 /// Keeps the base URI of nodes that come from an external entity.
