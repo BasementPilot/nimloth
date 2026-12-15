@@ -66,5 +66,6 @@ fn is_foldable(ir: &Ir) -> bool {
 }
 
 fn is_timezone_dependent(item: &pegnix_xdm::Item) -> bool {
-    matches!(item, pegnix_xdm::Item::Atomic(pegnix_xdm::AtomicValue::DateTime(d, _)) if d.timezone().is_none())
+    matches!(item, pegnix_xdm::Item::Atomic(a)
+        if matches!(a.plain(), pegnix_xdm::AtomicValue::DateTime(d, _) if d.timezone().is_none()))
 }

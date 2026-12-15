@@ -18,6 +18,7 @@ use crate::qname::QName;
 /// Casting a string to `xs:QName` needs namespace bindings; use
 /// [`cast_string_to_qname`] for that case (this function raises `XPTY0117`).
 pub fn cast(value: &AtomicValue, target: AtomicType) -> Result<AtomicValue> {
+    let value = value.plain();
     if target == AtomicType::AnyAtomic {
         return Err(Error::new("XPST0080", "cannot cast to the abstract type xs:anyAtomicType"));
     }

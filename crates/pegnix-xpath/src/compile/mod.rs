@@ -249,10 +249,10 @@ impl Compiler<'_> {
             }
             ExprKind::TreatAs { expr, ty } => IrKind::TreatAs { expr: boxed(self.compile(expr)?), ty: ty.clone() },
             ExprKind::CastAs { expr, target, optional } => {
-                IrKind::Cast { expr: boxed(self.compile(expr)?), target: *target, optional: *optional }
+                IrKind::Cast { expr: boxed(self.compile(expr)?), target: target.clone(), optional: *optional }
             }
             ExprKind::CastableAs { expr, target, optional } => {
-                IrKind::Castable { expr: boxed(self.compile(expr)?), target: *target, optional: *optional }
+                IrKind::Castable { expr: boxed(self.compile(expr)?), target: target.clone(), optional: *optional }
             }
             _ => return Err(Error::new("XPST0003", "internal error: unexpected expression kind")),
         })
@@ -280,8 +280,8 @@ impl Compiler<'_> {
     fn function_call(&mut self, name: &QName, args: &[Expr]) -> Result<IrKind> {
         // Constructor functions for atomic types (§3.18.1.1 of XPath 3.1,
         // F&O §18): xs:T($arg) is equivalent to `$arg cast as xs:T?`.
-        if name.namespace() == Some(namespaces::XS) {
-            let target = Self::constructor_target(name);
+        let target = self.any_constructor_target(name);
+        if target.is_some() || name.namespace() == Some(namespaces::XS) {
             if let Some(target) = target {
                 if args.len() != 1 {
                     return Err(Error::new(

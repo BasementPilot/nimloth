@@ -17,6 +17,6 @@ mod document;
 mod handle;
 
 pub use axes::{Axis, AxisIter};
-pub use builder::{AttributeType, DocumentBuilder};
+pub use builder::{AttributeType, DocumentBuilder, NodeHandle};
 pub use document::{Document, NodeKind};
 pub use handle::Node;

@@ -9,8 +9,10 @@ use super::NodeKind;
 use super::axes::{Axis, AxisIter};
 use super::document::{Document, NONE, NodeData};
 use crate::atomic::AtomicValue;
+use crate::error::{Error, Result};
 use crate::namespaces;
 use crate::qname::QName;
+use crate::schema::{Content, SchemaType, Variety};
 
 /// A reference to a node: its tree and its index in that tree.
 ///
@@ -39,14 +41,15 @@ impl Node {
         Node::new(self.doc.clone(), id)
     }
 
-    /// Whether this is an ID attribute (`xml:id` or declared `ID`).
+    /// Whether this node is an ID (`dm:is-id`): an `xml:id` attribute, an
+    /// attribute declared `ID`, or an element or attribute of type `xs:ID`.
     pub fn is_id(&self) -> bool {
-        self.kind() == NodeKind::Attribute && self.doc.data.id_attributes.contains(&self.id)
+        self.doc.data.id_attributes.contains(&self.id)
     }
 
-    /// Whether this is an IDREF or IDREFS attribute.
+    /// Whether this node holds ID references (`dm:is-idrefs`).
     pub fn is_idrefs(&self) -> bool {
-        self.kind() == NodeKind::Attribute && self.doc.data.idrefs.contains(&self.id)
+        self.doc.data.idrefs.contains(&self.id)
     }
 
     /// A value identifying the node, unique among the nodes alive in this
@@ -98,12 +101,66 @@ impl Node {
         }
     }
 
-    /// The typed value (`dm:typed-value`) of an untyped node.
+    /// The type annotation (`dm:type-name`): `xs:untyped` and
+    /// `xs:untypedAtomic` for elements and attributes of documents that
+    /// were not validated, `None` for other nodes.
+    pub fn type_annotation(&self) -> Option<Arc<SchemaType>> {
+        let untyped = match self.kind() {
+            NodeKind::Element => "untyped",
+            NodeKind::Attribute => "untypedAtomic",
+            _ => return None,
+        };
+        let annotated = self
+            .doc
+            .data
+            .typed
+            .as_ref()
+            .and_then(|t| t.types.get(*t.annotations.get(&self.id)? as usize).map(Arc::clone));
+        annotated.or_else(|| SchemaType::builtin(untyped))
+    }
+
+    /// Whether this is an element validated with `xsi:nil="true"`
+    /// (`dm:nilled`).
+    pub fn is_nilled(&self) -> bool {
+        self.doc.data.typed.as_ref().is_some_and(|t| t.nilled.contains(&self.id))
+    }
+
+    /// The typed value (`dm:typed-value`). Nodes of documents that were
+    /// not validated have exactly one value ([`Node::untyped_value`]);
+    /// validated ones have the values of their type, and elements with
+    /// element-only content have none (`FOTY0012`).
+    pub fn typed_value(&self) -> Result<Vec<AtomicValue>> {
+        if self.doc.data.typed.is_none() || !matches!(self.kind(), NodeKind::Element | NodeKind::Attribute) {
+            return Ok(vec![self.untyped_value()]);
+        }
+        let Some(ty) = self.type_annotation() else {
+            return Ok(vec![self.untyped_value()]);
+        };
+        if self.is_nilled() {
+            return Ok(Vec::new());
+        }
+        let simple = match &ty.variety {
+            Variety::Complex(Content::Empty) => return Ok(Vec::new()),
+            Variety::Complex(Content::ElementOnly) => {
+                let name = self.name().map(QName::readable).unwrap_or_default();
+                return Err(Error::new("FOTY0012", format!("the element {name} has element-only content")));
+            }
+            Variety::Complex(Content::Mixed) | Variety::Any => return Ok(vec![self.untyped_value()]),
+            _ => ty.text_type(),
+        };
+        let Some(simple) = simple else {
+            return Ok(vec![self.untyped_value()]);
+        };
+        let element = if self.kind() == NodeKind::Attribute { self.parent() } else { Some(self.clone()) };
+        simple.parse(&self.string_value(), &|prefix| element.as_ref().and_then(|e| e.lookup_namespace(prefix)))
+    }
+
+    /// The typed value of a node without type annotation.
     ///
     /// Elements, attributes, text and document nodes produce
     /// `xs:untypedAtomic`; comments, processing instructions and namespace
     /// nodes produce `xs:string`.
-    pub fn typed_value(&self) -> AtomicValue {
+    pub fn untyped_value(&self) -> AtomicValue {
         let s: Arc<str> = Arc::from(self.string_value());
         match self.kind() {
             NodeKind::Comment | NodeKind::ProcessingInstruction | NodeKind::Namespace => AtomicValue::string(s),
@@ -114,12 +171,12 @@ impl Node {
     /// The parent node.
     pub fn parent(&self) -> Option<Node> {
         let p = self.data().parent;
-        (p != NONE).then(|| self.sibling(p))
+        (p != NONE && !(p == 0 && self.doc.data.parentless)).then(|| self.sibling(p))
     }
 
     /// The root of the tree containing this node.
     pub fn root(&self) -> Node {
-        self.sibling(0)
+        self.doc.root()
     }
 
     /// Iterates over the nodes on `axis` in axis order (reverse document

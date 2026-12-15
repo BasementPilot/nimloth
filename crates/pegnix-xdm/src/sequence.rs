@@ -129,7 +129,7 @@ impl Sequence {
                 "effective boolean value is not defined for a sequence of two or more items starting with an atomic value",
             ));
         }
-        match first {
+        match first.plain() {
             AtomicValue::Boolean(b) => Ok(*b),
             AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => Ok(!s.is_empty()),
             AtomicValue::Integer(i, _) => Ok(!i.is_zero()),

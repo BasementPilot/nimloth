@@ -42,9 +42,19 @@ impl Compiler<'_> {
         }
     }
 
+    /// The target of the constructor function `name`, for built-in types
+    /// and for user-defined simple types in scope (F&O 3.1 §18.2).
+    pub(super) fn any_constructor_target(&self, name: &QName) -> Option<CastTarget> {
+        if name.namespace() == Some(namespaces::XS) {
+            return Self::constructor_target(name);
+        }
+        let ty = self.context.schema()?.type_definition(name).filter(|t| t.is_simple())?;
+        (!self.context.functions().contains_name(name)).then_some(CastTarget::Schema(ty))
+    }
+
     /// `name#arity` (XPath 3.1 §3.1.6).
     pub(super) fn named_function_ref(&mut self, name: &QName, arity: usize) -> Result<IrKind> {
-        if let Some(target) = Self::constructor_target(name) {
+        if let Some(target) = self.any_constructor_target(name) {
             if arity != 1 {
                 return Err(Error::new("XPST0017", format!("constructor function {name} has arity 1, not {arity}")));
             }

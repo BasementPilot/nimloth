@@ -117,6 +117,7 @@ pub struct CompiledExpression {
     collations: HashMap<String, String>,
     default_collation: String,
     collation: Option<pegnix_functions::Collation>,
+    schema: Option<Arc<dyn pegnix_xdm::SchemaComponents>>,
 }
 
 impl fmt::Debug for CompiledExpression {
@@ -142,6 +143,7 @@ pub fn compile(source: &str, context: &StaticContext) -> Result<CompiledExpressi
         collations: context.collations().clone(),
         default_collation: context.default_collation().to_owned(),
         collation: context.default_collation_object(),
+        schema: context.schema().cloned(),
     })
 }
 
@@ -184,6 +186,7 @@ impl CompiledExpression {
             base_uri: self.base_uri.as_deref(),
             implicit_timezone: context.implicit_timezone,
             current_date_time: &now,
+            schema: self.schema.as_ref(),
             functions: &self.functions,
             decimal_formats: &self.decimal_formats,
             default_collation: &self.default_collation,

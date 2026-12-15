@@ -55,6 +55,8 @@ pub enum AtomicType {
     DayTimeDuration,
     HexBinary,
     Base64Binary,
+    /// `xs:NOTATION`: abstract, so only types derived from it have values.
+    Notation,
 }
 
 /// Every supported atomic type.
@@ -118,6 +120,7 @@ impl AtomicType {
         use AtomicType::*;
         match self {
             AnyAtomic => "anyAtomicType",
+            Notation => "NOTATION",
             UntypedAtomic => "untypedAtomic",
             String => "string",
             NormalizedString => "normalizedString",
@@ -189,6 +192,7 @@ impl AtomicType {
     pub fn parent(self) -> Option<AtomicType> {
         use AtomicType::*;
         Some(match self {
+            Notation => AnyAtomic,
             AnyAtomic => return None,
             UntypedAtomic | String | AnyUri | Boolean | Decimal | Float | Double | QName | DateTime | Date | Time
             | GYearMonth | GYear | GMonthDay | GDay | GMonth | Duration | HexBinary | Base64Binary => AnyAtomic,

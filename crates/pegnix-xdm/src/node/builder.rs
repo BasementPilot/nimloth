@@ -7,6 +7,11 @@ use super::NodeKind;
 use super::document::{Document, DocumentData, NONE, NodeData, next_document_id};
 use crate::error::{Error, PegnixCode, Result};
 use crate::qname::QName;
+use crate::schema::SchemaType;
+
+/// Refers to a node of a tree under construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeHandle(u32);
 
 /// Builds an immutable [`Document`] from a stream of events in document
 /// order. Used by the XML parser and, in the future, by node constructors.
@@ -27,6 +32,9 @@ pub struct DocumentBuilder {
     ids: HashMap<Arc<str>, u32>,
     idrefs: Vec<u32>,
     id_attributes: std::collections::HashSet<u32>,
+    typed: Option<Box<super::document::TypedTree>>,
+    type_index: HashMap<usize, u32>,
+    parentless: bool,
 }
 
 /// The type of an attribute, as far as it matters to `fn:id` and
@@ -71,6 +79,9 @@ impl DocumentBuilder {
             ids: HashMap::new(),
             idrefs: Vec::new(),
             id_attributes: std::collections::HashSet::new(),
+            typed: None,
+            type_index: HashMap::new(),
+            parentless: false,
         };
         b.nodes.push(NodeData {
             kind: NodeKind::Document,
@@ -250,6 +261,47 @@ impl DocumentBuilder {
         Ok(())
     }
 
+    /// The handle of the element or attribute added last, for
+    /// [`DocumentBuilder::annotate`].
+    pub fn last_node(&self) -> NodeHandle {
+        NodeHandle(self.nodes.len().saturating_sub(1) as u32)
+    }
+
+    /// Annotates an element or attribute with its type. Documents with at
+    /// least one annotation are typed: their other elements and attributes
+    /// are `xs:untyped` and `xs:untypedAtomic`.
+    pub fn annotate(&mut self, node: NodeHandle, ty: &Arc<SchemaType>, nilled: bool) {
+        let typed = self.typed.get_or_insert_with(Box::default);
+        let index = *self.type_index.entry(Arc::as_ptr(ty) as usize).or_insert_with(|| {
+            typed.types.push(Arc::clone(ty));
+            typed.types.len() as u32 - 1
+        });
+        typed.annotations.insert(node.0, index);
+        if nilled {
+            typed.nilled.insert(node.0);
+        }
+    }
+
+    /// Records that a node is an ID with the given value: `fn:id` finds
+    /// `owner`, the element that carries the identifier.
+    pub fn mark_id(&mut self, node: NodeHandle, owner: NodeHandle, id: &str) {
+        self.ids.entry(Arc::from(id)).or_insert(owner.0);
+        self.id_attributes.insert(node.0);
+    }
+
+    /// Records that a node holds ID references.
+    pub fn mark_idrefs(&mut self, node: NodeHandle) {
+        if !self.idrefs.contains(&node.0) {
+            self.idrefs.push(node.0);
+        }
+    }
+
+    /// Makes the document element the root of the tree: the tree then has
+    /// no document node (used for XSD assertions).
+    pub fn parentless(&mut self) {
+        self.parentless = true;
+    }
+
     /// Finishes the tree.
     pub fn finish(mut self) -> Result<Document> {
         self.flush_text()?;
@@ -272,6 +324,8 @@ impl DocumentBuilder {
             ids: self.ids,
             idrefs: self.idrefs,
             id_attributes: self.id_attributes,
+            typed: self.typed,
+            parentless: self.parentless && end > 1,
         }))
     }
 }

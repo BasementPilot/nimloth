@@ -155,7 +155,7 @@ impl Evaluator<'_> {
             return Ok(Sequence::from(negate(&v)?));
         }
         // Unary plus: like `0 + $v` but preserving the type.
-        let v = match v {
+        let v = match v.into_plain() {
             AtomicValue::UntypedAtomic(s) => pegnix_xdm::atomic::cast_from_str(&s, AtomicType::Double)?,
             other => other,
         };
@@ -237,7 +237,7 @@ impl Evaluator<'_> {
     pub(super) fn cast_expression(
         &mut self,
         expr: &Ir,
-        target: CastTarget,
+        target: &CastTarget,
         optional: bool,
         focus: Option<&Focus>,
     ) -> Value {
@@ -245,7 +245,7 @@ impl Evaluator<'_> {
         self.cast(v, target, optional)
     }
 
-    pub(super) fn castable(&mut self, expr: &Ir, target: CastTarget, optional: bool, focus: Option<&Focus>) -> Value {
+    pub(super) fn castable(&mut self, expr: &Ir, target: &CastTarget, optional: bool, focus: Option<&Focus>) -> Value {
         let v = self.eval(expr, focus)?;
         Ok(Sequence::from(self.cast(v, target, optional).is_ok()))
     }

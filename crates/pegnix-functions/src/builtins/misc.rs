@@ -234,8 +234,20 @@ fn tokens(arg: &Sequence) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn ids(arg: &Sequence, root: &Node, _element_with_id: bool) -> Result<Sequence> {
-    let mut found: Vec<Node> = tokens(arg)?.iter().filter_map(|t| root.document().element_with_id(t)).collect();
+/// `fn:id` and `fn:element-with-id` differ for elements whose own content is
+/// the ID: the former returns the element itself, the latter its parent.
+fn ids(arg: &Sequence, root: &Node, element_with_id: bool) -> Result<Sequence> {
+    let mut found: Vec<Node> = tokens(arg)?
+        .iter()
+        .filter_map(|t| {
+            let node = root.document().element_with_id(t)?;
+            if element_with_id && node.is_id() && node.string_value().trim_matches(is_whitespace) == t {
+                node.parent().filter(|p| p.kind() == NodeKind::Element)
+            } else {
+                Some(node)
+            }
+        })
+        .collect();
     found.sort();
     found.dedup();
     Ok(found.into_iter().map(Item::Node).collect())
@@ -258,8 +270,7 @@ fn idrefs(arg: &Sequence, root: &Node) -> Result<Sequence> {
 
 fn nilled(node: Option<&Node>) -> Sequence {
     match node {
-        // Without schema validation no element is nilled.
-        Some(n) if n.kind() == NodeKind::Element => Sequence::from(false),
+        Some(n) if n.kind() == NodeKind::Element => Sequence::from(n.is_nilled()),
         _ => Sequence::empty(),
     }
 }

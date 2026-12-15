@@ -120,6 +120,7 @@ fn compare_numbers(a: &Num<'_>, b: &Num<'_>) -> Option<Ordering> {
 /// equality such as QNames, gYear or mixed duration subtypes), and
 /// `XPTY0004` when the types are not comparable at all.
 pub fn compare(a: &AtomicValue, b: &AtomicValue, implicit_timezone: i16) -> Result<Option<Ordering>> {
+    let (a, b) = (a.plain(), b.plain());
     if let (Some(x), Some(y)) = (numeric(a), numeric(b)) {
         return Ok(compare_numbers(&x, &y));
     }
@@ -183,6 +184,7 @@ fn incomparable(a: &AtomicValue, b: &AtomicValue) -> Error {
 
 /// Performs a value comparison (`eq`, `lt`, ...) on two atomic values.
 pub fn value_compare(a: &AtomicValue, b: &AtomicValue, op: ComparisonOp, implicit_timezone: i16) -> Result<bool> {
+    let (a, b) = (a.plain(), b.plain());
     let ordering = compare(a, b, implicit_timezone)?;
     if op.is_ordering() && !supports_ordering(a, b) {
         return Err(Error::new(
@@ -201,6 +203,7 @@ pub fn value_compare(a: &AtomicValue, b: &AtomicValue, op: ComparisonOp, implici
 /// (F&O 3.1 §14.2.1): NaN equals NaN and incomparable values are simply
 /// unequal instead of raising an error.
 pub fn values_equal_for_grouping(a: &AtomicValue, b: &AtomicValue, implicit_timezone: i16) -> bool {
+    let (a, b) = (a.plain(), b.plain());
     if a.is_nan() && b.is_nan() {
         return true;
     }

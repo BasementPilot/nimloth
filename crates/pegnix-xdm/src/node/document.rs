@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::Node;
 use crate::qname::QName;
+use crate::schema::SchemaType;
 
 /// The seven XDM node kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,8 +74,22 @@ pub(crate) struct DocumentData {
     pub ids: std::collections::HashMap<Arc<str>, u32>,
     /// Attribute nodes of type IDREF or IDREFS.
     pub idrefs: Vec<u32>,
-    /// ID attribute nodes.
+    /// ID attribute nodes, and elements whose typed value is an ID.
     pub id_attributes: std::collections::HashSet<u32>,
+    /// Type annotations, for documents that were validated.
+    pub typed: Option<Box<TypedTree>>,
+    /// Whether node 1 is the root of the tree: the document node that
+    /// holds it is then not part of the data model instance.
+    pub parentless: bool,
+}
+
+/// The type annotations of a validated document.
+#[derive(Default)]
+pub(crate) struct TypedTree {
+    pub types: Vec<Arc<SchemaType>>,
+    /// Annotation of each element and attribute (index into `types`).
+    pub annotations: std::collections::HashMap<u32, u32>,
+    pub nilled: std::collections::HashSet<u32>,
 }
 
 /// Monotonic source of document identities. Document order between nodes
@@ -99,7 +114,7 @@ impl Document {
 
     /// The root node of the tree (a document node for parsed documents).
     pub fn root(&self) -> Node {
-        Node::new(self.clone(), 0)
+        Node::new(self.clone(), u32::from(self.data.parentless))
     }
 
     /// The element with the ID `id` (from an `xml:id` attribute or an
@@ -111,6 +126,12 @@ impl Document {
     /// The attributes of type IDREF or IDREFS, in document order.
     pub fn idref_attributes(&self) -> Vec<Node> {
         self.data.idrefs.iter().map(|i| Node::new(self.clone(), *i)).collect()
+    }
+
+    /// Whether the document was validated, so that its elements and
+    /// attributes have type annotations.
+    pub fn is_typed(&self) -> bool {
+        self.data.typed.is_some()
     }
 
     /// The document URI, if one was assigned.

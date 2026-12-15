@@ -26,5 +26,5 @@ pub use decimal::{Decimal, DecimalParseError, RoundingMode};
 pub use duration::Duration;
 pub use format::{format_double, format_float, parse_double_lexical};
 pub use integer::Integer;
-pub use types::AtomicType;
+pub use types::{ALL_TYPES, AtomicType};
 pub use value::AtomicValue;

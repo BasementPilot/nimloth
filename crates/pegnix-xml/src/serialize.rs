@@ -183,7 +183,7 @@ enum Task<'a> {
 
 fn write_adaptive_atomic(a: &pegnix_xdm::AtomicValue, out: &mut String) {
     use pegnix_xdm::{AtomicType, AtomicValue};
-    match a {
+    match a.plain() {
         AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => {
             out.push('"');
             out.push_str(&s.replace('"', "\"\""));

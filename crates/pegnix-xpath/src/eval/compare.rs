@@ -11,11 +11,11 @@ fn value_operand(seq: &Sequence) -> Result<Option<AtomicValue>> {
     let single = match seq.as_slice() {
         [] => return Ok(None),
         [Item::Atomic(a)] => Some(a.clone()),
-        [Item::Node(n)] => Some(n.typed_value()),
+        [Item::Node(n)] if !n.document().is_typed() => Some(n.untyped_value()),
         _ => None,
     };
     if let Some(a) = single {
-        return Ok(Some(match a {
+        return Ok(Some(match a.into_plain() {
             AtomicValue::UntypedAtomic(s) => AtomicValue::string(s),
             other => other,
         }));
@@ -23,7 +23,7 @@ fn value_operand(seq: &Sequence) -> Result<Option<AtomicValue>> {
     let mut atoms = seq.atomize()?;
     match atoms.len() {
         0 => Ok(None),
-        1 => Ok(Some(match atoms.swap_remove(0) {
+        1 => Ok(Some(match atoms.swap_remove(0).into_plain() {
             AtomicValue::UntypedAtomic(s) => AtomicValue::string(s),
             other => other,
         })),
@@ -85,10 +85,18 @@ fn general_pair(
                 Ok(AtomicValue::string(untyped))
             }
             o if o.is_numeric() => cast_from_str(untyped, AtomicType::Double),
-            // Cast to the dynamic type of the other operand (§3.7.2).
-            o => cast_from_str(untyped, o.atomic_type()),
+            // Cast to the primitive type of the other operand (§3.7.2),
+            // except that the ordered duration types are kept.
+            o => cast_from_str(
+                untyped,
+                match o.atomic_type() {
+                    t @ (AtomicType::DayTimeDuration | AtomicType::YearMonthDuration) => t,
+                    t => t.primitive(),
+                },
+            ),
         }
     }
+    let (a, b) = (a.plain(), b.plain());
     match (a, b) {
         (AtomicValue::UntypedAtomic(x), _) => {
             let x = convert(x, b)?;

@@ -141,7 +141,7 @@ impl Evaluator<'_> {
         };
         for atom in other.atomize()? {
             // Untyped values are compared with integers as doubles (§3.7.2).
-            let a = match atom {
+            let a = match atom.into_plain() {
                 AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
                 other => other,
             };
@@ -193,7 +193,7 @@ fn exists_in_range(op: ComparisonOp, a: &AtomicValue, b: Bounds) -> Result<bool>
 }
 
 fn is_integral(a: &AtomicValue) -> bool {
-    match a {
+    match a.plain() {
         AtomicValue::Integer(..) => true,
         AtomicValue::Decimal(d) => d.is_integral(),
         AtomicValue::Float(f) => f.fract() == 0.0,

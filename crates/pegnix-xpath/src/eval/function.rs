@@ -4,8 +4,9 @@ use std::any::Any;
 use std::sync::Arc;
 
 use pegnix_functions::{CoercedFunction, FunctionDefinition, convert_argument};
+use pegnix_xdm::schema::Variety;
 use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, QName, Result, Sequence};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, QName, Result, SchemaType, Sequence};
 
 use super::{Evaluator, Focus};
 use crate::ast::CastTarget;
@@ -59,6 +60,7 @@ impl FunctionItem for ConstructorFunction {
     }
     fn return_type(&self) -> SequenceType {
         match self.target {
+            CastTarget::Schema(ref t) => schema_result(t),
             CastTarget::Atomic(t) => SequenceType::atomic(t, Occurrence::Optional),
             CastTarget::Numeric => SequenceType::new(ItemType::Numeric, Occurrence::Optional),
             CastTarget::Error => SequenceType::EMPTY,
@@ -67,6 +69,19 @@ impl FunctionItem for ConstructorFunction {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// The result type of a constructor function for a user-defined type.
+fn schema_result(t: &Arc<SchemaType>) -> SequenceType {
+    if t.is_generalized_atomic() {
+        return SequenceType::new(ItemType::Schema(Arc::clone(t)), Occurrence::Optional);
+    }
+    match &t.variety {
+        Variety::List(item) if item.is_generalized_atomic() => {
+            SequenceType::new(ItemType::Schema(Arc::clone(item)), Occurrence::ZeroOrMore)
+        }
+        _ => SequenceType::atomic(AtomicType::AnyAtomic, Occurrence::ZeroOrMore),
     }
 }
 
@@ -230,7 +245,7 @@ impl Evaluator<'_> {
         if let Some(constructor) = any.downcast_ref::<ConstructorFunction>() {
             let value =
                 convert_argument(args.into_iter().next().unwrap_or_default(), &constructor.parameter_types()[0])?;
-            return self.cast(value, constructor.target, true);
+            return self.cast(value, &constructor.target, true);
         }
         if let Some(partial) = any.downcast_ref::<PartialFunction>() {
             let mut supplied = args.into_iter();
@@ -282,7 +297,11 @@ impl Evaluator<'_> {
     /// defined by the specification but not implemented yet raise
     /// `pgnx:PGNX0002` instead of pretending not to exist.
     pub(crate) fn lookup_function(&self, name: &QName, arity: usize, focus: Option<&Focus>) -> Result<Option<Item>> {
-        if let Some(target) = crate::compile::constructor_target(name) {
+        let user_type = || {
+            let t = self.env.schema?.type_definition(name).filter(|t| t.is_simple())?;
+            (!self.env.functions.contains_name(name)).then_some(CastTarget::Schema(t))
+        };
+        if let Some(target) = crate::compile::constructor_target(name).or_else(user_type) {
             return Ok(
                 (arity == 1).then(|| Item::Function(Arc::new(ConstructorFunction { name: name.clone(), target })))
             );
@@ -314,7 +333,10 @@ pub(crate) fn single_key(arg: &Sequence) -> Result<AtomicValue> {
 pub(crate) fn array_index(arg: &Sequence) -> Result<pegnix_xdm::Integer> {
     let converted = convert_argument(arg.clone(), &SequenceType::atomic(AtomicType::Integer, Occurrence::One))?;
     match converted.first().and_then(Item::as_atomic) {
-        Some(AtomicValue::Integer(i, _)) => Ok(i.clone()),
+        Some(a) if a.atomic_type().is_integer() => match a.plain() {
+            AtomicValue::Integer(i, _) => Ok(i.clone()),
+            _ => Err(Error::new("XPTY0004", "an array index must be an xs:integer")),
+        },
         _ => Err(Error::new("XPTY0004", "an array index must be an xs:integer")),
     }
 }

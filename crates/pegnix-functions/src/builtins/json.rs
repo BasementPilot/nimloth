@@ -41,7 +41,7 @@ pub(super) fn option(options: Option<&Sequence>, name: &str, ty: &str) -> Result
 
 pub(crate) fn bool_option(options: Option<&Sequence>, name: &str, default: bool) -> Result<bool> {
     Ok(match option(options, name, "xs:boolean")? {
-        Some(v) => matches!(v.first(), Some(Item::Atomic(AtomicValue::Boolean(true)))),
+        Some(v) => matches!(v.first(), Some(Item::Atomic(a)) if matches!(a.plain(), AtomicValue::Boolean(true))),
         None => default,
     })
 }

@@ -40,7 +40,8 @@ impl Item {
     pub fn atomize_into(&self, out: &mut Vec<AtomicValue>) -> Result<()> {
         match self {
             Item::Atomic(a) => out.push(a.clone()),
-            Item::Node(n) => out.push(n.typed_value()),
+            Item::Node(n) if !n.document().is_typed() => out.push(n.untyped_value()),
+            Item::Node(n) => out.extend(n.typed_value()?),
             Item::Array(array) => {
                 // Iterative flattening: arrays can be nested arbitrarily.
                 let mut pending: Vec<&Item> = array.members().iter().rev().flat_map(|m| m.iter().rev()).collect();
@@ -64,7 +65,7 @@ impl Item {
     pub fn atomize(&self) -> Result<AtomicValue> {
         match self {
             Item::Atomic(a) => Ok(a.clone()),
-            Item::Node(n) => Ok(n.typed_value()),
+            Item::Node(n) if !n.document().is_typed() => Ok(n.untyped_value()),
             _ => {
                 let mut out = Vec::new();
                 self.atomize_into(&mut out)?;
@@ -103,7 +104,7 @@ impl Item {
     /// A short description for diagnostics.
     pub fn describe(&self) -> String {
         match self {
-            Item::Atomic(a) => format!("a value of type xs:{}", a.atomic_type().local_name()),
+            Item::Atomic(a) => format!("a value of type {}", a.type_name()),
             Item::Node(n) => format!("a {} node", n.kind().name()),
             Item::Function(f) => match f.name() {
                 Some(name) => format!("the function {name}#{}", f.arity()),

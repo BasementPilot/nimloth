@@ -864,7 +864,7 @@ enum JsonTask<'a> {
 }
 
 fn json_atomic(a: &AtomicValue, params: &OutputParams, out: &mut String) -> Result<()> {
-    match a {
+    match a.plain() {
         AtomicValue::Boolean(b) => out.push_str(if *b { "true" } else { "false" }),
         a if a.is_numeric() => {
             if a.to_f64().is_some_and(|f| !f.is_finite()) {

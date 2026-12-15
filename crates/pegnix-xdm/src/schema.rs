@@ -1,0 +1,397 @@
+//! Schema types as the data model sees them (XDM 3.1 §3.3.1, §5.10).
+//!
+//! The data model only needs the name of a type, what it is derived from
+//! and how text of that type becomes typed values. How a schema is read and
+//! how content is validated lives in `pegnix-xsd`, which supplies
+//! [`SimpleType`] implementations; `pegnix-xpath` looks names up through
+//! [`SchemaComponents`] and never sees a schema document.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use crate::atomic::{AtomicType, AtomicValue, cast, cast_from_str, cast_string_to_qname};
+use crate::chars::is_xml_whitespace;
+use crate::error::{Error, Result};
+use crate::namespaces;
+use crate::qname::QName;
+
+/// Resolves a namespace prefix (`None`: the default namespace).
+pub type Resolver<'a> = dyn Fn(Option<&str>) -> Option<String> + 'a;
+
+/// How text becomes values of a user-defined simple type.
+pub trait SimpleType: Send + Sync {
+    /// Validates `text` against the type `ty` (this implementation's
+    /// definition) and returns its typed value. Values that are not valid
+    /// raise `FORG0001`.
+    fn parse(&self, ty: &Arc<SchemaType>, text: &str, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>>;
+
+    /// Whether `value`, an instance of the built-in base type, satisfies
+    /// the facets that apply to values (enumeration, bounds). Used for
+    /// values without a context-free lexical form, such as QNames.
+    fn check_value(&self, value: &AtomicValue) -> bool;
+}
+
+/// What the values of a type look like.
+#[derive(Clone)]
+pub enum Variety {
+    /// `xs:anyType`, `xs:untyped` and other unconstrained complex types.
+    Any,
+    /// `xs:anySimpleType`.
+    AnySimple,
+    /// An atomic type, with the nearest built-in type it derives from.
+    Atomic(AtomicType),
+    /// A list of an item type.
+    List(Arc<SchemaType>),
+    /// A union of member types.
+    Union(Vec<Arc<SchemaType>>),
+    /// A complex type.
+    Complex(Content),
+}
+
+/// The content of a complex type.
+#[derive(Clone)]
+pub enum Content {
+    /// No children at all.
+    Empty,
+    /// Text of a simple type.
+    Simple(Arc<SchemaType>),
+    /// Child elements only.
+    ElementOnly,
+    /// Text and child elements.
+    Mixed,
+}
+
+/// A type definition: built-in or user-defined, named or anonymous.
+pub struct SchemaType {
+    /// The expanded name; `None` for anonymous types.
+    pub name: Option<QName>,
+    /// The type this one is derived from; `None` for `xs:anyType`.
+    pub base: Option<Arc<SchemaType>>,
+    /// The kind of values.
+    pub variety: Variety,
+    /// Whether a union has facets of its own, so that its values are a
+    /// subset of the members' values (then it is not a *pure* union type).
+    pub restricted_union: bool,
+    /// Validation of user-defined simple types.
+    pub simple: Option<Arc<dyn SimpleType>>,
+}
+
+impl fmt::Debug for SchemaType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.describe())
+    }
+}
+
+impl SchemaType {
+    /// The built-in type `xs:name`, including `anyType`, `untyped`,
+    /// `anySimpleType` and the list types.
+    pub fn builtin(name: &str) -> Option<Arc<SchemaType>> {
+        builtins().get(name).cloned()
+    }
+
+    /// `xs:anyType`
+    pub fn any_type() -> Arc<SchemaType> {
+        static TYPE: OnceLock<Arc<SchemaType>> = OnceLock::new();
+        Arc::clone(TYPE.get_or_init(|| SchemaType::plain("anyType", None, Variety::Any)))
+    }
+
+    /// The built-in type for an atomic type.
+    pub fn of_atomic(t: AtomicType) -> Arc<SchemaType> {
+        SchemaType::builtin(t.local_name()).unwrap_or_else(SchemaType::any_type)
+    }
+
+    fn plain(name: &str, base: Option<Arc<SchemaType>>, variety: Variety) -> Arc<SchemaType> {
+        let name = Some(QName::with_prefix(Some("xs"), Some(namespaces::XS), name));
+        Arc::new(SchemaType { name, base, variety, restricted_union: false, simple: None })
+    }
+
+    /// Whether this is a simple type.
+    pub fn is_simple(&self) -> bool {
+        !matches!(self.variety, Variety::Any | Variety::Complex(_))
+    }
+
+    /// Whether the type can be used as an item type (XPath 3.1 §2.5.4):
+    /// atomic types and pure union types, whose members are again such
+    /// types and not lists.
+    pub fn is_generalized_atomic(&self) -> bool {
+        match &self.variety {
+            Variety::Atomic(_) => true,
+            Variety::Union(members) => !self.restricted_union && members.iter().all(|m| m.is_generalized_atomic()),
+            _ => false,
+        }
+    }
+
+    /// The simple type of the text of an element or attribute of this
+    /// type: the type itself, or that of simple content.
+    pub fn text_type(self: &Arc<Self>) -> Option<Arc<SchemaType>> {
+        match &self.variety {
+            Variety::Complex(Content::Simple(t)) => Some(Arc::clone(t)),
+            _ if self.is_simple() => Some(Arc::clone(self)),
+            _ => None,
+        }
+    }
+
+    /// Whether two definitions are the same type.
+    pub fn is_same(&self, other: &SchemaType) -> bool {
+        std::ptr::eq(self, other) || (self.name.is_some() && self.name == other.name)
+    }
+
+    /// `derives-from(self, other)` (XPath 3.1 §2.5.5.2): the same type, one
+    /// it is derived from in any number of steps, or a pure union type with
+    /// a member this type derives from.
+    pub fn derives_from(&self, other: &SchemaType) -> bool {
+        let mut current = Some(self);
+        while let Some(t) = current {
+            if t.is_same(other) {
+                return true;
+            }
+            current = t.base.as_deref();
+        }
+        match &other.variety {
+            Variety::Union(members) if !other.restricted_union => members.iter().any(|m| self.derives_from(m)),
+            _ => false,
+        }
+    }
+
+    /// Like [`SchemaType::derives_from`], for a type known by name only.
+    pub fn derives_from_name(&self, name: &QName) -> bool {
+        if name.namespace() == Some(namespaces::XS) {
+            if let Some(t) = SchemaType::builtin(name.local_name()) {
+                return self.derives_from(&t);
+            }
+        }
+        let mut current = Some(self);
+        while let Some(t) = current {
+            if t.name.as_ref() == Some(name) {
+                return true;
+            }
+            current = t.base.as_deref();
+        }
+        false
+    }
+
+    /// The type's name for messages.
+    pub fn describe(&self) -> String {
+        match &self.name {
+            Some(n) => n.readable(),
+            None => match &self.base {
+                Some(b) => format!("an anonymous type derived from {}", b.describe()),
+                None => "an anonymous type".to_owned(),
+            },
+        }
+    }
+
+    /// The typed value of `text` (`FORG0001` when it is not valid).
+    pub fn parse(self: &Arc<Self>, text: &str, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>> {
+        if let Some(simple) = &self.simple {
+            return simple.parse(self, text, resolve);
+        }
+        match &self.variety {
+            Variety::Atomic(AtomicType::UntypedAtomic | AtomicType::AnyAtomic) | Variety::AnySimple | Variety::Any => {
+                Ok(vec![AtomicValue::untyped(text)])
+            }
+            Variety::Atomic(AtomicType::QName) => cast_string_to_qname(text, resolve).map(|v| vec![v]),
+            Variety::Atomic(AtomicType::Notation) => match cast_string_to_qname(text, resolve)? {
+                AtomicValue::QName(q) => Ok(vec![AtomicValue::Notation(q)]),
+                other => Ok(vec![other]),
+            },
+            Variety::Atomic(t) => cast_from_str(text, *t).map(|v| vec![v]),
+            Variety::List(item) => {
+                let mut out = Vec::new();
+                for token in text.split(is_xml_whitespace).filter(|t| !t.is_empty()) {
+                    out.extend(item.parse(token, resolve)?);
+                }
+                if out.is_empty() {
+                    return Err(Error::new("FORG0001", format!("{} needs at least one item", self.describe())));
+                }
+                Ok(out)
+            }
+            Variety::Union(members) => members
+                .iter()
+                .find_map(|m| m.parse(text, resolve).ok())
+                .ok_or_else(|| Error::new("FORG0001", format!("'{text}' is not a valid {}", self.describe()))),
+            Variety::Complex(_) => Err(Error::new("XPTY0004", format!("{} is not a simple type", self.describe()))),
+        }
+    }
+
+    /// Casts an atomic value to this simple type (F&O 3.1 §19.3).
+    pub fn cast(self: &Arc<Self>, value: &AtomicValue, resolve: &Resolver<'_>) -> Result<Vec<AtomicValue>> {
+        if let AtomicValue::String(text, _) | AtomicValue::UntypedAtomic(text) = value.plain() {
+            return self.parse(text, resolve);
+        }
+        match &self.variety {
+            Variety::Atomic(builtin) => {
+                if value.schema_type().derives_from(self) {
+                    // Already in the value space; relabelled as this type.
+                    let plain = value.plain();
+                    let plain = if *builtin == AtomicType::Notation { plain.clone() } else { cast(plain, *builtin)? };
+                    return Ok(vec![if self.simple.is_some() { plain.annotate(self) } else { plain }]);
+                }
+                let plain = match (builtin, value.plain()) {
+                    (AtomicType::Notation, v @ AtomicValue::Notation(_)) => v.clone(),
+                    (AtomicType::Notation, v) => {
+                        return Err(Error::new(
+                            "XPTY0004",
+                            format!("cannot cast xs:{} to {}", v.atomic_type().local_name(), self.describe()),
+                        ));
+                    }
+                    (t, v) => cast(v, *t)?,
+                };
+                if matches!(plain, AtomicValue::QName(_) | AtomicValue::Notation(_)) {
+                    // QNames have no context-free lexical form to check.
+                    return match &self.simple {
+                        Some(s) if !s.check_value(&plain) => Err(Error::new(
+                            "FORG0001",
+                            format!("{} is not a valid {}", plain.string_value(), self.describe()),
+                        )),
+                        _ => Ok(vec![plain.annotate(self)]),
+                    };
+                }
+                self.parse(&plain.string_value(), resolve)
+            }
+            Variety::Union(members) => {
+                // A value of a member type is already in the value space;
+                // otherwise the members are tried in order (§19.3.5).
+                if !self.restricted_union && value.schema_type().derives_from(self) {
+                    return Ok(vec![value.clone()]);
+                }
+                let mut last = None;
+                for m in members.iter().filter(|m| !matches!(m.variety, Variety::List(_))) {
+                    match m.cast(value, resolve) {
+                        Ok(v) => match &self.simple {
+                            Some(s) if !v.iter().all(|v| s.check_value(v)) => {}
+                            _ => return Ok(v),
+                        },
+                        Err(e) => last = Some(e),
+                    }
+                }
+                let invalid = || Error::new("FORG0001", format!("{value} is not a valid {}", self.describe()));
+                Err(last.filter(|e| members.len() == 1 || e.is("XPTY0004")).unwrap_or_else(invalid))
+            }
+            Variety::List(_) => Err(Error::new(
+                "XPTY0004",
+                format!("cannot cast xs:{} to the list type {}", value.atomic_type().local_name(), self.describe()),
+            )),
+            Variety::AnySimple | Variety::Any | Variety::Complex(_) => {
+                Err(Error::new("XPST0080", format!("cannot cast to {}", self.describe())))
+            }
+        }
+    }
+}
+
+fn builtins() -> &'static HashMap<&'static str, Arc<SchemaType>> {
+    static TYPES: OnceLock<HashMap<&'static str, Arc<SchemaType>>> = OnceLock::new();
+    TYPES.get_or_init(|| {
+        let mut types: HashMap<&'static str, Arc<SchemaType>> = HashMap::new();
+        let any = SchemaType::any_type();
+        types.insert("untyped", SchemaType::plain("untyped", Some(any.clone()), Variety::Any));
+        let any_simple = SchemaType::plain("anySimpleType", Some(any.clone()), Variety::AnySimple);
+        types.insert("anyType", any);
+        // Bases come before the types derived from them.
+        let mut pending: Vec<AtomicType> = crate::atomic::ALL_TYPES.to_vec();
+        pending.push(AtomicType::Notation);
+        while !pending.is_empty() {
+            pending.retain(|t| {
+                let base = match t.parent() {
+                    None => Some(any_simple.clone()),
+                    Some(p) => types.get(p.local_name()).cloned(),
+                };
+                match base {
+                    Some(b) => {
+                        types.insert(t.local_name(), SchemaType::plain(t.local_name(), Some(b), Variety::Atomic(*t)));
+                        false
+                    }
+                    None => true,
+                }
+            });
+        }
+        for (name, item) in [("NMTOKENS", "NMTOKEN"), ("IDREFS", "IDREF"), ("ENTITIES", "ENTITY")] {
+            if let Some(item) = types.get(item).cloned() {
+                types.insert(name, SchemaType::plain(name, Some(any_simple.clone()), Variety::List(item)));
+            }
+        }
+        types.insert("anySimpleType", any_simple);
+        types
+    })
+}
+
+/// A value with a user-defined type annotation.
+pub struct AnnotatedValue {
+    /// The value as an instance of the nearest built-in type.
+    pub value: AtomicValue,
+    /// The user-defined type.
+    pub ty: Arc<SchemaType>,
+}
+
+/// A global element declaration as `schema-element()` needs it.
+pub struct ElementDeclaration {
+    /// The declared name.
+    pub name: QName,
+    /// The declared type.
+    pub ty: Arc<SchemaType>,
+    /// Whether `xsi:nil` is allowed.
+    pub nillable: bool,
+    /// The names that may stand for the element: its own (unless abstract)
+    /// and those of its substitution group members.
+    pub names: Vec<QName>,
+}
+
+impl fmt::Debug for ElementDeclaration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "schema-element({})", self.name)
+    }
+}
+
+/// A global attribute declaration as `schema-attribute()` needs it.
+pub struct AttributeDeclaration {
+    /// The declared name.
+    pub name: QName,
+    /// The declared type.
+    pub ty: Arc<SchemaType>,
+}
+
+impl fmt::Debug for AttributeDeclaration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "schema-attribute({})", self.name)
+    }
+}
+
+/// The in-scope schema definitions of a static context (XPath 3.1 §2.1.1).
+pub trait SchemaComponents: Send + Sync {
+    /// A user-defined type by name (built-in types are always in scope).
+    fn type_definition(&self, name: &QName) -> Option<Arc<SchemaType>>;
+    /// A global element declaration.
+    fn element_declaration(&self, name: &QName) -> Option<Arc<ElementDeclaration>>;
+    /// A global attribute declaration.
+    fn attribute_declaration(&self, name: &QName) -> Option<Arc<AttributeDeclaration>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_hierarchy() {
+        let t = |n: &str| SchemaType::builtin(n).unwrap();
+        assert!(t("byte").derives_from(&t("integer")));
+        assert!(t("byte").derives_from(&t("anyAtomicType")));
+        assert!(t("byte").derives_from(&t("anyType")));
+        assert!(!t("integer").derives_from(&t("byte")));
+        assert!(t("untyped").derives_from(&t("anyType")));
+        assert!(!t("untyped").derives_from(&t("anySimpleType")));
+        assert!(t("IDREFS").derives_from(&t("anySimpleType")));
+        assert!(!t("IDREFS").derives_from(&t("anyAtomicType")));
+        assert!(t("int").is_generalized_atomic() && !t("NMTOKENS").is_generalized_atomic());
+    }
+
+    #[test]
+    fn builtin_parsing() {
+        let none = |_: Option<&str>| None;
+        let t = |n: &str| SchemaType::builtin(n).unwrap();
+        assert_eq!(t("IDREFS").parse(" a  b ", &none).unwrap().len(), 2);
+        assert!(t("IDREFS").parse(" ", &none).unwrap_err().is("FORG0001"));
+        assert!(t("int").parse("x", &none).unwrap_err().is("FORG0001"));
+        assert!(t("QName").parse("p:a", &none).is_err());
+    }
+}

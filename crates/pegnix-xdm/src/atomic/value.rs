@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::format::{format_double, format_float};
 use super::{AtomicType, DateTime, Decimal, Duration, Integer};
 use crate::qname::QName;
+use crate::schema::{AnnotatedValue, SchemaType};
 
 /// An XDM atomic value: a value together with its type annotation.
 ///
@@ -37,6 +38,11 @@ pub enum AtomicValue {
     Duration(Arc<Duration>, AtomicType),
     /// `xs:hexBinary` or `xs:base64Binary`.
     Binary(Arc<[u8]>, AtomicType),
+    /// A value of a type derived from `xs:NOTATION`.
+    Notation(QName),
+    /// A value whose type is user-defined. Operations look through the
+    /// annotation with [`AtomicValue::plain`].
+    Annotated(Arc<AnnotatedValue>),
 }
 
 impl AtomicValue {
@@ -55,9 +61,51 @@ impl AtomicValue {
         AtomicValue::Integer(i.into(), AtomicType::Integer)
     }
 
-    /// The type annotation.
+    /// The value without a user-defined type annotation: an instance of the
+    /// nearest built-in type.
+    pub fn plain(&self) -> &AtomicValue {
+        match self {
+            AtomicValue::Annotated(a) => &a.value,
+            other => other,
+        }
+    }
+
+    /// Like [`AtomicValue::plain`], by value.
+    pub fn into_plain(self) -> AtomicValue {
+        match self {
+            AtomicValue::Annotated(a) => a.value.clone(),
+            other => other,
+        }
+    }
+
+    /// The value annotated with the user-defined type `ty`.
+    pub fn annotate(self, ty: &Arc<SchemaType>) -> AtomicValue {
+        let value = self.into_plain();
+        AtomicValue::Annotated(Arc::new(AnnotatedValue { value, ty: Arc::clone(ty) }))
+    }
+
+    /// The full type annotation, user-defined or built-in.
+    pub fn schema_type(&self) -> Arc<SchemaType> {
+        match self {
+            AtomicValue::Annotated(a) => Arc::clone(&a.ty),
+            other => SchemaType::of_atomic(other.atomic_type()),
+        }
+    }
+
+    /// The name of the type for messages.
+    pub fn type_name(&self) -> String {
+        match self {
+            AtomicValue::Annotated(a) => a.ty.describe(),
+            other => format!("xs:{}", other.atomic_type().local_name()),
+        }
+    }
+
+    /// The type annotation; for user-defined types the nearest built-in
+    /// type.
     pub fn atomic_type(&self) -> AtomicType {
         match self {
+            AtomicValue::Annotated(a) => a.value.atomic_type(),
+            AtomicValue::Notation(_) => AtomicType::Notation,
             AtomicValue::String(_, t)
             | AtomicValue::Integer(_, t)
             | AtomicValue::DateTime(_, t)
@@ -76,14 +124,14 @@ impl AtomicValue {
     /// Whether the value is numeric.
     pub fn is_numeric(&self) -> bool {
         matches!(
-            self,
+            self.plain(),
             AtomicValue::Integer(..) | AtomicValue::Decimal(_) | AtomicValue::Float(_) | AtomicValue::Double(_)
         )
     }
 
     /// Whether the value is NaN (`xs:float` or `xs:double`).
     pub fn is_nan(&self) -> bool {
-        match self {
+        match self.plain() {
             AtomicValue::Float(f) => f.is_nan(),
             AtomicValue::Double(d) => d.is_nan(),
             _ => false,
@@ -93,7 +141,7 @@ impl AtomicValue {
     /// The string content of string-like values (`xs:string`,
     /// `xs:untypedAtomic`, `xs:anyURI`) without copying.
     pub fn as_str(&self) -> Option<&str> {
-        match self {
+        match self.plain() {
             AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => Some(s),
             _ => None,
         }
@@ -101,7 +149,7 @@ impl AtomicValue {
 
     /// The value converted to `f64` for numeric values.
     pub fn to_f64(&self) -> Option<f64> {
-        match self {
+        match self.plain() {
             AtomicValue::Integer(i, _) => Some(i.to_f64()),
             AtomicValue::Decimal(d) => Some(d.to_f64()),
             AtomicValue::Float(f) => Some(f64::from(*f)),
@@ -113,6 +161,8 @@ impl AtomicValue {
     /// The canonical string value (the result of casting to `xs:string`).
     pub fn string_value(&self) -> String {
         match self {
+            AtomicValue::Annotated(a) => a.value.string_value(),
+            AtomicValue::Notation(q) => q.lexical(),
             AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => s.to_string(),
             AtomicValue::Boolean(b) => b.to_string(),
             AtomicValue::Integer(i, _) => i.to_string(),
@@ -130,7 +180,10 @@ impl AtomicValue {
 
 impl fmt::Debug for AtomicValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}({:?})", self.atomic_type().local_name(), self.string_value())
+        match self {
+            AtomicValue::Annotated(a) => write!(f, "{}({:?})", a.ty.describe(), self.string_value()),
+            _ => write!(f, "{}({:?})", self.atomic_type().local_name(), self.string_value()),
+        }
     }
 }
 

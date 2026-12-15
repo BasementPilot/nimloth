@@ -16,6 +16,7 @@
 use pegnix_functions::convert_argument;
 use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, cast, negate, value_compare};
 use pegnix_xdm::node::Axis;
+use pegnix_xdm::schema::Variety;
 use pegnix_xdm::stack::StackGuard;
 use pegnix_xdm::types::{KindTest, Occurrence};
 use pegnix_xdm::{AtomicType, Error, NodeKind, Result, namespaces};
@@ -55,8 +56,8 @@ fn step_type(axis: Axis, test: &NodeTest) -> StaticType {
         NodeTest::Kind(k) => match k {
             KindTest::AnyNode => ItemKind::AnyNode,
             KindTest::Document(_) => ItemKind::Node(NodeKind::Document),
-            KindTest::Element(_) => ItemKind::Node(NodeKind::Element),
-            KindTest::Attribute(_) => ItemKind::Node(NodeKind::Attribute),
+            KindTest::Element(_) | KindTest::SchemaElement(_) => ItemKind::Node(NodeKind::Element),
+            KindTest::Attribute(_) | KindTest::SchemaAttribute(_) => ItemKind::Node(NodeKind::Attribute),
             KindTest::Text => ItemKind::Node(NodeKind::Text),
             KindTest::Comment => ItemKind::Node(NodeKind::Comment),
             KindTest::ProcessingInstruction(_) => ItemKind::Node(NodeKind::ProcessingInstruction),
@@ -367,14 +368,18 @@ impl Inference {
                 StaticType::of_sequence_type(ty)
             }
             IrKind::Cast { expr, target, optional } => {
-                let (target, optional) = (*target, *optional);
+                let optional = *optional;
                 self.visit(expr, focus)?;
                 check_cast(expr, target, optional)?;
                 let item = match target {
-                    CastTarget::Atomic(t) => ItemKind::Atomic(t),
+                    CastTarget::Atomic(t) => ItemKind::Atomic(*t),
+                    CastTarget::Schema(t) => match &t.variety {
+                        Variety::Atomic(t) => ItemKind::Atomic(*t),
+                        _ => return Ok(StaticType::many(ItemKind::AnyAtomic)),
+                    },
                     CastTarget::Numeric => ItemKind::Numeric,
                     CastTarget::Error => ItemKind::Nothing,
-                    CastTarget::List(t) => return Ok(StaticType::many(ItemKind::Atomic(t))),
+                    CastTarget::List(t) => return Ok(StaticType::many(ItemKind::Atomic(*t))),
                 };
                 if optional && !expr.ty.min_one { StaticType::optional(item) } else { StaticType::one(item) }
             }
@@ -483,11 +488,11 @@ fn arithmetic_type(op: ArithmeticOp, a: &Ir, b: &Ir, at: &Ir) -> Result<StaticTy
 
 /// Casts that necessarily fail: a statically empty operand without `?`,
 /// or an exactly known type that is never castable to the target.
-fn check_cast(expr: &Ir, target: CastTarget, optional: bool) -> Result<()> {
+fn check_cast(expr: &Ir, target: &CastTarget, optional: bool) -> Result<()> {
     if !optional && expr.ty.max == Max::Zero {
         return Err(type_error("cannot cast an empty sequence (use '?' to allow it)", expr));
     }
-    let CastTarget::Atomic(target) = target else {
+    let CastTarget::Atomic(target) = *target else {
         return Ok(());
     };
     if !expr.ty.min_one {

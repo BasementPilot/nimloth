@@ -103,7 +103,12 @@ impl AxisIter {
     pub(crate) fn new(node: &Node, axis: Axis) -> Self {
         let doc = node.document().clone();
         let id = node.id();
-        let d = node.data().clone();
+        let mut d = node.data().clone();
+        // The hidden document node of a parentless tree is on no axis.
+        let first = u32::from(doc.data.parentless);
+        if first == 1 && d.parent == 0 {
+            d.parent = NONE;
+        }
         let is_attribute = d.kind == NodeKind::Attribute;
         let has_children = matches!(d.kind, NodeKind::Element | NodeKind::Document);
         let state = match axis {
@@ -133,7 +138,7 @@ impl AxisIter {
                 let low = d.parent + 1 + p.attr_count;
                 if id > low { State::PrecedingSiblings { next: id - 1, low, parent: d.parent } } else { State::Done }
             }
-            Axis::Preceding if id > 0 => State::Preceding { next: id - 1, origin: id },
+            Axis::Preceding if id > first => State::Preceding { next: id - 1, origin: id },
             _ => State::Done,
         };
         let state = match (axis, state) {
@@ -173,7 +178,11 @@ impl Iterator for AxisIter {
                 }
                 State::Ancestors { next } => {
                     let parent = self.node(next).parent;
-                    let state = if parent == NONE { State::Done } else { State::Ancestors { next: parent } };
+                    let state = if parent == NONE || (parent == 0 && self.doc.data.parentless) {
+                        State::Done
+                    } else {
+                        State::Ancestors { next: parent }
+                    };
                     (Some(next), state)
                 }
                 State::Preceding { next, origin } => {
@@ -181,7 +190,11 @@ impl Iterator for AxisIter {
                     // Ancestors of the origin contain it; attributes are
                     // never on the preceding axis.
                     let skip = n.kind == NodeKind::Attribute || n.end > origin;
-                    let state = if next == 0 { State::Done } else { State::Preceding { next: next - 1, origin } };
+                    let state = if next == u32::from(self.doc.data.parentless) {
+                        State::Done
+                    } else {
+                        State::Preceding { next: next - 1, origin }
+                    };
                     ((!skip).then_some(next), state)
                 }
                 State::PrecedingSiblings { next, low, parent } => {

@@ -1,8 +1,8 @@
 //! Sequence types (XPath 3.1 §2.5.4) and their matching rules (§2.5.5).
 //!
-//! Pegnix is not schema-aware: every element is annotated `xs:untyped` and
-//! every attribute `xs:untypedAtomic`, which determines how the type-name
-//! parts of `element()`/`attribute()` tests match.
+//! Type names in `element()` and `attribute()` tests are compared with the
+//! annotations of the nodes: `xs:untyped` and `xs:untypedAtomic` unless the
+//! document was validated against a schema.
 
 use std::fmt;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use crate::item::Item;
 use crate::namespaces;
 use crate::node::{Node, NodeKind};
 use crate::qname::QName;
+use crate::schema::{AttributeDeclaration, ElementDeclaration, SchemaType, Variety};
 use crate::sequence::Sequence;
 
 /// An occurrence indicator.
@@ -78,7 +79,35 @@ pub enum KindTest {
     ProcessingInstruction(Option<Arc<str>>),
     /// `namespace-node()`
     NamespaceNode,
+    /// `schema-element(N)`
+    SchemaElement(Arc<ElementDeclaration>),
+    /// `schema-attribute(N)`
+    SchemaAttribute(Arc<AttributeDeclaration>),
 }
+
+impl PartialEq for ElementDeclaration {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for ElementDeclaration {}
+
+impl PartialEq for AttributeDeclaration {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for AttributeDeclaration {}
+
+impl PartialEq for SchemaType {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_same(other)
+    }
+}
+
+impl Eq for SchemaType {}
 
 impl KindTest {
     /// Whether `node` satisfies the kind test.
@@ -112,12 +141,26 @@ impl KindTest {
             KindTest::Element(test) => {
                 node.kind() == NodeKind::Element
                     && name_matches(test, node)
-                    && test.type_name.as_ref().is_none_or(untyped_element_matches)
+                    && test
+                        .type_name
+                        .as_ref()
+                        .is_none_or(|t| annotation_matches(node, t) && (test.nillable || !node.is_nilled()))
             }
             KindTest::Attribute(test) => {
                 node.kind() == NodeKind::Attribute
                     && name_matches(test, node)
-                    && test.type_name.as_ref().is_none_or(untyped_attribute_matches)
+                    && test.type_name.as_ref().is_none_or(|t| annotation_matches(node, t))
+            }
+            KindTest::SchemaElement(declaration) => {
+                node.kind() == NodeKind::Element
+                    && node.name().is_some_and(|n| declaration.names.contains(n))
+                    && node.type_annotation().is_some_and(|t| t.derives_from(&declaration.ty))
+                    && (declaration.nillable || !node.is_nilled())
+            }
+            KindTest::SchemaAttribute(declaration) => {
+                node.kind() == NodeKind::Attribute
+                    && node.name() == Some(&declaration.name)
+                    && node.type_annotation().is_some_and(|t| t.derives_from(&declaration.ty))
             }
         }
     }
@@ -135,14 +178,20 @@ fn is_xs(name: &QName, locals: &[&str]) -> bool {
     name.namespace() == Some(namespaces::XS) && locals.contains(&name.local_name())
 }
 
-/// An untyped element (`xs:untyped`) matches type names it derives from.
-fn untyped_element_matches(type_name: &QName) -> bool {
-    is_xs(type_name, &["untyped", "anyType"])
+fn annotation_matches(node: &Node, type_name: &QName) -> bool {
+    node.type_annotation().is_some_and(|t| t.derives_from_name(type_name))
 }
 
-/// An untyped attribute (`xs:untypedAtomic`) matches type names it derives from.
-fn untyped_attribute_matches(type_name: &QName) -> bool {
-    is_xs(type_name, &["untypedAtomic", "anyAtomicType", "anySimpleType", "anyType"])
+fn builtin_subtype(a: &QName, b: &QName) -> bool {
+    a.namespace() == Some(namespaces::XS) && SchemaType::builtin(a.local_name()).is_some_and(|t| t.derives_from_name(b))
+}
+
+/// Subtyping of atomic and pure union types: a union is a subtype if every
+/// member is.
+fn schema_subtype(a: &SchemaType, b: &SchemaType) -> bool {
+    a.derives_from(b)
+        || matches!(&a.variety, Variety::Union(members) if !a.restricted_union
+            && members.iter().all(|m| schema_subtype(m, b)))
 }
 
 /// An item type.
@@ -152,12 +201,14 @@ pub enum ItemType {
     AnyItem,
     /// An atomic type such as `xs:integer`.
     Atomic(AtomicType),
+    /// A user-defined atomic type or pure union type.
+    Schema(Arc<SchemaType>),
     /// The union type `xs:numeric`.
     Numeric,
     /// A kind test.
     Kind(KindTest),
     /// A type with an empty value space, such as `xs:error` or the
-    /// abstract `xs:NOTATION` (Pegnix never creates NOTATION values).
+    /// `xs:NOTATION`, which only has values of derived types.
     NoValue(QName),
     /// `function(*)`: any function item, map or array.
     AnyFunction,
@@ -166,7 +217,7 @@ pub enum ItemType {
     /// `map(*)`.
     AnyMap,
     /// `map(K, V)`.
-    TypedMap(Box<(AtomicType, SequenceType)>),
+    TypedMap(Box<(ItemType, SequenceType)>),
     /// `array(*)`.
     AnyArray,
     /// `array(T)`.
@@ -227,11 +278,37 @@ pub fn item_subtype(a: &ItemType, b: &ItemType) -> bool {
     match (a, b) {
         (Atomic(x), Atomic(y)) => x.derives_from(*y),
         (Atomic(x), Numeric) => x.is_numeric(),
+        (Schema(x), Schema(y)) => schema_subtype(x, y),
+        (Schema(x), Atomic(y)) => schema_subtype(x, &SchemaType::of_atomic(*y)),
+        (Atomic(x), Schema(y)) => schema_subtype(&SchemaType::of_atomic(*x), y),
+        (Schema(x), Numeric) => [AtomicType::Decimal, AtomicType::Float, AtomicType::Double]
+            .iter()
+            .any(|t| schema_subtype(x, &SchemaType::of_atomic(*t))),
         (Numeric, Atomic(AtomicType::AnyAtomic)) => true,
         (Kind(_), Kind(KindTest::AnyNode)) => true,
         (Kind(KindTest::Element(x)), Kind(KindTest::Element(y)))
         | (Kind(KindTest::Attribute(x)), Kind(KindTest::Attribute(y))) => {
-            (y.name.is_none() || x.name == y.name) && (y.type_name.is_none() || x.type_name == y.type_name)
+            (y.name.is_none() || x.name == y.name)
+                && (x.nillable <= y.nillable || y.type_name.is_none())
+                && match (&x.type_name, &y.type_name) {
+                    (_, None) => true,
+                    (Some(a), Some(b)) => a == b || builtin_subtype(a, b),
+                    (None, Some(b)) => is_xs(b, &["anyType"]) && y.nillable,
+                }
+        }
+        (Kind(KindTest::SchemaElement(x)), Kind(KindTest::SchemaElement(y))) => {
+            x.names.iter().all(|n| y.names.contains(n)) && x.ty.derives_from(&y.ty)
+        }
+        (Kind(KindTest::SchemaElement(x)), Kind(KindTest::Element(y))) => {
+            y.name.as_ref().is_none_or(|n| x.names == [n.clone()])
+                && y.type_name.as_ref().is_none_or(|t| x.ty.derives_from_name(t) && (y.nillable || !x.nillable))
+        }
+        (Kind(KindTest::SchemaAttribute(x)), Kind(KindTest::Attribute(y))) => {
+            y.name.as_ref().is_none_or(|n| *n == x.name)
+                && y.type_name.as_ref().is_none_or(|t| x.ty.derives_from_name(t))
+        }
+        (Kind(KindTest::Document(Some(x))), Kind(KindTest::Document(Some(y)))) => {
+            item_subtype(&Kind((**x).clone()), &Kind((**y).clone()))
         }
         (Kind(KindTest::Document(_)), Kind(KindTest::Document(None))) => true,
         (TypedFunction(_) | AnyMap | TypedMap(_) | AnyArray | TypedArray(_), AnyFunction) => true,
@@ -241,7 +318,7 @@ pub fn item_subtype(a: &ItemType, b: &ItemType) -> bool {
                 && is_subtype(&x.result, &y.result)
         }
         (TypedMap(_), AnyMap) | (TypedArray(_), AnyArray) => true,
-        (TypedMap(x), TypedMap(y)) => x.0.derives_from(y.0) && is_subtype(&x.1, &y.1),
+        (TypedMap(x), TypedMap(y)) => item_subtype(&x.0, &y.0) && is_subtype(&x.1, &y.1),
         (TypedArray(x), TypedArray(y)) => is_subtype(x, y),
         // map(K, V) is a function(xs:anyAtomicType) as V?
         (AnyMap, TypedFunction(f)) => {
@@ -270,19 +347,27 @@ pub fn item_subtype(a: &ItemType, b: &ItemType) -> bool {
 }
 
 impl ItemType {
+    /// Whether an atomic value is an instance of this item type.
+    pub fn matches_atomic(&self, a: &crate::AtomicValue) -> bool {
+        match self {
+            ItemType::AnyItem => true,
+            ItemType::Atomic(t) => a.atomic_type().derives_from(*t),
+            ItemType::Schema(t) => a.schema_type().derives_from(t),
+            ItemType::Numeric => a.is_numeric(),
+            _ => false,
+        }
+    }
+
     /// Whether `item` is an instance of this item type.
     pub fn matches(&self, item: &Item) -> bool {
         match (self, item) {
             (ItemType::AnyItem, _) => true,
-            (ItemType::Atomic(t), Item::Atomic(a)) => a.atomic_type().derives_from(*t),
-            (ItemType::Numeric, Item::Atomic(a)) => a.is_numeric(),
+            (t, Item::Atomic(a)) => t.matches_atomic(a),
             (ItemType::Kind(k), Item::Node(n)) => k.matches(n),
             (ItemType::NoValue(_), _) => false,
             (ItemType::AnyFunction, i) => i.is_function(),
             (ItemType::AnyMap, Item::Map(_)) | (ItemType::AnyArray, Item::Array(_)) => true,
-            (ItemType::TypedMap(t), Item::Map(m)) => {
-                m.entries().all(|(k, v)| k.atomic_type().derives_from(t.0) && t.1.matches(v))
-            }
+            (ItemType::TypedMap(t), Item::Map(m)) => m.entries().all(|(k, v)| t.0.matches_atomic(k) && t.1.matches(v)),
             (ItemType::TypedArray(t), Item::Array(a)) => a.members().iter().all(|m| t.matches(m)),
             (ItemType::TypedFunction(test), Item::Function(f)) => {
                 let signature = FunctionTest { params: f.parameter_types(), result: f.return_type() };
@@ -370,6 +455,8 @@ impl fmt::Display for KindTest {
             KindTest::ProcessingInstruction(Some(t)) => write!(f, "processing-instruction({t})"),
             KindTest::Document(None) => f.write_str("document-node()"),
             KindTest::Document(Some(inner)) => write!(f, "document-node({inner})"),
+            KindTest::SchemaElement(d) => write!(f, "{d:?}"),
+            KindTest::SchemaAttribute(d) => write!(f, "{d:?}"),
             KindTest::Element(t) => name_test(f, "element", t),
             KindTest::Attribute(t) => name_test(f, "attribute", t),
         }
@@ -381,6 +468,7 @@ impl fmt::Display for ItemType {
         match self {
             ItemType::AnyItem => f.write_str("item()"),
             ItemType::Atomic(t) => write!(f, "xs:{}", t.local_name()),
+            ItemType::Schema(t) => f.write_str(&t.describe()),
             ItemType::Numeric => f.write_str("xs:numeric"),
             ItemType::Kind(k) => write!(f, "{k}"),
             ItemType::NoValue(name) => write!(f, "{name}"),
@@ -396,7 +484,7 @@ impl fmt::Display for ItemType {
                 write!(f, ") as {}", t.result)
             }
             ItemType::AnyMap => f.write_str("map(*)"),
-            ItemType::TypedMap(m) => write!(f, "map(xs:{}, {})", m.0.local_name(), m.1),
+            ItemType::TypedMap(m) => write!(f, "map({}, {})", m.0, m.1),
             ItemType::AnyArray => f.write_str("array(*)"),
             ItemType::TypedArray(t) => write!(f, "array({t})"),
         }

@@ -118,7 +118,9 @@ pub(super) fn function_arg(arg: &Sequence) -> Result<Item> {
 /// The value of a predicate function: exactly one xs:boolean.
 pub(super) fn boolean_result(value: &Sequence) -> Result<bool> {
     match value.as_slice() {
-        [Item::Atomic(AtomicValue::Boolean(b))] => Ok(*b),
+        [Item::Atomic(a)] if matches!(a.plain(), AtomicValue::Boolean(_)) => {
+            Ok(matches!(a.plain(), AtomicValue::Boolean(true)))
+        }
         _ => Err(Error::new("XPTY0004", "a filter function must return a single xs:boolean")),
     }
 }

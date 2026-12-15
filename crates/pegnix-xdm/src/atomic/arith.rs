@@ -85,6 +85,7 @@ fn as_decimal(v: &AtomicValue) -> Result<Decimal> {
 /// Appendix B.2; `implicit_timezone` (minutes) is used when subtracting
 /// date/time values without a timezone. Other combinations raise `XPTY0004`.
 pub fn arithmetic(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue, implicit_timezone: i16) -> Result<AtomicValue> {
+    let (a, b) = (a.plain(), b.plain());
     let a = untyped_to_double(a)?;
     let b = untyped_to_double(b)?;
     if is_temporal(&a) || is_temporal(&b) {
@@ -202,6 +203,7 @@ fn float_idiv(a: f64, b: f64) -> Result<AtomicValue> {
 
 /// Unary minus (`op:numeric-unary-minus`).
 pub fn negate(v: &AtomicValue) -> Result<AtomicValue> {
+    let v = v.plain();
     match untyped_to_double(v)? {
         AtomicValue::Integer(i, _) => i.checked_neg().map(AtomicValue::integer).ok_or_else(overflow),
         AtomicValue::Decimal(d) => d.checked_neg().map(AtomicValue::Decimal).ok_or_else(overflow),

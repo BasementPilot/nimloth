@@ -12,6 +12,7 @@ mod path;
 mod range;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use pegnix_functions::EvaluationLimits;
 use pegnix_xdm::atomic::{cast, cast_string_to_qname};
@@ -40,6 +41,8 @@ pub(crate) struct Environment<'a> {
     pub implicit_timezone: i16,
     /// Stable for the whole evaluation (F&O §9: current-dateTime).
     pub current_date_time: &'a pegnix_xdm::atomic::DateTime,
+    /// User-defined types (for constructor functions looked up by name).
+    pub schema: Option<&'a Arc<dyn pegnix_xdm::SchemaComponents>>,
     /// The function library (for `fn:function-lookup`).
     pub functions: &'a pegnix_functions::FunctionLibrary,
     /// Decimal formats for `fn:format-number`.
@@ -82,6 +85,7 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
         base_uri: context.base_uri(),
         implicit_timezone: 0,
         current_date_time: &epoch,
+        schema: context.schema(),
         functions: context.functions(),
         decimal_formats: context.decimal_formats(),
         default_collation: context.default_collation(),
@@ -98,7 +102,7 @@ fn single_atomic(seq: Sequence, what: &str) -> Result<Option<AtomicValue>> {
     match seq.as_slice() {
         [] => return Ok(None),
         [Item::Atomic(a)] => return Ok(Some(a.clone())),
-        [Item::Node(n)] => return Ok(Some(n.typed_value())),
+        [Item::Node(n)] if !n.document().is_typed() => return Ok(Some(n.untyped_value())),
         _ => {}
     }
     let mut atoms = seq.atomize()?;
@@ -185,8 +189,8 @@ impl<'a> Evaluator<'a> {
             Quantified { every, slot, input, body } => self.quantified(*every, *slot, input, body, focus),
             InstanceOf { expr, ty } => self.instance_of(expr, ty, focus),
             TreatAs { expr, ty } => self.treat_as(expr, ty, focus),
-            Cast { expr, target, optional } => self.cast_expression(expr, *target, *optional, focus),
-            Castable { expr, target, optional } => self.castable(expr, *target, *optional, focus),
+            Cast { expr, target, optional } => self.cast_expression(expr, target, *optional, focus),
+            Castable { expr, target, optional } => self.castable(expr, target, *optional, focus),
         }
     }
 
@@ -208,7 +212,7 @@ impl<'a> Evaluator<'a> {
         let Some(v) = single_atomic(self.eval(ir, focus)?, "a range expression")? else {
             return Ok(None);
         };
-        let v = match v {
+        let v = match v.into_plain() {
             AtomicValue::UntypedAtomic(s) => pegnix_xdm::atomic::cast_from_str(&s, AtomicType::Integer)?,
             other => other,
         };
@@ -221,7 +225,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    pub(super) fn cast(&self, value: Sequence, target: CastTarget, optional: bool) -> Result<Sequence> {
+    pub(super) fn cast(&self, value: Sequence, target: &CastTarget, optional: bool) -> Result<Sequence> {
         let v = single_atomic(value, "a cast expression")?;
         let Some(v) = v else {
             return if optional {
@@ -230,8 +234,17 @@ impl<'a> Evaluator<'a> {
                 Err(Error::new("XPTY0004", "cannot cast an empty sequence (use '?' to allow it)"))
             };
         };
+        let resolve = |prefix: Option<&str>| match prefix {
+            Some(p) => self.env.namespaces.get(p).cloned(),
+            None => self.env.default_element_namespace.map(str::to_owned),
+        };
+        if let CastTarget::Schema(ty) = target {
+            return Ok(ty.cast(&v, &resolve)?.into_iter().map(Item::Atomic).collect());
+        }
+        let v = v.into_plain();
         let target = match target {
-            CastTarget::Atomic(t) => t,
+            CastTarget::Atomic(t) => *t,
+            CastTarget::Schema(t) => return Err(Error::new("XPST0051", format!("cannot cast to {}", t.describe()))),
             // xs:error has no member types: every value fails (FORG0001).
             CastTarget::Error => {
                 return Err(Error::new("FORG0001", format!("cannot cast {} to xs:error", v.string_value())));
@@ -258,7 +271,7 @@ impl<'a> Evaluator<'a> {
                 }
                 return tokens
                     .into_iter()
-                    .map(|t| pegnix_xdm::atomic::cast_from_str(t, item).map(Item::Atomic))
+                    .map(|t| pegnix_xdm::atomic::cast_from_str(t, *item).map(Item::Atomic))
                     .collect::<Result<Vec<_>>>()
                     .map(Sequence::from_vec);
             }
@@ -272,10 +285,6 @@ impl<'a> Evaluator<'a> {
         };
         if target == AtomicType::QName {
             if let AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) = &v {
-                let resolve = |prefix: Option<&str>| match prefix {
-                    Some(p) => self.env.namespaces.get(p).cloned(),
-                    None => self.env.default_element_namespace.map(str::to_owned),
-                };
                 return cast_string_to_qname(s, &resolve).map(Sequence::from);
             }
         }

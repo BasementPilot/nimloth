@@ -142,7 +142,7 @@ fn parse_item_type(base: &str) -> Option<ItemType> {
                 return None;
             };
             let key = AtomicType::from_local_name(key.strip_prefix("xs:")?)?;
-            ItemType::TypedMap(Box::new((key, parse_sequence_type(value)?)))
+            ItemType::TypedMap(Box::new((ItemType::Atomic(key), parse_sequence_type(value)?)))
         }
         other => ItemType::Atomic(AtomicType::from_local_name(other.strip_prefix("xs:")?)?),
     })

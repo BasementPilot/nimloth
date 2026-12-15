@@ -27,7 +27,7 @@ fn invalid_value(name: &str, value: &str) -> Error {
 }
 
 fn method(name: &str, value: &AtomicValue) -> Result<Method> {
-    match value {
+    match value.plain() {
         // Methods in a namespace are implementation-defined (Pegnix has
         // none); a QName in no namespace is not allowed.
         AtomicValue::QName(q) => Err(Error::new("SEPM0016", format!("unsupported output method {}", q.eqname()))),
@@ -46,7 +46,7 @@ fn first_atomic(seq: &Sequence) -> Option<&AtomicValue> {
 }
 
 fn boolean(seq: &Sequence) -> bool {
-    matches!(first_atomic(seq), Some(AtomicValue::Boolean(true)))
+    matches!(first_atomic(seq).map(AtomicValue::plain), Some(AtomicValue::Boolean(true)))
 }
 
 fn string(seq: &Sequence) -> Option<String> {
@@ -56,7 +56,10 @@ fn string(seq: &Sequence) -> Option<String> {
 fn qnames(seq: &Sequence) -> Vec<QName> {
     seq.iter()
         .filter_map(|i| match i {
-            Item::Atomic(AtomicValue::QName(q)) => Some(q.clone()),
+            Item::Atomic(a) => match a.plain() {
+                AtomicValue::QName(q) => Some(q.clone()),
+                _ => None,
+            },
             _ => None,
         })
         .collect()

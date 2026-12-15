@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, convert_argument};
+use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, convert_argument, strip_annotations};
 use pegnix_xdm::{Error, Item, QName, Result, Sequence};
 
 use super::{Evaluator, Focus};
@@ -101,7 +101,7 @@ impl Evaluator<'_> {
             .into_iter()
             .enumerate()
             .map(|(i, value)| match signature.param_type(i) {
-                Some(ty) => convert_argument(value, ty).map_err(|e| {
+                Some(ty) => convert_argument(value, ty).map(|v| strip_annotations(v, ty)).map_err(|e| {
                     let e = if e.is("XPTY0004") {
                         Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
                     } else {

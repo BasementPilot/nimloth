@@ -8,7 +8,7 @@ use std::sync::Arc;
 use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp};
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::types::{KindTest, SequenceType};
-use pegnix_xdm::{AtomicType, Decimal, Integer, QName, Span};
+use pegnix_xdm::{AtomicType, Decimal, Integer, QName, SchemaType, Span};
 
 /// An expression with its source span.
 #[derive(Clone, Debug)]
@@ -43,7 +43,7 @@ pub enum NodeTest {
 
 /// The target type of a cast (XPath 3.1 §3.14.2: a generalized atomic type
 /// or a union type).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CastTarget {
     /// A built-in atomic type.
     Atomic(AtomicType),
@@ -54,13 +54,16 @@ pub enum CastTarget {
     /// A built-in list type (`xs:NMTOKENS`, `xs:IDREFS`, `xs:ENTITIES`)
     /// with the given item type.
     List(AtomicType),
+    /// A user-defined simple type.
+    Schema(Arc<SchemaType>),
 }
 
 impl CastTarget {
     /// The target's name, e.g. `xs:integer`.
-    pub fn name(self) -> String {
+    pub fn name(&self) -> String {
         match self {
             CastTarget::Atomic(t) => format!("xs:{}", t.local_name()),
+            CastTarget::Schema(t) => t.describe(),
             CastTarget::Numeric => "xs:numeric".to_owned(),
             CastTarget::Error => "xs:error".to_owned(),
             CastTarget::List(item) => format!("xs:{}S", item.local_name()),

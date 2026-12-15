@@ -112,7 +112,7 @@ fn key_hash(v: &AtomicValue) -> KeyHash {
         // Numeric equality may promote to xs:float, so f32 buckets.
         return KeyHash::Number((f as f32).to_bits());
     }
-    match v {
+    match v.plain() {
         AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => {
             KeyHash::Text(s.to_string())
         }
@@ -143,6 +143,7 @@ fn exact_numeric(v: &AtomicValue) -> Option<crate::Decimal> {
 /// differ), NaN equals NaN, strings compare by codepoint, and date/time
 /// values with and without timezone are never the same key.
 pub fn same_key(a: &AtomicValue, b: &AtomicValue) -> bool {
+    let (a, b) = (a.plain(), b.plain());
     if a.is_numeric() && b.is_numeric() {
         if a.is_nan() || b.is_nan() {
             return a.is_nan() && b.is_nan();

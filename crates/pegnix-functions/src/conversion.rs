@@ -3,8 +3,9 @@
 use pegnix_xdm::atomic::cast;
 use std::sync::Arc;
 
+use pegnix_xdm::schema::Variety;
 use pegnix_xdm::types::{FunctionTest, ItemType, SequenceType};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, Result, Sequence};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, Result, SchemaType, Sequence};
 
 /// Converts an argument value to the expected parameter type: atomization,
 /// casting of `xs:untypedAtomic`, numeric promotion and URI promotion,
@@ -16,6 +17,17 @@ pub fn convert_argument(value: Sequence, expected: &SequenceType) -> Result<Sequ
             let mut out = Vec::with_capacity(value.len());
             for a in value.atomize()? {
                 out.push(Item::Atomic(convert_atomic(a, target)?));
+            }
+            Sequence::from_vec(out)
+        }
+        Some(ItemType::Schema(target)) => {
+            let mut out = Vec::with_capacity(value.len());
+            for a in value.atomize()? {
+                if matches!(a, AtomicValue::UntypedAtomic(_)) {
+                    out.extend(convert_untyped(&a, target)?.into_iter().map(Item::Atomic));
+                } else {
+                    out.push(Item::Atomic(a));
+                }
             }
             Sequence::from_vec(out)
         }
@@ -112,7 +124,54 @@ impl FunctionItem for CoercedFunction {
     }
 }
 
+/// Casts an untyped value to a user-defined type. Namespace-sensitive
+/// types would need the context of the value (`XPTY0117`).
+fn convert_untyped(value: &AtomicValue, target: &Arc<SchemaType>) -> Result<Vec<AtomicValue>> {
+    fn namespace_sensitive(t: &SchemaType) -> bool {
+        match &t.variety {
+            Variety::Atomic(b) => matches!(b, AtomicType::QName | AtomicType::Notation),
+            Variety::Union(members) => members.iter().any(|m| namespace_sensitive(m)),
+            _ => false,
+        }
+    }
+    if namespace_sensitive(target) {
+        return Err(Error::new(
+            "XPTY0117",
+            format!("an untyped value cannot be converted to the namespace-sensitive type {}", target.describe()),
+        ));
+    }
+    target.cast(value, &|_| None)
+}
+
+/// The value as a built-in function sees it: functions with parameters of
+/// a specific type work on built-in types, so user-defined annotations are
+/// removed (the value is an instance of the built-in type either way).
+pub fn strip_annotations(value: Sequence, expected: &SequenceType) -> Sequence {
+    let specific = match &expected.item {
+        Some(ItemType::Atomic(t)) => *t != AtomicType::AnyAtomic,
+        Some(ItemType::Numeric) => true,
+        _ => false,
+    };
+    if !specific || !value.iter().any(|i| matches!(i, Item::Atomic(AtomicValue::Annotated(_)))) {
+        return value;
+    }
+    value
+        .iter()
+        .map(|i| match i {
+            Item::Atomic(a) => Item::Atomic(a.plain().clone()),
+            other => other.clone(),
+        })
+        .collect()
+}
+
 fn convert_atomic(value: AtomicValue, target: AtomicType) -> Result<AtomicValue> {
+    let promoted = match value.plain() {
+        AtomicValue::Integer(..) | AtomicValue::Decimal(_) => matches!(target, AtomicType::Float | AtomicType::Double),
+        AtomicValue::Float(_) => target == AtomicType::Double,
+        AtomicValue::AnyUri(_) => target == AtomicType::String,
+        _ => false,
+    };
+    let value = if promoted { value.into_plain() } else { value };
     match value {
         AtomicValue::UntypedAtomic(_) if target != AtomicType::AnyAtomic => {
             if target == AtomicType::QName {
@@ -144,7 +203,7 @@ fn type_mismatch(value: &Sequence, expected: &SequenceType) -> Error {
 
 fn describe(item: &Item) -> String {
     match item {
-        Item::Atomic(a) => format!("xs:{}", a.atomic_type().local_name()),
+        Item::Atomic(a) => a.type_name(),
         Item::Node(n) => format!("{}()", n.kind().name()),
         other => other.describe(),
     }

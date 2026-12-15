@@ -9,6 +9,7 @@
 use std::fmt;
 
 use pegnix_xdm::atomic::cast_from_str;
+use pegnix_xdm::schema::Variety;
 use pegnix_xdm::types::{ItemType, KindTest, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, AtomicValue, Item, NodeKind, QName, Sequence};
 
@@ -101,6 +102,10 @@ impl StaticType {
             ItemType::AnyItem => ItemKind::Any,
             ItemType::Atomic(AtomicType::AnyAtomic) => ItemKind::AnyAtomic,
             ItemType::Atomic(t) => ItemKind::Atomic(*t),
+            ItemType::Schema(t) => match &t.variety {
+                Variety::Atomic(t) => ItemKind::Atomic(*t),
+                _ => ItemKind::AnyAtomic,
+            },
             ItemType::Numeric => ItemKind::Numeric,
             ItemType::NoValue(_) => return StaticType::empty(),
             ItemType::AnyFunction
@@ -112,8 +117,8 @@ impl StaticType {
             ItemType::Kind(k) => match k {
                 KindTest::AnyNode => ItemKind::AnyNode,
                 KindTest::Document(_) => ItemKind::Node(NodeKind::Document),
-                KindTest::Element(_) => ItemKind::Node(NodeKind::Element),
-                KindTest::Attribute(_) => ItemKind::Node(NodeKind::Attribute),
+                KindTest::Element(_) | KindTest::SchemaElement(_) => ItemKind::Node(NodeKind::Element),
+                KindTest::Attribute(_) | KindTest::SchemaAttribute(_) => ItemKind::Node(NodeKind::Attribute),
                 KindTest::Text => ItemKind::Node(NodeKind::Text),
                 KindTest::Comment => ItemKind::Node(NodeKind::Comment),
                 KindTest::ProcessingInstruction(_) => ItemKind::Node(NodeKind::ProcessingInstruction),
@@ -174,15 +179,20 @@ impl StaticType {
         }
     }
 
-    /// The type after atomization (untyped trees: nodes atomize to
-    /// xs:untypedAtomic or xs:string).
+    /// The type after atomization. Elements and attributes of validated
+    /// documents and arrays atomize to any number of values of any type.
     pub fn atomized(&self) -> StaticType {
         let item = match &self.item {
+            ItemKind::Node(NodeKind::Element | NodeKind::Attribute)
+            | ItemKind::AnyNode
+            | ItemKind::Any
+            | ItemKind::Function => {
+                return if self.max == Max::Zero { self.clone() } else { StaticType::many(ItemKind::AnyAtomic) };
+            }
             ItemKind::Node(NodeKind::Comment | NodeKind::ProcessingInstruction | NodeKind::Namespace) => {
                 ItemKind::Atomic(AtomicType::String)
             }
             ItemKind::Node(_) => ItemKind::Atomic(AtomicType::UntypedAtomic),
-            ItemKind::AnyNode | ItemKind::Any | ItemKind::Function => ItemKind::AnyAtomic,
             other => other.clone(),
         };
         StaticType { item, ..self.clone() }

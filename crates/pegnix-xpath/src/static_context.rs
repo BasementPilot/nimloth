@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pegnix_functions::{DecimalFormat, FunctionLibrary};
 use pegnix_xdm::chars::is_ncname;
-use pegnix_xdm::{Error, PegnixCode, QName, Result, namespaces};
+use pegnix_xdm::{Error, PegnixCode, QName, Result, SchemaComponents, SchemaType, namespaces};
 
 /// The static context used to compile an expression.
 ///
@@ -25,6 +25,7 @@ pub struct StaticContext {
     decimal_formats: HashMap<Option<QName>, DecimalFormat>,
     collations: HashMap<String, String>,
     default_collation: String,
+    schema: Option<Arc<dyn SchemaComponents>>,
 }
 
 impl Default for StaticContext {
@@ -53,6 +54,7 @@ impl Default for StaticContext {
             decimal_formats: HashMap::new(),
             collations: HashMap::new(),
             default_collation: namespaces::CODEPOINT_COLLATION.to_owned(),
+            schema: None,
         }
     }
 }
@@ -99,6 +101,25 @@ impl StaticContext {
         if !self.variables.contains(&name) {
             self.variables.push(name);
         }
+    }
+
+    /// Sets the in-scope schema definitions: types, element and attribute
+    /// declarations that expressions may refer to by name.
+    pub fn set_schema(&mut self, schema: Option<Arc<dyn SchemaComponents>>) {
+        self.schema = schema;
+    }
+
+    /// The in-scope schema definitions other than the built-in types.
+    pub fn schema(&self) -> Option<&Arc<dyn SchemaComponents>> {
+        self.schema.as_ref()
+    }
+
+    /// The in-scope schema type `name`, built-in or user-defined.
+    pub fn schema_type(&self, name: &QName) -> Option<Arc<SchemaType>> {
+        if name.namespace() == Some(namespaces::XS) {
+            return SchemaType::builtin(name.local_name());
+        }
+        self.schema.as_ref()?.type_definition(name)
     }
 
     /// Replaces the function library.

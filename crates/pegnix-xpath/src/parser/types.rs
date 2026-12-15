@@ -11,10 +11,6 @@ use super::names::NameKind;
 use crate::ast::CastTarget;
 use crate::lexer::{Sym, Tok};
 
-/// Type names usable in `element(N, T)` / `attribute(N, T)` that are not
-/// atomic types.
-const NON_ATOMIC_TYPE_NAMES: &[&str] = &["anyType", "untyped", "anySimpleType"];
-
 impl Parser<'_> {
     /// `SequenceType ::= ("empty-sequence" "(" ")") | (ItemType OccurrenceIndicator?)`
     #[inline(never)]
@@ -69,10 +65,29 @@ impl Parser<'_> {
         if name.is(Some(namespaces::XS), "numeric") {
             return Ok(ItemType::Numeric);
         }
-        if name.is(Some(namespaces::XS), "error") || name.is(Some(namespaces::XS), "NOTATION") {
+        if name.is(Some(namespaces::XS), "error") {
             return Ok(ItemType::NoValue(name));
         }
-        Ok(ItemType::Atomic(atomic_type(&name, self.last_span())?))
+        self.atomic_item_type(&name, self.last_span())
+    }
+
+    /// An `AtomicOrUnionType`: a built-in or user-defined generalized
+    /// atomic type.
+    fn atomic_item_type(&self, name: &QName, span: Span) -> Result<ItemType> {
+        if name.is(Some(namespaces::XS), "NOTATION") {
+            return Ok(ItemType::Atomic(AtomicType::Notation));
+        }
+        match self.context.schema_type(name) {
+            Some(t) if name.namespace() != Some(namespaces::XS) => {
+                if t.is_generalized_atomic() {
+                    Ok(ItemType::Schema(t))
+                } else {
+                    let message = format!("{name} is not an atomic type or pure union type");
+                    Err(Error::new("XPST0051", message).with_span(span))
+                }
+            }
+            _ => Ok(ItemType::Atomic(atomic_type(name, span)?)),
+        }
     }
 
     /// `FunctionTest`, `MapTest` and `ArrayTest` (§2.5.5.7–9).
@@ -107,7 +122,7 @@ impl Parser<'_> {
             "map" => {
                 let span = self.span();
                 let name = self.eqname(NameKind::Element)?;
-                let key = atomic_type(&name, span)?;
+                let key = self.atomic_item_type(&name, span)?;
                 self.expect_sym(Sym::Comma)?;
                 let value = self.sequence_type()?;
                 self.expect_sym(Sym::RParen)?;
@@ -137,6 +152,11 @@ impl Parser<'_> {
             CastTarget::Error
         } else if let Some(item) = list_item_type(&name) {
             CastTarget::List(item)
+        } else if let Some(t) = self.context.schema_type(&name).filter(|_| name.namespace() != Some(namespaces::XS)) {
+            if !t.is_simple() {
+                return Err(Error::new("XPST0051", format!("{name} is not a simple type")).with_span(span));
+            }
+            CastTarget::Schema(t)
         } else {
             CastTarget::Atomic(atomic_type(&name, span)?)
         };
@@ -174,11 +194,16 @@ impl Parser<'_> {
             "schema-element" | "schema-attribute" => {
                 let kind = if keyword == "schema-element" { NameKind::Element } else { NameKind::None };
                 let name = self.eqname(kind)?;
-                return Err(Error::new(
-                    "XPST0008",
-                    format!("{name} is not declared in the in-scope schema definitions"),
-                )
-                .with_span(span));
+                let schema = self.context.schema();
+                let test = if keyword == "schema-element" {
+                    schema.and_then(|s| s.element_declaration(&name)).map(KindTest::SchemaElement)
+                } else {
+                    schema.and_then(|s| s.attribute_declaration(&name)).map(KindTest::SchemaAttribute)
+                };
+                test.ok_or_else(|| {
+                    let message = format!("{name} is not declared in the in-scope schema definitions");
+                    Error::new("XPST0008", message).with_span(span)
+                })?
             }
             _ => return Err(Error::new("XPST0003", format!("unknown kind test '{keyword}'")).with_span(span)),
         };
@@ -220,11 +245,7 @@ impl Parser<'_> {
         if self.eat_sym(Sym::Comma) {
             let span = self.span();
             let type_name = self.eqname(NameKind::Element)?;
-            let known = type_name.namespace() == Some(namespaces::XS)
-                && (NON_ATOMIC_TYPE_NAMES.contains(&type_name.local_name())
-                    || AtomicType::from_qname(&type_name).is_some()
-                    || AtomicType::is_known_unsupported(&type_name));
-            if !known {
+            if self.context.schema_type(&type_name).is_none() {
                 return Err(Error::new("XPST0008", format!("unknown type {type_name}")).with_span(span));
             }
             test.type_name = Some(type_name);

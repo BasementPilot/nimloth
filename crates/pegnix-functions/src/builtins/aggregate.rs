@@ -51,7 +51,7 @@ fn additive_values(seq: &Sequence) -> Result<Vec<AtomicValue>> {
     let mut values = Vec::with_capacity(seq.len());
     let mut kind = None;
     for v in seq.atomize()? {
-        let v = match v {
+        let v = match v.into_plain() {
             AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
             other => other,
         };
@@ -95,14 +95,14 @@ fn fn_avg(ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> 
 }
 
 fn strip_derived(v: AtomicValue) -> AtomicValue {
-    match v {
+    match v.into_plain() {
         AtomicValue::Integer(i, _) => AtomicValue::integer(i),
         other => other,
     }
 }
 
 fn level(v: &AtomicValue) -> u8 {
-    match v {
+    match v.plain() {
         AtomicValue::Integer(..) => 0,
         AtomicValue::Decimal(_) => 1,
         AtomicValue::Float(_) => 2,
@@ -113,7 +113,7 @@ fn level(v: &AtomicValue) -> u8 {
 /// The comparison family of a value for `fn:max`/`fn:min`; all values must
 /// share one, and the family must be totally ordered (F&O §14.4.3).
 fn family(v: &AtomicValue) -> Option<&'static str> {
-    Some(match v {
+    Some(match v.plain() {
         v if v.is_numeric() => "numeric",
         AtomicValue::String(..) | AtomicValue::AnyUri(_) => "string",
         AtomicValue::Boolean(_) => "boolean",
@@ -179,7 +179,9 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
             };
             best = cast(&strip_derived(best), target)?;
         }
-    } else if matches!(best, AtomicValue::AnyUri(_)) && values.iter().any(|v| matches!(v, AtomicValue::String(..))) {
+    } else if matches!(best.plain(), AtomicValue::AnyUri(_))
+        && values.iter().any(|v| matches!(v.plain(), AtomicValue::String(..)))
+    {
         // xs:anyURI is promoted to xs:string when compared with strings.
         best = AtomicValue::string(best.string_value());
     }

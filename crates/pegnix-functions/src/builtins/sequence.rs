@@ -1,5 +1,6 @@
 //! Functions on sequences (F&O 3.1 §14.1–§14.3).
 
+use pegnix_xdm::schema::{Content, Variety};
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
 
 use super::Registrar;
@@ -106,7 +107,7 @@ fn group_key(v: &AtomicValue, tz: i16, c: &Collation) -> GroupKey {
         };
         return GroupKey::Number((f as f32).to_bits());
     }
-    match v {
+    match v.plain() {
         AtomicValue::Boolean(b) => GroupKey::Boolean(*b),
         AtomicValue::QName(q) => GroupKey::Name(q.namespace().map(str::to_owned), q.local_name().to_owned()),
         // Equal instants may be written with different timezones.
@@ -172,7 +173,7 @@ pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16, c: &Coll
                     }
                 }
                 (Item::Node(m), Item::Node(n)) => {
-                    if !nodes_deep_equal(m, n, c) {
+                    if !nodes_deep_equal(m, n, tz, c)? {
                         return Ok(false);
                     }
                 }
@@ -207,50 +208,99 @@ fn significant_children(n: &Node) -> Vec<Node> {
     n.children().filter(|c| !matches!(c.kind(), NodeKind::Comment | NodeKind::ProcessingInstruction)).collect()
 }
 
+/// The content of an element as `fn:deep-equal` distinguishes it.
+#[derive(PartialEq)]
+enum ContentKind {
+    Simple,
+    Empty,
+    ElementOnly,
+    Mixed,
+}
+
+fn content_kind(n: &Node) -> ContentKind {
+    if !n.document().is_typed() {
+        return ContentKind::Mixed;
+    }
+    match n.type_annotation().map(|t| t.variety.clone()) {
+        None | Some(Variety::Any | Variety::Complex(Content::Mixed)) => ContentKind::Mixed,
+        Some(Variety::Complex(Content::Empty)) => ContentKind::Empty,
+        Some(Variety::Complex(Content::ElementOnly)) => ContentKind::ElementOnly,
+        Some(_) => ContentKind::Simple,
+    }
+}
+
+fn typed_values_equal(a: &Node, b: &Node, tz: i16, c: &Collation) -> Result<bool> {
+    if !a.document().is_typed() && !b.document().is_typed() {
+        return Ok(c.equal(&a.string_value(), &b.string_value()));
+    }
+    let (x, y) = (a.typed_value()?, b.typed_value()?);
+    Ok(x.len() == y.len() && x.iter().zip(&y).all(|(x, y)| atomic_equal(c, x, y, tz)))
+}
+
 /// Node comparison for `fn:deep-equal`, using an explicit work list so that
 /// deep trees cannot overflow the call stack.
-fn nodes_deep_equal(a: &Node, b: &Node, c: &Collation) -> bool {
+fn nodes_deep_equal(a: &Node, b: &Node, tz: i16, c: &Collation) -> Result<bool> {
     let mut pending = vec![(a.clone(), b.clone())];
     while let Some((a, b)) = pending.pop() {
         if a.kind() != b.kind() {
-            return false;
+            return Ok(false);
         }
         match a.kind() {
             NodeKind::Document | NodeKind::Element => {
-                if a.kind() == NodeKind::Element && !element_shells_equal(&a, &b, c) {
-                    return false;
+                let (mut ca, mut cb) = (significant_children(&a), significant_children(&b));
+                if a.kind() == NodeKind::Element {
+                    let kind = content_kind(&a);
+                    if kind != content_kind(&b) || !element_shells_equal(&a, &b, tz, c)? {
+                        return Ok(false);
+                    }
+                    if kind == ContentKind::Simple {
+                        if !typed_values_equal(&a, &b, tz, c)? {
+                            return Ok(false);
+                        }
+                        continue;
+                    }
+                    if kind == ContentKind::ElementOnly {
+                        ca.retain(|n| n.kind() == NodeKind::Element);
+                        cb.retain(|n| n.kind() == NodeKind::Element);
+                    }
                 }
-                let ca = significant_children(&a);
-                let cb = significant_children(&b);
                 if ca.len() != cb.len() {
-                    return false;
+                    return Ok(false);
                 }
                 pending.extend(ca.into_iter().zip(cb));
             }
-            NodeKind::Attribute | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
+            NodeKind::Attribute => {
+                if a.name() != b.name() || !typed_values_equal(&a, &b, tz, c)? {
+                    return Ok(false);
+                }
+            }
+            NodeKind::ProcessingInstruction | NodeKind::Namespace => {
                 if a.name() != b.name() || !c.equal(&a.string_value(), &b.string_value()) {
-                    return false;
+                    return Ok(false);
                 }
             }
             NodeKind::Text | NodeKind::Comment => {
                 if !c.equal(&a.string_value(), &b.string_value()) {
-                    return false;
+                    return Ok(false);
                 }
             }
         }
     }
-    true
+    Ok(true)
 }
 
 /// Element names and attribute sets (in any order) are equal.
-fn element_shells_equal(a: &Node, b: &Node, c: &Collation) -> bool {
-    if a.name() != b.name() {
-        return false;
+fn element_shells_equal(a: &Node, b: &Node, tz: i16, c: &Collation) -> Result<bool> {
+    if a.name() != b.name() || a.attributes().count() != b.attributes().count() {
+        return Ok(false);
     }
-    let attrs_a: Vec<Node> = a.attributes().collect();
-    let attrs_b: Vec<Node> = b.attributes().collect();
-    attrs_a.len() == attrs_b.len()
-        && attrs_a
-            .iter()
-            .all(|x| attrs_b.iter().any(|y| x.name() == y.name() && c.equal(&x.string_value(), &y.string_value())))
+    for x in a.attributes() {
+        let Some(y) = b.attributes().find(|y| x.name() == y.name()) else {
+            return Ok(false);
+        };
+        if !typed_values_equal(&x, &y, tz, c)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
