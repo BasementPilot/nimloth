@@ -4,6 +4,8 @@ description = "XML Schema 1.1 validation for Pegnix"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+# The schemas of the W3C have their own license, see THIRD-PARTY.md.
+license = "(MIT OR Apache-2.0) AND W3C-20150513"
 repository.workspace = true
 publish.workspace = true
 

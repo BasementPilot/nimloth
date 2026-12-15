@@ -74,6 +74,8 @@ After each meaningful increment:
    after schema changes also `-- schema 60000 <seed>`, after new functions or
    operators add them to `tools/fuzz/src/steps.rs` and run `-- steps`
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
+   `.github/workflows/` runs steps 1 to 5 and the fuzzer for every push, and the
+   suites weekly or on demand.
 7. Update ROADMAP.md, docs/implementation-plan.md and CHANGELOG.md
 
 Every feature needs positive, negative, edge-case and error-code tests.
@@ -86,6 +88,11 @@ Work that grows with a value must take steps from the `WorkBudget`
 (`pegnix-xdm/src/budget.rs`, ADR 0014); handlers of errors must pass on those of
 the category `Limit`.
 Put specification references in comments where behaviour is subtle.
+
+## Licenses
+
+MIT OR Apache-2.0. Data of others (Unicode, W3C, IANA) is listed in
+THIRD-PARTY.md; add an entry with every new table or file of that kind.
 
 ## Where things are
 

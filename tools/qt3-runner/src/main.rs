@@ -376,6 +376,9 @@ fn run(options: Options) -> Result<(), String> {
     let mut file = std::fs::File::create(&options.report).map_err(|e| e.to_string())?;
     file.write_all(report.as_bytes()).map_err(|e| e.to_string())?;
     println!("report written to {}", options.report.display());
+    if grand.fail > 0 || !load_errors.is_empty() {
+        return Err(format!("{} tests failed, {} test sets failed to load", grand.fail, load_errors.len()));
+    }
     Ok(())
 }
 

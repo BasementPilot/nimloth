@@ -4,6 +4,7 @@ description = "Dependency-free XML 1.0 parser and serializer for Pegnix"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 

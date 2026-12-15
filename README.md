@@ -111,4 +111,14 @@ Contributor and agent instructions: [AGENTS.md](AGENTS.md). Plan: [ROADMAP.md](R
 
 ## License
 
-Not decided yet.
+Pegnix is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Some files are generated from data of Unicode, Inc. and the W3C,
+whose notices are in [THIRD-PARTY.md](THIRD-PARTY.md).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall
+be dual licensed as above, without any additional terms or conditions.

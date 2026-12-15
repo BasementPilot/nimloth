@@ -4,6 +4,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (project)
+- Licenses: MIT or Apache-2.0, with the notices for Unicode and W3C data in
+  THIRD-PARTY.md.
+- Continuous integration on GitHub; `qt3-runner` fails if a test fails.
+
 ### Added (time zones)
 - The `$place` argument of `fn:format-dateTime`, `fn:format-date` and
   `fn:format-time`: names of IANA time zones (database 2026f) adjust the value,

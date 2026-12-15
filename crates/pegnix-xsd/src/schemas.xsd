@@ -4,7 +4,7 @@
     <xs:documentation>The components that XML Schema 1.1 defines for schema documents: those of Part 1, appendix A,
       and Part 2, appendix A. The built-in types are part of every schema and not repeated here.
       The declarations follow the schema documents of these W3C Recommendations (5 April 2012), copyright (c) 2012
-      W3C (MIT, ERCIM, Keio); see https://www.w3.org/copyright/document-license/.</xs:documentation>
+      W3C (MIT, ERCIM, Keio); see THIRD-PARTY.md.</xs:documentation>
   </xs:annotation>
   <xs:import namespace="http://www.w3.org/XML/1998/namespace"/>
 

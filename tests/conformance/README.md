@@ -1,6 +1,8 @@
 # Conformance testing
 
 The W3C test suites are not committed (size and licensing). Fetch them manually.
+On GitHub, the workflow `conformance.yml` does that for fixed versions, weekly
+or on demand.
 
 ## QT3 (XPath 3.1)
 
