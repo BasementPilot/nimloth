@@ -8,6 +8,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - Documents, entities and `fn:unparsed-text` can be in UTF-32, ISO-8859-2 to 16,
   windows-874, windows-1250 to 1258, KOI8-R, KOI8-U, TIS-620 and the code pages
   437, 850, 852 and 866.
+- The same for Shift_JIS, EUC-JP, ISO-2022-JP, EUC-KR, GBK, GB18030 and Big5.
 
 ### Changed (default values of schemas)
 - A defaulted `xs:QName` or `xs:NOTATION` value whose prefix or default namespace

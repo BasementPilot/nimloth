@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
 use pegnix_xdm::{Document, Error, Item, Result, WorkBudget};
-use pegnix_xml::{ParseOptions, ResourceResolver, decode_single_byte, decode_utf32};
+use pegnix_xml::{ParseOptions, ResourceResolver, decode_legacy, decode_utf32};
 
 use crate::builtins::resources::must_pass;
 
@@ -181,7 +181,7 @@ impl Resources {
 
 /// Decodes a text resource (F&O 3.1 §14.6.5): `encoding` is used if given;
 /// otherwise a byte order mark, then UTF-8. Supported encodings are UTF-8,
-/// UTF-16, UTF-32 and those of [`decode_single_byte`]. Undecodable octets raise
+/// UTF-16, UTF-32 and those of [`decode_legacy`]. Undecodable octets raise
 /// `FOUT1190`, or `FOUT1200` when the encoding had to be assumed;
 /// characters that XML does not permit raise `FOUT1190`.
 pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
@@ -217,7 +217,7 @@ pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String
             };
             decode_utf32(bytes, big_endian).map_err(|_| bad("the resource is not valid UTF-32"))?
         }
-        other => match decode_single_byte(other, bytes) {
+        other => match decode_legacy(other, bytes) {
             Some(text) => text.map_err(|_| bad(&format!("the resource is not valid {other}")))?,
             None => return Err(bad(&format!("unsupported encoding {other}"))),
         },
@@ -245,6 +245,8 @@ mod tests {
         assert!(decode_text(b"\x81", Some("windows-1252")).unwrap_err().is("FOUT1190"));
         assert_eq!(decode_text(b"\xFF\xFE\0\0a\0\0\0", Some("utf-32")).unwrap(), "a");
         assert_eq!(decode_text(b"\0\0\0a", Some("utf-32")).unwrap(), "a");
+        assert_eq!(decode_text(b"\x93\xFA", Some("shift_jis")).unwrap(), "\u{65E5}");
+        assert!(decode_text(b"\x93", Some("shift_jis")).unwrap_err().is("FOUT1190"));
         // An explicit encoding wins over a byte order mark.
         assert!(decode_text(b"\xFF\xFEa\x00", Some("utf-8")).unwrap_err().is("FOUT1190"));
         assert_eq!(decode_text(b"\xFF\xFEa\x00", Some("utf-16")).unwrap(), "a");

@@ -18,7 +18,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Integer limit documented (i128) with explicit FOAR0002 on overflow
 
 ## Milestone 2 — XML and node model
-- [x] XML 1.0 parser: declarations, encodings (UTF-8/16/32, one-byte sets), CDATA,
+- [x] XML 1.0 parser: declarations, encodings (UTF-8/16/32, one-byte sets, East Asia), CDATA,
       comments, PIs, references, line-ending and attribute normalization
 - [x] Namespaces in XML well-formedness
 - [x] XML 1.1: characters, line ends, undeclared prefixes, versions of entities

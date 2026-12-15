@@ -17,8 +17,16 @@ Repository 49) are generated from data files of Unicode, Inc.
 Copyright (c) 1991-2026 Unicode, Inc. Unicode License V3:
 [LICENSES/Unicode-3.0.txt](LICENSES/Unicode-3.0.txt)
 
-The tables in `crates/pegnix-xml/src/encodings.rs` follow the mapping files of
+The tables in `crates/pegnix-xml/src/encodings/mod.rs` follow the mapping files of
 Unicode, Inc. for ISO 8859 and other character sets, under the same license.
+
+## Encoding Standard
+
+`crates/pegnix-xml/src/encodings/tables.rs` is generated from the indexes of the
+Encoding Standard, <https://encoding.spec.whatwg.org/>.
+
+Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft). BSD 3-Clause License:
+[LICENSES/WHATWG.txt](LICENSES/WHATWG.txt)
 
 ## W3C schemas
 

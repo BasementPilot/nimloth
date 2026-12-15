@@ -24,11 +24,16 @@
 //! <allkeys.txt> <output.rs>` generates
 //! `crates/pegnix-functions/src/unicode/tailorings.rs` from the same and
 //! `Scripts.txt` and `PropertyValueAliases.txt` of `UCD.zip`.
+//!
+//! `pegnix-unicode-gen --encodings <directory> <output.rs>` generates
+//! `crates/pegnix-xml/src/encodings/tables.rs` from the files `index-*.txt` of
+//! the Encoding Standard (<https://encoding.spec.whatwg.org/>).
 
 #![forbid(unsafe_code)]
 
 mod collations;
 mod ducet;
+mod encodings;
 mod languages;
 mod zones;
 
@@ -50,6 +55,7 @@ fn main() -> ExitCode {
             (text.and_then(|t| ducet::generate(&t)), out)
         }
         [option, dir, out] if option == "--zones" => (zones::generate(Path::new(dir)), out),
+        [option, dir, out] if option == "--encodings" => (encodings::generate(Path::new(dir)), out),
         [option, dir, out] if option == "--languages" => (languages::generate(Path::new(dir)), out),
         [option, cldr, ucd, allkeys, out] if option == "--collations" => {
             (collations::generate(Path::new(cldr), Path::new(ucd), Path::new(allkeys)), out)
@@ -59,6 +65,7 @@ fn main() -> ExitCode {
             eprintln!("usage: pegnix-unicode-gen <ucd-dir> <output.rs>");
             eprintln!("       pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>");
             eprintln!("       pegnix-unicode-gen --zones <tzdb directory> <output.rs>");
+            eprintln!("       pegnix-unicode-gen --encodings <directory> <output.rs>");
             eprintln!("       pegnix-unicode-gen --languages <CLDR common directory> <output.rs>");
             eprintln!(
                 "       pegnix-unicode-gen --collations <CLDR common directory> <ucd-dir> <allkeys.txt> <output.rs>"

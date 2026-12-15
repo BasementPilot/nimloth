@@ -99,7 +99,7 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Limitation | What happens | Allowed by the specification | Plan |
 |---|---|---|---|
 | References to undeclared entities, where that is only a validity error, without validation | `PGNX0002`, as there is no text to put in place (ADR 0015) | No: such a document is well-formed (XML 1.0 §4.1) | E |
-| Documents in EBCDIC and in encodings with several bytes for a character, such as Shift_JIS, EUC-JP and GB18030 | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | F2 |
+| Documents in EBCDIC and other rare encodings, such as UTF-7, HZ and EUC-TW | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | E |
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than German, English, French, Italian and Spanish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | F3 |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
@@ -318,7 +318,10 @@ Dynamic errors (such as division by zero) are never raised statically.
   values through XML 1.1 documents, and writing them as XML 1.0 raises SERE0006.
 - Documents and text resources can be in UTF-8, UTF-16, UTF-32, US-ASCII, all parts
   of ISO 8859, windows-874 and 1250 to 1258, KOI8-R, KOI8-U, TIS-620 and the code
-  pages 437, 850, 852 and 866. Bytes without a character are an error.
+  pages 437, 850, 852 and 866, and in Shift_JIS, EUC-JP, ISO-2022-JP, EUC-KR,
+  GBK, GB18030 and Big5 as the Encoding Standard of the WHATWG has them, which
+  follows Windows where there are several mappings. Bytes without a character
+  are an error.
 - XML limits raise `pgnx:PGNX0001`: depth 4096, 100,000 entity expansions,
   16 MiB expanded text, entity nesting 32.
 - Entities referenced but only declarable in an unread external DTD subset

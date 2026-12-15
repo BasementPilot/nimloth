@@ -44,6 +44,7 @@ vectors, but the first items are computed without the rest, ADR 0021).
 - References to undeclared entities raise an error without validation, as Pegnix
   never drops them silently (ADR 0015).
 - Case mappings have the Unicode version of the Rust standard library.
+- EBCDIC and other encodings that hardly any document has are not read.
 - Output has the encodings that every XML processor can read, and ISO-8859-1.
 - Defaulted QNames without a namespace cannot be written where the document has a
   default namespace, as `xmlns=""` would change the names around them.
@@ -61,9 +62,8 @@ vectors, but the first items are computed without the rest, ADR 0021).
 
 | # | Limitation | Remark |
 |---|---|---|
-| F2 | Documents in Shift_JIS, EUC-JP, GB18030 and the like | Needs large tables, and so data files from the maintainer. All encodings with one byte for a character are done |
 | F3 | Other languages in `format-*` | With the CLDR files in `target/` and `tools/unicode-gen`. The maintainer chooses the languages |
 
 ### Suggested order
 
-F2 needs data files, F3 a decision of the maintainer.
+F3 needs a decision of the maintainer.

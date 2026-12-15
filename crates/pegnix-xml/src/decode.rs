@@ -4,7 +4,7 @@
 use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace, is_xml11_char, is_xml11_restricted_char};
 use pegnix_xdm::{Error, Location, PegnixCode, Result};
 
-use crate::encodings::{decode_single_byte, decode_utf32};
+use crate::encodings::{decode_legacy, decode_utf32};
 
 fn malformed(message: impl Into<String>) -> Error {
     Error::pegnix(PegnixCode::MalformedXml, message)
@@ -45,7 +45,7 @@ fn decode_declared(bytes: &[u8]) -> Result<String> {
         Some(name @ ("UTF-16" | "UTF-16BE" | "UTF-16LE" | "UTF-32" | "UTF-32BE" | "UTF-32LE")) => {
             Err(malformed(format!("the declared encoding '{name}' is not that of the document")))
         }
-        Some(name) => match decode_single_byte(name, bytes) {
+        Some(name) => match decode_legacy(name, bytes) {
             Some(text) => text.map_err(|i| malformed(format!("the byte at offset {i} is no character in {name}"))),
             None => Err(Error::unsupported(format!("unsupported encoding '{name}'"))),
         },
@@ -218,7 +218,9 @@ mod tests {
         assert_eq!(code(b"<?xml version='1.0' encoding=' UTF-8'?><a/>"), "PGNX0003");
         assert_eq!(code(b"<?xml version='1.0' encoding='windows-1252'?><a>\x81</a>"), "PGNX0003");
         assert_eq!(code(b"<?xml version='1.0' encoding='UTF-16LE'?><a/>"), "PGNX0003");
-        assert_eq!(code(b"<?xml version='1.0' encoding='Shift_JIS'?><a/>"), "PGNX0002");
+        let japanese = b"<?xml version='1.0' encoding='Shift_JIS'?><a>\x93\xFA</a>";
+        assert!(decode(japanese).unwrap().ends_with("<a>\u{65E5}</a>"));
+        assert_eq!(code(b"<?xml version='1.0' encoding='Shift_JIS'?><a>\x93</a>"), "PGNX0003");
         assert!(decode(b"<a>\xFF</a>").is_err());
         assert!(decode(b"<?xml version='1.0' encoding='EBCDIC'?><a/>").is_err());
         // A processing instruction, and a long declaration.

@@ -1,8 +1,12 @@
-//! Encodings with one byte for each character, and UTF-32.
+//! Encodings other than UTF-8 and UTF-16: UTF-32, those with one byte for each
+//! character, and those of East Asia (`multibyte.rs`).
 //!
-//! The tables are those that the Unicode Consortium publishes for the parts of
+//! The tables here are those that the Unicode Consortium publishes for the parts of
 //! ISO 8859 and the code pages (`MAPPINGS` on unicode.org). Bytes without a
 //! character are an error, not a replacement.
+
+mod multibyte;
+mod tables;
 
 /// The names of an encoding, and the characters of the last bytes up to 0xFF.
 /// The bytes before them are the code points. U+FFFD stands for none.
@@ -256,9 +260,9 @@ const TABLES: &[(&[&str], &str)] = &[
          ЁёЄєЇїЎў°∙·√№¤■\u{A0}"),
 ];
 
-/// Decodes bytes in an encoding of one byte for each character, or gives the
-/// offset of a byte that has none. `None` if the encoding is not known.
-pub fn decode_single_byte(encoding: &str, bytes: &[u8]) -> Option<Result<String, usize>> {
+/// Decodes bytes in an encoding other than those of Unicode, or gives the offset
+/// of bytes that have no character. `None` if the encoding is not known.
+pub fn decode_legacy(encoding: &str, bytes: &[u8]) -> Option<Result<String, usize>> {
     let name = encoding.to_ascii_uppercase().replace('_', "-");
     let table = match name.as_str() {
         "ISO-8859-1" | "LATIN1" | "ISO-LATIN-1" | "L1" => "",
@@ -266,7 +270,10 @@ pub fn decode_single_byte(encoding: &str, bytes: &[u8]) -> Option<Result<String,
             let wrong = bytes.iter().position(|b| !b.is_ascii());
             return Some(wrong.map_or_else(|| Ok(bytes.iter().map(|b| char::from(*b)).collect()), Err));
         }
-        other => TABLES.iter().find(|(names, _)| names.contains(&other))?.1,
+        other => match TABLES.iter().find(|(names, _)| names.contains(&other)) {
+            Some((_, table)) => table,
+            None => return multibyte::decode(other, bytes),
+        },
     };
     let table: Vec<char> = table.chars().collect();
     let first = 256 - table.len();
@@ -311,7 +318,7 @@ mod tests {
 
     #[test]
     fn decoding() {
-        let decode = |name: &str, bytes: &[u8]| decode_single_byte(name, bytes).unwrap();
+        let decode = |name: &str, bytes: &[u8]| decode_legacy(name, bytes).unwrap();
         for (name, bytes, text) in [
             ("windows-1252", &b"a\x80\x9F\xE4"[..], "a\u{20AC}\u{178}\u{E4}"),
             ("cp1251", b"\xCF\xF0\xE8", "\u{41F}\u{440}\u{438}"),
@@ -330,7 +337,8 @@ mod tests {
         }
         assert_eq!(decode("windows-1252", b"ab\x81"), Err(2));
         assert_eq!(decode("ascii", b"a\x80"), Err(1));
-        assert!(decode_single_byte("Shift_JIS", b"").is_none());
+        assert_eq!(decode("Shift_JIS", b"\x93\xFA").as_deref(), Ok("日"));
+        assert!(decode_legacy("EBCDIC-US", b"").is_none());
         assert_eq!(decode_utf32(b"\0\0\0a\0\x01\xF6\0", true).as_deref(), Ok("a\u{1F600}"));
         assert_eq!(decode_utf32(b"a\0\0\0", false).as_deref(), Ok("a"));
         assert_eq!(decode_utf32(b"\0\0\xD8\0", true), Err(0));

@@ -6,7 +6,7 @@
 //! * [`serialize_node`] writes a node back as XML.
 //!
 //! Supported: XML declarations, UTF-8, UTF-16 (LE/BE, with or without BOM),
-//! UTF-32 and encodings with one byte for a character; elements, attributes,
+//! UTF-32, ISO 8859, code pages and East Asian encodings; elements, attributes,
 //! namespaces, character data, CDATA sections, comments, processing
 //! instructions, character and entity references; line-ending and
 //! attribute-value normalization; full well-formedness checking; document
@@ -34,7 +34,7 @@ mod sink;
 use pegnix_xdm::{Document, Result, WorkBudget};
 
 pub use dtd::{DtdValidation, validate_document, validate_document_within};
-pub use encodings::{decode_single_byte, decode_utf32};
+pub use encodings::{decode_legacy, decode_utf32};
 pub use options::ParseOptions;
 pub use output::{
     Method, Normalization, OutputParams, indent_json, serialize_sequence, serialize_sequence_within, serialize_to_bytes,
