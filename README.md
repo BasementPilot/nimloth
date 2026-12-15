@@ -9,11 +9,12 @@ the Pegnitz river flowing through Nürnberg, Middle Franconia.
 The first milestone is a complete XPath 3.1 engine. XSLT 3.0, XQuery 3.1,
 XML Schema and WebAssembly support are planned on the same foundations.
 
-> **Status:** early development (0.1.0). XML parsing and the XPath core
-> language work; many built-in functions and the date/time, binary,
-> function-item, map and array features are not implemented yet. Unsupported
-> features fail with the explicit error `pgnx:PGNX0002`. Pegnix does **not**
-> claim XPath 3.1 compliance. See [CONFORMANCE.md](CONFORMANCE.md).
+> **Status:** early development (0.1.0). The XPath 3.1 language and the
+> F&O 3.1 function library are implemented; every applicable QT3 test passes
+> except 151 that need schema awareness, a time zone database or external
+> entities (reported as unsupported). Unsupported features fail with the
+> explicit error `pgnx:PGNX0002`. Pegnix does **not** claim XPath 3.1
+> compliance. See [CONFORMANCE.md](CONFORMANCE.md).
 
 ## Quick start
 

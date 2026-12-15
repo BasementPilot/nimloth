@@ -19,8 +19,8 @@ No cycles. Lower crates never depend on language crates.
 | Crate | Owns | Must not know about |
 |---|---|---|
 | `pegnix-xdm` | `Error`/`Span`/codes, `QName`, atomic types and operations, node arena, `Item`, `Sequence`, `SequenceType` | XML syntax, XPath syntax |
-| `pegnix-xml` | Decoding, well-formedness, namespaces, DTD subset, `Sink` events, serializer | XPath |
-| `pegnix-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, built-ins | Any expression syntax |
+| `pegnix-xml` | Decoding, well-formedness, namespaces, DTD subset (incl. ID types), `Sink` events, serialization (all string methods) | XPath |
+| `pegnix-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, `Resources`, collations, regex engine, Unicode tables, JSON parser, picture formatting, built-ins | Any expression syntax |
 | `pegnix-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator | File I/O |
 | `pegnix` | Ergonomic API | — |
 
@@ -87,7 +87,9 @@ comparing addresses of locals (safe Rust) and fails cleanly when the budget
 (default 512 KiB) is exceeded; fixed nesting caps bound the AST depth so that
 dropping trees stays safe. The parser uses precedence climbing so a nesting
 level costs few frames. Walks over documents (serialization, `deep-equal`,
-`base-uri`, string values, axes) are iterative and unbounded by stack.
+`base-uri`, string values, axes), JSON parsing and conversion, regex
+matching and nested values are iterative and unbounded by stack; regex
+parsing is recursive with a nesting cap of 200.
 
 ## Diagnostics
 
@@ -101,4 +103,19 @@ of the innermost failing expression and compute line/column from the source.
   `fn(&mut dyn FunctionContext, &[Sequence]) -> Result<Sequence>`; install via
   `StaticContext::set_functions`. XSLT/XQuery will add their own libraries.
 - Parsing: `pegnix_xml::parse_events` with a custom `Sink`.
-- Resources: `ResourceResolver` trait reserved for `fn:doc` and external entities.
+- Resources: `Resources` (pegnix-functions) carries host-registered
+  documents, text resources, collections, file access and environment
+  variables into the dynamic context (ADR 0012). The `ResourceResolver`
+  trait of `pegnix-xml` stays reserved for external entities.
+
+## Function library internals (pegnix-functions)
+
+- `unicode/`: generated Unicode 15.0 tables (ADR 0009), category/block
+  lookup, normalization forms.
+- `regex/`: parser → tree → program → backtracking machine (ADR 0010).
+- `collation.rs`: codepoint, HTML ASCII, UCA fallback (ADR 0011).
+- `json.rs`: event-based JSON parser with an explicit stack.
+- `format/`: numbering sequences, `format-number`, date/time pictures.
+- `resources.rs`: `Resources` and text decoding.
+- Function items returned by built-ins (`random-number-generator`) are
+  `NativeClosure`s, which the evaluator calls with captured arguments.

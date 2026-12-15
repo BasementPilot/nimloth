@@ -84,4 +84,9 @@ Put specification references in comments where behaviour is subtle.
   list of all spec function names in `known.rs`)
 - XPath grammar: `crates/pegnix-xpath/src/parser/`; IR/compiler: `src/compile/`;
   evaluator: `src/eval/`
+- Regex engine: `crates/pegnix-functions/src/regex/`; Unicode tables:
+  `crates/pegnix-functions/src/unicode/` (regenerate with `tools/unicode-gen`)
+- Collations: `crates/pegnix-functions/src/collation.rs`; resources:
+  `crates/pegnix-functions/src/resources.rs`; serializer:
+  `crates/pegnix-xml/src/output.rs`
 - Next tasks: `docs/implementation-plan.md`

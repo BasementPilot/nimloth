@@ -26,9 +26,9 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Arena document storage, stable node identity, document order
 - [x] All axes except `namespace` (optional; raises XPST0010)
 - [x] Predicates with correct reverse-axis positions; path/union semantics
-- [~] Serialization (basic XML method only)
+- [x] Serialization (all Serialization 3.1 string-output methods, see M6)
 - [x] `xml:base` handling in `base-uri()`, absolute file URIs
-- [ ] `fn:id`/`fn:idref`
+- [x] `fn:id`/`fn:idref` (xml:id and DTD ID/IDREF types)
 
 ## Milestone 3 — Complete core expression language
 - [x] for / let / some / every / if, simple map, arrow (static), range, concat
@@ -57,18 +57,21 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Stack-safe handling of arbitrarily nested values
 
 ## Milestone 6 — Functions and operators
-- [~] 87 functions (117 arity signatures) implemented; unimplemented spec functions raise PGNX0002
-- [ ] Native W3C regular expressions (matches/replace/tokenize/analyze-string)
-- [ ] Unicode normalization, collation keys, UCA collations (optional)
-- [ ] JSON (parse-json, json-doc, xml-to-json, json-to-xml)
-- [ ] fn:doc / collection / unparsed-text via a resource resolver
-- [ ] format-number/integer/date, serialize
+- [x] Every F&O 3.1 function is implemented (`load-xquery-module` and
+      `transform` report the missing XQuery/XSLT processor)
+- [x] Native W3C regular expressions (matches/replace/tokenize/analyze-string)
+- [x] Unicode 15.0 tables, normalization (NFC/NFD/NFKC/NFKD), collation keys
+- [x] UCA collation URIs via the permitted fallback; default and declared collations
+- [x] JSON (parse-json, json-doc, xml-to-json, json-to-xml)
+- [x] fn:doc / collection / unparsed-text / environment variables via opt-in `Resources`
+- [x] format-number/integer/date/time/dateTime with decimal formats, serialize
 
 ## Milestone 7 — Conformance
 - [x] Native QT3 runner (catalog, environments, dependencies, assertions)
 - [x] First full run recorded in CONFORMANCE.md
 - [ ] Exact `assert-xml` canonical comparison, `serialization-matches`
-- [ ] Systematic failure resolution
+- [x] Systematic failure resolution (0 failures; 151 unsupported)
+- [x] Runner support for `<resource>`, `<collection>`, `<collation>`, `<decimal-format>`
 
 ## Milestone 8 — Optimization and stabilization
 - [x] Benchmark harness (tools/bench)

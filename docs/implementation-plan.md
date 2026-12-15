@@ -4,28 +4,25 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-**Milestone 6: regular expressions.** Implement a native engine for the
-XSD/XPath regex dialect (F&O §5.6: character class subtraction, `\p{..}`
-categories and blocks, multi-character escapes, flags `s m i x q`) in
-`pegnix-functions/src/regex/`, then `matches`, `replace`, `tokenize`
-(1- and 2-argument forms) and `analyze-string`. About 1,500 QT3 tests wait
-on these four functions. Unicode category data must come from the official
-Unicode data files (licensing permits) and be generated into Rust tables by
-a small in-repo tool, not a third-party crate.
+**Milestone 7 remainder: exact `assert-xml`.** The QT3 runner compares
+`assert-xml` results with `fn:deep-equal` (plus comments and processing
+instructions). Implement the canonical comparison the QT3 documentation
+describes (serialize both sides with `pegnix_xml::serialize_sequence` after
+normalizing namespace declarations, honouring `ignore-prefixes`), and run the
+`serialization-matches`/`assert-serialization-error` assertions with
+`fn:serialize` for tests whose dependencies allow it.
 
 ## Queue
 
-5. Lazy sequences for ranges and paths (fixes QT3 tests over huge ranges).
-6. `fn:doc`/`doc-available` through a `FunctionContext` document resolver
-   implemented by the facade (keeps functions crate free of XML parsing).
-7. `xml:base` (requires RFC 3986 reference resolution) and `resolve-uri`.
-8. QT3 runner: `<resource>`, `<collation>`, `<decimal-format>` environments;
-   exact `assert-xml`.
-9. `xs:error`, `xs:NOTATION` in sequence types.
+1. Milestone 8: general lazy sequences for paths and filters; positional
+   predicate optimization beyond constants (see docs/performance.md).
+2. Milestone 8: API review (facade naming, error ergonomics), diagnostics
+   polish, security review of the resource and serializer paths.
+3. Exact UCA (DUCET) collation once `allkeys.txt` is available to
+   `tools/unicode-gen` (replaces the fallback of ADR 0011).
+4. IANA time zone data for the `$place` argument of `format-dateTime`.
 
 ## Dependencies between tasks
 
-- Picture-string formatting (format-date/time/dateTime/number/integer) shares
-  one parser; needs decimal-format support in the static context.
-- Function items → HOFs, `sort`, `function-lookup`, map/array functions.
-- Maps → `parse-json`, serialization parameters.
+- Exact `assert-xml` uses the serializer from milestone 6.
+- DUCET tables reuse the generator of ADR 0009.

@@ -10,31 +10,43 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 17,714 |
-| Failed | 138 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 4,149 |
-| Not applicable (XQuery-only, optional features, other spec versions) | 9,820 |
+| Passed | 21,860 |
+| Failed | 0 |
+| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 151 |
+| Not applicable (XQuery-only, optional features, other spec versions) | 9,810 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 80.5%.
-All 138 failures use the optional UCA collation family
-(`http://www.w3.org/2013/collation/UCA`), which Pegnix rejects with FOCH0002.
+Pass rate over applicable tests (pass + fail + unsupported): 99.3%.
+
+The unsupported tests: 142 need schema-aware processing (`<schema>`
+environments; XML Schema is a future milestone), 8 format dates in IANA time
+zones (`America/New_York`, `Europe/Paris`; Pegnix has no time zone database
+and raises `PGNX0002`), 1 needs external parsed entities, which Pegnix never
+loads.
+
+UCA collation tests pass through the fallback collation that F&O 3.1
+§5.3.4 permits (see "Collations" below), not through an exact DUCET
+implementation.
 
 An `any-of` assertion whose alternatives fail except for ones that cannot be
 evaluated (because they use unsupported features) counts as unsupported.
 
-Runner caveats: `assert-xml` is checked with `fn:deep-equal` after dropping
-whitespace-only text, plus an exact comparison of comments and processing
-instructions (namespace declarations and prefixes are not compared);
-`serialization-matches` and serialization assertions are reported as
-unsupported. Any outcome raising `PGNX0002` is counted as unsupported, never
-as pass or fail.
+Runner notes: the default static base URI is the test set file; environment
+`<resource>`, `<source uri>` and `<collection>` elements become `Resources`
+(with file access); `<collation>` declares collation URIs (QT3's
+`caseblind` maps to the UCA fallback at secondary strength). `assert-xml`
+is checked with `fn:deep-equal` after dropping whitespace-only text, plus an
+exact comparison of comments and processing instructions (namespace
+declarations and prefixes are not compared); `serialization-matches` and the
+other serialization assertions are reported as unsupported (their tests
+depend on the optional Serialization feature and are not applicable). Any
+outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 
 ## Coverage matrix
 
 | Spec section | Feature | Status | Tests | Known limitations |
 |---|---|---|---|---|
-| XPath §2.1 | Static/dynamic context | Partial | xpath tests | No context item static type; no available documents |
+| XPath §2.1 | Static/dynamic context incl. default collation, decimal formats, available documents/collections (via `Resources`) | Done | xpath tests | No context item static type |
 | XPath §2.4.3 | Effective boolean value | Done | xdm, xpath | — |
 | XPath §2.5.4 | Sequence types, including function, map and array tests and subtyping | Done | xpath, function_items | — |
 | XPath §3.1 | Primary expressions, literals, variables, static and dynamic calls, named function references, inline functions with closures, partial application | Done | xpath, function_items | — |
@@ -51,23 +63,26 @@ as pass or fail.
 | XPath §3.14 | instance of, cast, castable, treat | Done | xpath | User-defined (schema) types n/a |
 | XPath §3.11 | Maps and arrays, lookup and unary lookup | Done | function_items | — |
 | XPath §3.16 | Arrow operator (static and dynamic specifiers) | Done | xpath, function_items | — |
-| F&O §16.2, §17 | Higher-order functions, `map:` and `array:` functions, `fn:sort`, `fn:apply` | Done | function_items | `random-number-generator` missing |
+| F&O §16.2, §16.3, §17 | Higher-order functions, `map:` and `array:` functions, `fn:sort`, `fn:apply`, `random-number-generator` | Done | function_items, misc_functions | — |
 | XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration | Untyped only (not schema-aware) |
 | XDM | Atomic types | Done | xdm, datetime | All XSD 1.1 built-in primitive and derived atomic types; list types in casts; NOTATION abstract |
-| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time | Done | datetime | `format-date`/`-time`/`-dateTime` missing (picture strings) |
+| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | English names only (other languages output `[Language: en]`); Gregorian calendar only (`[Calendar: AD]`); IANA place names raise PGNX0002 |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
-| F&O §5 | String functions | Partial | functions | No regex functions, normalize-unicode, encode-for-uri |
-| F&O §5.3 | Collations | Codepoint + HTML ASCII case-insensitive | QT3 | UCA collations unsupported (FOCH0002) |
+| F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD), `contains-token` | Done | functions, regex | `FULLY-NORMALIZED` raises FOCH0003; Unicode 15.0 tables |
+| F&O §5.3 | Collations: codepoint, HTML ASCII case-insensitive, UCA URIs, `collation-key`, default and host-declared collations | Done (UCA via fallback) | misc_functions, QT3 | UCA is a decomposition-based fallback, not the DUCET; `fallback=no` raises FOCH0002 |
 | F&O §7 | Boolean functions | Done | functions | — |
 | F&O §10 | QName functions | Done | functions | — |
-| F&O §6 | `resolve-uri` | Done | functions | Other URI functions missing |
-| F&O §13 | Node functions | Partial | integration | `path`, `generate-id`, `id`, `idref` missing |
-| F&O §14 | Sequence & aggregate functions | Partial | functions | `sort`, HOFs, `doc`, `collection` missing |
-| F&O §16 | Context functions | Done except `available-environment-variables`, `environment-variable`, `default-language` | functions | — |
+| F&O §6 | `resolve-uri`, `encode-for-uri`, `iri-to-uri`, `escape-html-uri` | Done | functions, misc_functions | — |
+| F&O §13 | Node functions incl. `path`, `generate-id`, `id`, `idref`, `element-with-id`, `nilled` | Done | integration, misc_functions | IDs from `xml:id` and DTD `ID`/`IDREF(S)` declarations (no schema types) |
+| F&O §14 | Sequence and aggregate functions, `doc`, `doc-available`, `collection`, `uri-collection`, `unparsed-text` family, `parse-xml`, `parse-xml-fragment`, `serialize` | Done | functions, resources, serialize | Resources are opt-in (`Resources`); external entities never loaded |
+| F&O §16 | Context functions incl. environment variables and `default-language` | Done | functions, resources | Environment variables only when the host exposes them |
 | XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | No parameter entities; external entities/DTD never loaded |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
-| Serialization | XML output | Basic | xml tests | No parameters, no other methods |
+| F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
+| F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` raises FOJS0004 (not schema-aware) |
+| F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
+| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored); `escape-uri-attributes` not applied |
 
 ## Static analysis
 
@@ -100,7 +115,24 @@ Dynamic errors (such as division by zero) are never raised statically.
   shortest decimal representation; yearMonthDuration results round half up to whole months.
 - Double/float formatting: shortest round-trip digits (F&O §19.1.2.2 rules).
 - Document order across trees: order of document creation (stable).
-- Default collation: Unicode codepoint.
+- Default collation: Unicode codepoint (hosts may set another one).
+- Collations: UCA URIs use the fallback collation described in
+  docs/decisions/0011 (decomposition-based, levels 1–5).
+- Unicode data: version 15.0.0 tables (categories, blocks, decompositions);
+  case mappings from the Rust standard library.
+- Regular expressions: step budget of 200 million for expressions with
+  back-references (XPDY0130 beyond); nesting depth 200.
+- `random-number-generator`: SplitMix64 seeded from the seed's type and
+  value; without a seed, from the (stable) current dateTime.
+- `generate-id`: `d<tree>n<index>`.
+- `format-*`: English; ordinals and words as in "twenty-first"; unknown
+  numbering sequences fall back to decimal digits.
+- `parse-json` numbers become `xs:double`; `liberal=true` changes nothing.
+- `serialize`: `omit-xml-declaration` defaults to `yes`; output beyond the
+  string length limit raises XPDY0130.
+- Resources (doc, unparsed-text, collections, environment variables) are
+  available only when the host registers them or enables file access; the
+  CLI enables file access and exposes the process environment.
 - `fn:trace` output is discarded.
 - Statically known namespaces: xml, xs, xsi, fn, math, map, array, err.
 - Pegnix error namespace `urn:pegnix:errors`: PGNX0001 limit exceeded,

@@ -75,6 +75,13 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
 
     // The CLI runs on a thread with a 256 MiB stack (see main.rs).
     let mut builder = XPath::builder().stack_budget(STACK_BUDGET);
+    // Relative URIs (fn:doc, fn:unparsed-text) resolve against the
+    // working directory.
+    if let Ok(dir) = std::env::current_dir() {
+        let mut base = pegnix::uri::file_path_to_uri(&dir.display().to_string());
+        base.push('/');
+        builder = builder.base_uri(&base);
+    }
     let mut variables = Vec::new();
     for (option, value) in &parsed.options {
         let Some((name, value)) = value.split_once('=') else {
@@ -115,7 +122,11 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         max_depth: 100_000,
         ..pegnix::EvaluationLimits::default()
     };
-    let mut evaluation = compiled.context().limits(limits);
+    // The command line may read files and see the process environment.
+    let mut resources = pegnix::Resources::new();
+    resources.allow_file_access(true);
+    resources.expose_process_environment();
+    let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources));
     if let Some(d) = &document {
         evaluation = evaluation.document(d);
     }

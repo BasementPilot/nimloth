@@ -1,0 +1,34 @@
+# 0010 — A memoizing backtracking regex engine
+
+Status: accepted (milestone 6)
+
+## Context
+
+F&O 3.1 regular expressions are XSD 1.1 regular expressions plus anchors,
+reluctant quantifiers, non-capturing groups and back-references. Back-
+references rule out a pure automaton (DFA/Pike VM). Naive backtracking is
+exponential on patterns like `(a+)+b`, and recursive matchers overflow the
+stack on long inputs.
+
+## Decision
+
+`pegnix-functions/src/regex/`: the pattern is parsed into a tree (bounded
+nesting, limit error beyond), compiled to a small instruction set and run
+by a backtracking machine with an explicit job stack:
+
+- Without back-references and counted loops, visited (instruction,
+  position) states are memoized (dense bit set for small searches, hash set
+  otherwise), which bounds a search by program size × input length.
+- Otherwise a step budget (200 million) raises `XPDY0130`.
+- Bounded repetitions up to 32 are expanded (keeps memoization); larger
+  bounds use counter instructions, so `a{1000000}` costs no memory.
+- Empty iterations of unbounded loops are cut by progress registers.
+- Case-insensitive mode closes literal characters and ranges under simple
+  case mappings at parse time (so `[^Q]` excludes `q`), while category
+  escapes stay exact, as QT3 requires.
+- Compiled expressions are cached (32 entries, keyed by pattern and flags).
+
+## Consequences
+
+Linear behaviour for the common case, bounded failure for pathological
+back-reference patterns, and no stack overflow for any input.

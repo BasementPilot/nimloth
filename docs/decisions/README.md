@@ -10,3 +10,7 @@
 | [0006](0006-unsupported-features-error.md) | Explicit PGNX0002 for unsupported features |
 | [0007](0007-measured-stack-budget.md) | Measured stack budget for recursive phases |
 | [0008](0008-static-type-errors-by-sampling.md) | Static type errors by sampling the runtime |
+| [0009](0009-unicode-tables-from-ucd.md) | Unicode property tables generated from UCD files |
+| [0010](0010-backtracking-regex-engine.md) | A memoizing backtracking regex engine |
+| [0011](0011-uca-fallback-collation.md) | UCA collation URIs through the permitted fallback |
+| [0012](0012-opt-in-resources.md) | External resources are opt-in |
