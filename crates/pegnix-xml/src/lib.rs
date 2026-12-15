@@ -44,7 +44,7 @@ pub fn parse_document(bytes: &[u8], options: &ParseOptions) -> Result<Document> 
 
 /// Parses a document from a string (any encoding declaration is ignored).
 pub fn parse_str(text: &str, options: &ParseOptions) -> Result<Document> {
-    build(text, options)
+    build(text.strip_prefix('\u{FEFF}').unwrap_or(text), options)
 }
 
 /// Parses a document from raw bytes and streams events into `sink`.

@@ -12,6 +12,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - `Document::from_file_with`, `Resources::set_entity_resolver`,
   `SchemaBuilder::allow_file_access_with`, and `--entities DIR` for
   `pegnix xpath` and `pegnix validate`.
+- `tools/xml-runner` runs the W3C XML conformance test suite.
 - Nodes from external entities have the URI of the entity as base URI
   (`Node::entity_base_uri`).
 
@@ -20,6 +21,10 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   and can decline an entity. The trait was not used before.
 
 ### Fixed (external entities)
+- The syntax of element and notation declarations, public identifiers and
+  encoding names in DTDs and XML declarations is checked.
+- A declared encoding that contradicts the byte order mark is an error, and
+  only the first byte order mark is removed.
 - `fn:collection` no longer reports unsupported features and exceeded limits
   in documents as `FODC0002`.
 - The number of steps of an evaluation no longer depends on whether a regular

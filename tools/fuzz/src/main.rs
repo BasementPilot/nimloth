@@ -56,6 +56,14 @@ const DTD_SEEDS: &[&str] = &[
 ];
 
 const DTD_FRAGMENTS: &[&str] = &[
+    "(",
+    ")",
+    "|",
+    ",",
+    "*",
+    "#PCDATA",
+    "<!ELEMENT a ",
+    "<!NOTATION n PUBLIC 'x'>",
     "%",
     "%n;",
     "%m;",

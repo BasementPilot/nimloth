@@ -160,7 +160,7 @@ fn external_subset() {
         "<r x=\"internal\" y=\"1 2\">internalb</r>",
     );
     gives("<!DOCTYPE r SYSTEM 'missing'><r/>", &files, "<r/>");
-    fails("<!DOCTYPE r SYSTEM 'r.dtd'><r>&c;</r>", &files, "PGNX0003");
+    fails("<!DOCTYPE r SYSTEM 'r.dtd'><r>&c;</r>", &files, "PGNX0002");
     fails("<?xml version='1.0' standalone='yes'?><!DOCTYPE r SYSTEM 'r.dtd'><r>&a;</r>", &files, "PGNX0003");
     for bad in ["<r/>", "text", "]", "<!ENTITY a 'x'", "<!ELEMENT", "&a;", "%a", "]]>", "<!DOCTYPE r>", "<![CDATA[x]]>"]
     {
@@ -241,9 +241,18 @@ fn parameter_entity_errors() {
     }
     // A general entity is none.
     fails("<!DOCTYPE r [<!ENTITY a '<!ENTITY b \"\">'>%a;]><r>&b;</r>", &[], "PGNX0002");
-    // Only a validity error, but not supported.
-    let files = [("doc/r.dtd", "<!ENTITY % a 'ANY>'><!ELEMENT r %a;")];
-    fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &files, "PGNX0002");
+    // The end of a declaration in an entity is only a validity error, as is
+    // the start of a conditional section.
+    for dtd in [
+        "<!ENTITY % a 'ANY>'><!ELEMENT r %a;<!ATTLIST r x CDATA '1'>",
+        "<!ENTITY % a ' x CDATA \"1\" > '><!ATTLIST r %a; ",
+        "<!ENTITY % a 'INCLUDE['><![ %a; <!ATTLIST r x CDATA '1'> ]]>",
+    ] {
+        gives("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", dtd)], "<r x=\"1\"/>");
+    }
+    for dtd in ["<!ENTITY % a 'ANY><!--c-->'><!ELEMENT r %a;", "<!ENTITY % a 'INCLUDE[<!--c-->'><![%a;]]>"] {
+        fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", dtd)], "PGNX0002");
+    }
     let files = [("doc/r.dtd", "<!ENTITY % a 'r x'><!ATTLIST %a; CDATA>")];
     fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &files, "PGNX0003");
 }
@@ -404,4 +413,76 @@ fn files() {
     assert_eq!(e.code().local_name(), "PGNX0001");
     assert_eq!(FileResolver::new(directory.join("none")).unwrap_err().code().local_name(), "PGNX0004");
     assert_eq!(FileResolver::new(directory.join("secret.txt")).unwrap_err().code().local_name(), "PGNX0004");
+}
+
+#[test]
+fn undeclared_entities() {
+    // WFC: Entity Declared applies only without external subset and
+    // parameter-entity references, or with standalone='yes'.
+    fails("<r>&e;</r>", &[], "PGNX0003");
+    fails("<!DOCTYPE r []><r>&e;</r>", &[], "PGNX0003");
+    let dtd = "<!DOCTYPE r [<!ENTITY % p ''>%p;]><r>&e;</r>";
+    fails(dtd, &[], "PGNX0002");
+    fails(&format!("<?xml version='1.0' standalone='yes'?>{dtd}"), &[], "PGNX0003");
+}
+
+#[test]
+fn element_and_notation_declarations() {
+    let dtd = |declaration: &str| format!("<!DOCTYPE r [{declaration}]><r/>");
+    for good in [
+        "<!ELEMENT r EMPTY>",
+        "<!ELEMENT r ANY >",
+        "<!ELEMENT r (#PCDATA)>",
+        "<!ELEMENT r ( #PCDATA )*>",
+        "<!ELEMENT r (#PCDATA|a | b:c)*>",
+        "<!ELEMENT r (a)>",
+        "<!ELEMENT r ((a?,b+)|c*|(d|e)*)+ >",
+        "<!NOTATION n SYSTEM 'a'>",
+        "<!NOTATION n PUBLIC 'a'>",
+        "<!NOTATION n PUBLIC 'a' >",
+        "<!NOTATION n PUBLIC \"a'b\" '<>' >",
+        "<!ATTLIST r a NOTATION (n | m) #IMPLIED>",
+    ] {
+        gives(&dtd(good), &[], "<r/>");
+    }
+    for bad in [
+        "<!ELEMENT r>",
+        "<!ELEMENT r empty>",
+        "<!ELEMENT r EMPTYx>",
+        "<!ELEMENT r a>",
+        "<!ELEMENT (r|s) ANY>",
+        "<!ELEMENT r - o EMPTY>",
+        "<!ELEMENT r ()>",
+        "<!ELEMENT r (a,)>",
+        "<!ELEMENT r (a b)>",
+        "<!ELEMENT r (a,b|c)>",
+        "<!ELEMENT r (a|b,c)>",
+        "<!ELEMENT r (a ?)>",
+        "<!ELEMENT r (a) +>",
+        "<!ELEMENT r (a)??>",
+        "<!ELEMENT r ((a)>",
+        "<!ELEMENT r (a))>",
+        "<!ELEMENT r (#PCDATA|a)>",
+        "<!ELEMENT r (#PCDATA,a)*>",
+        "<!ELEMENT r (#PCDATA|(a))*>",
+        "<!ELEMENT r (#PCDATA|a*)*>",
+        "<!ELEMENT r (#PCDATA)+>",
+        "<!ELEMENT r (a|#PCDATA)*>",
+        "<!ELEMENT r (a)--c-->",
+        "<!NOTATION n>",
+        "<!NOTATION n 'a'>",
+        "<!NOTATION n SYSTEM>",
+        "<!NOTATION n PUBLIC '{'>",
+        "<!NOTATION n PUBLIC 'a''b'>",
+        "<!NOTATION a:n SYSTEM 'a'>",
+        "<!ATTLIST r a NOTATION (n|0) #IMPLIED>",
+        "<!ENTITY e SYSTEM 'a' NDATA a:n>",
+    ] {
+        fails(&dtd(bad), &[], "PGNX0003");
+    }
+    // Also where declarations do not count any more.
+    fails(&dtd("<!ENTITY % p SYSTEM 'gone'>%p;<!ENTITY e>"), &[], "PGNX0003");
+    // Deep models need no stack.
+    let model = format!("<!ELEMENT r {}a{}>", "(".repeat(200_000), ")".repeat(200_000));
+    gives(&dtd(&model), &[], "<r/>");
 }

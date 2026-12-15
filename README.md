@@ -86,6 +86,7 @@ Exit codes: 0 success, 1 expression error or invalid document, 2 usage error, 3 
 | `pegnix-cli` | The `pegnix` binary |
 | `tools/qt3-runner` | W3C QT3 conformance runner |
 | `tools/xsd-runner` | W3C XML Schema test suite runner |
+| `tools/xml-runner` | W3C XML conformance test suite runner |
 | `tools/bench` | Dependency-free benchmark harness |
 | `tools/fuzz` | Dependency-free mutation fuzzer |
 
@@ -100,6 +101,7 @@ cargo test --workspace
 cargo doc --workspace --no-deps
 cargo run --release -p qt3-runner        # needs the QT3 suite, see tests/conformance/README.md
 cargo run --release -p xsd-runner        # needs the W3C XSD suite, likewise
+cargo run --release -p xml-runner        # needs the W3C XML suite, likewise
 cargo run --release -p pegnix-bench
 cargo run --release -p pegnix-fuzz -- 400000 1   # mutation fuzzing, must report no problems
 cargo run --release -p pegnix-fuzz -- steps      # time per step of expensive operations

@@ -29,6 +29,20 @@ follows `xsi:schemaLocation` for namespaces that the schema does not cover,
 and stands in for `xlink.xsd`, which some tests import from the network, with
 a schema of its own.
 
-Statuses of both runners: pass, fail, unsupported, not applicable. Expected
+## XML 1.0
+
+Download <https://www.w3.org/XML/Test/xmlts20130923.zip> and unpack it, so that
+`tests/conformance/xmlconf/xmlconf.xml` exists.
+
+```
+cargo run --release -p xml-runner                       # all tests
+cargo run --release -p xml-runner -- --filter P45       # tests whose ID contains P45
+```
+
+The report is `tests/conformance/reports/xml-report.txt`. It also lists the
+message of every expected rejection. Known reasons for failures are in
+`tools/xml-runner/src/deviations.txt`.
+
+Statuses of all runners: pass, fail, unsupported, not applicable. Expected
 results are never modified. Normal `cargo test` never needs the suites or the
 network.

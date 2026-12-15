@@ -4,3 +4,5 @@
 /tests/conformance/reports/
 # W3C XML Schema test suite checkout (fetched manually, never committed).
 /tests/conformance/xsdtests/
+# W3C XML test suite (fetched manually, never committed).
+/tests/conformance/xmlconf/

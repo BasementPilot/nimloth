@@ -86,7 +86,7 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 | F&O §13 | Node functions incl. `path`, `generate-id`, `id`, `idref`, `element-with-id`, `nilled` | Done | integration, misc_functions | IDs from `xml:id`, DTD `ID`/`IDREF(S)` declarations and schema types |
 | F&O §14 | Sequence and aggregate functions, `doc`, `doc-available`, `collection`, `uri-collection`, `unparsed-text` family, `parse-xml`, `parse-xml-fragment`, `serialize` | Done | functions, resources, serialize | Resources are opt-in (`Resources`), external entities separately |
 | F&O §16 | Context functions incl. environment variables and `default-language` | Done | functions, resources | Environment variables only when the host exposes them |
-| XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default); no validation against DTDs. Not run against the W3C XML test suite |
+| XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default); no validation against DTDs. W3C XML test suite: see below |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
@@ -157,6 +157,29 @@ automaton, and the schema reader with the schema for schema documents.
   budget for the static checks of content models. Occurrence bounds
   above about 100,000 in restrictions exceed the last one, unless those of
   the base type are small or unbounded and the restriction has no wildcards.
+
+## W3C XML test suite
+
+The suite of 2013-09-23 (`xmlts20130923.zip`) with
+`cargo run --release -p xml-runner` on 2026-12-15, for a non-validating,
+namespace-aware parser of XML 1.0, fifth edition:
+
+| Status | Tests |
+|---|---|
+| Passed | 1,960 |
+| Failed | 4 |
+| Unsupported | 1 |
+| Not applicable (XML 1.1, earlier editions, optional errors, documents against Namespaces in XML) | 620 |
+
+Not well-formed documents must be rejected with `pgnx:PGNX0003`, all others
+accepted, with the expected canonical output where the suite has one
+(without notations, which the data model does not have). Every document is
+also parsed without access to external entities.
+
+Three of the failures expect processing instructions of the DTD in the output,
+which are not part of the data model; one expects the rejection of an entity
+with version 1.1, which the fifth edition allows. The unsupported test refers
+to an undeclared entity.
 
 ## Static analysis
 
@@ -229,10 +252,11 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Entities referenced but only declarable in an unread external DTD subset
   or parameter entity raise `pgnx:PGNX0002` (not a well-formedness error, XML
   1.0 §4.1), as do external entities that the resolver does not provide.
-- Undeclared entities raise `pgnx:PGNX0003` once the whole DTD was read, also
-  where XML 1.0 only calls for a validity error (ADR 0015).
-- A parameter entity that contains the end of a declaration which starts
-  outside of it raises `pgnx:PGNX0002` (a validity error in XML 1.0).
+- A reference to an undeclared entity raises `pgnx:PGNX0002` where XML 1.0
+  only calls for a validity error, since there is no text for it (ADR 0015).
+- A parameter entity with the end of a declaration (or the start of a
+  conditional section) that began outside of it, and more text after that,
+  raises `pgnx:PGNX0002` (a validity error in XML 1.0).
 - `Document::from_file` assigns the file's absolute `file:` URI as document URI.
 
 ## Decisions requiring verification

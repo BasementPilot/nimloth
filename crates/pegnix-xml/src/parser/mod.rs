@@ -102,9 +102,11 @@ pub(crate) struct Parser<'a> {
     scopes: Vec<Vec<Option<String>>>,
     /// Current binding stack per prefix (`None` = default namespace).
     bindings: HashMap<Option<String>, Vec<String>>,
-    /// Whether a part of the DTD was not read. Then undeclared entities
-    /// are not a well-formedness error (XML 1.0 §4.1, WFC: Entity
-    /// Declared).
+    /// Whether the DTD has an external subset or parameter-entity
+    /// references. Then undeclared entities are not a well-formedness error
+    /// (XML 1.0 §4.1, WFC: Entity Declared).
+    external_declarations: bool,
+    /// Whether a part of the DTD was not read.
     unread: bool,
     /// Whether the rest of the DTD must be ignored, since declarations in an
     /// unread parameter entity could precede it (§5.1).
@@ -139,6 +141,7 @@ pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink) -> 
         declared_attributes: std::collections::HashSet::new(),
         scopes: Vec::new(),
         bindings: HashMap::new(),
+        external_declarations: false,
         unread: false,
         ignoring: false,
         open: Vec::new(),
@@ -351,6 +354,9 @@ impl Parser<'_> {
             ))),
             None if self.unread && !self.standalone => Err(Error::unsupported(format!(
                 "entity '{name}' is not declared, or in a part of the DTD that is not loaded: that takes a resolver"
+            ))),
+            None if self.external_declarations && !self.standalone => Err(Error::unsupported(format!(
+                "entity '{name}' is not declared: the document is not valid, and there is no text for the reference"
             ))),
             None => Err(self.error(c, format!("undeclared entity '{name}'"))),
         }

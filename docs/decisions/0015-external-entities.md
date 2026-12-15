@@ -33,9 +33,10 @@ them at all makes documents that rely on them unusable.
 
 ## Consequences
 
-- A document that was read completely but refers to an undeclared entity is
-  rejected as malformed. With an external subset or parameter entities that
-  is formally only a validity error, but there is no text to put in place.
-- A parameter entity with the end of a declaration that starts outside of it
-  (only a validity error as well) raises `pgnx:PGNX0002`.
+- A reference to an undeclared entity is only a validity error if there is an
+  external subset or a parameter-entity reference, even if everything was
+  read. There is no text to put in place, so it raises `pgnx:PGNX0002`.
+- A parameter entity may contain the end of a declaration that starts outside
+  of it (a validity error), but with more text after that it raises
+  `pgnx:PGNX0002`.
 - The parser does not validate against DTDs.

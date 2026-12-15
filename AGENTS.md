@@ -45,6 +45,7 @@ Reserved crate names: `pegnix-xslt`, `pegnix-xquery`, `pegnix-wasm`
 - XSD 1.1 Datatypes: https://www.w3.org/TR/xmlschema11-2/
 - QT3 tests: https://github.com/w3c/qt3tests
 - XSD tests: https://github.com/w3c/xsdtests
+- XML tests: https://www.w3.org/XML/Test/
 
 ## Architecture in one paragraph
 
@@ -66,7 +67,8 @@ After each meaningful increment:
 5. Dependency check (rule 1)
 6. Run QT3 when behaviour changed: `cargo run --release -p qt3-runner`
    (after schema changes `cargo run --release -p xsd-runner`, which must
-   report no failure without a known reason)
+   report no failure without a known reason; the same for changes of the XML
+   parser and `cargo run --release -p xml-runner`)
    and the fuzzer after parser/evaluator changes:
    `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
    after schema changes also `-- schema 60000 <seed>`, after new functions or

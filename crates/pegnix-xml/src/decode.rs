@@ -9,26 +9,38 @@ fn malformed(message: impl Into<String>) -> Error {
 }
 
 /// Decodes raw bytes to a string, honoring byte order marks and the
-/// encoding declaration.
+/// encoding declaration. The result does not contain the mark.
 pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
-    match bytes {
-        [0xEF, 0xBB, 0xBF, rest @ ..] => utf8(rest),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, true),
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, false),
-        [0x00, 0x3C, 0x00, 0x3F, ..] => utf16(bytes, true),
-        [0x3C, 0x00, 0x3F, 0x00, ..] => utf16(bytes, false),
-        _ => match declared_encoding(bytes).as_deref() {
-            None | Some("UTF-8" | "UTF8") => utf8(bytes),
-            Some("ISO-8859-1" | "LATIN1" | "ISO_8859-1" | "L1") => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
-            Some("US-ASCII" | "ASCII") => {
-                if let Some(i) = bytes.iter().position(|b| !b.is_ascii()) {
-                    return Err(malformed(format!("non-ASCII byte at offset {i} in a US-ASCII document")));
-                }
-                utf8(bytes)
+    let (text, names): (String, &[&str]) = match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => (utf8(rest)?, &["UTF-8", "UTF8"]),
+        [0xFE, 0xFF, rest @ ..] => (utf16(rest, true)?, &["UTF-16", "UTF-16BE", "ISO-10646-UCS-2"]),
+        [0xFF, 0xFE, rest @ ..] => (utf16(rest, false)?, &["UTF-16", "UTF-16LE", "ISO-10646-UCS-2"]),
+        [0x00, 0x3C, 0x00, 0x3F, ..] => (utf16(bytes, true)?, &["UTF-16", "UTF-16BE", "ISO-10646-UCS-2"]),
+        [0x3C, 0x00, 0x3F, 0x00, ..] => (utf16(bytes, false)?, &["UTF-16", "UTF-16LE", "ISO-10646-UCS-2"]),
+        _ => return decode_declared(bytes),
+    };
+    // §4.3.3: another encoding than the declared one is a fatal error.
+    match declared_encoding(text.as_bytes())? {
+        Some(name) if !names.contains(&name.as_str()) => {
+            Err(malformed(format!("the declared encoding '{name}' is not that of the document ({})", names[0])))
+        }
+        _ => Ok(text),
+    }
+}
+
+/// Decodes an ASCII-compatible encoding.
+fn decode_declared(bytes: &[u8]) -> Result<String> {
+    match declared_encoding(bytes)?.as_deref() {
+        None | Some("UTF-8" | "UTF8") => utf8(bytes),
+        Some("ISO-8859-1" | "LATIN1" | "ISO_8859-1" | "L1") => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
+        Some("US-ASCII" | "ASCII") => {
+            if let Some(i) = bytes.iter().position(|b| !b.is_ascii()) {
+                return Err(malformed(format!("non-ASCII byte at offset {i} in a US-ASCII document")));
             }
-            Some("UTF-16") => Err(malformed("a UTF-16 document must start with a byte order mark")),
-            Some(other) => Err(Error::unsupported(format!("unsupported encoding '{other}'"))),
-        },
+            utf8(bytes)
+        }
+        Some("UTF-16") => Err(malformed("a UTF-16 document must start with a byte order mark")),
+        Some(other) => Err(Error::unsupported(format!("unsupported encoding '{other}'"))),
     }
 }
 
@@ -49,7 +61,18 @@ fn utf16(bytes: &[u8], big_endian: bool) -> Result<String> {
 
 /// Reads the encoding pseudo-attribute of an ASCII-compatible XML
 /// declaration, upper-cased.
-fn declared_encoding(bytes: &[u8]) -> Option<String> {
+fn declared_encoding(bytes: &[u8]) -> Result<Option<String>> {
+    let Some(name) = encoding_attribute(bytes) else { return Ok(None) };
+    // `EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')*`
+    let valid = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    match valid {
+        true => Ok(Some(name.to_ascii_uppercase())),
+        false => Err(malformed(format!("invalid encoding name '{name}' in the XML declaration"))),
+    }
+}
+
+fn encoding_attribute(bytes: &[u8]) -> Option<&str> {
     let head = &bytes[..bytes.len().min(256)];
     if !head.starts_with(b"<?xml") {
         return None;
@@ -60,14 +83,12 @@ fn declared_encoding(bytes: &[u8]) -> Option<String> {
     let after = after.trim_start().strip_prefix('=')?.trim_start();
     let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
     let value = &after[1..];
-    let close = value.find(quote)?;
-    Some(value[..close].to_ascii_uppercase())
+    value.find(quote).map(|close| &value[..close])
 }
 
 /// Normalizes line endings (`\r\n` and `\r` become `\n`) and verifies that
 /// every character is an XML `Char`.
 pub(crate) fn prepare(text: &str) -> Result<String> {
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut line = 1;
     let mut column = 1;
     for c in text.chars() {
@@ -99,6 +120,13 @@ mod tests {
             decode(b"<?xml version='1.0' encoding='ISO-8859-1'?><a>\xE4</a>").unwrap(),
             "<?xml version='1.0' encoding='ISO-8859-1'?><a>\u{e4}</a>"
         );
+        // Only the first mark is one.
+        assert_eq!(decode(b"\xFF\xFE\xFF\xFEa\x00").unwrap(), "\u{FEFF}a");
+        let code = |bytes: &[u8]| decode(bytes).unwrap_err().code().local_name().to_owned();
+        assert_eq!(code(b"\xEF\xBB\xBF<?xml version='1.0' encoding='iso-8859-1'?><a/>"), "PGNX0003");
+        assert!(decode(b"\xEF\xBB\xBF<?xml version='1.0' encoding='utf-8'?><a/>").is_ok());
+        assert_eq!(code(b"<?xml version='1.0' encoding='UTF:8'?><a/>"), "PGNX0003");
+        assert_eq!(code(b"<?xml version='1.0' encoding=' UTF-8'?><a/>"), "PGNX0003");
         assert!(decode(b"<a>\xFF</a>").is_err());
         assert!(decode(b"<?xml version='1.0' encoding='EBCDIC'?><a/>").is_err());
     }
