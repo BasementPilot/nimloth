@@ -124,6 +124,10 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn ebv(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<bool> {
+        // A path of axis steps yields nodes: its EBV is non-emptiness.
+        if let Some(nonempty) = self.nonempty_path(ir, focus)? {
+            return Ok(nonempty);
+        }
         self.eval(ir, focus)?.effective_boolean_value()
     }
 

@@ -7,7 +7,7 @@ use pegnix_xdm::{AtomicValue, Error, Item, Node, Result, Sequence};
 
 use super::{Evaluator, Focus};
 use crate::ast::NodeTest;
-use crate::compile::ir::{Ir, SetOp};
+use crate::compile::ir::{Ir, IrKind, SetOp};
 
 fn matches(test: &NodeTest, axis: Axis, node: &Node) -> bool {
     let principal = || node.kind() == axis.principal_node_kind();
@@ -75,7 +75,152 @@ fn constant_position(predicate: &Ir) -> Option<Option<usize>> {
     if f >= 1.0 && f.fract() == 0.0 && f < 9.0e15 { Some(Some(f as usize)) } else { Some(None) }
 }
 
+/// For a predicate `position() op N` (or `N op position()`) with a numeric
+/// constant `N`, the positions it selects as (items to skip, items to
+/// take); `None` for other predicates.
+fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> {
+    use crate::compile::ir::IrKind as K;
+    let (op, lhs, rhs) = match &predicate.kind {
+        K::GeneralCompare(op, l, r) | K::ValueCompare(op, l, r) => (*op, l.as_ref(), r.as_ref()),
+        _ => return None,
+    };
+    let is_position = |ir: &Ir| match &ir.kind {
+        K::Call { function, args } => {
+            args.is_empty()
+                && function.name().namespace() == Some(pegnix_xdm::namespaces::FN)
+                && function.name().local_name() == "position"
+        }
+        _ => false,
+    };
+    let constant = |ir: &Ir| -> Option<f64> {
+        match ir.as_const()?.as_slice() {
+            [Item::Atomic(a)] if a.is_numeric() => a.to_f64().filter(|f| !f.is_nan()),
+            _ => None,
+        }
+    };
+    let (op, n) = if is_position(lhs) {
+        (op, constant(rhs)?)
+    } else if is_position(rhs) {
+        (op.swapped(), constant(lhs)?)
+    } else {
+        return None;
+    };
+    let clamp = |f: f64| f.clamp(0.0, 9.0e15) as usize;
+    Some(match op {
+        ComparisonOp::Eq => {
+            if n >= 1.0 && n.fract() == 0.0 && n < 9.0e15 {
+                (n as usize - 1, Some(1))
+            } else {
+                (0, Some(0))
+            }
+        }
+        ComparisonOp::Lt => (0, Some(clamp(n.ceil() - 1.0))),
+        ComparisonOp::Le => (0, Some(clamp(n.floor()))),
+        ComparisonOp::Gt => (clamp(n.floor()), None),
+        ComparisonOp::Ge => (clamp(n.ceil() - 1.0), None),
+        ComparisonOp::Ne => return None,
+    })
+}
+
 impl Evaluator<'_> {
+    /// Whether `ir` yields at least one item, decided without building the
+    /// whole sequence when `ir` is a path of axis steps whose predicates do
+    /// not depend on positions: the first match ends the search. `None`
+    /// when the shortcut does not apply (the caller evaluates normally, so
+    /// errors are reported as usual).
+    pub(super) fn nonempty_path(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<bool>> {
+        // Flatten `a/b/c` into a head expression and the axis steps after it.
+        let mut steps: Vec<&Ir> = Vec::new();
+        let mut current = ir;
+        let mut tail: Vec<&Ir> = Vec::new();
+        while let IrKind::Path { lhs, rhs } = &current.kind {
+            tail.push(rhs);
+            current = lhs;
+        }
+        // `tail` holds right operands from the outside in; a right operand
+        // may itself be a path of steps.
+        let head = current;
+        for rhs in tail.into_iter().rev() {
+            if !Self::flatten_steps(rhs, &mut steps) {
+                return Ok(None);
+            }
+        }
+        let usable = |s: &&Ir| match &s.kind {
+            IrKind::Step { predicates, .. } => predicates.iter().all(crate::compile::infer::position_independent),
+            _ => false,
+        };
+        if !steps.iter().all(usable) {
+            return Ok(None);
+        }
+        if let IrKind::Step { .. } = head.kind {
+            if !usable(&head) {
+                return Ok(None);
+            }
+            let Some(node) = focus.and_then(|f| f.item.as_node()).cloned() else {
+                return Ok(None);
+            };
+            let mut all = vec![head];
+            all.extend(steps);
+            return self.nonempty_steps(&all, &node).map(Some);
+        }
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        let input = self.eval(head, focus)?;
+        if input.iter().any(|i| i.as_node().is_none()) {
+            return Ok(None);
+        }
+        for item in input.iter() {
+            if let Some(node) = item.as_node() {
+                if self.nonempty_steps(&steps, node)? {
+                    return Ok(Some(true));
+                }
+            }
+        }
+        Ok(Some(false))
+    }
+
+    /// Appends the axis steps of a step path; false if it contains anything
+    /// else.
+    fn flatten_steps<'i>(ir: &'i Ir, out: &mut Vec<&'i Ir>) -> bool {
+        match &ir.kind {
+            IrKind::Step { .. } => {
+                out.push(ir);
+                true
+            }
+            IrKind::Path { lhs, rhs } => Self::flatten_steps(lhs, out) && Self::flatten_steps(rhs, out),
+            _ => false,
+        }
+    }
+
+    /// Whether applying `steps` (position-independent axis steps) from
+    /// `node` yields a node, searching depth first.
+    fn nonempty_steps(&mut self, steps: &[&Ir], node: &Node) -> Result<bool> {
+        let Some((first, rest)) = steps.split_first() else {
+            return Ok(true);
+        };
+        if self.guard.exhausted() {
+            return Err(Error::dynamic_limit("path expression is nested too deeply"));
+        }
+        let IrKind::Step { axis, test, predicates } = &first.kind else {
+            return Ok(false);
+        };
+        for candidate in node.axis(*axis).filter(|n| matches(test, *axis, n)) {
+            let candidate_focus = Focus { item: Item::Node(candidate.clone()), position: 1, size: 1 };
+            let mut selected = true;
+            for predicate in predicates {
+                if !self.eval(predicate, Some(&candidate_focus))?.effective_boolean_value()? {
+                    selected = false;
+                    break;
+                }
+            }
+            if selected && self.nonempty_steps(rest, &candidate)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether a predicate value selects the item at `position` (§3.2.1):
     /// a single numeric value is compared with the position, anything else
     /// is converted to its effective boolean value.
@@ -130,11 +275,23 @@ impl Evaluator<'_> {
         // A leading constant positional predicate such as `[1]` selects one
         // node without materializing the whole axis.
         let first = predicates.split_first().and_then(|(p, rest)| Some((constant_position(p)?, rest)));
-        let (mut items, remaining): (Vec<Item>, &[Ir]) = match first {
-            Some((position, rest)) => {
+        // A leading `[position() < N]` (and similar) slices the axis.
+        let window = predicates.split_first().and_then(|(p, rest)| Some((position_window(p)?, rest)));
+        let (mut items, remaining): (Vec<Item>, &[Ir]) = match (first, window) {
+            (Some((position, rest)), _) => {
                 (position.and_then(|k| matching.nth(k - 1)).map(Item::Node).into_iter().collect(), rest)
             }
-            None => (matching.map(Item::Node).collect(), predicates),
+            (None, Some(((skip, take), rest))) => {
+                let slice = matching.skip(skip).map(Item::Node);
+                (
+                    match take {
+                        Some(n) => slice.take(n).collect(),
+                        None => slice.collect(),
+                    },
+                    rest,
+                )
+            }
+            (None, None) => (matching.map(Item::Node).collect(), predicates),
         };
         self.check_length(items.len())?;
         for predicate in remaining {
@@ -162,9 +319,7 @@ impl Evaluator<'_> {
             if size == 1 {
                 // A single context node: the right operand's own result
                 // order is kept if it consists solely of nodes from a step.
-                if result.iter().all(|r| r.as_node().is_some())
-                    && matches!(rhs.kind, crate::compile::ir::IrKind::Step { .. })
-                {
+                if result.iter().all(|r| r.as_node().is_some()) && matches!(rhs.kind, IrKind::Step { .. }) {
                     return Ok(result);
                 }
             }

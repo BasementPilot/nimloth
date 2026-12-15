@@ -38,10 +38,24 @@ impl Evaluator<'_> {
         args: &[Ir],
         focus: Option<&Focus>,
     ) -> Value {
-        match self.call_on_range(function, args, focus)? {
-            Some(result) => Ok(result),
-            None => self.call(function, args, focus),
+        if let Some(result) = self.call_on_range(function, args, focus)? {
+            return Ok(result);
         }
+        // exists/empty/boolean/not over a path stop at the first node.
+        let name = function.name();
+        if name.namespace() == Some(pegnix_xdm::namespaces::FN) && args.len() == 1 {
+            let negate = match name.local_name() {
+                "exists" | "boolean" => Some(false),
+                "empty" | "not" => Some(true),
+                _ => None,
+            };
+            if let Some(negate) = negate {
+                if let Some(nonempty) = self.nonempty_path(&args[0], focus)? {
+                    return Ok(Sequence::from(nonempty != negate));
+                }
+            }
+        }
+        self.call(function, args, focus)
     }
 
     pub(super) fn filter(&mut self, base: &Ir, predicate: &Ir, focus: Option<&Focus>) -> Value {

@@ -30,6 +30,24 @@ The `//` rewrite is responsible for most of the gain; `[1]` after a path
 step (`//book[author = 'Author 7'][1]`) still uses the child-axis expansion
 because the positional predicate makes the rewrite invalid.
 
+## Early exit and positional windows (milestone 8)
+
+Side by side with the previous commit (same machine, release build):
+
+| Benchmark | Before | After |
+|---|---|---|
+| `exists(//book[@price > 50])` | 5.58 ms | 3.0 µs |
+| `if (//book[author = 'Author 7']/title) then 1 else 0` | 5.63 ms | 6.0 µs |
+| `empty(//book[title = 'none'])` (no match: full scan) | 5.70 ms | 5.70 ms |
+
+`exists`, `empty`, `boolean`, `not` and effective boolean values of paths
+made of axis steps with position-independent predicates search depth first
+and stop at the first node (`eval/path.rs`, `nonempty_path`). A leading
+`[position() op N]` predicate with a numeric constant slices the axis
+iterator instead of materializing it (`position_window`). Both are covered by
+equivalence tests against the general evaluation
+(`tests/integration/tests/paths.rs`).
+
 ## Initial baseline (2026-12-15, Windows, release build)
 
 Workload: generated library with 10,000 books (855 KB).
@@ -49,6 +67,6 @@ Workload: generated library with 10,000 books (855 KB).
 
 ## Known opportunities (unmeasured — investigate before changing)
 
-- Eager sequences: lazy iteration for ranges/paths and early exit for
-  `[1]`, `exists`, `empty`, EBV.
+- Eager sequences: `head(path)`, `(path)[1]`, `subsequence` over paths and
+  `some`/`every` still materialize their input.
 - Node `string_value` allocates; atomization of untyped attributes could borrow.

@@ -4,6 +4,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Performance (milestone 8)
+- `exists`, `empty`, `boolean`, `not` and conditions over paths of axis
+  steps stop at the first node (5.6 ms → 3 µs on the benchmark library).
+- Leading `[position() op N]` predicates slice the axis lazily.
+
 ### Added (milestone 6)
 - Regular expressions: `matches`, `replace`, `tokenize`, `analyze-string`
   with a native engine for the XSD 1.1/XPath dialect (flags `s m i x q`,

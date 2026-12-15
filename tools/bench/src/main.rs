@@ -64,6 +64,9 @@ fn main() -> Result<(), pegnix::Error> {
         "//book[author = 'Author 7'][1]",
         "count(//title/ancestor::*)",
         "distinct-values(//author)",
+        "exists(//book[@price > 50])",
+        "if (//book[author = 'Author 7']/title) then 1 else 0",
+        "empty(//book[title = 'none'])",
     ] {
         let compiled = XPath::compile(expression)?;
         bench(&format!("evaluate {expression}"), budget, || {

@@ -8,7 +8,7 @@
 mod explain;
 mod fold;
 mod functions;
-mod infer;
+pub(crate) mod infer;
 pub(crate) mod ir;
 pub(crate) mod types;
 

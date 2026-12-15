@@ -89,7 +89,7 @@ pub(crate) fn reads_position(ir: &Ir) -> bool {
 
 /// A predicate whose value can never be numeric and that never reads the
 /// position or size selects the same items regardless of position.
-fn position_independent(predicate: &Ir) -> bool {
+pub(crate) fn position_independent(predicate: &Ir) -> bool {
     predicate.ty.never_numeric() && !reads_position(predicate)
 }
 

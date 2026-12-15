@@ -77,10 +77,11 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 ## Milestone 8 — Optimization and stabilization
 - [x] Benchmark harness (tools/bench)
 - [~] Lazy ranges in count/empty/exists/subsequence/for/general comparison
-- [ ] General lazy sequences (paths, filters)
+- [~] Early exit for exists/empty/boolean/not/EBV over step paths (general
+      lazy sequences for filters, `head`, `some`/`every` not yet)
 - [x] Stack-safety: measured stack budget, iterative tree walks, fuzzer (tools/fuzz)
 - [x] `//T[P]` → `descendant::T[P]` rewrite for position-independent predicates
-- [ ] Positional predicate optimization beyond constants
+- [x] Positional predicate optimization beyond constants (`position() op N` windows)
 - [ ] API review, diagnostics polish, security review
 
 ## Future

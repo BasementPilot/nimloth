@@ -190,3 +190,83 @@ fn base_and_document_uris() {
         assert_eq!(eval(&doc, expr).unwrap(), expected, "{expr}");
     }
 }
+
+/// `exists`, `empty`, `boolean`, `not` and EBV over paths stop at the first
+/// node; they must agree with counting the full result.
+#[test]
+fn early_exit_matches_full_evaluation() {
+    let doc = pegnix_integration_tests::fixture("books.xml");
+    let paths = [
+        "//book",
+        "//book[@id = 'nope']",
+        "//book/title",
+        "/*/*/*/*",
+        "//author/ancestor::*[@id]",
+        "//title/following-sibling::*",
+        "//title/preceding::book",
+        "//*[not(*)]/parent::*/@*",
+        "(//book)[1]/descendant-or-self::node()",
+        "//book[title][author]/self::book",
+        "//book[position() = 2]/title",
+        "//book[last()]/title",
+        "/descendant::book/child::title[. = 'x']",
+        "//@*",
+    ];
+    for p in paths {
+        let full = pegnix_integration_tests::eval(&doc, &format!("count({p}) > 0")).unwrap();
+        for (expr, expected) in [
+            (format!("exists({p})"), full.clone()),
+            (format!("boolean({p})"), full.clone()),
+            (format!("if ({p}) then 'true' else 'false'"), full.clone()),
+            (format!("empty({p})"), if full == "true" { "false".into() } else { "true".into() }),
+            (format!("not({p})"), if full == "true" { "false".into() } else { "true".into() }),
+        ] {
+            assert_eq!(pegnix_integration_tests::eval(&doc, &expr).unwrap(), expected, "{expr}");
+        }
+    }
+    // Errors that full evaluation reports are still reported.
+    assert!(pegnix_integration_tests::eval(&doc, "exists((1, 2)/a)").is_err());
+}
+
+/// Leading `position() op N` predicates slice the axis; results must equal
+/// the general predicate evaluation (the `+ 0` defeats the shortcut).
+#[test]
+fn positional_windows_match_general_predicates() {
+    let doc = pegnix_integration_tests::fixture("books.xml");
+    for axis in
+        ["//book/child::*", "//title/ancestor::*", "//book/preceding::*", "/descendant::*", "//author/following::*"]
+    {
+        for (op, n) in [
+            ("=", "2"),
+            ("<", "3"),
+            ("<=", "2.5"),
+            (">", "1"),
+            (">=", "2"),
+            ("<", "0"),
+            ("=", "1.5"),
+            (">", "100"),
+            ("<", "-3"),
+            ("!=", "1"),
+        ] {
+            let fast = format!("{axis}[position() {op} {n}]/name()");
+            let slow = format!("{axis}[position() + 0 {op} {n}]/name()");
+            let swapped = format!(
+                "{axis}[{n} {} position()]/name()",
+                match op {
+                    "<" => ">",
+                    "<=" => ">=",
+                    ">" => "<",
+                    ">=" => "<=",
+                    o => o,
+                }
+            );
+            let expected = pegnix_integration_tests::eval(&doc, &slow).unwrap();
+            assert_eq!(pegnix_integration_tests::eval(&doc, &fast).unwrap(), expected, "{fast}");
+            assert_eq!(pegnix_integration_tests::eval(&doc, &swapped).unwrap(), expected, "{swapped}");
+        }
+    }
+    assert_eq!(
+        pegnix_integration_tests::eval(&doc, "count(//*[position() le 1][last()])").unwrap(),
+        pegnix_integration_tests::eval(&doc, "count(//*[position() + 0 le 1][last()])").unwrap()
+    );
+}
