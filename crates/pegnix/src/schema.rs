@@ -151,13 +151,41 @@ impl SchemaBuilder {
         })
     }
 
+    /// Sets how many steps (see [`crate::WorkBudget`]) reading and checking
+    /// the schema may take. By default only the fixed limits apply, which
+    /// also remain with this one. Parsing the documents does not count:
+    /// [`ParseOptions`] has a limit for that.
+    #[must_use]
+    pub fn max_steps(self, steps: u64) -> Self {
+        SchemaBuilder { inner: self.inner.max_steps(steps) }
+    }
+
+    /// Lets `token` cancel [`SchemaBuilder::build`] from another thread,
+    /// which then fails with `pgnx:PGNX0008`.
+    #[must_use]
+    pub fn cancellation(self, token: crate::CancellationToken) -> Self {
+        SchemaBuilder { inner: self.inner.cancellation(token) }
+    }
+
     /// Reads and checks the schema.
     ///
     /// # Errors
     ///
     /// `pgnx:PGNX0006` if a schema document or the schema is not valid,
-    /// `pgnx:PGNX0001` if it exceeds a limit.
+    /// `pgnx:PGNX0001` if it exceeds a fixed limit, `err:XPDY0130` if it
+    /// needs more steps than allowed, `pgnx:PGNX0008` after cancellation.
     pub fn build(self) -> Result<Schema> {
         self.inner.build().map(|inner| Schema { inner })
+    }
+
+    /// Like [`SchemaBuilder::build`], with steps from `budget`, which can be
+    /// shared with other work. It replaces the step limit and the
+    /// cancellation token.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`SchemaBuilder::build`].
+    pub fn build_within(self, budget: &crate::WorkBudget) -> Result<Schema> {
+        self.inner.build_within(budget).map(|inner| Schema { inner })
     }
 }

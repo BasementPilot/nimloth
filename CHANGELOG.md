@@ -4,6 +4,35 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (limits)
+- A step limit and cancellation also for parsing documents
+  (`ParseOptions::max_steps`, `cancellation`), compiling expressions
+  (`XPathBuilder`) and loading schemas (`SchemaBuilder`). `parse_within`,
+  `compile_within` and `build_within` share a `WorkBudget` with other work.
+- `--max-steps` of the command line applies to each of these steps as well.
+- `fn:doc`, `fn:collection`, `fn:parse-xml` and `fn:parse-xml-fragment` parse
+  with the steps of the evaluation.
+
+### Added (output)
+- `serialize_to_bytes` and `OutputParams::encode`: output in the requested
+  encoding, with `byte_order_mark`. `pegnix xpath` has `--encoding` and `--bom`.
+- `Evaluation::trace`: a handler for the output of `fn:trace`. The command line
+  writes it to standard error.
+
+### Changed
+- `Resources::collection` takes a `WorkBudget`.
+- `ParseOptions` and `OutputParams` have new fields.
+
+### Fixed (security)
+- Default values of attributes are limited: a document of 2 MB could need
+  hundreds of gigabytes of memory.
+- Loading a schema with many complex types, or one type with many attributes,
+  took quadratic time.
+
+### Fixed
+- Which element or declaration an error in a schema names no longer differs
+  from run to run.
+
 ### Fixed (serialization)
 - The `xhtml` and `html` methods write elements in the XHTML, SVG and MathML
   namespaces without prefixes for HTML 5, which is the default version.

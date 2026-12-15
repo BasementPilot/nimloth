@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace};
-use pegnix_xdm::{Error, Location, PegnixCode, Result, namespaces};
+use pegnix_xdm::{Error, Location, PegnixCode, Result, WorkBudget, namespaces};
 
 use crate::decode;
 use crate::options::ParseOptions;
@@ -89,6 +89,7 @@ pub(crate) struct AttributeDefault {
 pub(crate) struct Parser<'a> {
     options: &'a ParseOptions,
     sink: &'a mut dyn Sink,
+    budget: &'a WorkBudget,
     main_text: &'a str,
     entities: HashMap<String, Entity>,
     parameter_entities: HashMap<String, Entity>,
@@ -118,15 +119,18 @@ pub(crate) struct Parser<'a> {
     entity_stack: Vec<String>,
     expansions: usize,
     expanded_bytes: usize,
+    /// The size of the attributes that were added as defaults.
+    defaulted_bytes: usize,
     /// Position in the main document of the outermost entity reference
     /// being expanded, for error locations.
     reference_position: Option<usize>,
 }
 
-pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink) -> Result<()> {
+pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink, budget: &WorkBudget) -> Result<()> {
     let mut parser = Parser {
         options,
         sink,
+        budget,
         main_text: text,
         entities: HashMap::new(),
         parameter_entities: HashMap::new(),
@@ -149,6 +153,7 @@ pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink) -> 
         entity_stack: Vec::new(),
         expansions: 0,
         expanded_bytes: 0,
+        defaulted_bytes: 0,
         reference_position: None,
     };
     let mut c = Cursor::new(text, Origin::Main);
@@ -156,6 +161,12 @@ pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink) -> 
 }
 
 impl Parser<'_> {
+    /// Takes the steps for one item of the text, which started at `start`.
+    pub(crate) fn charge(&self, c: &Cursor<'_>, start: usize) -> Result<()> {
+        self.budget.spend(1)?;
+        self.budget.spend_text(c.pos.saturating_sub(start))
+    }
+
     pub(crate) fn error(&self, c: &Cursor<'_>, message: impl Into<String>) -> Error {
         let position = if c.is_main() { Some(c.pos) } else { self.reference_position };
         let mut message = message.into();
@@ -202,7 +213,9 @@ impl Parser<'_> {
     /// `Misc ::= Comment | PI | S`, emitting comments and PIs.
     fn misc(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         loop {
+            let start = c.pos;
             c.skip_ws();
+            self.charge(c, start)?;
             if c.starts_with("<!--") {
                 let text = self.comment(c)?;
                 self.sink.comment(&text)?;
@@ -371,6 +384,8 @@ impl Parser<'_> {
         if self.entity_stack.len() >= self.options.max_entity_nesting {
             return Err(Error::limit("entity references are nested too deeply"));
         }
+        self.budget.spend(1)?;
+        self.budget.spend_text(expansion.text.len())?;
         self.expansions += 1;
         self.expanded_bytes += expansion.text.len();
         if self.expansions > self.options.max_entity_expansions || self.expanded_bytes > self.options.max_expanded_bytes
@@ -394,7 +409,10 @@ impl Parser<'_> {
             Some(bytes) if bytes.len() > self.options.max_expanded_bytes => {
                 return Err(Error::limit("entity expansion limit exceeded"));
             }
-            Some(bytes) => Some(self.external_text(&bytes, &id.uri)?),
+            Some(bytes) => {
+                self.budget.spend_text(bytes.len())?;
+                Some(self.external_text(&bytes, &id.uri)?)
+            }
             None => None,
         };
         self.loaded.insert(Rc::clone(&id.uri), loaded.clone());

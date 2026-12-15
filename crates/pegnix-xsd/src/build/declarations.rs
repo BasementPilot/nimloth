@@ -1,14 +1,14 @@
 //! Element and attribute declarations, groups, wildcards and identity
 //! constraints (XSD 1.1 Part 1 §3.2, §3.3, §3.5–§3.8, §3.10, §3.11).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_xdm::chars::collapse_whitespace;
 use pegnix_xdm::schema::ValueContext;
 use pegnix_xdm::{
-    AtomicType, AtomicValue, Error, ErrorCategory, Node, NodeKind, QName, Result, SchemaType, namespaces,
+    AtomicType, AtomicValue, Error, ErrorCategory, Node, NodeKind, QName, Result, SchemaType, WorkBudget, namespaces,
 };
 
 use super::simple::count;
@@ -60,7 +60,7 @@ fn occurs(node: &Node) -> Result<Option<(u32, Option<u32>)>> {
 /// The largest size of a model group, with the groups it refers to.
 const MAX_PARTICLES: usize = 100_000;
 
-impl Builder {
+impl Builder<'_> {
     /// The default or fixed value `text` for the simple type `ty`.
     pub(super) fn value_constraint(
         &self,
@@ -71,8 +71,11 @@ impl Builder {
         text: &str,
     ) -> Result<ValueConstraint> {
         let resolve = |p: Option<&str>| node.lookup_namespace(p);
-        let context = ValueContext::new(&resolve, &self.value_budget);
-        let values = ty.parse(text, &context).map_err(|e| {
+        let parsed = self.with_value(|budget| {
+            let context = ValueContext::new(&resolve, budget);
+            Ok((ty.parse(text, &context)?, ty.normalize(text, &context)))
+        })?;
+        let (values, text) = parsed.map_err(|e| {
             if e.category() == ErrorCategory::Limit {
                 return Error::limit(e.message());
             }
@@ -89,7 +92,7 @@ impl Builder {
             _ => None,
         });
         let prefixes = prefixes.collect();
-        Ok(ValueConstraint { fixed, text: ty.normalize(text, &context), key: values_key(&values), prefixes })
+        Ok(ValueConstraint { fixed, text, key: values_key(&values), prefixes })
     }
 
     /// The `default` or `fixed` attribute.
@@ -278,6 +281,7 @@ impl Builder {
     /// The particle for an element, group or wildcard in a content model.
     pub(super) fn particle(&mut self, node: &Node, scope: &Scope) -> Result<Option<Particle>> {
         self.check_stack()?;
+        self.budget().spend(1)?;
         let Some((min, max)) = occurs(node)? else { return Ok(None) };
         let term = match local(node).as_str() {
             "element" => self.element_term(node, scope)?,
@@ -341,7 +345,9 @@ impl Builder {
             _ => Term::Sequence(items),
         };
         // Groups that refer to others several times grow exponentially.
-        if Particle::once(term.clone()).is_larger_than(MAX_PARTICLES) {
+        let size = Particle::once(term.clone()).size_within(MAX_PARTICLES);
+        self.budget().spend_items(size / 4)?;
+        if size > MAX_PARTICLES {
             return Err(pegnix_xdm::Error::limit(format!("a model group has more than {MAX_PARTICLES} particles")));
         }
         Ok(term)
@@ -647,7 +653,7 @@ impl Builder {
             "space" => {
                 let values = ["default", "preserve"].map(|v| {
                     let value = SchemaType::of_atomic(AtomicType::NcName)
-                        .parse(v, &ValueContext::new(&|_| None, &self.value_budget))
+                        .parse(v, &ValueContext::new(&|_| None, &WorkBudget::unlimited()))
                         .unwrap_or_default();
                     values_key(&value)
                 });
@@ -751,13 +757,18 @@ impl Builder {
                 pending.insert(0, Rc::new(parts));
             }
         }
+        // The serial numbers of the uses by name.
+        let mut known: HashMap<QName, u32> = HashMap::new();
         while let Some(parts) = pending.pop() {
+            self.keep_attributes(parts.uses.len())?;
             for u in &parts.uses {
                 let name = self.schema.attribute(u.decl).name.clone();
-                let same_name = out.uses.iter().find(|o| self.schema.attribute(o.decl).name == name);
-                match same_name {
-                    None => out.uses.push(u.clone()),
-                    Some(o) if o.serial == u.serial => {}
+                match known.get(&name) {
+                    None => {
+                        known.insert(name, u.serial);
+                        out.uses.push(u.clone());
+                    }
+                    Some(serial) if *serial == u.serial => {}
                     Some(_) => {
                         let is_group = is_schema_element(node, "attributeGroup");
                         let rule = if is_group { "ag-props-correct.2" } else { "ct-props-correct.4" };

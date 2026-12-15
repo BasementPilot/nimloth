@@ -150,8 +150,12 @@ impl Parser<'_> {
     fn declarations(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         // `INCLUDE` sections that are open.
         let mut sections = 0_usize;
+        let mut start = c.pos;
         loop {
             c.skip_ws();
+            // For the previous declaration.
+            self.charge(c, start)?;
+            start = c.pos;
             if c.at_end() {
                 return match (c.is_main(), sections) {
                     (true, _) => Err(self.error(c, "unterminated internal subset")),

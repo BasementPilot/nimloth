@@ -204,3 +204,14 @@ fn patterns_that_backtrack() {
     let _ = s.assess(&document, &ValidationOptions::default());
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
 }
+
+#[test]
+fn many_complex_types() {
+    // Each type has to look for the default open content.
+    let types: String = (0..20_000)
+        .map(|i| {
+            format!("<xs:complexType name='t{i}'><xs:sequence><xs:element name='a'/></xs:sequence></xs:complexType>")
+        })
+        .collect();
+    decided(&types);
+}

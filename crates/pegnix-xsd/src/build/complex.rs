@@ -1,9 +1,9 @@
 //! Complex type definitions (XSD 1.1 Part 1 §3.4.2).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use pegnix_xdm::{Error, Node, Result};
+use pegnix_xdm::{Error, Node, QName, Result};
 
 use super::declarations::{DERIVED, is_true};
 use super::{Builder, Scope, Source};
@@ -16,7 +16,7 @@ use crate::syntax::{local, schema_children, schema_error};
 /// The longest chain of derivations.
 const MAX_DERIVATIONS: usize = 1000;
 
-impl Builder {
+impl Builder<'_> {
     /// Limits how long chains of derived types can get.
     pub(super) fn check_derivation_depth(&self, base: TypeId) -> Result<()> {
         let mut depth = 0;
@@ -28,7 +28,7 @@ impl Builder {
             }
             current = self.schema.type_def(id).base;
         }
-        Ok(())
+        self.budget().spend_items(depth / 16)
     }
 
     pub(super) fn complex_type(&mut self, source: &Source) -> Result<TypeDef> {
@@ -87,20 +87,25 @@ impl Builder {
         let set = self.attribute_set(&body, &scope.plain(), defaults)?;
         let (mut attributes, mut wildcard) = (set.uses, set.wildcard);
         if let Some(base) = self.schema.type_def(base).complex() {
+            self.keep_attributes(base.attributes.len())?;
+            let own_names = self.by_name(&attributes);
+            let prohibited: HashSet<&QName> = set.prohibited.iter().collect();
+            let mut inherited_uses = Vec::new();
             for inherited in &base.attributes {
                 let name = &self.schema.attribute(inherited.decl).name;
-                let own = attributes.iter().find(|u| self.schema.attribute(u.decl).name == *name);
+                let own = own_names.get(name);
                 if method == Derivations::RESTRICTION {
-                    if own.is_none() && !set.prohibited.contains(name) {
-                        attributes.push(inherited.clone());
+                    if own.is_none() && !prohibited.contains(name) {
+                        inherited_uses.push(inherited.clone());
                     }
                 } else if own.is_none() {
-                    attributes.push(inherited.clone());
+                    inherited_uses.push(inherited.clone());
                 } else if own.is_some_and(|u| u.serial != inherited.serial) {
                     let message = format!("the base type already has the attribute {}", name.readable());
                     return Err(schema_error("ct-props-correct.4", message, &body));
                 }
             }
+            attributes.extend(inherited_uses);
             if method == Derivations::EXTENSION {
                 wildcard = match (wildcard, &base.wildcard) {
                     (Some(own), Some(base)) => Some(own.union(base)),
@@ -287,9 +292,8 @@ impl Builder {
                 Some(own)
             }
             None => {
-                let root = self.loader.documents.get(scope.document).map(|d| d.root.clone());
-                root.and_then(|r| schema_children(&r).into_iter().find(|c| local(c) == "defaultOpenContent"))
-                    .filter(|d| !matches!(content, ContentType::Empty) || is_true(d, "appliesToEmpty"))
+                let default = self.loader.documents.get(scope.document).and_then(|d| d.default_open_content.clone());
+                default.filter(|d| !matches!(content, ContentType::Empty) || is_true(d, "appliesToEmpty"))
             }
         };
         let Some(element) = element else { return Ok(content) };

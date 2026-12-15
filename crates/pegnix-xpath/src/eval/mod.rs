@@ -60,6 +60,8 @@ pub(crate) struct Environment<'a> {
     pub collations: &'a HashMap<String, String>,
     /// External resources (absent during constant folding).
     pub resources: Option<&'a pegnix_functions::Resources>,
+    /// Receives the output of `fn:trace`.
+    pub trace: Option<&'a crate::expression::TraceHandler>,
     /// Documents loaded by `fn:doc` during this evaluation, by URI.
     pub documents: std::cell::RefCell<HashMap<String, pegnix_xdm::Node>>,
 }
@@ -75,20 +77,10 @@ pub(crate) struct Evaluator<'a> {
     pub(crate) guard: pegnix_xdm::stack::StackGuard,
 }
 
-/// The most steps spent on one constant expression at compile time.
-const MAX_FOLDING_STEPS: u64 = 100_000;
-
 /// Evaluates a closed constant expression at compile time.
-pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequence> {
-    // Expressions that take longer are left to the evaluation, which the
-    // host can bound and cancel.
-    let limits = EvaluationLimits {
-        max_steps: MAX_FOLDING_STEPS,
-        max_sequence_length: 100_000,
-        max_string_length: 1 << 20,
-        ..EvaluationLimits::default()
-    };
-    let budget = WorkBudget::new(limits.max_steps);
+pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext, budget: &WorkBudget) -> Result<Sequence> {
+    let limits =
+        EvaluationLimits { max_sequence_length: 100_000, max_string_length: 1 << 20, ..EvaluationLimits::default() };
     // Folding never evaluates context-dependent expressions (see fold.rs),
     // so the clock and timezone used here are irrelevant placeholders.
     let epoch = pegnix_xdm::atomic::DateTime::from_unix_seconds(&pegnix_xdm::Decimal::ZERO, 0)?;
@@ -96,7 +88,7 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
     let env = Environment {
         externals: &[],
         limits: &limits,
-        budget: &budget,
+        budget,
         namespaces: context.namespaces(),
         default_element_namespace: context.default_element_namespace(),
         base_uri: context.base_uri(),
@@ -109,6 +101,7 @@ pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequ
         collation: default_collation.as_ref(),
         collations: context.collations(),
         resources: None,
+        trace: None,
         documents: std::cell::RefCell::new(HashMap::new()),
     };
     Evaluator::new(&env, 0).eval(ir, None)

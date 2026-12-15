@@ -12,7 +12,7 @@ pub(crate) mod infer;
 pub(crate) mod ir;
 pub(crate) mod types;
 
-use pegnix_xdm::{AtomicType, AtomicValue, Error, QName, Result, Sequence, namespaces};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, QName, Result, Sequence, WorkBudget, namespaces};
 
 use crate::ast::{BinaryOp, Expr, ExprKind};
 use crate::static_context::StaticContext;
@@ -36,12 +36,13 @@ pub(crate) struct Compiled {
     pub slots: usize,
 }
 
-pub(crate) fn compile(expr: &Expr, context: &StaticContext) -> Result<Compiled> {
+pub(crate) fn compile(expr: &Expr, context: &StaticContext, budget: &WorkBudget) -> Result<Compiled> {
     let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
-    let mut compiler = Compiler { context, frames: vec![Frame::default()], externals: Vec::new(), depth: 0, guard };
+    let frames = vec![Frame::default()];
+    let mut compiler = Compiler { context, frames, externals: Vec::new(), depth: 0, guard, budget };
     let mut ir = compiler.compile(expr)?;
     let slots = compiler.frames.first().map_or(0, |f| f.next_slot);
-    infer::annotate(&mut ir, slots, context.max_stack_bytes())?;
+    infer::annotate(&mut ir, slots, context.max_stack_bytes(), budget)?;
     Ok(Compiled { ir, externals: compiler.externals, slots })
 }
 
@@ -63,6 +64,7 @@ struct Compiler<'a> {
     externals: Vec<QName>,
     depth: usize,
     guard: pegnix_xdm::stack::StackGuard,
+    budget: &'a WorkBudget,
 }
 
 fn boxed(ir: Ir) -> Box<Ir> {
@@ -75,9 +77,10 @@ impl Compiler<'_> {
         if self.depth > MAX_DEPTH || self.guard.exhausted() {
             return Err(Error::limit(format!("expression tree deeper than {MAX_DEPTH} levels")).with_span(expr.span));
         }
+        self.budget.spend(1)?;
         let ir = self.compile_inner(expr).map_err(|e| e.with_span(expr.span));
         self.depth -= 1;
-        Ok(fold::fold(ir?, self.context))
+        fold::fold(ir?, self.context, self.budget)
     }
 
     fn frame(&mut self) -> &mut Frame {

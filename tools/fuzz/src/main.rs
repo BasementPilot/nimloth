@@ -419,23 +419,26 @@ const MAX_STEPS: u64 = 20_000_000;
 /// another error or a wrong result. Nothing is checked if it takes more than
 /// [`MAX_STEPS`].
 fn check_steps<'a>(evaluation: impl Fn() -> Evaluation<'a>, position: u64) -> Result<(), String> {
-    let render = |outcome: Result<Sequence, Error>| match outcome {
-        Ok(v) => v.iter().map(serialize_adaptive).collect::<Vec<_>>().join("\n"),
-        Err(e) => e.to_string(),
-    };
+    let render = |v: Sequence| v.iter().map(serialize_adaptive).collect::<Vec<_>>().join("\n");
+    check_budget(|budget| evaluation().evaluate_within(budget).map(render), position)
+}
+
+/// The same for any kind of work.
+fn check_budget(work: impl Fn(&WorkBudget) -> Result<String, Error>, position: u64) -> Result<(), String> {
+    let render = |outcome: Result<String, Error>| outcome.unwrap_or_else(|e| e.to_string());
     let ample = WorkBudget::new(MAX_STEPS);
-    let expected = render(evaluation().evaluate_within(&ample));
+    let expected = render(work(&ample));
     let spent = ample.spent();
     if spent >= MAX_STEPS {
         return Ok(());
     }
-    let exact = render(evaluation().evaluate_within(&WorkBudget::new(spent)));
+    let exact = render(work(&WorkBudget::new(spent)));
     if exact != expected {
         return Err(format!("{exact} with {spent} steps instead of {expected}"));
     }
     if spent > 0 {
         let fewer = position % spent;
-        let outcome = evaluation().evaluate_within(&WorkBudget::new(fewer));
+        let outcome = work(&WorkBudget::new(fewer));
         if !outcome.as_ref().is_err_and(|e| e.is("XPDY0130") && e.category() == ErrorCategory::Limit) {
             return Err(format!("{} with {fewer} of {spent} steps", render(outcome)));
         }
@@ -495,13 +498,17 @@ fn run(iterations: usize, seed: u64) -> usize {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             if kind == "xml" {
                 let _ = Document::parse_with(&input, &options);
-                let _ = Document::parse_bytes(input.as_bytes(), &options);
-                Ok::<(), String>(())
+                let position = rng.next();
+                check_budget(
+                    |budget| Document::parse_within(input.as_bytes(), &options, budget).map(|d| d.to_xml()),
+                    position,
+                )
             } else if kind == "entity" {
                 parse_with_entity(&input, &options);
                 Ok(())
             } else if let Ok(expr) = XPath::compile(&input) {
-                let _ = expr.explain();
+                let position = rng.next();
+                check_budget(|budget| XPath::builder().compile_within(&input, budget).map(|e| e.explain()), position)?;
                 // What depends on the time or on chance differs between two
                 // runs.
                 if !input.contains("current-") && !input.contains("random-number") {

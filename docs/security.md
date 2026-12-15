@@ -53,6 +53,7 @@ meant for expressions written by its user.
 | Stack use of parsing, compiling, evaluating | 512 KiB, measured (configurable) | `PGNX0001`, `XPDY0130` |
 | Evaluation depth, sequence length, string length | 512; 50,000,000; 1 GiB (configurable) | `XPDY0130` |
 | XML nesting, entity expansions, expanded text with external entities and DTDs | 4096; 100,000; 16 MiB (configurable) | `PGNX0001` |
+| Default values of attributes added to a document | 16 MiB (configurable) + 64 times its length | `PGNX0001` |
 | Regular expression nesting, program size | 200; 2^20 instructions | `XPDY0130` |
 | Regular expression matching | 300 million steps per input string, summed over all matches | `XPDY0130` |
 | Integer and decimal size | 2^20 bits | `FOAR0002`, `FOCA0003` |
@@ -80,33 +81,38 @@ expression.
 ## Time
 
 Expressions such as `for $x in 1 to 1000000, $y in 1 to 1000000 return 1` stay
-within every size limit for a long time. Two means stop them, and neither is
-active by default:
+within every size limit for a long time. Two means stop this and any other
+work on input from others, and neither is active by default:
 
 - A step limit: `EvaluationLimits::max_steps` for evaluations,
   `ValidationOptions::max_steps` for validations (including their assertions
-  and patterns), `--max-steps` on the command line. Exceeding it raises
+  and patterns), `ParseOptions::max_steps`, `XPathBuilder::max_steps` and
+  `SchemaBuilder::max_steps` for parsing, compiling and loading schemas;
+  `--max-steps` on the command line for each of these. Exceeding it raises
   `err:XPDY0130`. A million steps take up to about two seconds in a release
   build, usually far less. Steps do not depend on the machine (ADR 0014).
-- Cancellation from another thread: `Evaluation::cancellation` and
-  `ValidationOptions::cancellation` take a `CancellationToken`. It raises
-  `pgnx:PGNX0008`.
+- Cancellation from another thread: the same five take a `CancellationToken`
+  as `cancellation`. It raises `pgnx:PGNX0008`.
 
-`Evaluation::evaluate_within` lets several evaluations share one `WorkBudget`.
+`Document::parse_within`, `XPathBuilder::compile_within`,
+`SchemaBuilder::build_within` and `Evaluation::evaluate_within` let all of
+them share one `WorkBudget`. `fn:doc`, `fn:collection`, `fn:parse-xml` and
+`fn:parse-xml-fragment` parse with the steps of their evaluation.
+Schema documents that a schema includes are parsed with the `ParseOptions`
+given to `allow_file_access_with`, whose limit applies to each document.
 A single operation on a very large value (a string of many megabytes, say)
 finishes before either takes effect.
 
-Both cover evaluation and validation. Parsing documents, compiling
-expressions and building schemas have no step limit; the limits above bound
-them, and their time grows with the size of the input. Expressions evaluated
-while compiling, and default and enumerated values checked while building a
-schema, have fixed step budgets (100,000 per constant expression; 50 million
-per schema).
+Without them the limits above bound parsing, compiling and loading schemas,
+and their time grows with the size of the input. Expressions evaluated while
+compiling, and default and enumerated values checked while building a schema,
+also have fixed step budgets (100,000 per constant expression; 50 million per
+schema).
 
 ## Left to the host
 
-- **Time.** Set a step limit or use cancellation for untrusted expressions
-  and schemas (see above).
+- **Time.** Set a step limit or use cancellation for untrusted documents,
+  expressions and schemas (see above).
 - **Memory.** The limits apply per value, not to the total. Lower
   `max_sequence_length` and `max_string_length` for untrusted expressions,
   and bound the size of input documents before parsing.

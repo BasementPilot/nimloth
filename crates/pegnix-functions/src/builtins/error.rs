@@ -11,10 +11,16 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("error", &["xs:QName?"], "item()*", fn_error);
     r.add("error", &["xs:QName?", "xs:string"], "item()*", fn_error);
     r.add("error", &["xs:QName?", "xs:string", "item()*"], "item()*", fn_error);
-    // fn:trace's output destination is implementation-dependent; Pegnix
-    // currently discards it (a host-configurable trace sink is planned).
-    r.add("trace", &["item()*"], "item()*", |_, args| Ok(args[0].clone()));
-    r.add("trace", &["item()*", "xs:string"], "item()*", |_, args| Ok(args[0].clone()));
+    r.add_context("trace", &["item()*"], "item()*", fn_trace);
+    r.add_context("trace", &["item()*", "xs:string"], "item()*", fn_trace);
+}
+
+/// §3.2.1: the destination of the output is implementation-defined. Here it
+/// is the host.
+fn fn_trace(ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
+    let label = args.get(1).map(string_arg);
+    ctx.trace(&args[0], label.as_deref());
+    Ok(args[0].clone())
 }
 
 fn fn_error(_: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {

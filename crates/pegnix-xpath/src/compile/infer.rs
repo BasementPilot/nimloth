@@ -19,7 +19,7 @@ use pegnix_xdm::node::Axis;
 use pegnix_xdm::schema::Variety;
 use pegnix_xdm::stack::StackGuard;
 use pegnix_xdm::types::{KindTest, Occurrence};
-use pegnix_xdm::{AtomicType, Error, NodeKind, Result, namespaces};
+use pegnix_xdm::{AtomicType, Error, NodeKind, Result, WorkBudget, namespaces};
 
 use super::ir::{Ir, IrKind};
 use super::types::{ItemKind, Max, StaticType, concrete_atomic, sample, sample_sequence};
@@ -27,14 +27,16 @@ use crate::ast::{CastTarget, NodeTest};
 
 /// Annotates `ir` with static types, raising static type errors and
 /// applying type-driven rewrites.
-pub(crate) fn annotate(ir: &mut Ir, slots: usize, stack_budget: usize) -> Result<()> {
-    let mut inference = Inference { variables: vec![StaticType::any(); slots], guard: StackGuard::new(stack_budget) };
+pub(crate) fn annotate(ir: &mut Ir, slots: usize, stack_budget: usize, budget: &WorkBudget) -> Result<()> {
+    let mut inference =
+        Inference { variables: vec![StaticType::any(); slots], guard: StackGuard::new(stack_budget), budget };
     inference.visit(ir, None)
 }
 
-struct Inference {
+struct Inference<'a> {
     variables: Vec<StaticType>,
     guard: StackGuard,
+    budget: &'a WorkBudget,
 }
 
 fn type_error(message: impl Into<String>, ir: &Ir) -> Error {
@@ -94,11 +96,12 @@ pub(crate) fn position_independent(predicate: &Ir) -> bool {
     predicate.ty.never_numeric() && !reads_position(predicate)
 }
 
-impl Inference {
+impl Inference<'_> {
     fn visit(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<()> {
         if self.guard.exhausted() {
             return Err(Error::limit("expression too deeply nested for static analysis").with_span(ir.span));
         }
+        self.budget.spend(1)?;
         let ty = self.infer(ir, focus)?;
         ir.ty = ty;
         Ok(())
@@ -421,12 +424,9 @@ fn check_argument(
         return fail(format!("expected {param}, got {}", arg.ty));
     }
     if let Some(sample) = concrete_atomic(&arg.ty).and_then(sample_sequence) {
-        if let Err(e) = convert_argument(
-            sample,
-            param,
-            &pegnix_functions::EvaluationLimits::default(),
-            &pegnix_xdm::WorkBudget::unlimited(),
-        ) {
+        if let Err(e) =
+            convert_argument(sample, param, &pegnix_functions::EvaluationLimits::default(), &WorkBudget::unlimited())
+        {
             if e.is("XPTY0004") {
                 return fail(format!("expected {param}, got {}", arg.ty));
             }

@@ -91,7 +91,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
-| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored) |
+| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Bytes with `byte-order-mark` from `serialize_to_bytes`; `fn:serialize` gives a string |
 
 ## XML Schema 1.1
 
@@ -244,7 +244,11 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Resources (doc, unparsed-text, collections, environment variables) are
   available only when the host registers them or enables file access; the
   CLI enables file access and exposes the process environment.
-- `fn:trace` output is discarded.
+- `fn:trace` output goes to a handler of the host (`Evaluation::trace`) and is
+  ignored without one; the CLI writes it to standard error.
+- Output as bytes: UTF-16 and UTF-32 have the most significant byte first and,
+  unless `byte-order-mark` is `no`, a byte order mark; UTF-8 has one only on
+  request. It is never written for UTF-16LE and UTF-16BE, which prohibit it.
 - Statically known namespaces: xml, xs, xsi, fn, math, map, array, err.
 - Pegnix error namespace `urn:pegnix:errors`: PGNX0001 limit exceeded,
   PGNX0002 unsupported, PGNX0003 malformed XML, PGNX0004 resource error,
@@ -253,7 +257,7 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Evaluation limits raise `err:XPDY0130` (with a `pgnx:PGNX0001` cause):
   depth 512, sequence length 50,000,000, string length 1 GiB, stack budget 512 KiB.
   The number of steps is not limited unless the host sets `max_steps`, which
-  also exists for validation.
+  also exists for parsing, compiling, loading schemas and validation.
 - Compilation limits raise `pgnx:PGNX0001`: stack budget 512 KiB (configurable
   with `XPathBuilder::stack_budget`), nesting 200 (parser) / 400 (compiler).
   With the default budget, release builds accept about 120 levels of nested

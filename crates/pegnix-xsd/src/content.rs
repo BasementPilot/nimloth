@@ -6,6 +6,7 @@
 //! (`?`, `*`, `+`) have no counter, so models without other occurrence
 //! bounds run as precomputed finite automata.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -657,10 +658,10 @@ impl Model {
         let mut wildcards: Vec<&Wildcard> = Vec::new();
         for leaf in leaves.iter().filter_map(|l| self.leaves.get(*l)) {
             charge(work, leaf.names.len() + wildcards.len())?;
-            for name in leaf.names.keys() {
-                if !names.insert(name) {
-                    return Ok(Some(format!("two particles match the element {}", name.readable())));
-                }
+            // The same element is named in every run.
+            let twice = leaf.names.keys().filter(|n| !names.insert(*n)).min_by(|a, b| by_name(a, b));
+            if let Some(name) = twice {
+                return Ok(Some(format!("two particles match the element {}", name.readable())));
             }
             if let Some(w) = &leaf.wildcard {
                 if wildcards.iter().any(|other| other.overlaps(w)) {
@@ -727,7 +728,13 @@ fn representative_names(schema: &Components, models: [&Model; 2]) -> Vec<QName> 
     namespaces.extend(names.iter().map(|n| n.namespace().map(Arc::from)));
     let mut out: Vec<QName> = names.into_iter().collect();
     out.extend(namespaces.iter().map(|n| QName::new(n.as_deref(), FRESH)));
+    // Work and messages do not depend on the order in hash tables.
+    out.sort_by(by_name);
     out
+}
+
+fn by_name(a: &QName, b: &QName) -> Ordering {
+    (a.namespace(), a.local_name()).cmp(&(b.namespace(), b.local_name()))
 }
 
 /// The default binding of an element (§3.4.6.4): a declaration or the mode

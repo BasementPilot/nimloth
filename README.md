@@ -66,6 +66,7 @@ pegnix xpath "count(//book)" books.xml
 pegnix xpath --namespace lib=urn:library "//lib:book" books.xml
 pegnix xpath --var min=20 "//book[@price > $min]" books.xml
 pegnix xpath --explain "//book"
+pegnix xpath --encoding UTF-16 / books.xml
 pegnix xpath --schema books.xsd "sum(//price)" books.xml
 pegnix validate --schema books.xsd books.xml
 cat books.xml | pegnix xpath "//title" -

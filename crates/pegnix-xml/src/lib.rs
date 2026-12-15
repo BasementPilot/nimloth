@@ -28,35 +28,53 @@ mod resolver;
 mod serialize;
 mod sink;
 
-use pegnix_xdm::{Document, Result};
+use pegnix_xdm::{Document, Result, WorkBudget};
 
 pub use options::ParseOptions;
-pub use output::{Method, OutputParams, indent_json, serialize_sequence, serialize_sequence_within};
+pub use output::{
+    Method, OutputParams, indent_json, serialize_sequence, serialize_sequence_within, serialize_to_bytes,
+};
 pub use resolver::{FileResolver, ResourceResolver};
 pub use serialize::{serialize_adaptive, serialize_node};
 pub use sink::{Attribute, Sink};
 
 /// Parses a document from raw bytes, detecting the encoding.
 pub fn parse_document(bytes: &[u8], options: &ParseOptions) -> Result<Document> {
+    parse_document_within(bytes, options, &options.budget())
+}
+
+/// Like [`parse_document`], with steps from `budget`, which replaces the
+/// step limit and the cancellation token of the options.
+pub fn parse_document_within(bytes: &[u8], options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
+    budget.spend_text(bytes.len())?;
     let text = decode::decode(bytes)?;
-    build(&text, options)
+    build(&text, options, budget)
 }
 
 /// Parses a document from a string (any encoding declaration is ignored).
 pub fn parse_str(text: &str, options: &ParseOptions) -> Result<Document> {
-    build(text.strip_prefix('\u{FEFF}').unwrap_or(text), options)
+    parse_str_within(text, options, &options.budget())
+}
+
+/// Like [`parse_str`], with steps from `budget`, which replaces the step
+/// limit and the cancellation token of the options.
+pub fn parse_str_within(text: &str, options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
+    build(text.strip_prefix('\u{FEFF}').unwrap_or(text), options, budget)
 }
 
 /// Parses a document from raw bytes and streams events into `sink`.
 pub fn parse_events(bytes: &[u8], options: &ParseOptions, sink: &mut dyn Sink) -> Result<()> {
+    let budget = options.budget();
+    budget.spend_text(bytes.len())?;
     let text = decode::decode(bytes)?;
     let text = decode::prepare(&text)?;
-    parser::parse(&text, options, sink)
+    parser::parse(&text, options, sink, &budget)
 }
 
-fn build(text: &str, options: &ParseOptions) -> Result<Document> {
+fn build(text: &str, options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
+    budget.spend_text(text.len())?;
     let text = decode::prepare(text)?;
     let mut sink = sink::TreeSink::new(options);
-    parser::parse(&text, options, &mut sink)?;
+    parser::parse(&text, options, &mut sink, budget)?;
     sink.finish()
 }

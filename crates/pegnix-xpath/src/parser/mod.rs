@@ -8,7 +8,7 @@ mod names;
 mod path;
 mod types;
 
-use pegnix_xdm::{Error, Result, Span};
+use pegnix_xdm::{Error, Result, Span, WorkBudget};
 
 use crate::ast::Expr;
 use crate::lexer::{Sym, Tok, Token, tokenize};
@@ -21,10 +21,11 @@ use crate::static_context::StaticContext;
 const MAX_NESTING: usize = 200;
 
 /// Parses an XPath 3.1 expression, resolving names against `context`.
-pub fn parse(source: &str, context: &StaticContext) -> Result<Expr> {
-    let tokens = tokenize(source)?;
+/// Takes steps from `budget`.
+pub fn parse(source: &str, context: &StaticContext, budget: &WorkBudget) -> Result<Expr> {
+    let tokens = tokenize(source, budget)?;
     let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
-    let mut parser = Parser { tokens, pos: 0, context, depth: 0, guard };
+    let mut parser = Parser { tokens, pos: 0, context, depth: 0, guard, budget };
     let expr = parser.expr()?;
     if !matches!(parser.peek(), Tok::Eof) {
         return Err(parser.unexpected("end of expression"));
@@ -38,6 +39,7 @@ pub(crate) struct Parser<'a> {
     context: &'a StaticContext,
     depth: usize,
     guard: pegnix_xdm::stack::StackGuard,
+    budget: &'a WorkBudget,
 }
 
 impl Parser<'_> {
@@ -114,6 +116,7 @@ impl Parser<'_> {
     }
 
     fn enter(&mut self) -> Result<()> {
+        self.budget.spend(1)?;
         self.depth += 1;
         if self.depth > MAX_NESTING || self.guard.exhausted() {
             return Err(Error::limit(format!("expression nesting exceeds {MAX_NESTING} levels")).with_span(self.span()));

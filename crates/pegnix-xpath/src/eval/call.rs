@@ -77,6 +77,12 @@ impl FunctionContext for CallContext<'_, '_> {
         self.eval.env.documents.borrow_mut().insert(uri.to_owned(), document);
     }
 
+    fn trace(&mut self, value: &Sequence, label: Option<&str>) {
+        if let Some(handler) = self.eval.env.trace {
+            handler(value, label);
+        }
+    }
+
     fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
         self.eval.env.namespaces.get(prefix).map(String::as_str)
     }

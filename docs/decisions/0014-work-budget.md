@@ -28,6 +28,14 @@ There is no limit by default, like for the total time before. Constant
 folding has a small budget of its own and leaves longer computations to the
 evaluation.
 
+Since then, parsing documents, compiling expressions and loading schemas also
+take steps. Their public functions exist twice: one takes the limit and the
+token from its options, the other (`..._within`) a budget, which can be shared.
+Parts with a fixed limit of their own (constant folding, values and content
+models in schemas) run in a part of the budget (`WorkBudget::within`). If the
+fixed limit stops them, the outcome is the same as without a budget; only
+if the budget itself is used up is it `err:XPDY0130`.
+
 ## Consequences
 
 The same expression, input and version need the same number of steps, but

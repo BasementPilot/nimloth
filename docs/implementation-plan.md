@@ -26,11 +26,11 @@ is left of them:
 
 ### B. Gaps for users, no new data needed
 
+Done: B1 (step limit for parsing, compiling and loading schemas), B2 (output
+as bytes), B3 (`fn:trace`).
+
 | # | Limitation | What to do |
 |---|---|---|
-| B1 | Parsing, compiling and loading schemas have fixed limits, but no step limit and no cancellation | Pass a `WorkBudget` to them (extends ADR 0014) |
-| B2 | Serialized output is only a string; `byte-order-mark` is ignored | A function of the facade that returns bytes in the requested encoding, with the byte order mark, and an option of the CLI |
-| B3 | `fn:trace` output is discarded | A callback of the host; the CLI writes to standard error |
 | B4 | Annotations of schemas are not available to the host | Give them to `Schema` with the component they belong to |
 | B5 | No static type for the context item | Let the host declare it; path errors are then found when compiling |
 | B6 | `liberal` in `parse-json` changes nothing (allowed) | Accept comments, trailing commas, unquoted keys and single quotes |
@@ -71,6 +71,5 @@ Nothing may be downloaded without approval. The generators exist or extend
 
 ### Suggested order
 
-1. B1, B2, B3: what programs that use Pegnix are most likely to miss.
-2. C1, as soon as the data is there; then C2 and C3.
-3. B4 to B7 and group D on demand.
+1. C1, as soon as the data is there; then C2 and C3.
+2. B4 to B7 and group D on demand.

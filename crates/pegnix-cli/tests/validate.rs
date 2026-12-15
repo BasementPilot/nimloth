@@ -37,6 +37,11 @@ impl Files {
 
     /// Exit status, standard output and standard error.
     fn run(&self, arguments: &str, input: &str) -> (i32, String, String) {
+        let (status, output, error) = self.bytes(arguments, input);
+        (status, String::from_utf8(output).unwrap().replace("\r\n", "\n"), error)
+    }
+
+    fn bytes(&self, arguments: &str, input: &str) -> (i32, Vec<u8>, String) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_pegnix"))
             .args(arguments.split(' '))
             .current_dir(&self.0)
@@ -48,8 +53,8 @@ impl Files {
         // The program may stop before it reads its input.
         let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
         let output = child.wait_with_output().unwrap();
-        let text = |bytes| String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
-        (output.status.code().unwrap(), text(output.stdout), text(output.stderr))
+        let error = String::from_utf8(output.stderr).unwrap().replace("\r\n", "\n");
+        (output.status.code().unwrap(), output.stdout, error)
     }
 }
 
@@ -132,6 +137,44 @@ fn step_limits() {
         let (status, _, error) = files.run(&format!("xpath --max-steps {wrong} 1"), "");
         assert!(status == 2 && error.contains("positive number"), "{wrong}: {status} {error}");
     }
+}
+
+#[test]
+fn step_limits_for_reading() {
+    let files = Files::new("cli-steps-reading");
+    let large = format!("<r>{}</r>", "<n>1</n>".repeat(20_000));
+    let (status, out, error) = files.run("xpath --max-steps 10000 1 -", &large);
+    assert!(status != 0 && out.is_empty() && error.contains("XPDY0130"), "{status} {out} {error}");
+    assert_eq!(files.run("xpath --max-steps 1000000 count(//n) -", &large).1.trim(), "20000");
+    let types: String = (0..5_000).map(|i| format!("<xs:element name='e{i}' type='xs:int'/>")).collect();
+    let schema = format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>{types}</xs:schema>");
+    let (status, _, error) = files.run("validate -s - --max-steps 15000", &schema);
+    assert!(status == 3 && error.contains("XPDY0130"), "{status} {error}");
+    assert_eq!(files.run("validate -s - --max-steps 1000000", &schema).0, 0);
+}
+
+#[test]
+fn encodings() {
+    let files = Files::new("cli-encodings");
+    let input = "<r a='\u{FC}'>\u{20AC}</r>";
+    let (status, out, _) = files.bytes("xpath --encoding ISO-8859-1 / -", input);
+    assert_eq!(status, 0);
+    assert_eq!(out, b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r a=\"\xFC\">&#x20AC;</r>\n");
+    assert_eq!(files.bytes("xpath --encoding UTF-16 1", "").1, [0xFE, 0xFF, 0, b'1', 0, b'\n']);
+    assert_eq!(files.bytes("xpath --encoding UTF-16LE --bom 1", "").1, [b'1', 0, b'\n', 0]);
+    assert_eq!(files.bytes("xpath --bom 1,2", "").1, b"\xEF\xBB\xBF1\n2\n");
+    assert_eq!(files.bytes("xpath --encoding US-ASCII string(/),1 -", "<r>a</r>").1, b"a\n1\n");
+    let (status, out, error) = files.bytes("xpath --encoding US-ASCII string(/) -", input);
+    assert!(status == 1 && out.is_empty() && error.contains("SERE0008"), "{status} {error}");
+    let (status, _, error) = files.run("xpath --encoding EBCDIC 1", "");
+    assert!(status == 2 && error.contains("unknown encoding"), "{status} {error}");
+}
+
+#[test]
+fn traces_go_to_standard_error() {
+    let files = Files::new("cli-trace");
+    let (status, out, error) = files.run("xpath sum(trace((1,2),'n')),trace(/r) -", "<r/>");
+    assert_eq!((status, out.as_str(), error.as_str()), (0, "3\n<r/>\n", "trace: n: (1, 2)\ntrace: (<r/>)\n"));
 }
 
 #[test]

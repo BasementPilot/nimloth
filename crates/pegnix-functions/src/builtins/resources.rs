@@ -75,9 +75,8 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
         d
     } else {
         let bytes = resources.bytes(&absolute).ok_or_else(not_found)?.map_err(|e| Error::new("FODC0002", e))?;
-        ctx.budget().spend_text(bytes.len())?;
         let options = ParseOptions { document_uri: Some(absolute.clone()), ..resources.parse_options() };
-        let document = pegnix_xml::parse_document(&bytes, &options).map_err(|e| {
+        let document = pegnix_xml::parse_document_within(&bytes, &options, ctx.budget()).map_err(|e| {
             if must_pass(&e) {
                 e
             } else {
@@ -152,7 +151,7 @@ fn collection(ctx: &mut dyn FunctionContext, reference: Option<String>) -> Resul
         Some(r) => Some(resolve(ctx, r, "FODC0004", "FODC0002")?),
         None => None,
     };
-    let items = ctx.resources().and_then(|r| r.collection(key.as_deref()));
+    let items = ctx.resources().and_then(|r| r.collection(key.as_deref(), ctx.budget()));
     match items {
         Some(items) => Ok(Sequence::from_vec(items?)),
         None => Err(Error::new(
@@ -210,7 +209,7 @@ fn fn_parse_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
     };
     let options = ctx.resources().map(|r| r.parse_options()).unwrap_or_default();
     let options = ParseOptions { base_uri: ctx.static_base_uri().map(str::to_owned), ..options };
-    let document = pegnix_xml::parse_str(&text, &options).map_err(|e| parse_error(&e))?;
+    let document = pegnix_xml::parse_str_within(&text, &options, ctx.budget()).map_err(|e| parse_error(&e))?;
     Ok(Sequence::from(Item::Node(document.root())))
 }
 
@@ -241,7 +240,8 @@ fn fn_parse_xml_fragment(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Resul
     };
     let body = strip_text_declaration(&text)?;
     let wrapped = format!("<{WRAPPER}>{body}</{WRAPPER}>");
-    let parsed = pegnix_xml::parse_str(&wrapped, &ParseOptions::default()).map_err(|e| parse_error(&e))?;
+    let parsed =
+        pegnix_xml::parse_str_within(&wrapped, &ParseOptions::default(), ctx.budget()).map_err(|e| parse_error(&e))?;
     let wrapper = parsed.root().children().next().ok_or_else(|| Error::new("FODC0006", "empty fragment"))?;
     let mut b = DocumentBuilder::new();
     if let Some(base) = ctx.static_base_uri() {

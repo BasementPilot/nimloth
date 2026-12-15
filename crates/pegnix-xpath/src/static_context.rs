@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use pegnix_functions::{DecimalFormat, FunctionLibrary};
 use pegnix_xdm::chars::is_ncname;
-use pegnix_xdm::{Error, PegnixCode, QName, Result, SchemaComponents, SchemaType, namespaces};
+use pegnix_xdm::{
+    CancellationToken, Error, PegnixCode, QName, Result, SchemaComponents, SchemaType, WorkBudget, namespaces,
+};
 
 /// The static context used to compile an expression.
 ///
@@ -26,6 +28,8 @@ pub struct StaticContext {
     collations: HashMap<String, String>,
     default_collation: String,
     schema: Option<Arc<dyn SchemaComponents>>,
+    max_steps: u64,
+    cancellation: Option<CancellationToken>,
 }
 
 impl Default for StaticContext {
@@ -55,6 +59,8 @@ impl Default for StaticContext {
             collations: HashMap::new(),
             default_collation: namespaces::CODEPOINT_COLLATION.to_owned(),
             schema: None,
+            max_steps: u64::MAX,
+            cancellation: None,
         }
     }
 }
@@ -171,6 +177,22 @@ impl StaticContext {
     /// The stack budget for parsing and compiling.
     pub fn max_stack_bytes(&self) -> usize {
         self.max_stack_bytes
+    }
+
+    /// Sets how many steps compiling may take (see [`WorkBudget`]);
+    /// `err:XPDY0130` beyond. There is no limit by default.
+    pub fn set_max_steps(&mut self, steps: u64) {
+        self.max_steps = steps;
+    }
+
+    /// Lets `token` cancel compilations (`pgnx:PGNX0008`).
+    pub fn set_cancellation(&mut self, token: Option<CancellationToken>) {
+        self.cancellation = token;
+    }
+
+    /// A budget for one compilation.
+    pub(crate) fn budget(&self) -> WorkBudget {
+        WorkBudget::new(self.max_steps).with_cancellation(self.cancellation.clone())
     }
 
     /// The static base URI.

@@ -155,9 +155,9 @@ impl Particle {
         Particle::once(Term::Sequence(Arc::new(Vec::new())))
     }
 
-    /// Whether the particle has more than `limit` parts, counting every use
-    /// of a shared group.
-    pub(crate) fn is_larger_than(&self, limit: usize) -> bool {
+    /// The number of parts, counting every use of a shared group, or a
+    /// larger number than `limit` if there are more.
+    pub(crate) fn size_within(&self, limit: usize) -> usize {
         let mut pending = vec![self];
         let mut seen = 0usize;
         while let Some(p) = pending.pop() {
@@ -166,13 +166,13 @@ impl Particle {
                 Term::Element(_) | Term::Wildcard(_) => {}
                 Term::Sequence(items) | Term::All(items) | Term::Choice(items) => {
                     if seen + pending.len() + items.len() > limit {
-                        return true;
+                        return limit.saturating_add(1);
                     }
                     pending.extend(items.iter());
                 }
             }
         }
-        seen > limit
+        seen
     }
 
     /// Whether the particle matches the empty sequence (§3.9.6.3).
@@ -379,15 +379,23 @@ impl Components {
 
     /// The locally declared type of the element `name` (§3.4.4.1).
     pub(crate) fn locally_declared(&self, ty: TypeId, name: &QName) -> Option<TypeId> {
+        self.locally_declared_within(ty, name).0
+    }
+
+    /// The same, with the number of types that were looked at.
+    pub(crate) fn locally_declared_within(&self, ty: TypeId, name: &QName) -> (Option<TypeId>, usize) {
+        let mut visited = 0;
         let mut current = Some(ty).filter(|t| *t != ANY_TYPE);
         while let Some(id) = current {
+            visited += 1;
             let def = self.type_def(id);
-            if let Some(e) = def.complex()?.local_elements.get(name) {
-                return Some(self.element(*e).ty);
+            let Some(complex) = def.complex() else { break };
+            if let Some(e) = complex.local_elements.get(name) {
+                return (Some(self.element(*e).ty), visited);
             }
             current = def.base.filter(|b| *b != ANY_TYPE);
         }
-        None
+        (None, visited)
     }
 
     /// The locally declared type of the attribute `name` (§3.4.4.1).

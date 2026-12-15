@@ -120,6 +120,11 @@ pub trait FunctionContext {
             Some(_) => None,
         }
     }
+    /// Passes on a value given to `fn:trace`, with its label. What becomes
+    /// of it is up to the host; by default it is ignored.
+    fn trace(&mut self, value: &Sequence, label: Option<&str>) {
+        let _ = (value, label);
+    }
     /// The in-scope schema definitions, if the host is schema-aware.
     fn schema(&self) -> Option<&dyn pegnix_xdm::SchemaComponents> {
         None

@@ -27,7 +27,7 @@ pub(super) fn count(text: &str) -> u64 {
     if digits.is_empty() { 0 } else { digits.parse().unwrap_or(u64::MAX) }
 }
 
-impl Builder {
+impl Builder<'_> {
     pub(super) fn simple_final(&self, scope: &Scope, node: &Node) -> Derivations {
         match token(node, "final") {
             Some(text) => derivations(&text, ALL_SIMPLE),
@@ -213,7 +213,9 @@ impl Builder {
         let mut seen: HashSet<String> = HashSet::new();
         let (mut sources, mut patterns) = (Vec::new(), Vec::new());
         let mut enumeration: Option<HashSet<String>> = None;
+        self.budget().spend_items(out.patterns.len() + out.assertions.len())?;
         for node in nodes {
+            self.budget().spend(1)?;
             let facet = local(node);
             let error = |rule: &str, message: String| Err(schema_error(rule, message, node));
             let applicable = match &base_xdm.variety {
@@ -241,14 +243,16 @@ impl Builder {
                     None => return error("s4s-att-must-appear", "attribute 'test' is missing".to_owned()),
                 },
                 "pattern" => {
+                    self.budget().spend_items(value.len())?;
                     let pattern = SchemaPattern::new(&value)
                         .map_err(|e| schema_error("pattern-valid", format!("invalid pattern '{value}': {e}"), node))?;
                     sources.push(value);
                     patterns.push(pattern);
                 }
                 "enumeration" => {
-                    let values = base_xdm
-                        .parse(&value, &ValueContext::new(&|p| node.lookup_namespace(p), &self.value_budget))
+                    let resolve = |p: Option<&str>| node.lookup_namespace(p);
+                    let values = self
+                        .with_value(|budget| base_xdm.parse(&value, &ValueContext::new(&resolve, budget)))?
                         .map_err(|e| {
                             if e.category() == ErrorCategory::Limit {
                                 return Error::limit(e.message());
@@ -342,9 +346,12 @@ impl Builder {
             Variety::Atomic(t) => SchemaType::of_atomic(*t),
             _ => Arc::clone(base_xdm),
         };
-        let values = builtin
-            .parse(&collapse_whitespace(text), &ValueContext::new(&|_| None, &self.value_budget))
+        let values = self
+            .with_value(|budget| builtin.parse(&collapse_whitespace(text), &ValueContext::new(&|_| None, budget)))?
             .map_err(|e| {
+                if e.category() == ErrorCategory::Limit {
+                    return Error::limit(e.message());
+                }
                 schema_error(&format!("{facet}-valid-restriction"), format!("invalid {facet}: {}", e.message()), node)
             })?;
         let Some(value) = values.into_iter().next() else { return Ok(()) };

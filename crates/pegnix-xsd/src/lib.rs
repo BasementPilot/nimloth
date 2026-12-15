@@ -45,7 +45,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use pegnix_xdm::{Document, NodeKind, Result, SchemaComponents, namespaces};
+use pegnix_xdm::{CancellationToken, Document, NodeKind, Result, SchemaComponents, WorkBudget, namespaces};
 use pegnix_xml::{ParseOptions, parse_str};
 
 pub use validate::{RootMode, Validation, ValidationOptions, Violation};
@@ -136,6 +136,8 @@ pub struct SchemaBuilder {
     available: Vec<Document>,
     by_uri: HashMap<String, Document>,
     resolver: Option<Box<SchemaResolver>>,
+    max_steps: Option<u64>,
+    cancellation: Option<CancellationToken>,
 }
 
 impl SchemaBuilder {
@@ -164,14 +166,43 @@ impl SchemaBuilder {
         self
     }
 
+    /// Sets how many steps (see [`WorkBudget`]) reading and checking the
+    /// schema may take. By default only the fixed limits apply, which also
+    /// remain with this one. Parsing the documents does not count:
+    /// [`ParseOptions`] has a limit for that.
+    #[must_use]
+    pub fn max_steps(mut self, steps: u64) -> Self {
+        self.max_steps = Some(steps);
+        self
+    }
+
+    /// Lets `token` cancel [`SchemaBuilder::build`] from another thread.
+    #[must_use]
+    pub fn cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
+    }
+
     /// Reads and checks the schema.
     ///
     /// # Errors
     ///
     /// `pgnx:PGNX0006` if a schema document or the schema is not valid,
-    /// `pgnx:PGNX0001` if it exceeds a limit.
+    /// `pgnx:PGNX0001` if it exceeds a fixed limit, `err:XPDY0130` if it
+    /// needs more steps than allowed, `pgnx:PGNX0008` after cancellation.
     pub fn build(self) -> Result<Schema> {
-        let mut loader = loader::Loader::default();
+        let budget = WorkBudget::new(self.max_steps.unwrap_or(u64::MAX)).with_cancellation(self.cancellation.clone());
+        self.build_within(&budget)
+    }
+
+    /// Like [`SchemaBuilder::build`], with steps from `budget`, which
+    /// replaces the step limit and the cancellation token.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`SchemaBuilder::build`].
+    pub fn build_within(self, budget: &WorkBudget) -> Result<Schema> {
+        let mut loader = loader::Loader::new(budget);
         for schema in &self.schemas {
             loader.add(&self, schema)?;
         }

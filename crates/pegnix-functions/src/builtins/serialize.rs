@@ -95,7 +95,8 @@ fn from_map(ctx: &dyn FunctionContext, options: &Sequence) -> Result<Parameters>
         }
     }
     if let Some(v) = get("byte-order-mark", "xs:boolean?")? {
-        let _ = v;
+        // The result is a string, which has no byte order mark.
+        p.byte_order_mark = first_atomic(&v).map(|_| boolean(&v));
     }
     if let Some(v) = get("standalone", "xs:boolean?")? {
         p.standalone = first_atomic(&v).map(|_| boolean(&v));
@@ -255,9 +256,7 @@ fn from_element(root: &Node) -> Result<Parameters> {
                 }
             }
             "allow-duplicate-names" => p.allow_duplicate_names = yes_no(&local, &value)?,
-            "byte-order-mark" => {
-                yes_no(&local, &value)?;
-            }
+            "byte-order-mark" => p.byte_order_mark = Some(yes_no(&local, &value)?),
             "escape-uri-attributes" => p.escape_uri_attributes = yes_no(&local, &value)?,
             "include-content-type" => p.include_content_type = yes_no(&local, &value)?,
             "indent" => p.indent = yes_no(&local, &value)?,

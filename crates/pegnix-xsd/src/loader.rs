@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use pegnix_xdm::atomic::Decimal;
 use pegnix_xdm::chars::collapse_whitespace;
-use pegnix_xdm::{Document, DocumentBuilder, Error, Node, NodeKind, QName, Result, namespaces, uri};
+use pegnix_xdm::{Document, DocumentBuilder, Error, Node, NodeKind, QName, Result, WorkBudget, namespaces, uri};
 use pegnix_xml::serialize_node;
 
 use crate::model::Derivations;
@@ -24,6 +24,8 @@ pub(crate) trait Source {
 /// The properties of a schema document that apply to its components.
 pub(crate) struct SchemaDocument {
     pub root: Node,
+    /// The `defaultOpenContent` element.
+    pub default_open_content: Option<Node>,
     pub namespace: Option<String>,
     /// Whether unprefixed references mean the namespace of the including
     /// document (a "chameleon" include).
@@ -94,8 +96,9 @@ struct Override {
     visible: Rc<HashSet<Option<String>>>,
 }
 
-#[derive(Default)]
-pub(crate) struct Loader {
+pub(crate) struct Loader<'a> {
+    /// Where reading and building take their steps from.
+    pub budget: &'a WorkBudget,
     pub documents: Vec<SchemaDocument>,
     pub definitions: HashMap<(Space, QName), Definition>,
     /// Names in definition order, for deterministic results.
@@ -272,7 +275,22 @@ fn is_included(node: &Node) -> Result<bool> {
         && names("facetUnavailable")?.is_none_or(|v| !v.iter().all(is_facet)))
 }
 
-impl Loader {
+impl<'a> Loader<'a> {
+    pub(crate) fn new(budget: &'a WorkBudget) -> Self {
+        Loader {
+            budget,
+            documents: Vec::new(),
+            definitions: HashMap::new(),
+            order: Vec::new(),
+            unresolved: Vec::new(),
+            loaded: HashMap::new(),
+            imports_schemas: false,
+            files: HashMap::new(),
+            used: HashSet::new(),
+            depth: 0,
+        }
+    }
+
     /// Adds a schema document and everything it refers to.
     pub(crate) fn add(&mut self, source: &dyn Source, document: &Document) -> Result<()> {
         self.load(source, document, None, &[]).map(|_| ())
@@ -316,8 +334,10 @@ impl Loader {
         let chameleon = own_namespace.is_none() && including.is_some_and(|n| n.is_some());
         let namespace = own_namespace.or_else(|| including.flatten().map(str::to_owned));
 
+        self.budget.spend(1)?;
+        self.budget.spend_items(overrides.len())?;
         // The same document with the same namespace and overrides is read once.
-        let identity = self.identity(document).unwrap_or_else(|| format!("{:?}", root.identity()));
+        let identity = self.identity(document)?.unwrap_or_else(|| format!("{:?}", root.identity()));
         let overriding: Vec<String> = overrides.iter().map(|o| format!("{:?}", o.node.identity())).collect();
         let index = self.documents.len();
         match self.loaded.entry(format!("{identity} {namespace:?} {overriding:?}")) {
@@ -328,6 +348,8 @@ impl Loader {
         if self.depth > MAX_NESTING {
             return Err(Error::limit(format!("schema documents are nested more than {MAX_NESTING} levels deep")));
         }
+        // Several passes look at every node.
+        self.budget.spend_items(document.node_count().saturating_mul(4))?;
         let included = apply_version_control(document)?;
         let Some(root) = included.root().children().find(|n| n.kind() == NodeKind::Element) else {
             return Ok(index);
@@ -357,6 +379,9 @@ impl Loader {
             ),
             visible,
             root: root.clone(),
+            default_open_content: schema_children(&root)
+                .into_iter()
+                .find(|c| is_schema_element(c, "defaultOpenContent")),
             parts: Vec::new(),
         });
         for child in schema_children(&root) {
@@ -379,10 +404,10 @@ impl Loader {
     /// The location of a document. Where file names are not case sensitive
     /// several locations lead to the same file, so one that only differs
     /// in case and has the same content counts as the same.
-    fn identity(&mut self, document: &Document) -> Option<String> {
-        let uri = document.document_uri()?;
+    fn identity(&mut self, document: &Document) -> Result<Option<String>> {
+        let Some(uri) = document.document_uri() else { return Ok(None) };
         if !uri.starts_with("file:") {
-            return Some(uri.to_owned());
+            return Ok(Some(uri.to_owned()));
         }
         let known = self.files.entry(uri.to_ascii_lowercase()).or_default();
         let same = |d: &&Document| {
@@ -390,11 +415,14 @@ impl Loader {
                 || (d.node_count() == document.node_count()
                     && serialize_node(&d.root()) == serialize_node(&document.root()))
         };
+        if known.iter().any(|d| d.document_uri() != Some(uri)) {
+            self.budget.spend_items(known.len().saturating_mul(document.node_count()))?;
+        }
         if let Some(uri) = known.iter().find(same).and_then(Document::document_uri) {
-            return Some(uri.to_owned());
+            return Ok(Some(uri.to_owned()));
         }
         known.push(document.clone());
-        Some(uri.to_owned())
+        Ok(Some(uri.to_owned()))
     }
 
     fn define(
@@ -405,6 +433,7 @@ impl Loader {
         document: usize,
         overrides: &[Override],
     ) -> Result<()> {
+        self.budget.spend_items(overrides.len())?;
         let name = token(node, "name").unwrap_or_default();
         let (mut node, mut document) = (node.clone(), document);
         if let Some(o) = overrides.iter().find(|o| o.space == space && o.name == name) {
@@ -436,6 +465,7 @@ impl Loader {
         }
         let copy = SchemaDocument {
             root: d.root.clone(),
+            default_open_content: d.default_open_content.clone(),
             namespace: d.namespace.clone(),
             visible: d.visible.union(imports).cloned().collect(),
             parts: vec![document],

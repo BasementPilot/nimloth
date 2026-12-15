@@ -18,7 +18,9 @@ use std::sync::Arc;
 
 use pegnix_xdm::schema::{Content, Variety};
 use pegnix_xdm::stack::{DEFAULT_STACK_BUDGET, StackGuard};
-use pegnix_xdm::{AtomicType, AtomicValue, Error, Integer, Node, QName, Result, SchemaType, WorkBudget, namespaces};
+use pegnix_xdm::{
+    AtomicType, AtomicValue, Error, ErrorCategory, Integer, Node, QName, Result, SchemaType, WorkBudget, namespaces,
+};
 
 use crate::facets::{Bound, Facet, Facets, Timezone, WhiteSpace};
 use crate::identity::Constraint;
@@ -113,8 +115,8 @@ struct PendingConstraint {
     node: Node,
 }
 
-pub(crate) struct Builder {
-    loader: Loader,
+pub(crate) struct Builder<'a> {
+    loader: Loader<'a>,
     schema: Components,
     types: Vec<Progress>,
     /// Types queued for building.
@@ -139,14 +141,14 @@ pub(crate) struct Builder {
     work: Cell<usize>,
     /// What is left for checking default and fixed values, whose types can
     /// have patterns and assertions.
-    value_budget: WorkBudget,
+    value_steps: Cell<u64>,
 }
 
 /// The most steps spent on the default and fixed values of a schema.
 const MAX_VALUE_STEPS: u64 = 50_000_000;
 
 /// Builds the components of all loaded schema documents.
-pub(crate) fn build(loader: Loader) -> Result<Components> {
+pub(crate) fn build(loader: Loader<'_>) -> Result<Components> {
     let mut b = Builder {
         loader,
         schema: Components::default(),
@@ -167,7 +169,7 @@ pub(crate) fn build(loader: Loader) -> Result<Components> {
         constraint_references: Vec::new(),
         guard: StackGuard::new(DEFAULT_STACK_BUDGET),
         work: Cell::new(check::MAX_WORK),
-        value_budget: WorkBudget::new(MAX_VALUE_STEPS),
+        value_steps: Cell::new(MAX_VALUE_STEPS),
     };
     b.builtins();
     b.allocate();
@@ -183,7 +185,25 @@ fn xs(local: &str) -> QName {
     QName::with_prefix(Some("xs"), Some(namespaces::XS), local)
 }
 
-impl Builder {
+impl<'a> Builder<'a> {
+    fn budget(&self) -> &'a WorkBudget {
+        self.loader.budget
+    }
+
+    /// Runs `work` on a value in the schema, within the limit for all of
+    /// them. The outer error is that of the host's budget.
+    fn with_value<T>(&self, work: impl FnOnce(&WorkBudget) -> Result<T>) -> Result<Result<T>> {
+        let left = self.value_steps.get();
+        let mut spent = 0;
+        let result = self.budget().within(left, |budget| {
+            let result = work(budget);
+            spent = budget.spent();
+            result
+        });
+        self.value_steps.set(left.saturating_sub(spent));
+        result
+    }
+
     /// Registers the built-in types and attributes (§3.2.7, §3.4.7, §3.16.7).
     fn builtins(&mut self) {
         let any = Particle { min: 0, max: None, term: Term::Wildcard(Arc::new(Wildcard::any(Process::Lax))) };
@@ -436,6 +456,7 @@ impl Builder {
     /// Builds the type `id` unless that was done before.
     fn finish_type(&mut self, id: TypeId) -> Result<()> {
         self.check_stack()?;
+        self.budget().spend(1)?;
         let Some(progress) = self.types.get_mut(id.index()) else { return Ok(()) };
         match std::mem::replace(progress, Progress::Active) {
             Progress::Done => {
@@ -558,9 +579,12 @@ impl Builder {
     fn test(&self, scope: &Scope, node: &Node, has_value: bool) -> Result<Option<Arc<crate::assertion::Assertion>>> {
         let Some(test) = crate::loader::attribute(node, "test") else { return Ok(None) };
         let default = self.xpath_default(scope, node);
-        crate::assertion::Assertion::compile(&test, node, default.as_deref(), has_value)
+        crate::assertion::Assertion::compile(&test, node, default.as_deref(), has_value, self.budget())
             .map(|a| Some(Arc::new(a)))
-            .map_err(|e| schema_error("xpath-valid", crate::assertion::invalid_test(&test, &e), node))
+            .map_err(|e| match e.category() {
+                ErrorCategory::Limit => e,
+                _ => schema_error("xpath-valid", crate::assertion::invalid_test(&test, &e), node),
+            })
     }
 
     /// The type as the data model sees it.

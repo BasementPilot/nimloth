@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 
 use pegnix::{
-    CancellationToken, Document, ErrorCategory, EvaluationLimits, Schema, Sequence, ValidationOptions, WorkBudget,
-    XPath,
+    CancellationToken, Document, ErrorCategory, EvaluationLimits, ParseOptions, Resources, Schema, Sequence,
+    ValidationOptions, WorkBudget, XPath,
 };
 
 /// Far more than any of the limited evaluations needs.
@@ -307,4 +307,213 @@ fn steps_do_not_depend_on_earlier_evaluations() {
         budget.spent()
     };
     assert_eq!(spent(), spent());
+}
+
+fn parse_options(max_steps: u64) -> ParseOptions {
+    ParseOptions { max_steps, ..ParseOptions::default() }
+}
+
+fn cancelled() -> CancellationToken {
+    let token = CancellationToken::new();
+    token.cancel();
+    token
+}
+
+#[test]
+fn parsing_stops() {
+    let many = |item: &str| item.repeat(50_000);
+    let documents = [
+        format!("<r>{}</r>", many("<e/>")),
+        format!("<r>{}</r>", many("x<!--c-->")),
+        format!("<r>{}</r>", many("&lt;&#65;")),
+        format!("<r {}/>", (0..50_000).map(|i| format!("a{i}='' ")).collect::<String>()),
+        format!("{}<r/>", many("<?p?>")),
+        format!("<!DOCTYPE r [{}]><r/>", many("<!ENTITY e 'x'>")),
+        format!("<!DOCTYPE r [{}]><r/>", many("<!ATTLIST r a CDATA 'x'>")),
+        // Entities and default values.
+        format!("<!DOCTYPE r [<!ENTITY e '{}'>]><r>{}</r>", "x".repeat(10_000), "&e;".repeat(900)),
+        format!("<!DOCTYPE r [<!ATTLIST e a CDATA '{}'>]><r>{}</r>", "x".repeat(10_000), "<e/>".repeat(900)),
+        "x".repeat(2_000_000),
+    ];
+    for document in documents {
+        let shown = &document[..60];
+        let e = Document::parse_with(&document, &parse_options(20_000)).expect_err(shown);
+        assert!(e.is("XPDY0130") && e.category() == ErrorCategory::Limit, "{shown}: {e}");
+        let options = ParseOptions { cancellation: Some(cancelled()), ..ParseOptions::default() };
+        let e = Document::parse_bytes(document.as_bytes(), &options).expect_err(shown);
+        assert_eq!(e.code().local_name(), "PGNX0008", "{shown}");
+    }
+    // Small documents fit, and the limit does not hide other errors.
+    let d = Document::parse_with("<r a='1'>x<e/></r>", &parse_options(100)).unwrap();
+    assert_eq!(d.to_xml(), "<r a=\"1\">x<e/></r>");
+    assert_eq!(Document::parse_with("<r>", &parse_options(100)).unwrap_err().category(), ErrorCategory::Input);
+}
+
+#[test]
+fn default_values_cannot_explode() {
+    // Two megabytes that stand for four hundred gigabytes.
+    let value = "x".repeat(1_000_000);
+    let document = |n: usize| format!("<!DOCTYPE r [<!ATTLIST e a CDATA '{value}'>]><r>{}</r>", "<e/>".repeat(n));
+    let start = Instant::now();
+    let e = Document::parse(&document(250_000)).unwrap_err();
+    assert_eq!((e.code().local_name(), e.category()), ("PGNX0001", ErrorCategory::Limit), "{e}");
+    assert!(start.elapsed() < SOON, "took {:?}", start.elapsed());
+    Document::parse(&document(10)).unwrap();
+
+    // Document types with many short defaults are common.
+    let defaults: String = (0..10).map(|i| format!(" a{i} CDATA 'a short value'")).collect();
+    let usual = format!("<!DOCTYPE r [<!ATTLIST e {defaults}>]><r>{}</r>", "<e>text</e>\n".repeat(100_000));
+    let d = Document::parse(&usual).unwrap();
+    assert_eq!(text(&XPath::compile("count(//@*)").unwrap().evaluate(&d).unwrap()), "1000000");
+}
+
+#[test]
+fn documents_parsed_by_functions_count() {
+    let item = "<e/>".repeat(50_000);
+    let mut resources = Resources::new();
+    resources.add_document("http://d/a.xml", Document::parse("<a/>").unwrap().as_xdm().clone());
+    let resources = std::sync::Arc::new(resources);
+    for call in ["parse-xml('<r>' || $s || '</r>')", "parse-xml-fragment($s)"] {
+        let expression = XPath::builder().variable("s").unwrap().compile(call).unwrap();
+        let evaluation = |n| {
+            let context = expression.context().limits(steps(n)).resources(resources.clone());
+            context.variable("s", pegnix::AtomicValue::from(item.as_str())).unwrap()
+        };
+        let e = evaluation(30_000).evaluate().expect_err(call);
+        assert!(e.is("XPDY0130"), "{call}: {e}");
+        evaluation(1_000_000).evaluate().expect(call);
+        let e = evaluation(u64::MAX).cancellation(cancelled()).evaluate().expect_err(call);
+        assert_eq!(e.code().local_name(), "PGNX0008", "{call}");
+    }
+}
+
+#[test]
+fn files_read_by_functions_count() {
+    let directory = std::env::temp_dir().join(format!("pegnix-steps-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("large.xml"), format!("<r>{}</r>", "<e/>".repeat(50_000))).unwrap();
+    let uri = pegnix::uri::file_path_to_uri(&directory.display().to_string());
+    let mut resources = Resources::new();
+    resources.allow_file_access(true);
+    let resources = std::sync::Arc::new(resources);
+    for call in [format!("count(doc('{uri}/large.xml')/r)"), format!("count(collection('{uri}/')/r)")] {
+        let expression = XPath::compile(&call).unwrap();
+        let evaluation = |n| expression.context().limits(steps(n)).resources(resources.clone());
+        assert_eq!(text(&evaluation(1_000_000).evaluate().expect(&call)), "1", "{call}");
+        let e = evaluation(30_000).evaluate().expect_err(&call);
+        assert!(e.is("XPDY0130"), "{call}: {e}");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn compiling_stops() {
+    let expressions = [
+        format!("({} 1)", "$x + 1 + $x, ".repeat(5_000)),
+        format!("({} 1)", "$x, ".repeat(10_000)),
+        " ".repeat(1_000_000) + "1",
+        format!("'{}'", "x".repeat(1_000_000)),
+        // Constant expressions are evaluated.
+        format!("matches('{}', '(a|ab)*c')", "ab".repeat(3_000)),
+    ];
+    for source in &expressions {
+        let shown = &source[..20];
+        let builder = || XPath::builder().variable("x").unwrap();
+        let e = builder().max_steps(1_500).compile(source).expect_err(shown);
+        assert!(e.is("XPDY0130") && e.category() == ErrorCategory::Limit, "{shown}: {e}");
+        let e = builder().cancellation(cancelled()).compile(source).expect_err(shown);
+        assert_eq!(e.code().local_name(), "PGNX0008", "{shown}");
+        builder().compile(source).expect(shown);
+    }
+    // Compiling within the limit gives the same expression.
+    for source in ["1 + 2 * 3", "count((1 to 1000)[. > 5])", "for $a in 1 to 3 return string($a) || 'x'"] {
+        let limited = XPath::builder().max_steps(10_000).compile(source).unwrap();
+        assert_eq!(limited.explain(), XPath::compile(source).unwrap().explain(), "{source}");
+    }
+    assert!(XPath::builder().max_steps(1_000).compile("1 +").unwrap_err().is("XPST0003"));
+}
+
+#[test]
+fn loading_schemas_stops() {
+    let many = |item: &dyn Fn(usize) -> String| (0..3_000).map(item).collect::<String>();
+    let bodies = [
+        many(&|i| format!("<xs:element name='e{i}' type='xs:int'/>")),
+        many(&|i| format!("<xs:simpleType name='t{i}'><xs:restriction base='xs:string'><xs:pattern value='a{{1,9}}'/></xs:restriction></xs:simpleType>")),
+        format!(
+            "<xs:simpleType name='t'><xs:restriction base='xs:string'>{}</xs:restriction></xs:simpleType>",
+            many(&|i| format!("<xs:enumeration value='{i}'/>"))
+        ),
+        // Values and their assertions.
+        "<xs:element name='r' default='a'><xs:simpleType><xs:restriction base='xs:string'><xs:assertion test='count((1 to 100000)[. = 0]) = 0'/></xs:restriction></xs:simpleType></xs:element>".to_owned(),
+        // Content models.
+        format!(
+            "<xs:element name='r'><xs:complexType><xs:sequence>{}</xs:sequence></xs:complexType></xs:element>",
+            (0..300).map(|i| format!("<xs:element name='e{i}' minOccurs='0'/>")).collect::<String>()
+        ),
+        // Tests are compiled.
+        format!(
+            "<xs:element name='r'><xs:complexType><xs:assert test='{} 1'/></xs:complexType></xs:element>",
+            "1 + 1, ".repeat(2_000)
+        ),
+    ];
+    for body in bodies {
+        let shown = &body[..60];
+        let text = format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>{body}</xs:schema>");
+        let document = Document::parse(&text).unwrap();
+        let builder = || Schema::builder().schema(&document);
+        let e = builder().max_steps(8_000).build().expect_err(shown);
+        assert!(e.is("XPDY0130") && e.category() == ErrorCategory::Limit, "{shown}: {e}");
+        let e = builder().cancellation(cancelled()).build().expect_err(shown);
+        assert_eq!(e.code().local_name(), "PGNX0008", "{shown}");
+        builder().max_steps(20_000_000).build().expect(shown);
+    }
+    let build = |body: &str| {
+        let text = format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>{body}</xs:schema>");
+        Schema::builder().schema(&Document::parse(&text).unwrap()).max_steps(20_000).build()
+    };
+    build("<xs:element name='r' type='xs:int' default='1'/>").unwrap();
+    let e = build("<xs:element name='r' type='xs:int' default='x'/>").unwrap_err();
+    assert_eq!(e.code().local_name(), "PGNX0006", "{e}");
+}
+
+#[test]
+fn one_budget_for_everything() {
+    let budget = WorkBudget::new(50_000);
+    let mut spent = 0;
+    let mut grown = || {
+        let before = std::mem::replace(&mut spent, budget.spent());
+        spent > before
+    };
+    let parse = |text: &str| Document::parse_within(text.as_bytes(), &ParseOptions::default(), &budget);
+    let schema =
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r' type='xs:int'/></xs:schema>";
+    let schema = parse(schema).unwrap();
+    assert!(grown());
+    Schema::builder().schema(&schema).build_within(&budget).unwrap();
+    assert!(grown());
+    let expression = XPath::builder().compile_within("count(//e)", &budget).unwrap();
+    assert!(grown());
+    let d = parse("<r><e/></r>").unwrap();
+    expression.context().document(&d).evaluate_within(&budget).unwrap();
+    assert!(grown());
+    assert!(budget.spend(50_000).is_err());
+    assert!(parse("<r/>").unwrap_err().is("XPDY0130"));
+    assert!(XPath::builder().compile_within("1", &budget).unwrap_err().is("XPDY0130"));
+    assert!(Schema::builder().schema(&schema).build_within(&budget).unwrap_err().is("XPDY0130"));
+}
+
+#[test]
+fn compiling_can_be_cancelled_from_another_thread() {
+    let token = CancellationToken::new();
+    let timer = token.clone();
+    let source = format!("({} 1)", "$x + 1, ".repeat(1_000_000));
+    let start = Instant::now();
+    let thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        timer.cancel();
+    });
+    let e = XPath::builder().variable("x").unwrap().cancellation(token).compile(&source).unwrap_err();
+    assert_eq!(e.code().local_name(), "PGNX0008");
+    assert!(start.elapsed() < SOON, "took {:?}", start.elapsed());
+    thread.join().unwrap();
 }

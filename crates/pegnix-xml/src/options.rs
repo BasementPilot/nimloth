@@ -3,6 +3,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use pegnix_xdm::{CancellationToken, WorkBudget};
+
 use crate::resolver::ResourceResolver;
 
 /// Options controlling parsing and its resource limits.
@@ -14,6 +16,9 @@ pub struct ParseOptions {
     pub max_entity_expansions: usize,
     /// Maximum total size (bytes) of expanded entity replacement text,
     /// including external entities and DTDs.
+    ///
+    /// Default values of attributes may take as much, and 64 times the length
+    /// of the document on top of it.
     pub max_expanded_bytes: usize,
     /// Maximum nesting of entity references within entity references.
     pub max_entity_nesting: usize,
@@ -25,6 +30,11 @@ pub struct ParseOptions {
     /// Loads external entities and external DTD subsets. Without it, which
     /// is the default, they are never loaded.
     pub resolver: Option<Arc<dyn ResourceResolver>>,
+    /// Maximum number of steps (see [`WorkBudget`]); `err:XPDY0130` beyond.
+    /// Unlimited (`u64::MAX`) by default.
+    pub max_steps: u64,
+    /// Cancels parsing from another thread (`pgnx:PGNX0008`).
+    pub cancellation: Option<CancellationToken>,
 }
 
 impl Default for ParseOptions {
@@ -37,7 +47,16 @@ impl Default for ParseOptions {
             document_uri: None,
             base_uri: None,
             resolver: None,
+            max_steps: u64::MAX,
+            cancellation: None,
         }
+    }
+}
+
+impl ParseOptions {
+    /// A budget with the steps and the cancellation token of the options.
+    pub(crate) fn budget(&self) -> WorkBudget {
+        WorkBudget::new(self.max_steps).with_cancellation(self.cancellation.clone())
     }
 }
 
@@ -51,6 +70,7 @@ impl fmt::Debug for ParseOptions {
             .field("document_uri", &self.document_uri)
             .field("base_uri", &self.base_uri)
             .field("resolver", &self.resolver.is_some())
+            .field("max_steps", &self.max_steps)
             .finish()
     }
 }

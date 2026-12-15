@@ -13,6 +13,9 @@ use crate::eval::{Environment, Evaluator, Focus};
 use crate::parser;
 use crate::static_context::StaticContext;
 
+/// Receives the values and the labels given to `fn:trace`.
+pub type TraceHandler = dyn Fn(&Sequence, Option<&str>) + Send + Sync;
+
 /// The dynamic context for one evaluation (XPath 3.1 §2.1.2).
 #[derive(Clone, Default)]
 pub struct DynamicContext {
@@ -23,6 +26,7 @@ pub struct DynamicContext {
     implicit_timezone: i16,
     current_date_time: Option<DateTime>,
     resources: Arc<pegnix_functions::Resources>,
+    trace: Option<Arc<TraceHandler>>,
 }
 
 impl DynamicContext {
@@ -71,6 +75,12 @@ impl DynamicContext {
     /// The external resources.
     pub fn resources(&self) -> &pegnix_functions::Resources {
         &self.resources
+    }
+
+    /// Sets what happens with the values given to `fn:trace`. Without a
+    /// handler they are ignored.
+    pub fn set_trace(&mut self, handler: Option<Arc<TraceHandler>>) {
+        self.trace = handler;
     }
 
     /// Sets the implicit timezone in minutes east of UTC (default 0, UTC).
@@ -134,7 +144,13 @@ impl fmt::Debug for CompiledExpression {
 
 /// Parses and statically analyzes an expression.
 pub fn compile(source: &str, context: &StaticContext) -> Result<CompiledExpression> {
-    let result = parser::parse(source, context).and_then(|ast| compile::compile(&ast, context));
+    compile_within(source, context, &context.budget())
+}
+
+/// Like [`compile`], with steps from `budget`, which replaces the step limit
+/// and the cancellation token of the context.
+pub fn compile_within(source: &str, context: &StaticContext, budget: &WorkBudget) -> Result<CompiledExpression> {
+    let result = parser::parse(source, context, budget).and_then(|ast| compile::compile(&ast, context, budget));
     let compiled = result.map_err(|e| e.locate(source))?;
     Ok(CompiledExpression {
         ir: compiled.ir,
@@ -208,6 +224,7 @@ impl CompiledExpression {
             collation: self.collation.as_ref(),
             collations: &self.collations,
             resources: Some(&context.resources),
+            trace: context.trace.as_deref(),
             documents: std::cell::RefCell::new(HashMap::new()),
         };
         let focus = context.context_item.clone().map(|item| Focus { item, position: 1, size: 1 });

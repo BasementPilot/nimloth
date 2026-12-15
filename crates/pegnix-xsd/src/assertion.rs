@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use pegnix_functions::Resources;
 use pegnix_xdm::{AtomicValue, Document, Error, Item, Node, QName, Result, Sequence, WorkBudget};
-use pegnix_xpath::{CompiledExpression, DynamicContext, StaticContext, compile};
+use pegnix_xpath::{CompiledExpression, DynamicContext, StaticContext, compile_within};
 
 /// A compiled test of `xs:assert`, `xs:assertion` or `xs:alternative`.
 pub(crate) struct Assertion {
@@ -31,14 +31,19 @@ impl Assertion {
         element: &Node,
         default_namespace: Option<&str>,
         has_value: bool,
+        budget: &WorkBudget,
     ) -> Result<Self> {
+        let mut bindings = element.in_scope_namespaces();
+        // They are copied several times.
+        budget.spend(16)?;
+        budget.spend_items(bindings.len().saturating_mul(2))?;
         let mut context = StaticContext::new();
         for prefix in ["xs", "xsi", "fn", "math", "map", "array", "err"] {
             context.declare_namespace(prefix, "")?;
         }
-        for (prefix, uri) in element.in_scope_namespaces() {
-            if let Some(prefix) = prefix.filter(|p| p != "xml") {
-                context.declare_namespace(&prefix, &uri)?;
+        for (prefix, uri) in &bindings {
+            if let Some(prefix) = prefix.as_ref().filter(|p| *p != "xml") {
+                context.declare_namespace(prefix, uri)?;
             }
         }
         context.set_default_element_namespace(default_namespace);
@@ -47,12 +52,11 @@ impl Assertion {
         if has_value {
             context.declare_variable(QName::local("value"));
         }
-        let mut bindings = element.in_scope_namespaces();
         bindings.sort();
         // The base URI matters only for tests that can ask for it.
         let base_uri =
             base_uri.filter(|_| ["-uri", "collection", "doc", "json", "parse"].iter().any(|f| test.contains(f)));
-        let test = compile(test, &context)?;
+        let test = compile_within(test, &context, budget)?;
         let default_namespace = default_namespace.map(str::to_owned);
         Ok(Self { test, context: TestContext { namespaces: bindings, default_namespace, base_uri } })
     }

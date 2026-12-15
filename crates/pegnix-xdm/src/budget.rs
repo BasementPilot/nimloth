@@ -1,18 +1,19 @@
 //! Bounding and cancelling work.
 //!
-//! Evaluation, regular expressions and validation report what they do to a
-//! [`WorkBudget`]. It stops them when the allowed number of steps is used
-//! up or when the host cancels them. One step stands for a small, roughly
-//! constant amount of work: evaluating one expression node, looking at one
-//! tree node, or processing a few dozen characters. The number of steps
-//! does not depend on the machine, so a limit gives reproducible results.
+//! Parsing, compiling, evaluation, regular expressions, loading schemas and
+//! validation report what they do to a [`WorkBudget`]. It stops them when
+//! the allowed number of steps is used up or when the host cancels them. One
+//! step stands for a small, roughly constant amount of work: evaluating one
+//! expression node, looking at one tree node, or processing a few dozen
+//! characters. The number of steps does not depend on the machine, so a
+//! limit gives reproducible results.
 
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::atomic::AtomicValue;
-use crate::error::{Error, PegnixCode, Result};
+use crate::error::{Error, ErrorCategory, PegnixCode, Result};
 use crate::item::Item;
 use crate::sequence::Sequence;
 
@@ -79,6 +80,34 @@ impl WorkBudget {
         self.limit - self.ready.get() - self.reserve.get()
     }
 
+    /// The steps that are left.
+    pub fn remaining(&self) -> u64 {
+        self.ready.get() + self.reserve.get()
+    }
+
+    /// Runs `work` with at most `limit` of the steps that are left. The
+    /// inner result is that of `work`, which can be an error because of
+    /// `limit`.
+    ///
+    /// # Errors
+    ///
+    /// Like [`WorkBudget::spend`], when this budget itself is used up or
+    /// cancelled.
+    pub fn within<T>(&self, limit: u64, work: impl FnOnce(&WorkBudget) -> Result<T>) -> Result<Result<T>> {
+        let part = WorkBudget::new(limit.min(self.remaining())).with_cancellation(self.cancellation.clone());
+        let result = work(&part);
+        self.spend(part.spent())?;
+        let stopped = result.as_ref().is_err_and(|e| e.category() == ErrorCategory::Limit);
+        if stopped && (self.remaining() == 0 || self.is_cancelled()) {
+            self.refill(1)?;
+        }
+        Ok(result)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancellation.as_ref().is_some_and(CancellationToken::is_cancelled)
+    }
+
     /// Takes `steps` steps.
     ///
     /// # Errors
@@ -110,7 +139,7 @@ impl WorkBudget {
 
     #[cold]
     fn refill(&self, steps: u64) -> Result<()> {
-        if self.cancellation.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        if self.is_cancelled() {
             // Later steps must fail as well.
             self.ready.set(0);
             return Err(Error::pegnix(PegnixCode::Cancelled, "the operation was cancelled"));
@@ -203,6 +232,27 @@ mod tests {
         assert_eq!(error.code().local_name(), "PGNX0008");
         let next = WorkBudget::unlimited().with_cancellation(Some(token));
         assert!(next.spend(1).is_err(), "a cancelled token stops new work at once");
+    }
+
+    #[test]
+    fn parts_of_a_budget() {
+        let budget = WorkBudget::new(1000);
+        assert_eq!(budget.within(100, |b| b.spend(60).map(|()| 7)).unwrap().unwrap(), 7);
+        assert_eq!(budget.spent(), 60);
+        // The limit of the part is reached.
+        assert!(budget.within(100, |b| b.spend(101)).unwrap().unwrap_err().is("XPDY0130"));
+        assert_eq!(budget.remaining(), 840);
+        // The budget itself is used up.
+        assert!(budget.within(5000, |b| b.spend(900)).unwrap_err().is("XPDY0130"));
+        assert!(budget.spend(1).is_err());
+
+        let token = CancellationToken::new();
+        let budget = WorkBudget::unlimited().with_cancellation(Some(token.clone()));
+        let result = budget.within(100_000, |b| {
+            token.cancel();
+            (0..10_000).try_for_each(|_| b.spend(1))
+        });
+        assert_eq!(result.unwrap_err().code().local_name(), "PGNX0008");
     }
 
     #[test]

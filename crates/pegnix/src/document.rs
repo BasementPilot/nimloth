@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use pegnix_xdm::{Error, Node, PegnixCode, Result};
+use pegnix_xdm::{Error, Node, PegnixCode, Result, WorkBudget};
 use pegnix_xml::ParseOptions;
 
 /// An immutable, parsed XML document. Cloning is cheap.
@@ -26,6 +26,13 @@ impl Document {
     /// Parses a document from bytes, detecting the encoding.
     pub fn parse_bytes(bytes: &[u8], options: &ParseOptions) -> Result<Document> {
         pegnix_xml::parse_document(bytes, options).map(|inner| Document { inner })
+    }
+
+    /// Like [`Document::parse_bytes`], with steps from `budget`, which can
+    /// be shared with other work. It replaces the step limit and the
+    /// cancellation token of the options.
+    pub fn parse_within(bytes: &[u8], options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
+        pegnix_xml::parse_document_within(bytes, options, budget).map(|inner| Document { inner })
     }
 
     /// Reads and parses a file. The document URI is the file's absolute

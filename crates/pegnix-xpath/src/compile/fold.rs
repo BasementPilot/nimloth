@@ -6,7 +6,7 @@
 //! kept, so that a dynamic error is only raised if it is actually evaluated
 //! (for example `if (false()) then 1 div 0 else 0` must succeed).
 
-use pegnix_xdm::namespaces;
+use pegnix_xdm::{Result, WorkBudget, namespaces};
 
 use super::ir::{Ir, IrKind};
 use crate::eval;
@@ -15,29 +15,34 @@ use crate::static_context::StaticContext;
 /// Folded results larger than this are left to run time.
 const MAX_FOLDED_LENGTH: usize = 1024;
 
-pub(super) fn fold(ir: Ir, context: &StaticContext) -> Ir {
+/// The most steps spent on one constant expression. Those that take longer
+/// are left to the evaluation.
+const MAX_FOLDING_STEPS: u64 = 100_000;
+
+pub(super) fn fold(ir: Ir, context: &StaticContext, budget: &WorkBudget) -> Result<Ir> {
     if let IrKind::If { condition, .. } = &ir.kind {
         if let Some(c) = condition.as_const() {
             if let Ok(b) = c.effective_boolean_value() {
                 if let IrKind::If { then_branch, else_branch, .. } = ir.kind {
-                    return if b { *then_branch } else { *else_branch };
+                    return Ok(if b { *then_branch } else { *else_branch });
                 }
             }
         }
-        return ir;
+        return Ok(ir);
     }
     if !is_foldable(&ir) || !ir.children().iter().all(|c| c.as_const().is_some()) {
-        return ir;
+        return Ok(ir);
     }
     // Results involving date/time values without a timezone depend on the
     // implicit timezone, which is only known at evaluation time.
     if ir.children().iter().filter_map(|c| c.as_const()).any(|seq| seq.iter().any(is_timezone_dependent)) {
-        return ir;
+        return Ok(ir);
     }
-    match eval::evaluate_constant(&ir, context) {
+    let value = budget.within(MAX_FOLDING_STEPS, |part| eval::evaluate_constant(&ir, context, part))?;
+    Ok(match value {
         Ok(value) if value.len() <= MAX_FOLDED_LENGTH => Ir::new(IrKind::Const(Box::new(value)), ir.span),
         _ => ir,
-    }
+    })
 }
 
 fn is_foldable(ir: &Ir) -> bool {

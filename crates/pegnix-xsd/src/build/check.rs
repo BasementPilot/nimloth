@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pegnix_xdm::schema::{AttributeDeclaration, ElementDeclaration, SchemaType};
-use pegnix_xdm::{Error, Node, QName, Result};
+use pegnix_xdm::{Error, ErrorCategory, Node, QName, Result};
 
 use super::{AttributeSet, Builder};
 use crate::content::{Model, charge, check_attribution, check_restriction};
@@ -27,14 +27,37 @@ const MAX_WORK_PER_CHECK: usize = 2_000_000;
 /// The largest number of members of all substitution groups together.
 const MAX_SUBSTITUTES: usize = 1_000_000;
 
-impl Builder {
+impl Builder<'_> {
     /// Runs a check that counts down its budget.
     fn limited<T>(&self, check: impl FnOnce(&mut usize) -> Result<T>) -> Result<T> {
-        let given = self.work.get().min(MAX_WORK_PER_CHECK);
+        let allowed = usize::try_from(self.budget().remaining()).unwrap_or(usize::MAX);
+        let given = self.work.get().min(MAX_WORK_PER_CHECK).min(allowed);
         let mut left = given;
         let result = check(&mut left);
         self.work.set(self.work.get() - (given - left));
+        self.budget().spend_items(given - left)?;
+        let stopped = result.as_ref().is_err_and(|e| e.category() == ErrorCategory::Limit);
+        if stopped && given == allowed {
+            // The host's limit was the one that counted.
+            self.budget().spend(self.budget().remaining().saturating_add(1))?;
+        }
         result
+    }
+
+    /// Takes the steps for attributes that are copied into a type or a
+    /// group. They are kept, so the fixed limit also bounds the memory.
+    pub(super) fn keep_attributes(&self, count: usize) -> Result<()> {
+        self.limited(|work| charge(work, count.saturating_mul(10)))
+    }
+
+    /// Attribute uses by name.
+    pub(super) fn by_name<'u>(&'u self, uses: &'u [AttributeUse]) -> HashMap<&'u QName, &'u AttributeUse> {
+        let name_of = |u: &AttributeUse| &self.schema.attribute(u.decl).name;
+        let mut names = HashMap::with_capacity(uses.len());
+        for u in uses {
+            names.entry(name_of(u)).or_insert(u);
+        }
+        names
     }
 
     pub(super) fn finish(mut self) -> Result<Components> {
@@ -178,6 +201,7 @@ impl Builder {
         let mut size = 0;
         for index in 0..self.schema.elements.len() {
             let member = ElementId(index as u32);
+            self.budget().spend(1)?;
             let mut seen = HashSet::from([member]);
             let mut pending = self.schema.element(member).heads.clone();
             while let Some(head) = pending.pop() {
@@ -185,6 +209,7 @@ impl Builder {
                     continue;
                 }
                 size += 1;
+                self.budget().spend(4)?;
                 if size > MAX_SUBSTITUTES {
                     return Err(Error::limit("the substitution groups are too large"));
                 }
@@ -282,7 +307,7 @@ impl Builder {
                 }
             }
         }
-        for (name, id) in &names {
+        for (name, id) in in_order(&names) {
             let Some(global) = self.schema.element_names.get(name).filter(|g| *g != id) else { continue };
             let matched = wildcards.iter().any(|w| w.process != Process::Skip && w.allows(name, || true));
             let (own, global) = (self.schema.element(*id), self.schema.element(*global));
@@ -307,15 +332,19 @@ impl Builder {
         if base_id == ANY_TYPE {
             return Ok(());
         }
+        // The declarations in base types are looked up along the chain.
+        self.budget().spend_items(own.attributes.len() + base.attributes.len() + own.local_elements.len())?;
         let is_extension = own.method == Derivations::EXTENSION;
         let (rule, blocked) = if is_extension {
             ("cos-ct-extends.1.6", Derivations::NONE)
         } else {
             ("derivation-ok-restriction.4", AS_RESTRICTION)
         };
-        for (name, element) in &own.local_elements {
+        for (name, element) in in_order(&own.local_elements) {
             let ty = self.schema.element(*element).ty;
-            if let Some(declared) = self.schema.locally_declared(base_id, name) {
+            let (declared, visited) = self.schema.locally_declared_within(base_id, name);
+            self.budget().spend_items(visited / 4)?;
+            if let Some(declared) = declared {
                 if !self.schema.substitutable(ty, declared, blocked) {
                     let message = format!(
                         "the type of the element {} is not derived from that in the base type",
@@ -387,10 +416,12 @@ impl Builder {
         }
         let name_of = |u: &AttributeUse| &self.schema.attribute(u.decl).name;
         let mut attributes = root.attributes.clone();
+        let mut known: HashSet<&QName> = attributes.iter().map(|u| &self.schema.attribute(u.decl).name).collect();
         let mut wildcard = root.wildcard.clone();
         for step in steps.filter(|s| s.method == Derivations::EXTENSION) {
+            self.budget().spend_items(step.attributes.len())?;
             for u in &step.attributes {
-                if !attributes.iter().any(|known| name_of(known) == name_of(u)) {
+                if known.insert(name_of(u)) {
                     attributes.push(u.clone());
                 }
             }
@@ -471,7 +502,8 @@ impl Builder {
         base: (&[AttributeUse], Option<&Wildcard>),
     ) -> Option<String> {
         let name_of = |u: &AttributeUse| &self.schema.attribute(u.decl).name;
-        let find = |uses: &[AttributeUse], name: &QName| uses.iter().find(|u| name_of(u) == name).cloned();
+        let (own_names, base_names) = (self.by_name(own.0), self.by_name(base.0));
+        let find = |uses: &HashMap<&QName, &AttributeUse>, name: &QName| uses.get(name).map(|u| (*u).clone());
         // What a wildcard makes of a name: a use of the global declaration
         // or the mode of the wildcard.
         let through = |w: &Wildcard, name: &QName| -> Result<AttributeUse, Process> {
@@ -501,7 +533,7 @@ impl Builder {
         };
         for u in own.0 {
             let name = name_of(u);
-            let general = match (find(base.0, name), base.1) {
+            let general = match (find(&base_names, name), base.1) {
                 (Some(b), _) => {
                     if b.serial == u.serial {
                         continue;
@@ -520,7 +552,7 @@ impl Builder {
         }
         for b in base.0 {
             let name = name_of(b);
-            if find(own.0, name).is_some() {
+            if own_names.contains_key(name) {
                 continue;
             }
             if b.required {
@@ -535,7 +567,7 @@ impl Builder {
         if let Some(w) = own.1 {
             let Some(b) = base.1 else { return Some("the base type has no attribute wildcard".to_owned()) };
             let mut b = b.clone();
-            b.not_names.retain(|n| find(base.0, n).is_none());
+            b.not_names.retain(|n| !base_names.contains_key(n));
             if !w.is_subset(&b) {
                 return Some("the wildcard allows more attributes".to_owned());
             }
@@ -568,6 +600,14 @@ impl Builder {
             self.schema.attribute_declarations.insert(name.clone(), Arc::new(declaration));
         }
     }
+}
+
+/// The declarations in the order in which they were read, so that work and
+/// messages do not depend on the order in hash tables.
+fn in_order(names: &HashMap<QName, ElementId>) -> Vec<(&QName, &ElementId)> {
+    let mut out: Vec<_> = names.iter().collect();
+    out.sort_by_key(|(_, id)| id.0);
+    out
 }
 
 /// Whether two type tables are equivalent (§3.8.6.3).

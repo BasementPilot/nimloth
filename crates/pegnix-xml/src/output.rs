@@ -58,6 +58,10 @@ pub struct OutputParams {
     pub html_version: Option<String>,
     /// `encoding`
     pub encoding: String,
+    /// `byte-order-mark`, for output as bytes. `None` writes one for UTF-16
+    /// and UTF-32 only: XML 1.0 requires it for UTF-16. It is ignored for
+    /// encodings that have none, such as UTF-16LE.
+    pub byte_order_mark: Option<bool>,
     /// `doctype-system`
     pub doctype_system: Option<String>,
     /// `doctype-public`
@@ -100,6 +104,7 @@ impl Default for OutputParams {
             version: None,
             html_version: None,
             encoding: "UTF-8".to_owned(),
+            byte_order_mark: None,
             doctype_system: None,
             doctype_public: None,
             cdata_section_elements: Vec::new(),
@@ -157,14 +162,92 @@ impl OutputParams {
         Ok(())
     }
 
-    /// The highest code point the output encoding can represent, or an
-    /// error (`SESU0007`) for encodings Pegnix does not know.
-    fn max_char(&self) -> Result<u32> {
+    /// The output encoding, or an error (`SESU0007`) for encodings Pegnix
+    /// does not know.
+    fn known_encoding(&self) -> Result<Encoding> {
         match self.encoding.to_ascii_uppercase().replace('_', "-").as_str() {
-            "UTF-8" | "UTF8" | "UTF-16" | "UTF-16LE" | "UTF-16BE" | "UTF-32" => Ok(0x10FFFF),
-            "ISO-8859-1" | "LATIN1" | "ISO-LATIN-1" | "L1" => Ok(0xFF),
-            "US-ASCII" | "ASCII" => Ok(0x7F),
+            "UTF-8" | "UTF8" => Ok(Encoding::Utf8),
+            "UTF-16" => Ok(Encoding::Utf16),
+            "UTF-16LE" => Ok(Encoding::Utf16Le),
+            "UTF-16BE" => Ok(Encoding::Utf16Be),
+            "UTF-32" => Ok(Encoding::Utf32),
+            "ISO-8859-1" | "LATIN1" | "ISO-LATIN-1" | "L1" => Ok(Encoding::Latin1),
+            "US-ASCII" | "ASCII" => Ok(Encoding::Ascii),
             other => Err(Error::new("SESU0007", format!("unsupported encoding {other}"))),
+        }
+    }
+
+    /// The highest code point the output encoding can represent.
+    fn max_char(&self) -> Result<u32> {
+        self.known_encoding().map(Encoding::max_char)
+    }
+
+    /// Encodes serialized text, with a byte order mark if one is wanted.
+    /// UTF-16 and UTF-32 are written with the most significant byte first.
+    ///
+    /// # Errors
+    ///
+    /// `SESU0007` for unknown encodings, `SERE0008` for characters that the
+    /// encoding cannot represent.
+    pub fn encode(&self, text: &str) -> Result<Vec<u8>> {
+        const MARK: char = '\u{FEFF}';
+        let encoding = self.known_encoding()?;
+        let mark = match encoding {
+            Encoding::Utf8 => self.byte_order_mark.unwrap_or(false),
+            Encoding::Utf16 | Encoding::Utf32 => self.byte_order_mark.unwrap_or(true),
+            // Their names already tell the order, so a mark is prohibited.
+            Encoding::Utf16Le | Encoding::Utf16Be | Encoding::Latin1 | Encoding::Ascii => false,
+        };
+        if let Some(c) = text.chars().find(|c| u32::from(*c) > encoding.max_char()) {
+            let message = format!("U+{:04X} cannot be represented in {}", u32::from(c), self.encoding);
+            return Err(Error::new("SERE0008", message));
+        }
+        let chars = mark.then_some(MARK).into_iter().chain(text.chars());
+        let mut buffer = [0; 2];
+        let mut out = Vec::with_capacity(text.len());
+        match encoding {
+            Encoding::Utf8 => {
+                if mark {
+                    out.extend_from_slice("\u{FEFF}".as_bytes());
+                }
+                out.extend_from_slice(text.as_bytes());
+            }
+            Encoding::Utf16 | Encoding::Utf16Be => {
+                for c in chars {
+                    out.extend(c.encode_utf16(&mut buffer).iter().flat_map(|u| u.to_be_bytes()));
+                }
+            }
+            Encoding::Utf16Le => {
+                for c in chars {
+                    out.extend(c.encode_utf16(&mut buffer).iter().flat_map(|u| u.to_le_bytes()));
+                }
+            }
+            Encoding::Utf32 => out.extend(chars.flat_map(|c| u32::from(c).to_be_bytes())),
+            // Every character was checked to fit into one byte.
+            Encoding::Latin1 | Encoding::Ascii => out.extend(text.chars().filter_map(|c| u8::try_from(c).ok())),
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Encoding {
+    Utf8,
+    /// With a byte order mark, unless it is turned off.
+    Utf16,
+    Utf16Le,
+    Utf16Be,
+    Utf32,
+    Latin1,
+    Ascii,
+}
+
+impl Encoding {
+    fn max_char(self) -> u32 {
+        match self {
+            Encoding::Latin1 => 0xFF,
+            Encoding::Ascii => 0x7F,
+            _ => 0x10FFFF,
         }
     }
 }
@@ -186,6 +269,16 @@ fn not_serializable(what: &str) -> Error {
 /// Serializes a sequence with the given parameters.
 pub fn serialize_sequence(items: &[Item], params: &OutputParams) -> Result<String> {
     serialize_sequence_within(items, params, &WorkBudget::unlimited())
+}
+
+/// Like [`serialize_sequence`], but gives the bytes in the encoding of the
+/// parameters, with a byte order mark if one is wanted.
+///
+/// # Errors
+///
+/// Those of [`serialize_sequence`] and [`OutputParams::encode`].
+pub fn serialize_to_bytes(items: &[Item], params: &OutputParams) -> Result<Vec<u8>> {
+    params.encode(&serialize_sequence(items, params)?)
 }
 
 /// Like [`serialize_sequence`], but takes its steps from `budget`.

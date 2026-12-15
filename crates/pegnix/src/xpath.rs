@@ -132,14 +132,43 @@ impl XPathBuilder {
         Ok(self)
     }
 
+    /// Sets how many steps (see [`crate::WorkBudget`]) compiling the
+    /// expression may take; `err:XPDY0130` beyond. There is no limit by
+    /// default. [`EvaluationLimits`] has one for the evaluation.
+    #[must_use]
+    pub fn max_steps(mut self, steps: u64) -> Self {
+        self.context.set_max_steps(steps);
+        self
+    }
+
+    /// Lets `token` cancel the compilation from another thread, which then
+    /// fails with `pgnx:PGNX0008`.
+    #[must_use]
+    pub fn cancellation(mut self, token: crate::CancellationToken) -> Self {
+        self.context.set_cancellation(Some(token));
+        self
+    }
+
     /// Compiles the expression.
     pub fn compile(self, source: &str) -> Result<Expression> {
         let compiled = pegnix_xpath::compile(source, &self.context)?;
-        Ok(Expression {
+        Ok(self.finish(compiled))
+    }
+
+    /// Like [`XPathBuilder::compile`], with steps from `budget`, which can
+    /// be shared with other work. It replaces the step limit and the
+    /// cancellation token.
+    pub fn compile_within(self, source: &str, budget: &crate::WorkBudget) -> Result<Expression> {
+        let compiled = pegnix_xpath::compile_within(source, &self.context, budget)?;
+        Ok(self.finish(compiled))
+    }
+
+    fn finish(&self, compiled: CompiledExpression) -> Expression {
+        Expression {
             compiled: Arc::new(compiled),
             namespaces: Arc::new(self.context.namespaces().clone()),
             declared: Arc::new(self.context.variables().to_vec()),
-        })
+        }
     }
 }
 
@@ -237,6 +266,33 @@ impl Evaluation<'_> {
     #[must_use]
     pub fn resources(mut self, resources: std::sync::Arc<crate::Resources>) -> Self {
         self.dynamic.set_resources(resources);
+        self
+    }
+
+    /// Calls `handler` with the value and the label of every call of
+    /// `fn:trace`. Without a handler they are ignored. When and how often
+    /// `fn:trace` is called depends on how the expression is optimized.
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// let seen = Arc::new(Mutex::new(Vec::new()));
+    /// let log = Arc::clone(&seen);
+    /// let result = pegnix::XPath::compile("sum(for $i in 1 to 3 return trace($i * $i, 'square'))")?
+    ///     .context()
+    ///     .trace(move |value, label| {
+    ///         if let Ok(mut log) = log.lock() {
+    ///             let value = value.first().map(pegnix::serialize_adaptive).unwrap_or_default();
+    ///             log.push(format!("{}: {value}", label.unwrap_or_default()));
+    ///         }
+    ///     })
+    ///     .evaluate()?;
+    /// assert_eq!(*seen.lock().unwrap(), ["square: 1", "square: 4", "square: 9"]);
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    #[must_use]
+    pub fn trace(mut self, handler: impl Fn(&Sequence, Option<&str>) + Send + Sync + 'static) -> Self {
+        self.dynamic.set_trace(Some(Arc::new(handler)));
         self
     }
 

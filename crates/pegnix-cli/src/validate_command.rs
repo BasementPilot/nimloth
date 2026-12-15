@@ -24,8 +24,9 @@ OPTIONS:
         --lax             Accept document elements that the schema does
                           not declare, and validate what it does declare
         --max-errors N    Stop after N violations per document (default 100)
-        --max-steps N     Give up on a document after N steps (by default
-                          there is no limit)
+        --max-steps N     Give up if reading the schema, or reading or
+                          validating a document, takes more than N steps
+                          (by default there is no limit)
     -q, --quiet           Print nothing, only set the exit status
     -h, --help            Print this help
 
@@ -95,7 +96,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     if schemas.iter().copied().chain(parsed.positionals.iter().map(String::as_str)).filter(|p| *p == "-").count() > 1 {
         return usage_error(stderr, "standard input can only be read once");
     }
-    let schema = parse_options(entities).and_then(|p| Ok((load_schema(schemas, &p)?, p)));
+    let schema = parse_options(entities, options.max_steps).and_then(|p| Ok((load_schema(schemas, &p)?, p)));
     let (schema, parsing) = match schema {
         Ok(s) => s,
         Err(e) => {

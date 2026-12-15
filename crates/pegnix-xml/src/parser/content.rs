@@ -26,6 +26,12 @@ impl Parser<'_> {
 
     /// Parses one item of element content.
     fn content_item(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        let start = c.pos;
+        self.parse_item(c)?;
+        self.charge(c, start)
+    }
+
+    fn parse_item(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         if c.starts_with("</") {
             self.end_tag(c)
         } else if c.starts_with("<!--") {
@@ -157,9 +163,10 @@ impl Parser<'_> {
             if !names.insert(attribute.clone()) {
                 return Err(self.error(c, format!("duplicate attribute '{attribute}'")));
             }
+            self.budget.spend(1)?;
             raw.push((attribute, value));
         };
-        self.apply_attribute_defaults(&name, &mut raw);
+        self.apply_attribute_defaults(&name, &mut raw)?;
         if self.open.len() >= self.options.max_depth {
             return Err(Error::limit(format!("element nesting exceeds {} levels", self.options.max_depth)));
         }
@@ -306,10 +313,19 @@ impl Parser<'_> {
 
     /// Adds defaulted attributes and normalizes non-CDATA values according
     /// to the DTD.
-    fn apply_attribute_defaults(&self, element: &str, attributes: &mut Vec<(String, String)>) {
+    ///
+    /// A short document can have many elements with long defaults, so what
+    /// they add may only be so many times as long as the document, beyond
+    /// the limit for entities.
+    fn apply_attribute_defaults(&mut self, element: &str, attributes: &mut Vec<(String, String)>) -> Result<()> {
+        const MAX_FACTOR: usize = 64;
+        /// What an attribute needs besides its name and value.
+        const OVERHEAD: usize = 32;
         let Some(defaults) = self.attribute_defaults.get(element) else {
-            return;
+            return Ok(());
         };
+        self.budget.spend_items(defaults.len())?;
+        let allowed = self.options.max_expanded_bytes.saturating_add(self.main_text.len().saturating_mul(MAX_FACTOR));
         let present: HashMap<String, usize> = attributes.iter().enumerate().map(|(i, (n, _))| (n.clone(), i)).collect();
         for def in defaults {
             match present.get(&def.name).and_then(|i| attributes.get_mut(*i)) {
@@ -319,6 +335,11 @@ impl Parser<'_> {
                 Some(_) => {}
                 None => {
                     if let Some(default) = &def.default {
+                        self.defaulted_bytes += def.name.len() + default.len() + OVERHEAD;
+                        if self.defaulted_bytes > allowed {
+                            return Err(Error::limit("the default values of attributes are too large"));
+                        }
+                        self.budget.spend_text(default.len())?;
                         let value = if def.cdata {
                             default.clone()
                         } else {
@@ -329,5 +350,6 @@ impl Parser<'_> {
                 }
             }
         }
+        Ok(())
     }
 }

@@ -6,7 +6,7 @@
 //! Comments `(: ... :)` nest and are treated as whitespace.
 
 use pegnix_xdm::chars::{is_ncname_char, is_ncname_start_char, is_xml_char, is_xml_whitespace};
-use pegnix_xdm::{Error, Result, Span};
+use pegnix_xdm::{Error, Result, Span, WorkBudget};
 
 /// A punctuation symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,9 +127,10 @@ pub struct Token {
 }
 
 /// Tokenizes an XPath expression.
-pub fn tokenize(source: &str) -> Result<Vec<Token>> {
+/// Takes steps from `budget`.
+pub fn tokenize(source: &str, budget: &WorkBudget) -> Result<Vec<Token>> {
     let mut lexer = Lexer { src: source, pos: 0, tokens: Vec::new() };
-    lexer.run()?;
+    lexer.run(budget)?;
     Ok(lexer.tokens)
 }
 
@@ -160,9 +161,13 @@ impl Lexer<'_> {
         self.tokens.push(Token { tok, span: Span::new(start, self.pos) });
     }
 
-    fn run(&mut self) -> Result<()> {
+    fn run(&mut self, budget: &WorkBudget) -> Result<()> {
+        let mut charged = 0;
         loop {
             self.skip_whitespace_and_comments()?;
+            budget.spend(1)?;
+            budget.spend_text(self.pos - charged)?;
+            charged = self.pos;
             let start = self.pos;
             let Some(c) = self.peek() else {
                 self.push(Tok::Eof, start);
@@ -431,8 +436,12 @@ impl Lexer<'_> {
 mod tests {
     use super::*;
 
+    fn lex(source: &str) -> Result<Vec<Token>> {
+        tokenize(source, &WorkBudget::unlimited())
+    }
+
     fn toks(s: &str) -> Vec<Tok> {
-        tokenize(s).unwrap().into_iter().map(|t| t.tok).collect()
+        lex(s).unwrap().into_iter().map(|t| t.tok).collect()
     }
 
     #[test]
@@ -448,7 +457,7 @@ mod tests {
                 Tok::Eof
             ]
         );
-        assert!(tokenize("10div 3").unwrap_err().is("XPST0003"));
+        assert!(lex("10div 3").unwrap_err().is("XPST0003"));
         assert_eq!(toks("1..2")[0], Tok::Integer("1".into()));
     }
 
@@ -477,8 +486,8 @@ mod tests {
             vec![Tok::String("it's".into()), Tok::String("say \"hi\"".into()), Tok::Eof]
         );
         assert_eq!(toks("1 (: a (: nested :) comment :) + 2").len(), 4);
-        assert!(tokenize("(: open").unwrap_err().is("XPST0003"));
-        assert!(tokenize("'open").unwrap_err().is("XPST0003"));
+        assert!(lex("(: open").unwrap_err().is("XPST0003"));
+        assert!(lex("'open").unwrap_err().is("XPST0003"));
     }
 
     #[test]
@@ -499,6 +508,6 @@ mod tests {
                 Tok::Eof
             ]
         );
-        assert!(tokenize("1 ; 2").unwrap_err().is("XPST0003"));
+        assert!(lex("1 ; 2").unwrap_err().is("XPST0003"));
     }
 }

@@ -7,12 +7,14 @@ use pegnix::{Document, Error, FileResolver, ParseOptions, PegnixCode, ResourceRe
 
 /// The options for parsing documents when external entities may be read from
 /// the directory `entities` (`--entities`).
-pub(crate) fn options(entities: Option<&str>) -> Result<ParseOptions> {
+/// `max_steps` (`--max-steps`) limits the parsing of each document and, in
+/// [`load_schema`], also building the schema.
+pub(crate) fn options(entities: Option<&str>, max_steps: u64) -> Result<ParseOptions> {
     let resolver: Option<Arc<dyn ResourceResolver>> = match entities {
         Some(directory) => Some(Arc::new(FileResolver::new(directory)?)),
         None => None,
     };
-    Ok(ParseOptions { resolver, ..ParseOptions::default() })
+    Ok(ParseOptions { resolver, max_steps, ..ParseOptions::default() })
 }
 
 /// The `file:` URI of the working directory, with a final slash.
@@ -41,7 +43,7 @@ pub(crate) fn load_schema<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     options: &ParseOptions,
 ) -> Result<pegnix::Schema> {
-    let mut builder = pegnix::Schema::builder().allow_file_access_with(options.clone());
+    let mut builder = pegnix::Schema::builder().allow_file_access_with(options.clone()).max_steps(options.max_steps);
     for path in paths {
         builder = builder.schema(&load(path, options)?);
     }

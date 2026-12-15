@@ -24,6 +24,6 @@ pub mod lexer;
 pub mod parser;
 pub mod static_context;
 
-pub use expression::{CompiledExpression, DynamicContext, compile};
+pub use expression::{CompiledExpression, DynamicContext, TraceHandler, compile, compile_within};
 pub use pegnix_functions::EvaluationLimits;
 pub use static_context::StaticContext;

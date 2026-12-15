@@ -2,7 +2,10 @@
 
 use std::io::Write;
 
-use pegnix::{AtomicValue, ErrorCategory, Item, NodeKind, Sequence, XPath, serialize_adaptive, serialize_node};
+use pegnix::{
+    AtomicValue, ErrorCategory, Item, NodeKind, OutputParams, Sequence, XPath, serialize_adaptive, serialize_node,
+    serialize_sequence,
+};
 
 use crate::Status;
 use crate::args::{Spec, parse};
@@ -25,13 +28,22 @@ OPTIONS:
                                  types in the expression; may be repeated
         --entities DIR           Let documents refer to external entities and
                                  DTDs in files below the directory DIR
-        --max-steps N            Give up after N evaluation steps (by default
-                                 there is no limit)
+        --max-steps N            Give up if reading a document or schema,
+                                 compiling or evaluating takes more than N
+                                 steps (by default there is no limit)
+        --encoding NAME          Encoding of the output: UTF-8 (the default),
+                                 UTF-16, UTF-16LE, UTF-16BE, UTF-32,
+                                 ISO-8859-1 or US-ASCII. In nodes, characters
+                                 it lacks become character references; a single
+                                 document or element gets an XML declaration
+        --bom                    Start UTF-8 output with a byte order mark (that
+                                 of UTF-16 and UTF-32 always does)
         --explain                Print the compiled expression tree
     -h, --help                   Print this help
 
 Each result item is printed on its own line: nodes are serialized as XML,
 attributes as name=\"value\", atomic values as their string value.
+Values given to fn:trace are printed to standard error.
 
 EXIT STATUS:
     0 success, 1 expression error, 2 usage error, 3 input error";
@@ -46,6 +58,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
+    Spec { name: "--encoding", aliases: &[], takes_value: true },
+    Spec { name: "--bom", aliases: &[], takes_value: false },
     Spec { name: "--explain", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
@@ -96,7 +110,27 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         builder = builder.base_uri(&base);
     }
     let entities = parsed.options.iter().rev().find(|(name, _)| name == "--entities").map(|(_, path)| path.as_str());
-    let parsing = match options(entities) {
+    // Without these options the output is not collected before it is printed.
+    let mut output = None;
+    if parsed.flags.iter().any(|f| f == "--bom") {
+        output = Some(OutputParams { byte_order_mark: Some(true), ..OutputParams::default() });
+    }
+    if let Some((_, name)) = parsed.options.iter().rev().find(|(option, _)| option == "--encoding") {
+        let params = OutputParams { encoding: name.clone(), ..output.unwrap_or_default() };
+        if params.encode("").is_err() {
+            return usage_error(stderr, &format!("unknown encoding '{name}'"));
+        }
+        output = Some(params);
+    }
+    let mut max_steps = u64::MAX;
+    for (_, value) in parsed.options.iter().filter(|(name, _)| name == "--max-steps") {
+        match parse_steps(value) {
+            Ok(n) => max_steps = n,
+            Err(message) => return usage_error(stderr, &message),
+        }
+    }
+    builder = builder.max_steps(max_steps);
+    let parsing = match options(entities, max_steps) {
         Ok(p) => p,
         Err(e) => return report(stderr, &e),
     };
@@ -113,15 +147,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         builder = builder.schema(s);
     }
     let mut variables = Vec::new();
-    let mut max_steps = u64::MAX;
-    for (option, value) in parsed.options.iter().filter(|(name, _)| name != "--schema" && name != "--entities") {
-        if option == "--max-steps" {
-            match parse_steps(value) {
-                Ok(n) => max_steps = n,
-                Err(message) => return usage_error(stderr, &message),
-            }
-            continue;
-        }
+    for (option, value) in parsed.options.iter().filter(|(name, _)| name == "--namespace" || name == "--var") {
         let Some((name, value)) = value.split_once('=') else {
             return usage_error(stderr, &format!("{option} expects NAME=VALUE, got '{value}'"));
         };
@@ -169,7 +195,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     resources.allow_file_access(true);
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
-    let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources));
+    let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources)).trace(trace);
     if let Some(d) = &document {
         evaluation = evaluation.document(d);
     }
@@ -180,22 +206,52 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         };
     }
     match evaluation.evaluate() {
-        Ok(result) => {
-            print(stdout, &result);
-            Status::Success
-        }
+        Ok(result) => match output {
+            None => {
+                for item in result.iter() {
+                    let _ = writeln!(stdout, "{}", line(item));
+                }
+                Status::Success
+            }
+            Some(params) => match encoded(&result, params) {
+                Ok(bytes) => {
+                    let _ = stdout.write_all(&bytes);
+                    Status::Success
+                }
+                Err(e) => report(stderr, &e),
+            },
+        },
         Err(e) => report(stderr, &e),
     }
 }
 
-fn print(stdout: &mut dyn Write, result: &Sequence) {
-    for item in result.iter() {
-        let line = match item {
-            Item::Node(n) if n.kind() == NodeKind::Document => serialize_node(n),
-            Item::Node(n) => serialize_node(n),
-            Item::Atomic(a) => a.string_value(),
-            other => serialize_adaptive(other),
-        };
-        let _ = writeln!(stdout, "{line}");
+/// Prints what `fn:trace` is given to standard error.
+fn trace(value: &Sequence, label: Option<&str>) {
+    let items: Vec<String> = value.iter().map(serialize_adaptive).collect();
+    let label = label.map(|l| format!("{l}: ")).unwrap_or_default();
+    let _ = writeln!(std::io::stderr(), "trace: {label}({})", items.join(", "));
+}
+
+fn line(item: &Item) -> String {
+    match item {
+        Item::Node(n) => serialize_node(n),
+        Item::Atomic(a) => a.string_value(),
+        other => serialize_adaptive(other),
     }
+}
+
+/// The output in the encoding of `params`.
+fn encoded(result: &Sequence, mut params: OutputParams) -> pegnix::Result<Vec<u8>> {
+    let is_tree =
+        |item: &Item| matches!(item, Item::Node(n) if matches!(n.kind(), NodeKind::Document | NodeKind::Element));
+    params.omit_xml_declaration = !(result.len() == 1 && result.iter().all(is_tree));
+    let mut text = String::new();
+    for item in result.iter() {
+        match is_tree(item) {
+            true => text.push_str(&serialize_sequence(std::slice::from_ref(item), &params)?),
+            false => text.push_str(&line(item)),
+        }
+        text.push('\n');
+    }
+    params.encode(&text)
 }

@@ -132,8 +132,9 @@ impl Registrar<'_> {
         }
     }
 
-    /// Registers a function that reads the dynamic context (clock,
-    /// implicit timezone) but not the focus.
+    /// Registers a function that uses the dynamic context (clock,
+    /// implicit timezone, traces) but not the focus, so that it is not called
+    /// when compiling.
     pub(crate) fn add_context(&mut self, local: &str, params: &[&str], result: &str, f: NativeFunction) {
         if let Some(sig) = self.build(local, params, result) {
             self.insert(FunctionDefinition::new(sig, f).context_dependent());

@@ -13,7 +13,7 @@ use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
-use pegnix::{Document, Node, NodeKind, Schema, ValidationOptions};
+use pegnix::{Document, Node, NodeKind, Schema, ValidationOptions, WorkBudget};
 
 use crate::Rng;
 
@@ -776,6 +776,10 @@ pub fn run(iterations: usize, seed: u64) -> usize {
                 let rarity = 60 + rng.below(400);
                 input = mutated(&mut rng, &schema_seed, rarity);
                 let parsed = Schema::parse(&input);
+                if let Ok(document) = Document::parse(&input) {
+                    let build = |budget: &WorkBudget| Schema::builder().schema(&document).build_within(budget);
+                    crate::check_budget(|budget| build(budget).map(|_| String::new()), rng.next())?;
+                }
                 check_syntax(&schemas_schema, &input, &parsed)?;
                 if let Ok(s) = parsed {
                     schemas += 1;

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
-use pegnix_xdm::{Document, Error, Item, Result};
+use pegnix_xdm::{Document, Error, Item, Result, WorkBudget};
 use pegnix_xml::{ParseOptions, ResourceResolver};
 
 use crate::builtins::resources::must_pass;
@@ -122,7 +122,8 @@ impl Resources {
 
     /// A collection: a registered one or, with file access, a directory
     /// (`file:` URI ending in `/`) whose files are parsed as XML.
-    pub fn collection(&self, uri: Option<&str>) -> Option<Result<Vec<Item>>> {
+    /// Parsing takes steps from `budget`.
+    pub fn collection(&self, uri: Option<&str>, budget: &WorkBudget) -> Option<Result<Vec<Item>>> {
         if let Some(items) = self.collections.get(&uri.map(str::to_owned)) {
             return Some(Ok(items.clone()));
         }
@@ -142,7 +143,7 @@ impl Resources {
                 .map_err(|e| Error::new("FODC0002", format!("cannot read {name}: {e}")))
                 .and_then(|bytes| {
                     let options = ParseOptions { document_uri: Some(file_uri), ..self.parse_options() };
-                    pegnix_xml::parse_document(&bytes, &options).map_err(|e| match must_pass(&e) {
+                    pegnix_xml::parse_document_within(&bytes, &options, budget).map_err(|e| match must_pass(&e) {
                         true => e,
                         false => Error::new("FODC0002", format!("cannot parse {name}: {}", e.message())),
                     })
