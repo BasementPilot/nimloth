@@ -3,20 +3,20 @@
 use std::collections::HashSet;
 
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, Sequence, namespaces};
-use pegnix_xml::{Method, OutputParams, serialize_sequence_within};
+use pegnix_xml::{Method, Normalization, OutputParams, serialize_sequence_within};
 
 use super::Registrar;
 use super::json::option;
 use super::util::string_result;
 use crate::context::FunctionContext;
-use crate::unicode::{NormalizationForm, normalize};
+use crate::unicode::{NormalizationForm, is_composing, normalize};
 
 pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("serialize", &["item()*"], "xs:string", fn_serialize);
     r.add("serialize", &["item()*", "item()?"], "xs:string", fn_serialize);
 }
 
-/// Parameters plus the normalization form, which is applied afterwards.
+/// Parameters plus the name of the normalization form.
 struct Parameters {
     output: OutputParams,
     normalization: Option<String>,
@@ -297,19 +297,23 @@ fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
     if matches!(output.json_node_output_method, Method::Json | Method::Adaptive) {
         return Err(invalid_value("json-node-output-method", "json or adaptive"));
     }
-    let mut text = serialize_sequence_within(a[0].as_slice(), &output, ctx.budget())?;
-    if let Some(form) = params.normalization.as_deref().map(str::to_uppercase) {
-        let form = match form.as_str() {
-            "NONE" | "" => None,
-            "NFC" => Some(NormalizationForm::Nfc),
-            "NFD" => Some(NormalizationForm::Nfd),
-            "NFKC" => Some(NormalizationForm::Nfkc),
-            "NFKD" => Some(NormalizationForm::Nfkd),
-            other => return Err(Error::new("SESU0011", format!("unsupported normalization form {other}"))),
-        };
-        if let Some(f) = form {
-            text = normalize(&text, f);
-        }
-    }
-    string_result(ctx, text)
+    output.normalization = match params.normalization.as_deref() {
+        Some(form) => normalization(form)?,
+        None => None,
+    };
+    string_result(ctx, serialize_sequence_within(a[0].as_slice(), &output, ctx.budget())?)
+}
+
+/// `normalization-form` (Serialization 3.1 §5.1.9).
+fn normalization(form: &str) -> Result<Option<Normalization>> {
+    let normalize: fn(&str) -> String = match form.to_uppercase().as_str() {
+        "NONE" | "" => return Ok(None),
+        "NFC" | "FULLY-NORMALIZED" => |s| normalize(s, NormalizationForm::Nfc),
+        "NFD" => |s| normalize(s, NormalizationForm::Nfd),
+        "NFKC" => |s| normalize(s, NormalizationForm::Nfkc),
+        "NFKD" => |s| normalize(s, NormalizationForm::Nfkd),
+        other => return Err(Error::new("SESU0011", format!("unsupported normalization form {other}"))),
+    };
+    let composing: Option<fn(char) -> bool> = form.eq_ignore_ascii_case("fully-normalized").then_some(is_composing);
+    Ok(Some(Normalization { normalize, composing }))
 }

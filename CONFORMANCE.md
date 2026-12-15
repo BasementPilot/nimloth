@@ -49,10 +49,9 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 
 ## Coverage matrix
 
-What is planned for the known limitations, and what stays as it is:
-[docs/implementation-plan.md](docs/implementation-plan.md).
+Notes say how something works. What is missing is in "Known limitations" below.
 
-| Spec section | Feature | Status | Tests | Known limitations |
+| Spec section | Feature | Status | Tests | Notes |
 |---|---|---|---|---|
 | XPath §2.1 | Static/dynamic context incl. default collation, decimal formats, available documents/collections (via `Resources`) | Done | xpath, static_typing | The host can declare the type of the context item; only errors that every item of the type leads to are static |
 | XPath §2.4.3 | Effective boolean value | Done | xdm, xpath | — |
@@ -61,7 +60,7 @@ What is planned for the known limitations, and what stays as it is:
 | XPath §3.1.5.3 | Function coercion | Done | function_items | — |
 | XPath §3.2 | Postfix: predicates, dynamic calls, lookups | Done | xpath, function_items | — |
 | XPath §3.3 | Paths, steps, all axes, node tests | Done | integration | — |
-| XPath §3.4 | Sequence, range, union/intersect/except | Done | xpath, integration | Ranges are not built when they are counted, sliced, compared, filtered or iterated, or when the first items are enough (ADR 0021); as variables and arguments they are, up to the limit for sequences (limit) |
+| XPath §3.4 | Sequence, range, union/intersect/except | Done | xpath, integration | Ranges are not built when they are counted, sliced, compared, filtered or iterated, or when the first items are enough (ADR 0021); as variables and arguments they are, up to the limit for sequences |
 | XPath §3.5 | Arithmetic | Done (numeric, duration, date/time) | xdm, xpath | — |
 | XPath §3.6 | String concatenation | Done | xpath | — |
 | XPath §3.7 | Value/general/node comparisons | Done (implemented types) | xpath | — |
@@ -77,7 +76,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | Names in German, English, French, Italian and Spanish (other languages output `[Language: en]`); calendars `AD`, `ISO`, `CE`, `OS`, `AH`, `AM`, `BE`, `EE`, `JE`, `SE`, `SH` (others output `[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
-| F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD, FULLY-NORMALIZED), `contains-token` | Done | functions, regex | Unicode 18.0 tables. The serialization parameter `normalization-form` takes the first four and `none`; `fully-normalized` raises SESU0011 |
+| F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD, FULLY-NORMALIZED), `contains-token` | Done | functions, regex | Unicode 18.0 tables. |
 | F&O §5.3 | Collations: codepoint, HTML ASCII case-insensitive, UCA URIs, `collation-key`, default and host-declared collations | Done | misc_functions, collation, QT3 | UCA with the rules of the Unicode CLDR 49 for languages |
 | F&O §7 | Boolean functions | Done | functions | — |
 | F&O §10 | QName functions | Done | functions | — |
@@ -92,10 +91,31 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
 | Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Bytes with `byte-order-mark` from `serialize_to_bytes`; `fn:serialize` gives a string |
 
+## Known limitations
+
+What Pegnix does not do although a specification describes it. The last column is the
+entry in [docs/implementation-plan.md](docs/implementation-plan.md).
+
+| Limitation | What happens | Allowed by the specification | Plan |
+|---|---|---|---|
+| A parameter entity that contains the end of a declaration (or the start of a conditional section) and more text after it | `PGNX0002` | No: well-formed, but not valid | F1 |
+| References to undeclared entities, where that is only a validity error, without validation | `PGNX0002`, as there is no text to put in place (ADR 0015) | No: such a document is well-formed (XML 1.0 §4.1) | E |
+| Encodings of documents other than UTF-8, UTF-16, ISO-8859-1 and US-ASCII | `PGNX0002` | Yes, XML 1.0 §4.3.3 | F2 |
+| Names and number words in other languages than German, English, French, Italian and Spanish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | F3 |
+| A defaulted `xs:QName` or `xs:NOTATION` value whose prefix means something else in the document | `PGNX0002` in validation | Left open by XSD 1.1 | F4 |
+| Identity constraints and assertions of documents that are invalid otherwise | Not evaluated; their violations are missing from the list | The verdict is right | F5 |
+| Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | E |
+| `fn:transform`, `fn:load-xquery-module` | `FOXT0004`, `FOQM0006` | Yes, optional | E |
+| Static Typing Feature | Only certain type errors are static | Yes, optional | E |
+| Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
+
+Besides, 245 tests of the XML Schema suite and 4 of the XML suite fail for
+reasons that are explained in their sections.
+
 ## XML Schema 1.1
 
-The whole of Structures and Datatypes is implemented except for the points
-below. Results of the W3C XML Schema test suite
+The whole of Structures and Datatypes is implemented except for what is in
+"Known limitations" above. Results of the W3C XML Schema test suite
 (https://github.com/w3c/xsdtests), run for XSD 1.1 with
 `cargo run --release -p xsd-runner` on 2026-12-15:
 
@@ -127,7 +147,7 @@ QT3 tests that need schemas, and a fuzzer that compares validity, Unique
 Particle Attribution and Content Type Restricts with an independent
 automaton, and the schema reader with the schema for schema documents.
 
-| Spec section | Feature | Status | Known limitations |
+| Spec section | Feature | Status | Notes |
 |---|---|---|---|
 | Part 1 §4.2 | `include` (with chameleon), `import`, `redefine`, `override`, conditional inclusion (`vc:`) | Done | Documents come from the host, `Schema::from_file` or registered documents; a location that cannot be found is only an error if components are missing |
 | Part 1 §3.2–3.10 | Elements, attributes, complex and simple types, groups, wildcards (`notNamespace`, `notQName`), open content, `defaultAttributes`, all-group extensions, local `targetNamespace` | Done | — |
@@ -258,7 +278,11 @@ Dynamic errors (such as division by zero) are never raised statically.
 - The formatting, regex, JSON, resource and serialization rules were
   checked against the W3C texts (F&O 3.1 and Serialization 3.1), not only QT3.
 - `serialize`: `omit-xml-declaration` defaults to `yes`; output beyond the
-  string length limit raises XPDY0130.
+  string length limit raises XPDY0130. `normalization-form` takes all forms of the
+  specification. With `fully-normalized`, strings of JSON and the output of the
+  text method must not begin with a composing character either (`SERE0012`).
+  Attributes and namespace nodes of the adaptive method have no declarations, and
+  errors in nodes are raised.
 - Resources (doc, unparsed-text, collections, environment variables) are
   available only when the host registers them or enables file access; the
   CLI enables file access and exposes the process environment.
@@ -267,11 +291,14 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Output as bytes: UTF-16 and UTF-32 have the most significant byte first and,
   unless `byte-order-mark` is `no`, a byte order mark; UTF-8 has one only on
   request. It is never written for UTF-16LE and UTF-16BE, which prohibit it.
+- Numeric literals beyond the limits raise `FOAR0002` (XPath 3.1 §3.1.1).
+  Unprefixed names in casts to `xs:QName` are in the default element namespace
+  (F&O §18.2).
 - Statically known namespaces: xml, xs, xsi, fn, math, map, array, err.
 - Pegnix error namespace `urn:pegnix:errors`: PGNX0001 limit exceeded,
   PGNX0002 unsupported, PGNX0003 malformed XML, PGNX0004 resource error,
   PGNX0005 invalid API argument, PGNX0006 invalid schema, PGNX0007 document
-  not valid against the schema, PGNX0008 cancelled.
+  not valid against its schema or DTD, PGNX0008 cancelled.
 - Evaluation limits raise `err:XPDY0130` (with a `pgnx:PGNX0001` cause):
   depth 512, sequence length 50,000,000, string length 1 GiB, stack budget 512 KiB.
   The number of steps is not limited unless the host sets `max_steps`, which
@@ -301,9 +328,3 @@ Dynamic errors (such as division by zero) are never raised statically.
   conditional section) that began outside of it, and more text after that,
   raises `pgnx:PGNX0002` (a validity error in XML 1.0).
 - `Document::from_file` assigns the file's absolute `file:` URI as document URI.
-
-## Decisions requiring verification
-
-- Error code for numeric literals beyond implementation limits (FOAR0002 chosen;
-  QT3 accepts FOAR0002 or a rounded value).
-- Unprefixed names in casts to `xs:QName` use the default element namespace.

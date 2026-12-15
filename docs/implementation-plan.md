@@ -10,8 +10,8 @@ exists.
 
 ## Plan for the known limitations
 
-Every limitation in the tables of [CONFORMANCE.md](../CONFORMANCE.md) is in one
-of the groups below. Within a group, the order is the suggested one. An item is
+Every entry of "Known limitations" in [CONFORMANCE.md](../CONFORMANCE.md) is in
+one of the groups below. Within a group, the order is the suggested one. An item is
 done when it has tests as AGENTS.md asks for, the suites show no new failures,
 and its limitation is gone from CONFORMANCE.md.
 
@@ -41,6 +41,10 @@ vectors, but the first items are computed without the rest, ADR 0021).
 
 ### E. Stays as it is
 
+- References to undeclared entities raise an error without validation, as Pegnix
+  never drops them silently (ADR 0015).
+- Case mappings have the Unicode version of the Rust standard library.
+- The Static Typing Feature is optional, and limits protect the host.
 - `fn:transform` and `fn:load-xquery-module` come with an XSLT or XQuery
   processor, which are projects of their own.
 - Resources, external entities and environment variables need the consent of
@@ -50,6 +54,16 @@ vectors, but the first items are computed without the rest, ADR 0021).
   rules of the specifications.
 - `validate=true` in `json-to-xml` needs a schema, as F&O says.
 
+### F. Gaps that remain
+
+| # | Limitation | Remark |
+|---|---|---|
+| F1 | A parameter entity with the end of a declaration and more text after it raises `PGNX0002` | The parser expands a declaration before it reads it; the rest of the entity has to be read afterwards. Documents like that are not valid |
+| F2 | Documents in other encodings than UTF-8, UTF-16, ISO-8859-1 and US-ASCII | windows-125x, ISO-8859-x and UTF-32 are small. Asian ones need tables, and so data files |
+| F3 | Other languages in `format-*` | With the CLDR files in `target/` and `tools/unicode-gen`. The maintainer chooses the languages |
+| F4 | Defaulted QNames whose prefix means something else in the document | XSD 1.1 does not say what to do. Another prefix could be chosen for the value |
+| F5 | Identity constraints and assertions only for documents that are valid otherwise | Could list more violations at once; the verdict does not change |
+
 ### Suggested order
 
-Nothing is left of groups A to D.
+F2 and F5 first, then F1. F3 and F4 need a decision of the maintainer.

@@ -5,6 +5,7 @@
 //! Every traversal uses an explicit work list, so arbitrarily deep trees
 //! and nested maps or arrays cannot overflow the call stack.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use pegnix_xdm::chars::{is_xml_char, is_xml11_restricted_char};
@@ -40,6 +41,25 @@ impl Method {
             _ => return None,
         })
     }
+}
+
+/// Unicode normalization of text and attribute values. This crate has no
+/// Unicode tables, so that the functions come from outside.
+#[derive(Clone, Copy, Debug)]
+pub struct Normalization {
+    /// Converts a string to the normalization form.
+    pub normalize: fn(&str) -> String,
+    /// For `fully-normalized`: whether a character is a composing one, with
+    /// which no text and no name may begin (`SERE0012`).
+    pub composing: Option<fn(char) -> bool>,
+}
+
+/// A part of a text or attribute value after character mapping (§4).
+enum Run<'s> {
+    /// The replacement of a character, which is written as it is.
+    Mapped(&'s str),
+    /// Normalized characters, which are still to be escaped.
+    Text(Cow<'s, str>),
 }
 
 /// Serialization parameters (Serialization 3.1 §3).
@@ -87,6 +107,8 @@ pub struct OutputParams {
     pub escape_uri_attributes: bool,
     /// `undeclare-prefixes`
     pub undeclare_prefixes: bool,
+    /// `normalization-form`: `None` for `none`.
+    pub normalization: Option<Normalization>,
     /// Maximum length of the output in bytes (`XPDY0130` beyond).
     pub max_length: usize,
     /// NFC normalization, applied to URI attributes before they are
@@ -120,11 +142,72 @@ impl Default for OutputParams {
             undeclare_prefixes: false,
             max_length: usize::MAX,
             normalize_nfc: None,
+            normalization: None,
         }
     }
 }
 
 impl OutputParams {
+    /// Character mapping and Unicode normalization (§4, rules c and d).
+    fn runs<'s>(&'s self, s: &'s str) -> Vec<Run<'s>> {
+        let text = |part: &'s str| Run::Text(self.normalized(part));
+        if self.character_map.is_empty() {
+            return vec![text(s)];
+        }
+        let mut runs = Vec::new();
+        let mut rest = s;
+        while let Some((i, c, mapped)) =
+            rest.char_indices().find_map(|(i, c)| Some((i, c, self.character_map.get(&c)?)))
+        {
+            let (before, from) = rest.split_at(i);
+            if !before.is_empty() {
+                runs.push(text(before));
+            }
+            runs.push(Run::Mapped(mapped));
+            rest = from.get(c.len_utf8()..).unwrap_or_default();
+        }
+        if !rest.is_empty() {
+            runs.push(text(rest));
+        }
+        runs
+    }
+
+    fn normalized<'s>(&self, s: &'s str) -> Cow<'s, str> {
+        self.normalization.map_or(Cow::Borrowed(s), |n| Cow::Owned((n.normalize)(s)))
+    }
+
+    /// `SERE0012` if a construct begins with a composing character although
+    /// the output must be fully normalized (§5.1.9). Replacements of mapped
+    /// characters are not checked.
+    fn check_start(&self, s: &str) -> Result<()> {
+        let composing = self.normalization.and_then(|n| n.composing);
+        match (composing, s.chars().next()) {
+            (Some(composing), Some(c)) if composing(c) => {
+                Err(Error::new("SERE0012", format!("text begins with the composing character U+{:04X}", u32::from(c))))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs whose beginning is the beginning of a text.
+    fn text_runs<'s>(&'s self, s: &'s str) -> Result<Vec<Run<'s>>> {
+        let runs = self.runs(s);
+        if let Some(Run::Text(first)) = runs.first() {
+            self.check_start(first)?;
+        }
+        Ok(runs)
+    }
+
+    /// Appends a string as the text output method writes it (§8).
+    pub(crate) fn plain_text(&self, s: &str, out: &mut String) {
+        for run in self.runs(s) {
+            out.push_str(match &run {
+                Run::Mapped(s) => s,
+                Run::Text(s) => s,
+            });
+        }
+    }
+
     /// Whether the requested HTML version is 5.0: `html-version`, else 5. For
     /// the html method `version` comes before the default (§7.4.1); for
     /// xhtml it is the version of XML.
@@ -302,7 +385,7 @@ pub fn serialize_sequence_within(items: &[Item], params: &OutputParams, budget: 
                 if i > 0 {
                     out.push_str(&separator);
                 }
-                crate::serialize::adaptive(item, &mut out, params.max_length, budget)?;
+                crate::serialize::adaptive(item, &mut out, Some(params), params.max_length, budget)?;
             }
             Ok(out)
         }
@@ -381,7 +464,27 @@ fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<
             Item::Array(_) => {}
         }
     }
+    writer.flush(&mut out)?;
     Ok(out)
+}
+
+/// A node as the adaptive method writes it (§10), with all parameters that it
+/// passes on.
+pub(crate) fn node_markup(node: &Node, params: &OutputParams, budget: &WorkBudget) -> Result<String> {
+    let params = OutputParams { method: Method::Xml, item_separator: None, ..params.clone() };
+    match node.kind() {
+        NodeKind::Attribute => {
+            let writer = Writer::new(&params);
+            let mut out = String::new();
+            writer.name(&node.name().map(|n| n.lexical()).unwrap_or_default(), &mut out)?;
+            out.push_str("=\"");
+            writer.attribute_value(&node.string_value(), &mut out)?;
+            out.push('"');
+            Ok(out)
+        }
+        NodeKind::Namespace => Ok(crate::serialize_node(node)),
+        _ => markup(&[Item::Node(node.clone())], &params, budget),
+    }
 }
 
 /// Whether the normalized sequence is a well-formed document entity: one
@@ -520,6 +623,9 @@ struct Writer<'a> {
     /// written without their prefixes.
     bindings: HashMap<Option<String>, Vec<String>>,
     written: Vec<(usize, Option<String>)>,
+    /// Text that is still to be normalized together with what follows it.
+    /// Only used for that: adjacent items make up one text node (§2).
+    pending: String,
 }
 
 /// The namespaces whose elements have no prefix in HTML 5 (§6, §7.1).
@@ -551,6 +657,7 @@ impl<'a> Writer<'a> {
             suppress: params.suppress_indentation.iter().map(key).collect(),
             bindings: HashMap::new(),
             written: Vec::new(),
+            pending: String::new(),
         }
     }
 
@@ -649,16 +756,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn mapped(&self, c: char, out: &mut String) -> bool {
-        match self.params.character_map.get(&c) {
-            Some(s) => {
-                out.push_str(s);
-                true
-            }
-            None => false,
-        }
-    }
-
     /// Whether the output is XML, so that its version counts.
     fn is_xml(&self) -> bool {
         matches!(self.params.method, Method::Xml | Method::Xhtml)
@@ -681,19 +778,36 @@ impl<'a> Writer<'a> {
         Err(Error::new(code, format!("U+{:04X} cannot be written by this output method and version", u32::from(c))))
     }
 
-    fn text(&self, s: &str, out: &mut String) -> Result<()> {
-        if self.params.method == Method::Text {
-            for c in s.chars() {
-                if !self.mapped(c, out) {
-                    out.push(c);
-                }
-            }
+    fn text(&mut self, s: &str, out: &mut String) -> Result<()> {
+        if self.params.normalization.is_none() {
+            return self.expanded_text(s, out);
+        }
+        self.pending.push_str(s);
+        check_length(&self.pending, self.params)
+    }
+
+    /// Writes the pending text, before markup or at the end.
+    fn flush(&mut self, out: &mut String) -> Result<()> {
+        if self.pending.is_empty() {
             return Ok(());
         }
-        for c in s.chars() {
-            if self.mapped(c, out) {
-                continue;
+        let text = std::mem::take(&mut self.pending);
+        self.expanded_text(&text, out)
+    }
+
+    fn expanded_text(&self, s: &str, out: &mut String) -> Result<()> {
+        for run in self.params.text_runs(s)? {
+            match run {
+                Run::Mapped(s) => out.push_str(s),
+                Run::Text(s) if self.params.method == Method::Text => out.push_str(&s),
+                Run::Text(s) => self.escaped_text(&s, out)?,
             }
+        }
+        Ok(())
+    }
+
+    fn escaped_text(&self, s: &str, out: &mut String) -> Result<()> {
+        for c in s.chars() {
             match c {
                 '&' => out.push_str("&amp;"),
                 '<' => out.push_str("&lt;"),
@@ -711,11 +825,10 @@ impl<'a> Writer<'a> {
 
     /// Text that allows no character references (script, style).
     fn raw_text(&self, s: &str, out: &mut String) -> Result<()> {
-        for c in s.chars() {
-            if !self.mapped(c, out) {
-                self.check_encodable(c)?;
-                self.check_allowed(c, true)?;
-                out.push(c);
+        for run in self.params.text_runs(s)? {
+            match run {
+                Run::Mapped(s) => out.push_str(s),
+                Run::Text(s) => self.literal(&s, out)?,
             }
         }
         Ok(())
@@ -743,12 +856,20 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Writes the name of an element, attribute or processing instruction.
+    fn name(&self, name: &str, out: &mut String) -> Result<()> {
+        self.params.check_start(name)?;
+        self.literal(name, out)
+    }
+
     /// A text node as CDATA sections; characters the encoding lacks are
     /// written as references between sections (§5.1.5).
     fn cdata_text(&self, s: &str, out: &mut String) -> Result<()> {
+        let s = &*self.params.normalized(s);
+        self.params.check_start(s)?;
         let mut open = false;
         let mut brackets = 0;
-        for c in s.chars() {
+        for (i, c) in s.char_indices() {
             if needs_reference(c, self.max_char) {
                 self.check_allowed(c, false)?;
                 if open {
@@ -764,6 +885,8 @@ impl<'a> Writer<'a> {
                 open = false;
             }
             if !open {
+                // A section after a reference is a text of its own.
+                self.params.check_start(s.get(i..).unwrap_or_default())?;
                 out.push_str("<![CDATA[");
                 open = true;
             }
@@ -777,12 +900,21 @@ impl<'a> Writer<'a> {
     }
 
     fn attribute_value(&self, s: &str, out: &mut String) -> Result<()> {
+        for run in self.params.runs(s) {
+            match run {
+                Run::Mapped(s) => out.push_str(s),
+                Run::Text(s) => self.escaped_value(&s, out)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Escapes the value of an attribute, or of what is none in the data
+    /// model and so has no character mapping and no normalization.
+    fn escaped_value(&self, s: &str, out: &mut String) -> Result<()> {
         let html = self.params.method == Method::Html;
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {
-            if self.mapped(c, out) {
-                continue;
-            }
             match c {
                 '&' if html && chars.peek() == Some(&'{') => out.push('&'),
                 '&' => out.push_str("&amp;"),
@@ -867,6 +999,13 @@ impl<'a> Writer<'a> {
         while let Some(step) = stack.pop() {
             check_length(out, self.params)?;
             budget.spend(1)?;
+            // Documents are only their children here, and the text method
+            // makes one text of everything (§4).
+            let is_text =
+                matches!(&step, Step::Visit(n, ..) if matches!(n.kind(), NodeKind::Text | NodeKind::Document));
+            if !is_text && self.params.method != Method::Text {
+                self.flush(out)?;
+            }
             let (node, depth, preserve) = match step {
                 Step::Close(name, depth, indented) => {
                     if indented {
@@ -925,7 +1064,7 @@ impl<'a> Writer<'a> {
                 }
                 NodeKind::ProcessingInstruction if self.params.method != Method::Text => {
                     out.push_str("<?");
-                    self.literal(node.name().map(|n| n.local_name()).unwrap_or(""), out)?;
+                    self.name(node.name().map(|n| n.local_name()).unwrap_or(""), out)?;
                     let data = node.string_value();
                     if self.params.method == Method::Html && data.contains('>') {
                         return Err(Error::new(
@@ -949,7 +1088,7 @@ impl<'a> Writer<'a> {
         for attribute in node.attributes() {
             out.push(' ');
             let name = attribute.name().map(|n| n.lexical()).unwrap_or_default();
-            self.literal(&name, out)?;
+            self.name(&name, out)?;
             let value = attribute.string_value();
             let lower = name.to_ascii_lowercase();
             if html
@@ -962,7 +1101,8 @@ impl<'a> Writer<'a> {
             out.push_str("=\"");
             if html && self.params.escape_uri_attributes && is_uri_attribute(element, &lower) {
                 let value = self.params.normalize_nfc.map_or_else(|| value.clone(), |f| f(&value));
-                self.attribute_value(&escape_uri(&value), out)?;
+                // URI escaping takes the place of mapping and normalization.
+                self.escaped_value(&escape_uri(&value), out)?;
             } else {
                 self.attribute_value(&value, out)?;
             }
@@ -989,7 +1129,7 @@ impl<'a> Writer<'a> {
         }
         let name = self.element_name(node);
         out.push('<');
-        self.literal(&name, out)?;
+        self.name(&name, out)?;
         for (prefix, uri) in self.declarations(node, depth) {
             match prefix {
                 Some(p) => {
@@ -999,7 +1139,7 @@ impl<'a> Writer<'a> {
                 None => out.push_str(" xmlns"),
             }
             out.push_str("=\"");
-            self.attribute_value(&uri, out)?;
+            self.escaped_value(&uri, out)?;
             out.push('"');
         }
         let html = self.is_html_element(node);
@@ -1041,7 +1181,7 @@ impl<'a> Writer<'a> {
             let prefix = name.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
             out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
             let media = self.params.media_type.as_deref().unwrap_or("text/html");
-            self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out)?;
+            self.escaped_value(&format!("{media}; charset={}", self.params.encoding), out)?;
             out.push_str(if self.params.method == Method::Html { "\">" } else { "\" />" });
         }
         stack.push(Step::Close(name, depth, indented && !children.is_empty()));
@@ -1056,14 +1196,21 @@ impl<'a> Writer<'a> {
 }
 
 /// Writes a JSON string literal.
-fn json_string(s: &str, params: &OutputParams, out: &mut String) {
-    let max_char = params.max_char().unwrap_or(0x10FFFF);
+fn json_string(s: &str, params: &OutputParams, out: &mut String) -> Result<()> {
+    let max_char = params.max_char()?;
     out.push('"');
-    for c in s.chars() {
-        if let Some(m) = params.character_map.get(&c) {
-            out.push_str(m);
-            continue;
+    for run in params.text_runs(s)? {
+        match run {
+            Run::Mapped(s) => out.push_str(s),
+            Run::Text(s) => json_escaped(&s, max_char, out),
         }
+    }
+    out.push('"');
+    Ok(())
+}
+
+fn json_escaped(s: &str, max_char: u32, out: &mut String) {
+    for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -1084,7 +1231,6 @@ fn json_string(s: &str, params: &OutputParams, out: &mut String) {
             c => out.push(c),
         }
     }
-    out.push('"');
 }
 
 enum JsonTask<'a> {
@@ -1103,7 +1249,7 @@ fn json_atomic(a: &AtomicValue, params: &OutputParams, out: &mut String) -> Resu
             }
             out.push_str(&a.string_value());
         }
-        a => json_string(&a.string_value(), params, out),
+        a => json_string(&a.string_value(), params, out)?,
     }
     Ok(())
 }
@@ -1149,7 +1295,7 @@ fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut
                     ..OutputParams::default()
                 };
                 let text = markup(&[Item::Node(n.clone())], &node_params, budget)?;
-                json_string(&text, params, out);
+                json_string(&text, params, out)?;
             }
             Item::Array(a) => {
                 out.push('[');
@@ -1173,7 +1319,7 @@ fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut
                         return Err(Error::new("SERE0022", format!("duplicate key '{name}' in JSON output")));
                     }
                     let mut rendered = String::new();
-                    json_string(&name, params, &mut rendered);
+                    json_string(&name, params, &mut rendered)?;
                     rendered.push(':');
                     pending.push((rendered, v));
                 }

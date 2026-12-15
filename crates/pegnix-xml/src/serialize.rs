@@ -5,6 +5,8 @@ use pegnix_xdm::chars::is_xml_char;
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{Error, Node, NodeKind, Result, WorkBudget};
 
+use crate::output::{OutputParams, node_markup};
+
 /// Serializes a node (and its subtree) as XML.
 ///
 /// Namespace declarations in scope at the node are written on the
@@ -156,15 +158,17 @@ fn escape_attribute(s: &str, out: &mut String) {
 pub fn serialize_adaptive(item: &pegnix_xdm::Item) -> String {
     let mut out = String::new();
     // Without limits there is nothing that can fail.
-    let _ = adaptive(item, &mut out, usize::MAX, &WorkBudget::unlimited());
+    let _ = adaptive(item, &mut out, None, usize::MAX, &WorkBudget::unlimited());
     out
 }
 
-/// Appends the adaptive form of `item`; `err:XPDY0130` when the output
+/// Appends the adaptive form of `item`, with the parameters for what other
+/// output methods write in it (§10.1); `err:XPDY0130` when the output
 /// exceeds `max_length` bytes.
 pub(crate) fn adaptive(
     item: &pegnix_xdm::Item,
     out: &mut String,
+    params: Option<&OutputParams>,
     max_length: usize,
     budget: &WorkBudget,
 ) -> Result<()> {
@@ -175,6 +179,11 @@ pub(crate) fn adaptive(
             return Err(Error::dynamic_limit(format!("serialized output exceeds the limit of {max_length} bytes")));
         }
         match task {
+            Task::Item(pegnix_xdm::Item::Node(node)) if params.is_some() => {
+                if let Some(params) = params {
+                    out.push_str(&node_markup(node, params, budget)?);
+                }
+            }
             // Nodes are written as XML 1.0.
             Task::Item(pegnix_xdm::Item::Node(node)) => {
                 let text = serialize_node(node);
@@ -185,7 +194,7 @@ pub(crate) fn adaptive(
             }
             Task::Text(t) => out.push_str(t),
             Task::Owned(t) => out.push_str(&t),
-            Task::Item(item) => write_adaptive(item, out, &mut pending),
+            Task::Item(item) => write_adaptive(item, params, out, &mut pending),
             Task::Sequence(seq) => {
                 if seq.len() == 1 {
                     if let Some(item) = seq.first() {
@@ -226,13 +235,16 @@ enum Task<'a> {
     Sequence(&'a pegnix_xdm::Sequence),
 }
 
-fn write_adaptive_atomic(a: &pegnix_xdm::AtomicValue, out: &mut String) {
+fn write_adaptive_atomic(a: &pegnix_xdm::AtomicValue, params: Option<&OutputParams>, out: &mut String) {
     use pegnix_xdm::{AtomicType, AtomicValue};
+    // Strings and constructors go through the text output method.
+    let text = |s: &str, out: &mut String| match params {
+        Some(params) => params.plain_text(s, out),
+        None => out.push_str(s),
+    };
     match a.plain() {
         AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => {
-            out.push('"');
-            out.push_str(&s.replace('"', "\"\""));
-            out.push('"');
+            text(&format!("\"{}\"", s.replace('"', "\"\"")), out);
         }
         AtomicValue::Boolean(b) => out.push_str(if *b { "true()" } else { "false()" }),
         AtomicValue::Integer(..) | AtomicValue::Decimal(_) => out.push_str(&a.string_value()),
@@ -252,15 +264,20 @@ fn write_adaptive_atomic(a: &pegnix_xdm::AtomicValue, out: &mut String) {
         }
         other => {
             let t: AtomicType = other.atomic_type();
-            out.push_str(&format!("xs:{}(\"{}\")", t.local_name(), other.string_value()));
+            text(&format!("xs:{}(\"{}\")", t.local_name(), other.string_value()), out);
         }
     }
 }
 
-fn write_adaptive<'a>(item: &'a pegnix_xdm::Item, out: &mut String, pending: &mut Vec<Task<'a>>) {
+fn write_adaptive<'a>(
+    item: &'a pegnix_xdm::Item,
+    params: Option<&OutputParams>,
+    out: &mut String,
+    pending: &mut Vec<Task<'a>>,
+) {
     use pegnix_xdm::Item;
     match item {
-        Item::Atomic(a) => write_adaptive_atomic(a, out),
+        Item::Atomic(a) => write_adaptive_atomic(a, params, out),
         Item::Node(n) => out.push_str(&serialize_node(n)),
         Item::Map(m) => {
             out.push_str("map{");
@@ -272,7 +289,7 @@ fn write_adaptive<'a>(item: &'a pegnix_xdm::Item, out: &mut String, pending: &mu
                 if i > 0 {
                     key.push(',');
                 }
-                write_adaptive_atomic(k, &mut key);
+                write_adaptive_atomic(k, params, &mut key);
                 key.push(':');
                 pending.push(Task::Owned(key));
             }

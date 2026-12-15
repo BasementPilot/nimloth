@@ -34,7 +34,7 @@ use pegnix_xdm::{Document, Result, WorkBudget};
 pub use dtd::{DtdValidation, validate_document, validate_document_within};
 pub use options::ParseOptions;
 pub use output::{
-    Method, OutputParams, indent_json, serialize_sequence, serialize_sequence_within, serialize_to_bytes,
+    Method, Normalization, OutputParams, indent_json, serialize_sequence, serialize_sequence_within, serialize_to_bytes,
 };
 pub use parser::DtdViolation;
 pub use resolver::{FileResolver, ResourceResolver};

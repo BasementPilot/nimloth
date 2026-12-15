@@ -229,7 +229,7 @@ pub(crate) fn normalize(s: &str, form: NormalizationForm) -> String {
 /// Whether `c` is a composing character (Character Model for the World Wide
 /// Web 1.0: Normalization, §3.2.3): one with a combining class other than 0,
 /// or one that composes with the character before it.
-fn is_composing(c: char) -> bool {
+pub(crate) fn is_composing(c: char) -> bool {
     static SECOND: OnceLock<HashSet<char>> = OnceLock::new();
     let cp = u32::from(c);
     combining_class(c) != 0

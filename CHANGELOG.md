@@ -4,6 +4,19 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (serialization)
+- `normalization-form` with the value `fully-normalized` (`SERE0012` if a text or
+  a name begins with a composing character).
+
+### Fixed (serialization parameters)
+- Unicode normalization applies to the characters of texts and attribute values
+  before they are escaped, no longer to the whole output. That could destroy
+  markup, as with U+0338 after `>`, or bring an unescaped `<` into it.
+- Replacements of `use-character-maps` are not normalized, and URI attributes that
+  are escaped, namespace declarations and the generated `meta` are not mapped.
+- The method `adaptive` passes the parameters on to the methods that write nodes
+  and strings. They were ignored.
+
 ### Changed (evaluation)
 - `some`, `every`, `head`, `exists`, `empty` and predicates such as `[1]` stop at
   the first items that decide them, also for `for`, `!`, filters and ranges.
