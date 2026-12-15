@@ -162,24 +162,13 @@ fn read_schema(paths: &[PathBuf], located_by: Option<&Document>) -> Result<Schem
     let xlink = Document::parse_bytes(include_bytes!("xlink.xsd"), &options).map_err(|e| Outcome::of_error(&e))?;
     let mut builder = Schema::builder().allow_file_access_with(entities::options()).available(&xlink);
     for path in paths {
-        let document = entities::read(path).map_err(|e| of_parse_error(path, &e))?;
+        let document = entities::read(path).map_err(|e| Outcome::of_error(&e))?;
         builder = builder.schema(&document);
     }
     if let Some(document) = located_by {
         builder = builder.located_by(document);
     }
     builder.build().map_err(|e| Outcome::of_error(&e))
-}
-
-/// Documents that are only well-formed in XML 1.1 cannot be judged.
-fn of_parse_error(path: &Path, e: &pegnix::Error) -> Outcome {
-    let start = std::fs::read(path).map(|b| String::from_utf8_lossy(&b[..b.len().min(100)]).into_owned());
-    let declaration = start.unwrap_or_default();
-    let declaration = declaration.split("?>").next().unwrap_or_default();
-    if declaration.contains("version=\"1.1\"") || declaration.contains("version='1.1'") {
-        return Outcome::Unsupported(format!("XML 1.1: {e}"));
-    }
-    Outcome::of_error(e)
 }
 
 fn names_locations(document: &Document) -> bool {
@@ -192,7 +181,7 @@ fn names_locations(document: &Document) -> bool {
 fn validate(schema: &Schema, known: &[PathBuf], path: &Path) -> Outcome {
     let document = match entities::read(path) {
         Ok(document) => document,
-        Err(e) => return of_parse_error(path, &e),
+        Err(e) => return Outcome::of_error(&e),
     };
     // Whether to honour `xsi:schemaLocation` is up to the user. The suite
     // expects it.

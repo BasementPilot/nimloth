@@ -1,4 +1,4 @@
-//! The XML 1.0 parser proper.
+//! The parser proper, for XML 1.0 and 1.1.
 //!
 //! Parsing is iterative over the element structure (no recursion per
 //! element), so deep documents cannot overflow the stack; only entity
@@ -11,10 +11,10 @@ mod dtd;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace};
+use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace, is_xml11_char};
 use pegnix_xdm::{Error, Location, PegnixCode, Result, WorkBudget, namespaces};
 
-use crate::decode;
+use crate::decode::{self, Version};
 use crate::options::ParseOptions;
 use crate::sink::Sink;
 use cursor::{Cursor, Origin};
@@ -91,6 +91,8 @@ pub(crate) struct Parser<'a> {
     sink: &'a mut dyn Sink,
     budget: &'a WorkBudget,
     main_text: &'a str,
+    /// The version of the document, whose rules count for all entities.
+    version: Version,
     entities: HashMap<String, Entity>,
     parameter_entities: HashMap<String, Entity>,
     /// External entities by URI; `None` for those that stay unread.
@@ -126,12 +128,19 @@ pub(crate) struct Parser<'a> {
     reference_position: Option<usize>,
 }
 
-pub(crate) fn parse(text: &str, options: &ParseOptions, sink: &mut dyn Sink, budget: &WorkBudget) -> Result<()> {
+pub(crate) fn parse(
+    text: &str,
+    version: Version,
+    options: &ParseOptions,
+    sink: &mut dyn Sink,
+    budget: &WorkBudget,
+) -> Result<()> {
     let mut parser = Parser {
         options,
         sink,
         budget,
         main_text: text,
+        version,
         entities: HashMap::new(),
         parameter_entities: HashMap::new(),
         loaded: HashMap::new(),
@@ -324,6 +333,14 @@ impl Parser<'_> {
         Ok((target.to_owned(), data.to_owned()))
     }
 
+    /// Whether a character may be in the document, as a reference at least.
+    fn allows(&self, ch: char) -> bool {
+        match self.version {
+            Version::V1_0 => is_xml_char(ch),
+            Version::V1_1 => is_xml11_char(ch),
+        }
+    }
+
     /// Parses a character reference after `&#`, returning the character.
     pub(crate) fn char_reference(&self, c: &mut Cursor<'_>) -> Result<char> {
         let hex = c.eat("x");
@@ -332,7 +349,7 @@ impl Parser<'_> {
         let valid_digits =
             !digits.is_empty() && digits.bytes().all(|b| if hex { b.is_ascii_hexdigit() } else { b.is_ascii_digit() });
         let value = if valid_digits { u32::from_str_radix(digits, if hex { 16 } else { 10 }).ok() } else { None };
-        value.and_then(char::from_u32).filter(|ch| is_xml_char(*ch)).ok_or_else(|| {
+        value.and_then(char::from_u32).filter(|ch| self.allows(*ch)).ok_or_else(|| {
             self.error(c, format!("invalid character reference '&#{}{digits};'", if hex { "x" } else { "" }))
         })
     }
@@ -421,7 +438,8 @@ impl Parser<'_> {
 
     /// `extParsedEnt ::= TextDecl? content` (§4.3.2); the same for DTDs.
     fn external_text(&mut self, bytes: &[u8], uri: &Rc<str>) -> Result<Expansion> {
-        let text = decode::decode(bytes).and_then(|t| decode::prepare(&t)).map_err(|e| {
+        let prepared = decode::decode(bytes).and_then(|t| decode::prepare(&t, Some(self.version)));
+        let (text, _) = prepared.map_err(|e| {
             let position = e.location().map(|l| format!(", line {}, column {}", l.line, l.column)).unwrap_or_default();
             let message = format!("{} (in '{uri}'{position})", e.message());
             match e.code().local_name() {

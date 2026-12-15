@@ -486,3 +486,23 @@ fn element_and_notation_declarations() {
     let model = format!("<!ELEMENT r {}a{}>", "(".repeat(200_000), ")".repeat(200_000));
     gives(&dtd(&model), &[], "<r/>");
 }
+
+#[test]
+fn versions_of_entities() {
+    let parse = |document: &str, entity: &str| {
+        let memory =
+            Memory { files: HashMap::from([("urn:e".to_owned(), entity.as_bytes().to_vec())]), ..Memory::default() };
+        let options = ParseOptions { resolver: Some(Arc::new(memory)), ..ParseOptions::default() };
+        let text = format!("<?xml version='{document}'?><!DOCTYPE a [<!ENTITY e SYSTEM 'urn:e'>]><a>&e;</a>");
+        parse_str(&text, &options).map(|d| d.root().string_value())
+    };
+    let labelled = |version: &str, text: &str| format!("<?xml version='{version}' encoding='UTF-8'?>{text}");
+    // The rules of the document count for its entities.
+    assert_eq!(parse("1.1", "&#1;\u{85}").unwrap(), "\u{1}\n");
+    assert_eq!(parse("1.1", &labelled("1.0", "&#1;\u{85}")).unwrap(), "\u{1}\n");
+    assert_eq!(parse("1.1", &labelled("1.1", "&#1;")).unwrap(), "\u{1}");
+    assert_eq!(parse("1.0", "\u{85}").unwrap(), "\u{85}");
+    assert_eq!(parse("1.1", "\u{1}").unwrap_err().code().local_name(), "PGNX0003");
+    // An entity cannot have a later version than the document.
+    assert_eq!(parse("1.0", &labelled("1.1", "x")).unwrap_err().code().local_name(), "PGNX0003");
+}

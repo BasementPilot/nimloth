@@ -80,7 +80,7 @@ Exit codes: 0 success, 1 expression error or invalid document, 2 usage error, 3 
 |---|---|
 | `pegnix` | Public facade: `Document`, `XPath`, `Expression`, `Schema` |
 | `pegnix-xdm` | XDM 3.1: atomic values, node store, sequences, errors, sequence types |
-| `pegnix-xml` | XML 1.0 + Namespaces parser and serializer |
+| `pegnix-xml` | XML 1.0 and 1.1 + Namespaces parser and serializer |
 | `pegnix-functions` | F&O 3.1 function library, shared by all languages |
 | `pegnix-xpath` | XPath 3.1 lexer, parser, compiler and evaluator |
 | `pegnix-xsd` | XML Schema 1.1: schema reader, components and validator |

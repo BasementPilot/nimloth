@@ -171,6 +171,8 @@ const OPERATIONS: &[&str] = &[
     "random-number-generator()?next()?number",
     "//e",
     "//e[zz]",
+    "//e/namespace::*",
+    "count(//e/namespace::xml)",
     "//zz",
     "//@zz",
     "count(//*)",

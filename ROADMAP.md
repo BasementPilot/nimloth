@@ -21,13 +21,14 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] XML 1.0 parser: declarations, encodings (UTF-8/16, Latin-1, ASCII), CDATA,
       comments, PIs, references, line-ending and attribute normalization
 - [x] Namespaces in XML well-formedness
+- [x] XML 1.1: characters, line ends, undeclared prefixes, versions of entities
 - [x] Internal DTD subset: general entities, ATTLIST defaults
 - [x] External entities and DTDs through a resolver; parameter entities;
       conditional sections
 - [x] Run the W3C XML test suite (`tools/xml-runner`): all failures explained
 - [x] Security limits: entity expansion count/size/nesting, element depth
 - [x] Arena document storage, stable node identity, document order
-- [x] All axes except `namespace` (optional; raises XPST0010)
+- [x] All axes, including the optional `namespace`
 - [x] Predicates with correct reverse-axis positions; path/union semantics
 - [x] Serialization (all Serialization 3.1 string-output methods, see M6)
 - [x] `xml:base` handling in `base-uri()`, absolute file URIs

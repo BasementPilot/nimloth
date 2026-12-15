@@ -45,6 +45,7 @@ impl Rng {
 const XML_SEEDS: &[&str] = &[
     "<?xml version='1.0' encoding='UTF-8'?><a x='1' xmlns:p='urn:p'><p:b>t&amp;<![CDATA[c]]></p:b><!--c--><?pi d?></a>",
     "<!DOCTYPE a [<!ENTITY e 'v<b/>'><!ATTLIST a d CDATA 'x'>]><a>&e;&#65;&#x42;</a>",
+    "<?xml version='1.1'?><a xmlns:p='urn:p' x='\u{85}'><p:b>&#1;\r\u{85}</p:b><c xmlns:p=''>\u{2028}</c></a>",
     "<r><s id='1'><t>one</t></s><s id='2'/></r>",
 ];
 
@@ -151,6 +152,8 @@ const XML_FRAGMENTS: &[&str] = &[
 ];
 
 const XPATH_SEEDS: &[&str] = &[
+    "//*/namespace::*[name()]/..",
+    "(//b/namespace-node(), /*/@*)[last()]",
     "//book[@price > 20]/title",
     "for $x in 1 to 5 return $x * $x",
     "(//book)[last()]/ancestor::*[1]",

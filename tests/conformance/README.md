@@ -31,7 +31,7 @@ follows `xsi:schemaLocation` for namespaces that the schema does not cover,
 and stands in for `xlink.xsd`, which some tests import from the network, with
 a schema of its own.
 
-## XML 1.0
+## XML 1.0 and 1.1
 
 Download <https://www.w3.org/XML/Test/xmlts20130923.zip> and unpack it, so that
 `tests/conformance/xmlconf/xmlconf.xml` exists.

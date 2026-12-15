@@ -9,6 +9,16 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   `AM` (Jewish), `BE` (Buddhist), `CE`, `EE` (Ethiopian), `JE` (Japanese), `OS`
   (Julian), `SE` (India) and `SH` (Iran), with names from the Unicode CLDR 49.
 
+### Added (XML 1.1)
+- Documents with `version='1.1'` follow the rules of XML 1.1 and Namespaces in
+  XML 1.1: controls as character references, the line ends U+0085 and U+2028,
+  and undeclared prefixes (`xmlns:p=""`). Entities can have their own version.
+
+### Fixed (serialization)
+- `SERE0006` for characters that the version of XML does not allow, and
+  `SERE0014` for controls with HTML before version 5.
+- Undeclared prefixes are only written with `undeclare-prefixes`.
+
 ### Added (full normalization)
 - `normalize-unicode` with the form `FULLY-NORMALIZED`.
 

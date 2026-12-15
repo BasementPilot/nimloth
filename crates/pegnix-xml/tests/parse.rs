@@ -182,3 +182,64 @@ fn encodings() {
 fn serialization_escapes() {
     assert_eq!(roundtrip("<a v='&quot;&lt;'>&lt;&amp;&gt;</a>"), "<a v=\"&quot;&lt;\">&lt;&amp;&gt;</a>");
 }
+
+/// The text of the document element of an XML 1.1 document.
+#[track_caller]
+fn text_1_1(rest: &str) -> String {
+    parse(&format!("<?xml version='1.1'?>{rest}")).unwrap().root().string_value()
+}
+
+#[test]
+fn characters_of_xml_1_1() {
+    assert_eq!(text_1_1("<a>&#1;&#x1F;&#x7F;</a>"), "\u{1}\u{1F}\u{7F}");
+    // Only as references, and U+0000 not at all.
+    assert_malformed("<?xml version='1.1'?><a>\u{1}</a>");
+    assert_malformed("<?xml version='1.1'?><a>\u{7F}</a>");
+    assert_malformed("<?xml version='1.1'?><a b='\u{9F}'/>");
+    assert_malformed("<?xml version='1.1'?><a>&#0;</a>");
+    assert_malformed("<?xml version='1.1'?><a>&#xFFFF;</a>");
+    // Through an entity, whose replacement text then has the character.
+    assert_eq!(text_1_1("<!DOCTYPE a [<!ENTITY e '&#2;'>]><a>&e;</a>"), "\u{2}");
+    // Other versions are treated as 1.0, where DEL is an ordinary character.
+    for version in ["1.0", "1.2", "1.10"] {
+        assert_malformed(&format!("<?xml version='{version}'?><a>&#1;</a>"));
+        assert!(parse(&format!("<?xml version='{version}'?><a>\u{7F}</a>")).is_ok(), "{version}");
+    }
+    assert_malformed("<a>&#1;</a>");
+}
+
+#[test]
+fn line_ends_of_xml_1_1() {
+    assert_eq!(text_1_1("<a>1\r\n2\r\u{85}3\u{85}4\u{2028}5\r6\n7</a>"), "1\n2\n3\n4\n5\n6\n7");
+    assert_eq!(text_1_1("<a>&#x85;&#x2028;&#xD;</a>"), "\u{85}\u{2028}\r");
+    let d = parse("<?xml version = \"1.1\" ?><a b='1\u{85}2'/>").unwrap();
+    assert_eq!(d.root().children().next().unwrap().attributes().next().unwrap().string_value(), "1 2");
+    // They are white space between attributes, but not in the declaration.
+    assert!(parse("<?xml version='1.1'?>\u{85}<a\u{2028}b=''/>").is_ok());
+    assert_malformed("<?xml version='1.1'\u{85}?><a/>");
+    assert_malformed("<a\u{85}b=''/>");
+    assert_eq!(parse("<a>\u{85}</a>").unwrap().root().string_value(), "\u{85}");
+    // Positions count the new line ends.
+    let e = parse("<?xml version='1.1'?><a>\u{85}\u{2028}x&#0;</a>").unwrap_err();
+    assert_eq!(e.location().unwrap().line, 3);
+}
+
+#[test]
+fn undeclared_prefixes_of_xml_1_1() {
+    let xml = "<p:a xmlns:p='urn:p' xmlns:q='urn:q'><b xmlns:p=''><c xmlns:p='urn:r'/></b></p:a>";
+    let d = parse(&format!("<?xml version='1.1'?>{xml}")).unwrap();
+    let prefixes: Vec<String> = (d.root().axis(pegnix_xdm::node::Axis::Descendant))
+        .map(|n| {
+            let mut names: Vec<String> = n.in_scope_namespaces().into_iter().filter_map(|(p, _)| p).collect();
+            names.sort();
+            names.join(" ")
+        })
+        .collect();
+    assert_eq!(prefixes, ["p q xml", "q xml", "p q xml"]);
+    // The serializer writes XML 1.0, where that does not exist.
+    assert!(!serialize_node(&d.root()).contains("xmlns:p=\"\""));
+    assert_malformed(xml);
+    assert_malformed("<?xml version='1.1'?><a xmlns:p='urn:p'><b xmlns:p=''><p:c/></b></a>");
+    assert_malformed("<?xml version='1.1'?><a xmlns:p='urn:p'><b xmlns:p='' p:c=''/></a>");
+    assert_malformed("<?xml version='1.1'?><a xmlns:xml=''/>");
+}

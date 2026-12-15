@@ -7,6 +7,7 @@ use pegnix_xdm::{Error, QName, Result, namespaces};
 
 use super::cursor::Cursor;
 use super::{Parser, Place, predefined_entity};
+use crate::decode::Version;
 use crate::sink::Attribute;
 
 impl Parser<'_> {
@@ -201,7 +202,8 @@ impl Parser<'_> {
                 if (prefix == "xml") != (value == namespaces::XML) || value == namespaces::XMLNS {
                     return Err(self.error(c, format!("illegal namespace binding {prefix}={value}")));
                 }
-                if value.is_empty() {
+                // Namespaces in XML 1.1 §5 allows that.
+                if value.is_empty() && self.version == Version::V1_0 {
                     return Err(self.error(c, format!("the prefix '{prefix}' cannot be undeclared")));
                 }
                 if prefix != "xml" {
@@ -241,6 +243,7 @@ impl Parser<'_> {
                 }
                 let uri = self
                     .lookup_prefix(Some(prefix))
+                    .filter(|uri| !uri.is_empty())
                     .ok_or_else(|| self.error(c, format!("namespace prefix '{prefix}' is not declared")))?;
                 Ok(QName::with_prefix(Some(prefix), Some(uri), local))
             }

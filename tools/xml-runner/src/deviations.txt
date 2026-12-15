@@ -5,7 +5,6 @@ ibm-valid-P28-ibm28v02.xml
 ibm-valid-P29-ibm29v01.xml
 ibm-valid-P29-ibm29v02.xml
 
-# An external entity declared as version 1.1 in a 1.0 document. Since the
-# fifth edition (section 2.8) processors for XML 1.0 accept the version numbers
-# 1.x and process them as 1.0; the test is from the errata of the second.
-rmt-e2e-38
+# The catalog says that no entities are needed to see the error, but it is in
+# the external subset. With that, the document is rejected.
+ibm-1-1-not-wf-P77-ibm77n14.xml

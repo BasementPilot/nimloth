@@ -40,7 +40,7 @@ Reserved crate names: `pegnix-xslt`, `pegnix-xquery`, `pegnix-wasm`
 - XDM 3.1: https://www.w3.org/TR/xpath-datamodel-31/
 - F&O 3.1: https://www.w3.org/TR/xpath-functions-31/
 - Serialization 3.1: https://www.w3.org/TR/xslt-xquery-serialization-31/
-- XML 1.0: https://www.w3.org/TR/xml/  — Namespaces: https://www.w3.org/TR/xml-names/
+- XML 1.0: https://www.w3.org/TR/xml/  — XML 1.1: https://www.w3.org/TR/xml11/  — Namespaces: https://www.w3.org/TR/xml-names/
 - XSD 1.1 Structures: https://www.w3.org/TR/xmlschema11-1/
 - XSD 1.1 Datatypes: https://www.w3.org/TR/xmlschema11-2/
 - QT3 tests: https://github.com/w3c/qt3tests

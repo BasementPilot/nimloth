@@ -1,6 +1,8 @@
 //! A minimal XML serializer for nodes (XSLT and XQuery Serialization 3.1,
 //! XML output method, without indentation or character maps).
 
+use pegnix_xdm::chars::is_xml_char;
+use pegnix_xdm::node::Axis;
 use pegnix_xdm::{Error, Node, NodeKind, Result, WorkBudget};
 
 /// Serializes a node (and its subtree) as XML.
@@ -8,6 +10,9 @@ use pegnix_xdm::{Error, Node, NodeKind, Result, WorkBudget};
 /// Namespace declarations in scope at the node are written on the
 /// outermost element so that the output is namespace-well-formed.
 /// Attribute and namespace nodes are rendered as `name="value"`.
+///
+/// Controls that only XML 1.1 documents can contain are written as character
+/// references, which XML 1.0 does not allow.
 pub fn serialize_node(node: &Node) -> String {
     let mut out = String::new();
     match node.kind() {
@@ -89,7 +94,9 @@ fn write_start_tag(node: &Node, outermost: bool, out: &mut String) -> String {
     let declarations: Vec<(Option<String>, String)> = if outermost {
         node.in_scope_namespaces().into_iter().filter(|(p, _)| p.as_deref() != Some("xml")).collect()
     } else {
-        node.namespace_declarations().into_iter().map(|(p, u)| (p.map(str::to_owned), u.to_owned())).collect()
+        // XML 1.0 has no undeclarations of prefixes.
+        let declarations = node.namespace_declarations().into_iter().filter(|(p, u)| p.is_none() || !u.is_empty());
+        declarations.map(|(p, u)| (p.map(str::to_owned), u.to_owned())).collect()
     };
     for (prefix, uri) in declarations {
         match prefix {
@@ -120,6 +127,7 @@ fn escape_text(s: &str, out: &mut String) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '\r' => out.push_str("&#xD;"),
+            c if !is_xml_char(c) => out.push_str(&format!("&#x{:X};", u32::from(c))),
             c => out.push(c),
         }
     }
@@ -134,6 +142,7 @@ fn escape_attribute(s: &str, out: &mut String) {
             '\t' => out.push_str("&#x9;"),
             '\n' => out.push_str("&#xA;"),
             '\r' => out.push_str("&#xD;"),
+            c if !is_xml_char(c) => out.push_str(&format!("&#x{:X};", u32::from(c))),
             c => out.push(c),
         }
     }
@@ -166,6 +175,14 @@ pub(crate) fn adaptive(
             return Err(Error::dynamic_limit(format!("serialized output exceeds the limit of {max_length} bytes")));
         }
         match task {
+            // Nodes are written as XML 1.0.
+            Task::Item(pegnix_xdm::Item::Node(node)) => {
+                let text = serialize_node(node);
+                if has_unusual_references(&text) && has_illegal_characters(node) {
+                    return Err(Error::new("SERE0006", "a node has characters that XML 1.0 does not allow"));
+                }
+                out.push_str(&text);
+            }
             Task::Text(t) => out.push_str(t),
             Task::Owned(t) => out.push_str(&t),
             Task::Item(item) => write_adaptive(item, out, &mut pending),
@@ -188,6 +205,17 @@ pub(crate) fn adaptive(
         }
     }
     Ok(())
+}
+
+/// Whether serialized XML may contain references to other characters than tabs
+/// and line ends.
+fn has_unusual_references(text: &str) -> bool {
+    text.split("&#x").skip(1).any(|rest| !["9;", "A;", "D;"].iter().any(|known| rest.starts_with(known)))
+}
+
+fn has_illegal_characters(node: &Node) -> bool {
+    let illegal = |n: &Node| n.string_value().contains(|c| !is_xml_char(c));
+    illegal(node) || node.axis(Axis::DescendantOrSelf).any(|n| n.attributes().any(|a| illegal(&a)))
 }
 
 /// Pending output of the adaptive serializer (processed last-in first-out).

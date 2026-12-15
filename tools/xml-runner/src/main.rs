@@ -1,6 +1,6 @@
 //! A dependency-free runner for the W3C XML Conformance Test Suite
 //! (<https://www.w3.org/XML/Test/>), restricted to the tests that apply to a
-//! non-validating, namespace-aware parser for XML 1.0, fifth edition.
+//! non-validating, namespace-aware parser for XML 1.0, fifth edition, and XML 1.1.
 //!
 //! Usage: `xml-runner [SUITE_DIR] [--filter TEXT] [--report FILE]`
 //!
@@ -56,10 +56,7 @@ fn attribute(node: &Node, name: &str) -> Option<String> {
 /// Why a test does not apply, if so.
 fn not_applicable(test: &Node) -> Option<&'static str> {
     let lists = |name: &str, value: &str| attribute(test, name).is_none_or(|v| v.split(' ').any(|w| w == value));
-    let recommendation = attribute(test, "RECOMMENDATION").unwrap_or_default();
-    if !lists("VERSION", "1.0") || recommendation.ends_with("1.1") {
-        Some("XML 1.1")
-    } else if !lists("EDITION", "5") {
+    if !lists("EDITION", "5") {
         Some("earlier editions of XML 1.0")
     } else if attribute(test, "NAMESPACE").is_some_and(|v| v == "no") {
         Some("not for namespace-aware parsers")
@@ -70,7 +67,9 @@ fn not_applicable(test: &Node) -> Option<&'static str> {
     }
 }
 
-fn escape(text: &str, out: &mut String) {
+/// `controls`: whether these are written as references, as in the expected
+/// output for XML 1.1.
+fn escape(text: &str, controls: bool, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -80,13 +79,16 @@ fn escape(text: &str, out: &mut String) {
             '\t' => out.push_str("&#9;"),
             '\n' => out.push_str("&#10;"),
             '\r' => out.push_str("&#13;"),
+            '\0'..='\u{1F}' | '\u{7F}'..='\u{9F}' | '\u{2028}' if controls => {
+                let _ = write!(out, "&#{};", u32::from(c));
+            }
             c => out.push(c),
         }
     }
 }
 
 /// The first canonical form of the suite (its `sun/cxml.html`).
-fn canonical(document: &Document) -> String {
+fn canonical(document: &Document, controls: bool) -> String {
     let mut out = String::new();
     let mut open: Vec<(Node, String)> = Vec::new();
     for node in document.root().axis(Axis::Descendant) {
@@ -109,13 +111,13 @@ fn canonical(document: &Document) -> String {
                 }
                 for (name, value) in attributes {
                     let _ = write!(out, " {name}=\"");
-                    escape(&value, &mut out);
+                    escape(&value, controls, &mut out);
                     out.push('"');
                 }
                 out.push('>');
                 open.push((node, name));
             }
-            NodeKind::Text => escape(&node.string_value(), &mut out),
+            NodeKind::Text => escape(&node.string_value(), controls, &mut out),
             NodeKind::ProcessingInstruction => {
                 let name = node.name().map(|n| n.lexical()).unwrap_or_default();
                 let _ = write!(out, "<?{name} {}?>", node.string_value());
@@ -183,7 +185,12 @@ fn judge(test: &Node, base: &str, resolver: &Arc<dyn ResourceResolver>) -> (Stat
             None => (Status::Pass, String::new()),
             Some(Err(e)) => (Status::Fail, e),
             Some(Ok(expected)) => {
-                let actual = canonical(&document);
+                // The data model does not have the version of the document.
+                let (expected, later) = match expected.strip_prefix("<?xml version=\"1.1\"?>") {
+                    Some(rest) => (rest, true),
+                    None => (expected.as_str(), false),
+                };
+                let actual = canonical(&document, later);
                 if actual == expected {
                     (Status::Pass, String::new())
                 } else {
@@ -260,7 +267,8 @@ fn report(results: &[TestResult]) -> (String, String, usize) {
         .collect();
     let unexplained = fail - reasons.len();
     let mut summary = String::new();
-    let _ = writeln!(summary, "XML conformance test suite (XML 1.0, fifth edition, non-validating) results");
+    let _ =
+        writeln!(summary, "XML conformance test suite (XML 1.0, fifth edition, and XML 1.1, non-validating) results");
     let _ = writeln!(summary, "total tests:     {}", results.len());
     let _ = writeln!(summary, "passed:          {pass}");
     let _ = writeln!(summary, "failed:          {fail} ({unexplained} without a known reason)");

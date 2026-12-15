@@ -1,4 +1,5 @@
-//! Character classes from XML 1.0 (Fifth Edition) and Namespaces in XML.
+//! Character classes from XML 1.0 (Fifth Edition), XML 1.1 and Namespaces in
+//! XML. Names are the same in both versions.
 //!
 //! These predicates are shared by the XML parser, the XPath lexer and the
 //! casting rules for name-derived string types.
@@ -10,6 +11,20 @@ pub fn is_xml_char(c: char) -> bool {
         | '\u{20}'..='\u{D7FF}'
         | '\u{E000}'..='\u{FFFD}'
         | '\u{10000}'..='\u{10FFFF}')
+}
+
+/// XML 1.1 production \[2\] `Char`: everything but U+0000, surrogates and
+/// two non-characters.
+pub fn is_xml11_char(c: char) -> bool {
+    !matches!(c, '\0' | '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// XML 1.1 production \[2a\] `RestrictedChar`: the controls that documents
+/// may only contain as character references.
+pub fn is_xml11_restricted_char(c: char) -> bool {
+    matches!(c,
+        '\u{1}'..='\u{8}' | '\u{B}'..='\u{C}' | '\u{E}'..='\u{1F}'
+        | '\u{7F}'..='\u{84}' | '\u{86}'..='\u{9F}')
 }
 
 /// XML 1.0 production \[3\] `S` (a single whitespace character).

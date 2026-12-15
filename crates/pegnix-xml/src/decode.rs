@@ -1,7 +1,7 @@
 //! Encoding detection and input preparation (XML 1.0 §4.3.3, Appendix F,
 //! §2.11 line-end handling).
 
-use pegnix_xdm::chars::is_xml_char;
+use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace, is_xml11_char, is_xml11_restricted_char};
 use pegnix_xdm::{Error, Location, PegnixCode, Result};
 
 fn malformed(message: impl Into<String>) -> Error {
@@ -86,25 +86,87 @@ fn encoding_attribute(bytes: &[u8]) -> Option<&str> {
     value.find(quote).map(|close| &value[..close])
 }
 
-/// Normalizes line endings (`\r\n` and `\r` become `\n`) and verifies that
-/// every character is an XML `Char`.
-pub(crate) fn prepare(text: &str) -> Result<String> {
+/// A version of XML.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Version {
+    V1_0,
+    V1_1,
+}
+
+/// The XML or text declaration at the start of a text, without its end.
+fn declaration(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("<?xml").filter(|r| r.starts_with(is_xml_whitespace))?;
+    rest.find("?>").map(|end| &rest[..end])
+}
+
+/// The version that the text claims. Others than 1.1 are treated as 1.0
+/// (XML 1.0 §2.8).
+fn declared_version(text: &str) -> Version {
+    let is_1_1 = declaration(text).is_some_and(|d| {
+        let value = d.trim_start_matches(is_xml_whitespace).strip_prefix("version");
+        let value = value.and_then(|v| v.trim_start_matches(is_xml_whitespace).strip_prefix('='));
+        value.map(|v| v.trim_start_matches(is_xml_whitespace)).is_some_and(|v| {
+            v.strip_prefix("'1.1").is_some_and(|r| r.starts_with('\''))
+                || v.strip_prefix("\"1.1").is_some_and(|r| r.starts_with('"'))
+        })
+    });
+    if is_1_1 { Version::V1_1 } else { Version::V1_0 }
+}
+
+/// Normalizes line endings (`\r\n` and `\r` become `\n`; in XML 1.1 also
+/// U+0085, U+2028 and `\r` before U+0085) and verifies that every character
+/// may be there.
+///
+/// `document` is the version of the document that refers to this entity, and
+/// `None` for the document itself. Its rules count for all entities, and
+/// none may have a later version (XML 1.1 §4.3.4).
+pub(crate) fn prepare(text: &str, document: Option<Version>) -> Result<(String, Version)> {
+    let declared = declared_version(text);
+    if document == Some(Version::V1_0) && declared == Version::V1_1 {
+        return Err(malformed("an XML 1.0 document cannot refer to an XML 1.1 entity"));
+    }
+    let version = document.unwrap_or(declared);
+    let later = version == Version::V1_1;
+    // There, the new line ends are a fatal error (XML 1.1 §2.11).
+    let head = if later { declaration(text).map_or(0, |d| d.len() + "<?xml".len()) } else { 0 };
+    let is_line_end = |c: char| later && matches!(c, '\u{85}' | '\u{2028}');
     let mut line = 1;
     let mut column = 1;
-    for c in text.chars() {
-        if !is_xml_char(c) {
+    let mut convert = false;
+    for (i, c) in text.char_indices() {
+        let allowed = match version {
+            Version::V1_0 => is_xml_char(c),
+            Version::V1_1 => is_xml11_char(c) && !is_xml11_restricted_char(c) && (i >= head || !is_line_end(c)),
+        };
+        if !allowed {
             return Err(
                 malformed(format!("illegal character U+{:04X}", u32::from(c))).with_location(Location { line, column })
             );
         }
-        if c == '\n' {
+        convert |= c == '\r' || is_line_end(c);
+        if c == '\n' || is_line_end(c) {
             line += 1;
             column = 1;
         } else {
             column += 1;
         }
     }
-    if text.contains('\r') { Ok(text.replace("\r\n", "\n").replace('\r', "\n")) } else { Ok(text.to_owned()) }
+    if !convert {
+        return Ok((text.to_owned(), version));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(c) = characters.next() {
+        if c == '\r' {
+            if characters.peek().is_some_and(|n| *n == '\n' || (later && *n == '\u{85}')) {
+                characters.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(if is_line_end(c) { '\n' } else { c });
+        }
+    }
+    Ok((out, version))
 }
 
 #[cfg(test)]
@@ -133,7 +195,9 @@ mod tests {
 
     #[test]
     fn line_endings_and_chars() {
-        assert_eq!(prepare("a\r\nb\rc").unwrap(), "a\nb\nc");
-        assert!(prepare("a\u{1}b").is_err());
+        let first = |text: &str| prepare(text, None).map(|(text, _)| text);
+        assert_eq!(first("a\r\nb\rc\r").unwrap(), "a\nb\nc\n");
+        assert_eq!(first("a\r\u{85}b\u{2028}").unwrap(), "a\n\u{85}b\u{2028}");
+        assert!(first("a\u{1}b").is_err());
     }
 }

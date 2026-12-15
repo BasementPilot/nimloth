@@ -85,7 +85,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §13 | Node functions incl. `path`, `generate-id`, `id`, `idref`, `element-with-id`, `nilled` | Done | integration, misc_functions | IDs from `xml:id`, DTD `ID`/`IDREF(S)` declarations and schema types |
 | F&O §14 | Sequence and aggregate functions, `doc`, `doc-available`, `collection`, `uri-collection`, `unparsed-text` family, `parse-xml`, `parse-xml-fragment`, `serialize` | Done | functions, resources, serialize | Resources are opt-in (`Resources`), external entities separately |
 | F&O §16 | Context functions incl. environment variables and `default-language` | Done | functions, resources | Environment variables only when the host exposes them |
-| XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default); no validation against DTDs. W3C XML test suite: see below |
+| XML 1.0, XML 1.1 | Parsing & well-formedness | Done (non-validating) | xml tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default); no validation against DTDs. W3C XML test suite: see below |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | Words and ordinals in German, English, French, Italian and Spanish |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` also accepts comments, a comma after the last member, strings in single quotes and keys without quotes; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
@@ -102,11 +102,11 @@ below. Results of the W3C XML Schema test suite
 | | Tests |
 |---|---|
 | Total | 41,675 |
-| Passed | 41,374 |
+| Passed | 41,378 |
 | Failed | 245 |
-| Unsupported (documents in XML 1.1) | 4 |
+| Unsupported | 0 |
 | Not applicable (other versions, or no result to compare) | 52 |
-| Pass rate of applicable tests | 99.40 % |
+| Pass rate of applicable tests | 99.41 % |
 
 All 245 failures are deliberate: the expected result contradicts our reading
 of the specification. `tools/xsd-runner/src/deviations.txt` lists every test
@@ -167,24 +167,24 @@ automaton, and the schema reader with the schema for schema documents.
 
 The suite of 2013-09-23 (`xmlts20130923.zip`) with
 `cargo run --release -p xml-runner` on 2026-12-15, for a non-validating,
-namespace-aware parser of XML 1.0, fifth edition:
+namespace-aware parser of XML 1.0, fifth edition, and XML 1.1:
 
 | Status | Tests |
 |---|---|
-| Passed | 1,960 |
+| Passed | 2,221 |
 | Failed | 4 |
 | Unsupported | 1 |
-| Not applicable (XML 1.1, earlier editions, optional errors, documents against Namespaces in XML) | 620 |
+| Not applicable (earlier editions, optional errors, documents against Namespaces in XML) | 359 |
 
 Not well-formed documents must be rejected with `pgnx:PGNX0003`, all others
 accepted, with the expected canonical output where the suite has one
-(without notations, which the data model does not have). Every document is
+(without notations and the version, which the data model does not have). Every document is
 also parsed without access to external entities.
 
 Three of the failures expect processing instructions of the DTD in the output,
-which are not part of the data model; one expects the rejection of an entity
-with version 1.1, which the fifth edition allows. The unsupported test refers
-to an undeclared entity.
+which are not part of the data model; for one, the suite says that no entities
+are needed to see the error, but it is in the external subset. The unsupported
+test refers to an undeclared entity.
 
 ## Static analysis
 
@@ -280,6 +280,12 @@ Dynamic errors (such as division by zero) are never raised statically.
   With the default budget, release builds accept about 120 levels of nested
   parentheses or function calls and operator chains of 200+ terms; debug builds
   about 30 and 80. The CLI uses a 64 MiB budget.
+- A document that declares version 1.1 follows the rules of XML 1.1 and
+  Namespaces in XML 1.1; any other version counts as 1.0. An XML 1.0 document
+  cannot refer to an entity that declares version 1.1 (`pgnx:PGNX0003`).
+- Strings made by functions (`codepoints-to-string`, `json-to-xml` and so on)
+  and string literals can have the characters of XML 1.0. Controls only get into
+  values through XML 1.1 documents, and writing them as XML 1.0 raises SERE0006.
 - XML limits raise `pgnx:PGNX0001`: depth 4096, 100,000 entity expansions,
   16 MiB expanded text, entity nesting 32.
 - Entities referenced but only declarable in an unread external DTD subset

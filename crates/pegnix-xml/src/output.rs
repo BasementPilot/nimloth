@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use pegnix_xdm::chars::{is_xml_char, is_xml11_restricted_char};
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, WorkBudget, namespaces};
 
 /// An output method.
@@ -356,15 +357,15 @@ fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<
         check_length(&out, params)?;
         if i > 0 {
             if let Some(sep) = &params.item_separator {
-                writer.text(sep, &mut out);
+                writer.text(sep, &mut out)?;
             }
         }
         match item {
             Item::Atomic(a) => {
                 if previous_atomic && params.item_separator.is_none() {
-                    writer.text(" ", &mut out);
+                    writer.text(" ", &mut out)?;
                 }
-                writer.text(&a.string_value(), &mut out);
+                writer.text(&a.string_value(), &mut out)?;
                 previous_atomic = true;
             }
             Item::Node(n) => {
@@ -577,7 +578,11 @@ impl<'a> Writer<'a> {
         let own: Vec<(Option<String>, String)> = if depth == 0 {
             node.in_scope_namespaces().into_iter().filter(|(p, _)| p.as_deref() != Some("xml")).collect()
         } else {
-            node.namespace_declarations().into_iter().map(|(p, u)| (p.map(str::to_owned), u.to_owned())).collect()
+            // Prefixes are only undeclared on request (§5.1.8).
+            let undeclare = self.params.undeclare_prefixes && self.is_xml();
+            let written = |(p, u): &(Option<&str>, &str)| undeclare || p.is_none() || !u.is_empty();
+            let declarations = node.namespace_declarations().into_iter().filter(written);
+            declarations.map(|(p, u)| (p.map(str::to_owned), u.to_owned())).collect()
         };
         if !self.drops_prefixes() {
             return own;
@@ -654,14 +659,36 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn text(&self, s: &str, out: &mut String) {
+    /// Whether the output is XML, so that its version counts.
+    fn is_xml(&self) -> bool {
+        matches!(self.params.method, Method::Xml | Method::Xhtml)
+    }
+
+    /// Checks a character that would be written as a reference, or as it is if
+    /// it is `literal` (§5, §7.3).
+    fn check_allowed(&self, c: char, literal: bool) -> Result<()> {
+        let version_1_0 = self.params.version.as_deref().is_none_or(|v| v.trim() == "1.0");
+        let (code, allowed) = if self.is_xml() {
+            let allowed = if version_1_0 { is_xml_char(c) } else { !literal || !is_xml11_restricted_char(c) };
+            ("SERE0006", allowed)
+        } else {
+            let control = is_xml11_restricted_char(c) || c == '\u{85}';
+            ("SERE0014", !control || self.params.method != Method::Html || self.params.is_html5())
+        };
+        if allowed {
+            return Ok(());
+        }
+        Err(Error::new(code, format!("U+{:04X} cannot be written by this output method and version", u32::from(c))))
+    }
+
+    fn text(&self, s: &str, out: &mut String) -> Result<()> {
         if self.params.method == Method::Text {
             for c in s.chars() {
                 if !self.mapped(c, out) {
                     out.push(c);
                 }
             }
-            return;
+            return Ok(());
         }
         for c in s.chars() {
             if self.mapped(c, out) {
@@ -673,11 +700,13 @@ impl<'a> Writer<'a> {
                 '>' => out.push_str("&gt;"),
                 '\r' => out.push_str("&#xD;"),
                 c if needs_reference(c, self.max_char) => {
+                    self.check_allowed(c, false)?;
                     out.push_str(&format!("&#x{:X};", u32::from(c)));
                 }
                 c => out.push(c),
             }
         }
+        Ok(())
     }
 
     /// Text that allows no character references (script, style).
@@ -685,6 +714,7 @@ impl<'a> Writer<'a> {
         for c in s.chars() {
             if !self.mapped(c, out) {
                 self.check_encodable(c)?;
+                self.check_allowed(c, true)?;
                 out.push(c);
             }
         }
@@ -707,6 +737,7 @@ impl<'a> Writer<'a> {
     fn literal(&self, s: &str, out: &mut String) -> Result<()> {
         for c in s.chars() {
             self.check_encodable(c)?;
+            self.check_allowed(c, true)?;
         }
         out.push_str(s);
         Ok(())
@@ -714,11 +745,12 @@ impl<'a> Writer<'a> {
 
     /// A text node as CDATA sections; characters the encoding lacks are
     /// written as references between sections (§5.1.5).
-    fn cdata_text(&self, s: &str, out: &mut String) {
+    fn cdata_text(&self, s: &str, out: &mut String) -> Result<()> {
         let mut open = false;
         let mut brackets = 0;
         for c in s.chars() {
-            if u32::from(c) > self.max_char {
+            if needs_reference(c, self.max_char) {
+                self.check_allowed(c, false)?;
                 if open {
                     out.push_str("]]>");
                     open = false;
@@ -741,9 +773,10 @@ impl<'a> Writer<'a> {
         if open {
             out.push_str("]]>");
         }
+        Ok(())
     }
 
-    fn attribute_value(&self, s: &str, out: &mut String) {
+    fn attribute_value(&self, s: &str, out: &mut String) -> Result<()> {
         let html = self.params.method == Method::Html;
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {
@@ -760,10 +793,14 @@ impl<'a> Writer<'a> {
                 '\t' => out.push_str("&#x9;"),
                 '\n' => out.push_str("&#xA;"),
                 '\r' => out.push_str("&#xD;"),
-                c if needs_reference(c, self.max_char) => out.push_str(&format!("&#x{:X};", u32::from(c))),
+                c if needs_reference(c, self.max_char) => {
+                    self.check_allowed(c, false)?;
+                    out.push_str(&format!("&#x{:X};", u32::from(c)));
+                }
                 c => out.push(c),
             }
         }
+        Ok(())
     }
 
     fn newline(&self, depth: usize, out: &mut String) {
@@ -874,11 +911,11 @@ impl<'a> Writer<'a> {
                     let in_html =
                         self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));
                     if cdata && self.params.method != Method::Text && !in_html {
-                        self.cdata_text(&text, out);
+                        self.cdata_text(&text, out)?;
                     } else if raw {
                         self.raw_text(&text, out)?;
                     } else {
-                        self.text(&text, out);
+                        self.text(&text, out)?;
                     }
                 }
                 NodeKind::Comment if self.params.method != Method::Text => {
@@ -925,9 +962,9 @@ impl<'a> Writer<'a> {
             out.push_str("=\"");
             if html && self.params.escape_uri_attributes && is_uri_attribute(element, &lower) {
                 let value = self.params.normalize_nfc.map_or_else(|| value.clone(), |f| f(&value));
-                self.attribute_value(&escape_uri(&value), out);
+                self.attribute_value(&escape_uri(&value), out)?;
             } else {
-                self.attribute_value(&value, out);
+                self.attribute_value(&value, out)?;
             }
             out.push('"');
         }
@@ -962,7 +999,7 @@ impl<'a> Writer<'a> {
                 None => out.push_str(" xmlns"),
             }
             out.push_str("=\"");
-            self.attribute_value(&uri, out);
+            self.attribute_value(&uri, out)?;
             out.push('"');
         }
         let html = self.is_html_element(node);
@@ -1004,7 +1041,7 @@ impl<'a> Writer<'a> {
             let prefix = name.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
             out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
             let media = self.params.media_type.as_deref().unwrap_or("text/html");
-            self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out);
+            self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out)?;
             out.push_str(if self.params.method == Method::Html { "\">" } else { "\" />" });
         }
         stack.push(Step::Close(name, depth, indented && !children.is_empty()));

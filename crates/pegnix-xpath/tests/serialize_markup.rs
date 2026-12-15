@@ -167,3 +167,45 @@ fn regex_details() {
     assert_eval("matches('\u{3F4}', '\u{3D1}', 'i')", "false");
     assert_eval("matches('\u{3F4}', '\u{3B8}', 'i')", "true");
 }
+
+#[test]
+fn controls_and_versions() {
+    let xml = |options: &str| format!("serialize(parse-xml('<?xml version=\"1.1\"?><a b=\"&#2;\">&#1;</a>'){options})");
+    let code = "SERE0006";
+    // XML 1.0 cannot have them (§5), not even as references.
+    assert_error(&xml(""), code);
+    assert_error(&xml(", map{'method': 'xhtml'}"), code);
+    assert_error(&xml(", map{'method': 'adaptive'}"), code);
+    assert_error(&xml(", map{'cdata-section-elements': xs:QName('a')}"), code);
+    let expected = "<a b=\"&#x2;\">&#x1;</a>";
+    assert_eval(&xml(", map{'version': '1.1'}"), expected);
+    assert_eval(&xml(", map{'version': '1.1', 'cdata-section-elements': xs:QName('a')}"), expected);
+    assert_eval(
+        "string-to-codepoints(serialize(parse-xml('<?xml version=\"1.1\"?><a>&#1;</a>'), map{'method': 'text'}))",
+        "1",
+    );
+    // Comments have no references.
+    let comment = "parse-xml('<a><!--' || codepoints-to-string(127) || '--></a>')";
+    assert_eval(&format!("string-length(serialize({comment}))"), "15");
+    assert_error(&format!("serialize({comment}, map{{'version': '1.1'}})"), code);
+    // HTML 4 has no controls (§7.3), and HTML 5 takes references.
+    assert_error("serialize(codepoints-to-string(133), map{'method': 'html', 'html-version': 4.0})", "SERE0014");
+    assert_eval("serialize(codepoints-to-string(133), map{'method': 'html', 'html-version': 5.0})", "&#x85;");
+}
+
+#[test]
+fn undeclared_prefixes() {
+    let call = |options: &str| {
+        format!(
+            "serialize(parse-xml('<?xml version=\"1.1\"?><a xmlns:p=\"urn:p\"><b xmlns:p=\"\"/></a>'), map{{{options}}})"
+        )
+    };
+    assert_eval(&call(""), "<a xmlns:p=\"urn:p\"><b/></a>");
+    assert_eval(&call("'version': '1.1'"), "<a xmlns:p=\"urn:p\"><b/></a>");
+    let undeclared = "<a xmlns:p=\"urn:p\"><b xmlns:p=\"\"/></a>";
+    assert_eval(&call("'version': '1.1', 'undeclare-prefixes': true()"), undeclared);
+    assert_error(&call("'undeclare-prefixes': true()"), "SEPM0010");
+    let b = "parse-xml('<?xml version=\"1.1\"?><a xmlns:p=\"urn:p\"><b xmlns:p=\"\"/></a>')//b";
+    assert_eval(&format!("in-scope-prefixes({b})"), "xml");
+    assert_eval(&format!("{b}/namespace::*/name()"), "xml");
+}

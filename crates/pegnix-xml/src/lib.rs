@@ -67,14 +67,14 @@ pub fn parse_events(bytes: &[u8], options: &ParseOptions, sink: &mut dyn Sink) -
     let budget = options.budget();
     budget.spend_text(bytes.len())?;
     let text = decode::decode(bytes)?;
-    let text = decode::prepare(&text)?;
-    parser::parse(&text, options, sink, &budget)
+    let (text, version) = decode::prepare(&text, None)?;
+    parser::parse(&text, version, options, sink, &budget)
 }
 
 fn build(text: &str, options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
     budget.spend_text(text.len())?;
-    let text = decode::prepare(text)?;
+    let (text, version) = decode::prepare(text, None)?;
     let mut sink = sink::TreeSink::new(options);
-    parser::parse(&text, options, &mut sink, budget)?;
+    parser::parse(&text, version, options, &mut sink, budget)?;
     sink.finish()
 }
