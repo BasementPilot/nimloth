@@ -6,6 +6,7 @@ mod common;
 
 use common::{assess, bad, doc, lax, no, ok, schema, wrap_t};
 use pegnix_xdm::Node;
+use pegnix_xsd::ValidationOptions;
 
 fn first(node: &Node) -> Node {
     node.children().next().unwrap()
@@ -673,6 +674,59 @@ fn identity_constraints() {
         "<xs:element name='a'><xs:key name='k'><xs:selector xpath='b'/><xs:field xpath='.'/></xs:key><xs:key name='k'><xs:selector xpath='b'/><xs:field xpath='.'/></xs:key></xs:element>",
         "sch-props-correct.2",
     );
+}
+
+/// Identity constraints and assertions in documents with other violations:
+/// independent violations are listed, consequences are not.
+#[test]
+fn constraints_after_violations() {
+    let s = schema(
+        "<xs:element name='r'><xs:complexType><xs:sequence>
+           <xs:element name='k' maxOccurs='unbounded'><xs:complexType><xs:attribute name='id' type='xs:int'/><xs:attribute name='n' type='xs:int'/><xs:assert test='not(@n = 0)'/></xs:complexType></xs:element>
+           <xs:element name='f' type='xs:int' minOccurs='0' maxOccurs='unbounded'/>
+           <xs:element name='e' type='xs:IDREF' minOccurs='0'/>
+         </xs:sequence><xs:assert test='count(k) lt 4'/></xs:complexType>
+         <xs:key name='key'><xs:selector xpath='k'/><xs:field xpath='@id'/></xs:key>
+         <xs:keyref name='kr' refer='key'><xs:selector xpath='f'/><xs:field xpath='.'/></xs:keyref>
+         </xs:element>",
+    );
+    let rules = |text: &str| -> Vec<String> {
+        let v = assess(&s, text);
+        assert!(!v.is_valid());
+        let found = v.violations().iter().map(|v| format!("{} {}", v.rule, v.path)).collect();
+        assert!(v.into_document().is_err());
+        found
+    };
+    let (attribute, content) = ("cvc-attribute.3", "cvc-datatype-valid");
+    let (twice, dangling) = ("cvc-identity-constraint.4", "cvc-identity-constraint.4.3");
+    // All of them at once.
+    assert_eq!(
+        rules("<r><k id='1'/><k id='1'/><k id='2' n='0'/><f>x</f><f>7</f></r>"),
+        [
+            format!("{content} /r/f[1]"),
+            format!("{twice} /r/k[2]"),
+            format!("{dangling} /r/f[2]"),
+            "cvc-assertion /r/k[3]".to_owned()
+        ]
+    );
+    // The key that is not valid could be the one referred to. It is not
+    // missing, and the assertions of the elements around it say nothing.
+    assert_eq!(
+        rules("<r><k id='x' n='0'/><k id='1'/><k id='1'/><k id='3'/><f>7</f></r>"),
+        [format!("{attribute} /r/k[1]"), format!("{twice} /r/k[3]")]
+    );
+    // An element that is not allowed, with and without a declaration.
+    assert_eq!(rules("<r><k id='1'/><f>1</f><k id='2'/><f>3</f></r>"), ["cvc-complex-type.2.4 /r/k[2]"]);
+    assert_eq!(rules("<r><k id='1'/><x/><f>3</f></r>"), ["cvc-complex-type.2.4 /r/x"]);
+    // A reference to no ID does not change what the elements contain.
+    assert_eq!(rules("<r><k id='1'/><f>3</f><e>a</e></r>"), ["cvc-id.1 /r/e".to_owned(), format!("{dangling} /r/f")]);
+    // Content that is not looked at may have the keys.
+    assert_eq!(rules("<r><k id='1'><k id='3'/></k><f>3</f></r>"), ["cvc-complex-type.2.1 /r/k"]);
+
+    // With the maximum reached, nothing else is looked for.
+    let options = ValidationOptions { max_violations: 1, ..ValidationOptions::default() };
+    let v = s.assess(&doc("<r><k id='x'/><k id='1'/><k id='1'/></r>"), &options).unwrap();
+    assert_eq!(v.violations().len(), 1);
 }
 
 #[test]

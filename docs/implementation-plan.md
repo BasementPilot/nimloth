@@ -63,8 +63,7 @@ vectors, but the first items are computed without the rest, ADR 0021).
 | F2 | Documents in Shift_JIS, EUC-JP, GB18030 and the like | Needs large tables, and so data files from the maintainer. All encodings with one byte for a character are done |
 | F3 | Other languages in `format-*` | With the CLDR files in `target/` and `tools/unicode-gen`. The maintainer chooses the languages |
 | F4 | Defaulted QNames whose prefix means something else in the document | XSD 1.1 does not say what to do. Another prefix could be chosen for the value |
-| F5 | Identity constraints and assertions only for documents that are valid otherwise | Could list more violations at once; the verdict does not change |
 
 ### Suggested order
 
-F2 and F5 first, then F1. F3 and F4 need a decision of the maintainer.
+F1 first. F2 needs data files, F3 and F4 a decision of the maintainer.

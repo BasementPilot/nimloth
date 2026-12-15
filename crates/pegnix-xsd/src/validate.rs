@@ -5,8 +5,8 @@
 //! constraints and assertions need the typed values of whole subtrees, so
 //! they run on the finished copy, and only if everything else is valid.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -89,8 +89,9 @@ impl Validation {
     }
 
     /// What is wrong with the document. Violations of identity constraints
-    /// and assertions are only looked for in documents that are valid
-    /// otherwise.
+    /// and assertions come last. Those that could be mere consequences of
+    /// others are left out: assertions of elements that contain other
+    /// violations, and references to keys in such elements.
     pub fn violations(&self) -> &[Violation] {
         &self.violations
     }
@@ -199,6 +200,38 @@ struct Validator<'a> {
     constraints: Vec<(NodeHandle, ElementId, Node)>,
     /// Elements declared nillable.
     nillable: Vec<NodeHandle>,
+    /// Elements of the document with violations, and their ancestors once
+    /// the elements were closed.
+    broken: HashSet<Node>,
+    damage: Damage,
+}
+
+/// What violations leave open for identity constraints and assertions.
+#[derive(Default)]
+struct Damage {
+    /// Elements that contain violations.
+    elements: Vec<NodeHandle>,
+    /// Whether there are elements whose declaration or type is not known
+    /// because of a violation, so that keys in them may be missing.
+    unassessed: bool,
+}
+
+/// Violations after which it is still known how to assess the content.
+fn is_local(rule: &str) -> bool {
+    matches!(
+        rule,
+        "cvc-attribute.3"
+            | "cvc-au"
+            | "cvc-complex-type.2.3"
+            | "cvc-complex-type.2.4"
+            | "cvc-complex-type.3.2.2"
+            | "cvc-complex-type.4"
+            | "cvc-datatype-valid"
+            | "cvc-elt.5.2.2"
+            | "cvc-id.1"
+            | "cvc-id.2"
+            | "cvc-simple-type.3"
+    )
 }
 
 /// Splits errors about a value from failures of the processor.
@@ -219,6 +252,8 @@ pub(crate) fn validate(schema: &Components, document: &Document, options: &Valid
         assertions: Vec::new(),
         constraints: Vec::new(),
         nillable: Vec::new(),
+        broken: HashSet::new(),
+        damage: Damage::default(),
     };
     if let Some(uri) = document.document_uri() {
         v.builder.set_document_uri(uri);
@@ -230,23 +265,36 @@ pub(crate) fn validate(schema: &Components, document: &Document, options: &Valid
         v.builder.unparsed_entity(entity);
     }
     v.run()?;
+    // Then the copy is not complete.
+    let stopped = v.is_full();
     v.check_ids();
     // Reports what `resolve_prefix` left to the next step.
     budget.spend(1)?;
-    let Validator { builder, mut violations, assertions, constraints, nillable, .. } = v;
-    if !violations.is_empty() {
+    let Validator { builder, mut violations, assertions, constraints, nillable, damage, .. } = v;
+    if stopped || (!violations.is_empty() && assertions.is_empty() && constraints.is_empty()) {
         return Ok(Validation { document: None, violations });
     }
     let typed = builder.finish()?;
-    let mut post = PostCheck { schema, typed: &typed, violations: &mut violations, options, budget: &budget };
+    let mut post = PostCheck {
+        schema,
+        typed: &typed,
+        violations: &mut violations,
+        options,
+        budget: &budget,
+        damaged: damage.elements.iter().filter_map(|h| typed.node(*h)).collect(),
+        unassessed: damage.unassessed,
+        incomplete: HashSet::new(),
+    };
     post.identity_constraints(&constraints, &nillable)?;
     post.assertions(&assertions)?;
     budget.spend(1)?;
-    Ok(Validation { document: Some(typed), violations })
+    Ok(Validation { document: violations.is_empty().then_some(typed), violations })
 }
 
 impl Validator<'_> {
     fn report(&mut self, rule: &'static str, message: impl Into<String>, node: &Node) {
+        self.broken.insert(node.clone());
+        self.damage.unassessed |= !is_local(rule);
         if self.violations.len() < self.options.max_violations.max(1) {
             self.violations.push(Violation { rule, message: message.into(), path: path_of(node) });
         }
@@ -396,7 +444,9 @@ impl Validator<'_> {
                 let local = parent_type
                     .and_then(|t| self.schema.type_def(t).complex())
                     .and_then(|c| c.local_elements.get(&name).copied());
-                (local.or(global), Process::Lax)
+                let declaration = local.or(global);
+                self.damage.unassessed |= declaration.is_none();
+                (declaration, Process::Lax)
             }
         };
         let specified = self.instance_type(node);
@@ -880,6 +930,10 @@ impl Validator<'_> {
             }
         }
         self.builder.end_element()?;
+        if self.broken.contains(&node) {
+            self.damage.elements.push(handle);
+            self.broken.extend(node.parent());
+        }
         if let Some(id) = declaration.filter(|d| !schema.element(*d).constraints.is_empty()) {
             self.constraints.push((handle, id, node));
         }
@@ -972,6 +1026,12 @@ struct PostCheck<'a> {
     violations: &'a mut Vec<Violation>,
     options: &'a ValidationOptions,
     budget: &'a WorkBudget,
+    /// Elements that contain violations found before.
+    damaged: HashSet<Node>,
+    /// See [`Damage::unassessed`].
+    unassessed: bool,
+    /// Constraints with nodes whose key sequence is not known.
+    incomplete: HashSet<u32>,
 }
 
 /// The key sequences known at an element, for each constraint that a
@@ -1047,7 +1107,7 @@ impl PostCheck<'_> {
         nillable: &[NodeHandle],
     ) -> Result<()> {
         let schema = self.schema;
-        let referenced: std::collections::HashSet<u32> = schema
+        let referenced: HashSet<u32> = schema
             .constraints
             .iter()
             .filter_map(|c| match c.kind {
@@ -1055,7 +1115,7 @@ impl PostCheck<'_> {
                 _ => None,
             })
             .collect();
-        let nillable: std::collections::HashSet<Node> = nillable.iter().filter_map(|h| self.typed.node(*h)).collect();
+        let nillable: HashSet<Node> = nillable.iter().filter_map(|h| self.typed.node(*h)).collect();
         // Tables of elements whose parents were not visited yet.
         let mut open: Vec<(Node, Tables)> = Vec::new();
         for (handle, declaration, _) in elements {
@@ -1067,7 +1127,10 @@ impl PostCheck<'_> {
             let mut keyrefs = Vec::new();
             for id in constraints {
                 let constraint = &schema.constraints[id.index()];
-                let keys = self.key_sequences(&element, constraint, &nillable)?;
+                let (keys, complete) = self.key_sequences(&element, constraint, &nillable)?;
+                if !complete {
+                    self.incomplete.insert(id.0);
+                }
                 if let identity::ConstraintKind::Keyref(key) = constraint.kind {
                     keyrefs.push((constraint, key, keys));
                     continue;
@@ -1089,6 +1152,9 @@ impl PostCheck<'_> {
                 }
             }
             for (constraint, key, values) in keyrefs {
+                if self.unassessed || self.incomplete.contains(&key.0) {
+                    continue;
+                }
                 for (node, value) in values {
                     if !tables.get(&key.0).is_some_and(|t| t.contains_key(&value)) {
                         let message = format!("no key matches the reference {}", constraint.name.readable());
@@ -1103,18 +1169,24 @@ impl PostCheck<'_> {
         Ok(())
     }
 
-    /// The qualified node set with the key sequence of each node.
+    /// The qualified node set with the key sequence of each node, and
+    /// whether those of all nodes are known.
     fn key_sequences(
         &mut self,
         element: &Node,
         constraint: &identity::Constraint,
-        nillable: &std::collections::HashSet<Node>,
-    ) -> Result<Vec<(Node, String)>> {
+        nillable: &HashSet<Node>,
+    ) -> Result<(Vec<(Node, String)>, bool)> {
         let is_key = constraint.kind == identity::ConstraintKind::Key;
         let name = constraint.name.readable();
         let mut out = Vec::new();
+        let mut complete = true;
         for target in identity::select(&constraint.selector, element, self.budget)? {
             if is_skipped(&target) {
+                continue;
+            }
+            if self.damaged.contains(&target) {
+                complete = false;
                 continue;
             }
             let mut sequence = Some(String::new());
@@ -1126,8 +1198,10 @@ impl PostCheck<'_> {
                     }
                     let is_simple = node.type_annotation().is_some_and(|t| t.text_type().is_some());
                     if !is_simple || value.is_some() {
-                        let message = format!("field {} of {name} does not select a single simple value", i + 1);
-                        self.report("cvc-identity-constraint.3", message, &target);
+                        if !self.unassessed {
+                            let message = format!("field {} of {name} does not select a single simple value", i + 1);
+                            self.report("cvc-identity-constraint.3", message, &target);
+                        }
                         sequence = None;
                         break;
                     }
@@ -1142,7 +1216,7 @@ impl PostCheck<'_> {
                 match (value, &mut sequence) {
                     (Some(v), Some(s)) => s.push_str(&format!("{}:{v}", v.len())),
                     (None, Some(_)) => {
-                        if is_key {
+                        if is_key && !self.unassessed {
                             let message = format!("field {} of the key {name} has no value", i + 1);
                             self.report("cvc-identity-constraint.4.2.1", message, &target);
                         }
@@ -1158,7 +1232,7 @@ impl PostCheck<'_> {
                 out.push((target, s));
             }
         }
-        Ok(out)
+        Ok((out, complete))
     }
 
     /// Assertion Satisfied (§3.13.4.1).
@@ -1167,6 +1241,9 @@ impl PostCheck<'_> {
             let (Some(node), Some(complex)) = (self.typed.node(*handle), self.schema.type_def(*ty).complex()) else {
                 continue;
             };
+            if self.damaged.contains(&node) {
+                continue;
+            }
             let tree = copy_typed(&node, self.budget)?;
             let is_simple = matches!(complex.content, ContentType::Simple(_));
             let value = if is_simple && !node.is_nilled() { node.typed_value_within(self.budget)? } else { Vec::new() };

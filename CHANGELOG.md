@@ -9,6 +9,10 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   windows-874, windows-1250 to 1258, KOI8-R, KOI8-U, TIS-620 and the code pages
   437, 850, 852 and 866.
 
+### Changed (validation)
+- Violations of identity constraints and assertions are also listed for
+  documents with other violations, unless they could be consequences of them.
+
 ### Added (serialization)
 - `normalization-form` with the value `fully-normalized` (`SERE0012` if a text or
   a name begins with a composing character).

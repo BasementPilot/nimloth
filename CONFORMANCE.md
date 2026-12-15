@@ -104,7 +104,6 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than German, English, French, Italian and Spanish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | F3 |
 | A defaulted `xs:QName` or `xs:NOTATION` value whose prefix means something else in the document | `PGNX0002` in validation | Left open by XSD 1.1 | F4 |
-| Identity constraints and assertions of documents that are invalid otherwise | Not evaluated; their violations are missing from the list | The verdict is right | F5 |
 | Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | E |
 | `fn:transform`, `fn:load-xquery-module` | `FOXT0004`, `FOQM0006` | Yes, optional | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | E |
@@ -165,8 +164,10 @@ automaton, and the schema reader with the schema for schema documents.
   `ref`; the schema reader follows the prose, which allows both.
 - Validation starts at the document element, which needs a global
   declaration (`RootMode::Strict`) or may lack one (`RootMode::Lax`).
-- Identity constraints and assertions are only evaluated for documents that
-  are valid otherwise.
+- In documents with other violations, only those violations of identity
+  constraints and assertions are listed that are no mere consequences:
+  assertions of elements that contain other violations are not evaluated, nor
+  are keys in such elements, and references to them are not reported.
 - An extension that adds back what a restriction removed
   (`cos-ct-extends.1.5`) is checked against the most general extension of the
   first type of the derivation, as the rule only asks whether there is one.
