@@ -48,6 +48,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pegnix-unicode-gen"
+version = "0.1.0"
+
+[[package]]
 name = "pegnix-xdm"
 version = "0.1.0"
 

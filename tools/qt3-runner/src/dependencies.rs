@@ -38,13 +38,15 @@ pub fn check(node: &Node) -> Result<(), Reason> {
             "xsd-version" => value == "1.1",
             "language" => value.starts_with("en"),
             "default-language" => value.starts_with("en"),
+            // Pegnix implements NFC, NFD, NFKC and NFKD.
+            "unicode-normalization-form" => matches!(value.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD"),
+            // Tests pinned to an older Unicode version do not apply.
+            "unicode-version" => pegnix::UNICODE_VERSION.starts_with(&format!("{value}.")),
             "limits"
             | "calendar"
             | "format-integer-sequence"
-            | "unicode-normalization-form"
             | "collection-stability"
             | "directory-as-collection-uri"
-            | "unicode-version"
             | "sax-dtd" => false,
             _ => true,
         };

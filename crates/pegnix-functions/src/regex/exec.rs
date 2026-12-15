@@ -1,0 +1,234 @@
+//! A backtracking matcher with an explicit stack. Without back-references
+//! it memoizes visited (instruction, position) states, which bounds the
+//! work by the program size times the input length.
+
+use pegnix_xdm::{Error, Result};
+
+use super::charset::case_variants;
+use super::program::{Inst, Program};
+
+/// Maximum number of steps of one search without memoization.
+const MAX_STEPS: u64 = 200_000_000;
+/// Maximum size of the memoization bit set.
+const MAX_MEMO_BITS: usize = 1 << 28;
+
+enum Job {
+    Try(usize, usize),
+    RestoreSlot(usize, usize),
+    RestoreRegister(usize, usize),
+    RestoreCounter(usize, u32),
+}
+
+const NONE: usize = usize::MAX;
+
+pub(crate) struct Machine<'a> {
+    pub(crate) program: &'a Program,
+    pub(crate) groups: usize,
+    pub(crate) case_insensitive: bool,
+    pub(crate) memoize: bool,
+}
+
+impl Machine<'_> {
+    fn set_matches(&self, set: usize, c: char) -> bool {
+        // Case-insensitive sets are closed under case mapping when compiled.
+        self.program.sets.get(set).is_some_and(|s| s.contains(c))
+    }
+
+    fn chars_equal(&self, a: char, b: char) -> bool {
+        a == b || (self.case_insensitive && case_variants(a).iter().any(|v| case_variants(b).contains(v)))
+    }
+
+    /// Searches `input` from `start`; returns the capture slots of the
+    /// leftmost match (`2 * groups + 2` positions, `None` when unset).
+    pub(crate) fn search(&self, input: &[char], start: usize) -> Result<Option<Vec<Option<usize>>>> {
+        let insts = &self.program.insts;
+        let width = input.len() - start + 1;
+        let memo_bits = insts.len().saturating_mul(width);
+        let mut visited =
+            if self.memoize && memo_bits <= MAX_MEMO_BITS { Some(vec![0u64; memo_bits.div_ceil(64)]) } else { None };
+        let mut slots = vec![NONE; 2 * self.groups + 2];
+        let mut registers = vec![NONE; self.program.registers];
+        let mut counters = vec![0u32; self.program.counters];
+        let mut stack = vec![Job::Try(0, start)];
+        let mut steps: u64 = 0;
+        while let Some(job) = stack.pop() {
+            let (mut pc, mut pos) = match job {
+                Job::Try(pc, pos) => (pc, pos),
+                Job::RestoreSlot(s, v) => {
+                    if let Some(slot) = slots.get_mut(s) {
+                        *slot = v;
+                    }
+                    continue;
+                }
+                Job::RestoreRegister(r, v) => {
+                    if let Some(reg) = registers.get_mut(r) {
+                        *reg = v;
+                    }
+                    continue;
+                }
+                Job::RestoreCounter(c, v) => {
+                    if let Some(counter) = counters.get_mut(c) {
+                        *counter = v;
+                    }
+                    continue;
+                }
+            };
+            loop {
+                if let Some(bits) = visited.as_mut() {
+                    let key = pc * width + (pos - start);
+                    let (word, bit) = (key / 64, 1u64 << (key % 64));
+                    match bits.get_mut(word) {
+                        Some(w) if *w & bit != 0 => break,
+                        Some(w) => *w |= bit,
+                        None => break,
+                    }
+                } else {
+                    steps += 1;
+                    if steps > MAX_STEPS {
+                        return Err(Error::dynamic_limit("regular expression matching takes too many steps"));
+                    }
+                }
+                let Some(inst) = insts.get(pc) else { break };
+                match inst {
+                    Inst::Set(set) => match input.get(pos) {
+                        Some(c) if self.set_matches(*set, *c) => {
+                            pc += 1;
+                            pos += 1;
+                        }
+                        _ => break,
+                    },
+                    Inst::Dot => match input.get(pos) {
+                        Some(c) if *c != '\n' && *c != '\r' => {
+                            pc += 1;
+                            pos += 1;
+                        }
+                        _ => break,
+                    },
+                    Inst::Any => {
+                        if pos < input.len() {
+                            pc += 1;
+                            pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    Inst::Split(a, b) => {
+                        stack.push(Job::Try(*b, pos));
+                        pc = *a;
+                    }
+                    Inst::Jmp(a) => pc = *a,
+                    Inst::Save(s) => {
+                        let old = slots.get(*s).copied().unwrap_or(NONE);
+                        stack.push(Job::RestoreSlot(*s, old));
+                        if let Some(slot) = slots.get_mut(*s) {
+                            *slot = pos;
+                        }
+                        pc += 1;
+                    }
+                    Inst::Mark(r) => {
+                        let old = registers.get(*r).copied().unwrap_or(NONE);
+                        stack.push(Job::RestoreRegister(*r, old));
+                        if let Some(reg) = registers.get_mut(*r) {
+                            *reg = pos;
+                        }
+                        pc += 1;
+                    }
+                    Inst::Check(r) => {
+                        if registers.get(*r).copied() == Some(pos) {
+                            break;
+                        }
+                        pc += 1;
+                    }
+                    Inst::Start => {
+                        if pos != 0 {
+                            break;
+                        }
+                        pc += 1;
+                    }
+                    Inst::End => {
+                        if pos != input.len() {
+                            break;
+                        }
+                        pc += 1;
+                    }
+                    Inst::LineStart => {
+                        // After a newline, except one that ends the input.
+                        if pos != 0 && (pos == input.len() || input.get(pos - 1) != Some(&'\n')) {
+                            break;
+                        }
+                        pc += 1;
+                    }
+                    Inst::LineEnd => {
+                        if pos != input.len() && input.get(pos) != Some(&'\n') {
+                            break;
+                        }
+                        pc += 1;
+                    }
+                    Inst::Backref(g) => {
+                        let (s, e) = (slots.get(2 * g).copied(), slots.get(2 * g + 1).copied());
+                        match (s, e) {
+                            (Some(s), Some(e)) if s != NONE && e != NONE && s <= e => {
+                                let len = e - s;
+                                let ok = input.get(pos..pos + len).is_some_and(|actual| {
+                                    actual.iter().zip(&input[s..e]).all(|(a, b)| self.chars_equal(*a, *b))
+                                });
+                                if !ok {
+                                    break;
+                                }
+                                pos += len;
+                            }
+                            // A group that has not matched matches the empty string.
+                            _ => {}
+                        }
+                        pc += 1;
+                    }
+                    Inst::CountInit(c) => {
+                        let old = counters.get(*c).copied().unwrap_or(0);
+                        stack.push(Job::RestoreCounter(*c, old));
+                        if let Some(counter) = counters.get_mut(*c) {
+                            *counter = 0;
+                        }
+                        pc += 1;
+                    }
+                    Inst::Loop { counter, min, max, greedy, exit } => {
+                        let k = counters.get(*counter).copied().unwrap_or(0);
+                        if k < *min {
+                            pc += 1;
+                        } else if max.is_some_and(|m| k >= m) {
+                            pc = *exit;
+                        } else if *greedy {
+                            stack.push(Job::Try(*exit, pos));
+                            pc += 1;
+                        } else {
+                            stack.push(Job::Try(pc + 1, pos));
+                            pc = *exit;
+                        }
+                    }
+                    Inst::Increment { counter, register, min, head } => {
+                        let k = counters.get(*counter).copied().unwrap_or(0);
+                        let mut next = k.saturating_add(1);
+                        if let Some(r) = register {
+                            if registers.get(*r).copied() == Some(pos) {
+                                // An iteration that consumed nothing: further
+                                // empty iterations can only satisfy the minimum.
+                                if k >= *min {
+                                    break;
+                                }
+                                next = *min;
+                            }
+                        }
+                        stack.push(Job::RestoreCounter(*counter, k));
+                        if let Some(c) = counters.get_mut(*counter) {
+                            *c = next;
+                        }
+                        pc = *head;
+                    }
+                    Inst::Match => {
+                        return Ok(Some(slots.iter().map(|s| if *s == NONE { None } else { Some(*s) }).collect()));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}

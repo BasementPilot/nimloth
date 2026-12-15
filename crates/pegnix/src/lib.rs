@@ -52,6 +52,8 @@ mod document;
 mod xpath;
 
 pub use document::Document;
+/// The Unicode version of Pegnix's character property tables.
+pub use pegnix_functions::UNICODE_VERSION;
 pub use pegnix_xdm::atomic::{DateTime, Duration};
 pub use pegnix_xdm::node::Axis;
 pub use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};

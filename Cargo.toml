@@ -11,6 +11,7 @@ members = [
     "tools/qt3-runner",
     "tools/bench",
     "tools/fuzz",
+    "tools/unicode-gen",
 ]
 
 [workspace.package]
