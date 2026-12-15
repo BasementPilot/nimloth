@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::format::{format_double, format_float};
-use super::{AtomicType, Decimal, Integer};
+use super::{AtomicType, DateTime, Decimal, Duration, Integer};
 use crate::qname::QName;
 
 /// An XDM atomic value: a value together with its type annotation.
@@ -31,6 +31,12 @@ pub enum AtomicValue {
     Double(f64),
     /// `xs:QName`.
     QName(QName),
+    /// One of the nine date/time types (the tag says which).
+    DateTime(Arc<DateTime>, AtomicType),
+    /// `xs:duration` or one of its subtypes.
+    Duration(Arc<Duration>, AtomicType),
+    /// `xs:hexBinary` or `xs:base64Binary`.
+    Binary(Arc<[u8]>, AtomicType),
 }
 
 impl AtomicValue {
@@ -52,7 +58,11 @@ impl AtomicValue {
     /// The type annotation.
     pub fn atomic_type(&self) -> AtomicType {
         match self {
-            AtomicValue::String(_, t) | AtomicValue::Integer(_, t) => *t,
+            AtomicValue::String(_, t)
+            | AtomicValue::Integer(_, t)
+            | AtomicValue::DateTime(_, t)
+            | AtomicValue::Duration(_, t)
+            | AtomicValue::Binary(_, t) => *t,
             AtomicValue::UntypedAtomic(_) => AtomicType::UntypedAtomic,
             AtomicValue::AnyUri(_) => AtomicType::AnyUri,
             AtomicValue::Boolean(_) => AtomicType::Boolean,
@@ -110,6 +120,10 @@ impl AtomicValue {
             AtomicValue::Float(f) => format_float(*f),
             AtomicValue::Double(d) => format_double(*d),
             AtomicValue::QName(q) => q.lexical(),
+            AtomicValue::DateTime(d, t) => d.format(*t),
+            AtomicValue::Duration(d, t) => d.format(*t),
+            AtomicValue::Binary(b, AtomicType::HexBinary) => super::binary::format_hex(b),
+            AtomicValue::Binary(b, _) => super::binary::format_base64(b),
         }
     }
 }

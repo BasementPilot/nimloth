@@ -5,7 +5,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use pegnix_functions::EvaluationLimits;
-use pegnix_xdm::{Error, Item, QName, Result, Sequence};
+use pegnix_xdm::atomic::DateTime;
+use pegnix_xdm::{Error, Item, PegnixCode, QName, Result, Sequence};
 
 use crate::compile::{self, ir::Ir};
 use crate::eval::{Environment, Evaluator, Focus};
@@ -18,6 +19,8 @@ pub struct DynamicContext {
     context_item: Option<Item>,
     variables: HashMap<QName, Sequence>,
     limits: EvaluationLimits,
+    implicit_timezone: i16,
+    current_date_time: Option<DateTime>,
 }
 
 impl DynamicContext {
@@ -49,6 +52,40 @@ impl DynamicContext {
     /// The evaluation limits.
     pub fn limits(&self) -> &EvaluationLimits {
         &self.limits
+    }
+
+    /// Sets the implicit timezone in minutes east of UTC (default 0, UTC).
+    /// Must be within ±14 hours.
+    pub fn set_implicit_timezone(&mut self, minutes: i16) -> Result<()> {
+        if !(-14 * 60..=14 * 60).contains(&minutes) {
+            return Err(Error::pegnix(PegnixCode::InvalidArgument, format!("invalid implicit timezone {minutes}")));
+        }
+        self.implicit_timezone = minutes;
+        Ok(())
+    }
+
+    /// The implicit timezone in minutes east of UTC.
+    pub fn implicit_timezone(&self) -> i16 {
+        self.implicit_timezone
+    }
+
+    /// Fixes the current date and time (by default the system clock is read
+    /// once at the start of each evaluation).
+    pub fn set_current_date_time(&mut self, value: Option<DateTime>) {
+        self.current_date_time = value;
+    }
+
+    /// The current date and time for an evaluation starting now: the fixed
+    /// value if set, otherwise the system clock in the implicit timezone.
+    fn now(&self) -> Result<DateTime> {
+        if let Some(fixed) = &self.current_date_time {
+            return Ok(fixed.clone());
+        }
+        let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        // Millisecond precision, as is common for current-dateTime().
+        let millis = i128::try_from(since_epoch.as_millis()).unwrap_or(0);
+        let seconds = pegnix_xdm::Decimal::from_parts(millis, 3);
+        DateTime::from_unix_seconds(&seconds, self.implicit_timezone)
     }
 }
 
@@ -115,12 +152,15 @@ impl CompiledExpression {
                 }
             }
         }
+        let now = context.now()?;
         let env = Environment {
             externals: &externals,
             limits: &context.limits,
             namespaces: &self.namespaces,
             default_element_namespace: self.default_element_namespace.as_deref(),
             base_uri: self.base_uri.as_deref(),
+            implicit_timezone: context.implicit_timezone,
+            current_date_time: &now,
         };
         let focus = context.context_item.clone().map(|item| Focus { item, position: 1, size: 1 });
         Evaluator::new(&env, self.slots).eval(&self.ir, focus.as_ref()).map_err(|e| e.locate(&self.source))

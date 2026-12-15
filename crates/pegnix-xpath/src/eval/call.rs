@@ -13,6 +13,8 @@ struct CallContext<'a> {
     focus: Option<&'a Focus>,
     limits: &'a EvaluationLimits,
     base_uri: Option<&'a str>,
+    implicit_timezone: i16,
+    current_date_time: &'a pegnix_xdm::atomic::DateTime,
 }
 
 impl FunctionContext for CallContext<'_> {
@@ -38,6 +40,14 @@ impl FunctionContext for CallContext<'_> {
 
     fn static_base_uri(&self) -> Option<&str> {
         self.base_uri
+    }
+
+    fn implicit_timezone(&self) -> i16 {
+        self.implicit_timezone
+    }
+
+    fn current_date_time(&self) -> &pegnix_xdm::atomic::DateTime {
+        self.current_date_time
     }
 }
 
@@ -65,7 +75,13 @@ impl Evaluator<'_> {
             };
             values.push(converted);
         }
-        let mut context = CallContext { focus, limits: self.env.limits, base_uri: self.env.base_uri };
+        let mut context = CallContext {
+            focus,
+            limits: self.env.limits,
+            base_uri: self.env.base_uri,
+            implicit_timezone: self.env.implicit_timezone,
+            current_date_time: self.env.current_date_time,
+        };
         function.invoke(&mut context, &values)
     }
 }

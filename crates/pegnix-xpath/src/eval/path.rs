@@ -82,7 +82,7 @@ impl Evaluator<'_> {
     fn predicate_truth(value: &Sequence, position: usize) -> Result<bool> {
         if let [Item::Atomic(a)] = value.as_slice() {
             if a.is_numeric() {
-                return value_compare(a, &AtomicValue::from(position), ComparisonOp::Eq);
+                return value_compare(a, &AtomicValue::from(position), ComparisonOp::Eq, 0);
             }
         }
         value.effective_boolean_value()

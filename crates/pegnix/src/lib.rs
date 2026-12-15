@@ -52,6 +52,7 @@ mod document;
 mod xpath;
 
 pub use document::Document;
+pub use pegnix_xdm::atomic::{DateTime, Duration};
 pub use pegnix_xdm::node::Axis;
 pub use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};
 pub use pegnix_xdm::{

@@ -93,7 +93,7 @@ enum GroupKey {
     Name(Option<String>, String),
 }
 
-fn group_key(v: &AtomicValue) -> GroupKey {
+fn group_key(v: &AtomicValue, tz: i16) -> GroupKey {
     if let Some(f) = v.to_f64() {
         let f = if f.is_nan() {
             f64::NAN
@@ -107,18 +107,22 @@ fn group_key(v: &AtomicValue) -> GroupKey {
     match v {
         AtomicValue::Boolean(b) => GroupKey::Boolean(*b),
         AtomicValue::QName(q) => GroupKey::Name(q.namespace().map(str::to_owned), q.local_name().to_owned()),
+        // Equal instants may be written with different timezones.
+        AtomicValue::DateTime(d, _) => GroupKey::Text(d.timeline(tz).to_string()),
+        AtomicValue::Duration(d, _) => GroupKey::Text(format!("{}:{}", d.months(), d.seconds())),
         other => GroupKey::Text(other.string_value()),
     }
 }
 
 fn fn_distinct_values(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     check_collation(ctx, a.get(1))?;
+    let tz = ctx.implicit_timezone();
     let mut buckets: std::collections::HashMap<GroupKey, Vec<usize>> = std::collections::HashMap::new();
     let mut kept: Vec<AtomicValue> = Vec::new();
     for item in a[0].iter() {
         if let Item::Atomic(v) = item {
-            let bucket = buckets.entry(group_key(v)).or_default();
-            if !bucket.iter().any(|&i| values_equal_for_grouping(&kept[i], v)) {
+            let bucket = buckets.entry(group_key(v, tz)).or_default();
+            if !bucket.iter().any(|&i| values_equal_for_grouping(&kept[i], v, tz)) {
                 bucket.push(kept.len());
                 kept.push(v.clone());
             }
@@ -129,6 +133,7 @@ fn fn_distinct_values(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<S
 
 fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     check_collation(ctx, a.get(2))?;
+    let tz = ctx.implicit_timezone();
     let Some(search) = opt_atomic(&a[1]) else {
         return Ok(Sequence::empty());
     };
@@ -137,7 +142,7 @@ fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
         .enumerate()
         .filter(|(_, item)| {
             // NaN is not equal to itself for fn:index-of (it uses `eq`).
-            item.as_atomic().is_some_and(|v| !v.is_nan() && values_equal_for_grouping(v, search))
+            item.as_atomic().is_some_and(|v| !v.is_nan() && values_equal_for_grouping(v, search, tz))
         })
         .map(|(i, _)| Item::Atomic(AtomicValue::from(i + 1)))
         .collect())
@@ -145,17 +150,17 @@ fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
 
 fn fn_deep_equal(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     check_collation(ctx, a.get(2))?;
-    Ok(Sequence::from(sequences_deep_equal(&a[0], &a[1])))
+    Ok(Sequence::from(sequences_deep_equal(&a[0], &a[1], ctx.implicit_timezone())))
 }
 
 /// `fn:deep-equal` on two sequences (F&O 3.1 §14.2.3).
-pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence) -> bool {
-    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| items_deep_equal(x, y))
+pub(crate) fn sequences_deep_equal(a: &Sequence, b: &Sequence, tz: i16) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| items_deep_equal(x, y, tz))
 }
 
-fn items_deep_equal(a: &Item, b: &Item) -> bool {
+fn items_deep_equal(a: &Item, b: &Item, tz: i16) -> bool {
     match (a, b) {
-        (Item::Atomic(x), Item::Atomic(y)) => values_equal_for_grouping(x, y),
+        (Item::Atomic(x), Item::Atomic(y)) => values_equal_for_grouping(x, y, tz),
         (Item::Node(x), Item::Node(y)) => nodes_deep_equal(x, y),
         _ => false,
     }

@@ -51,6 +51,9 @@ pub enum CastTarget {
     Numeric,
     /// The union type `xs:error`, which has no members.
     Error,
+    /// A built-in list type (`xs:NMTOKENS`, `xs:IDREFS`, `xs:ENTITIES`)
+    /// with the given item type.
+    List(AtomicType),
 }
 
 impl CastTarget {
@@ -60,6 +63,7 @@ impl CastTarget {
             CastTarget::Atomic(t) => format!("xs:{}", t.local_name()),
             CastTarget::Numeric => "xs:numeric".to_owned(),
             CastTarget::Error => "xs:error".to_owned(),
+            CastTarget::List(item) => format!("xs:{}S", item.local_name()),
         }
     }
 }

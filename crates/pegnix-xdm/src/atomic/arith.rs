@@ -1,7 +1,9 @@
 //! Arithmetic on numeric atomic values (XPath 3.1 §3.5, F&O 3.1 §4.2).
 
 use super::cast::double_to_integer;
-use super::{AtomicType, AtomicValue, Decimal, Integer};
+use std::sync::Arc;
+
+use super::{AtomicType, AtomicValue, DateTime, Decimal, Duration, Integer};
 use crate::error::{Error, Result};
 
 /// A binary arithmetic operator.
@@ -71,19 +73,23 @@ fn as_integer(v: &AtomicValue) -> Integer {
 fn as_decimal(v: &AtomicValue) -> Result<Decimal> {
     match v {
         AtomicValue::Integer(i, _) => Decimal::from_integer(i).ok_or_else(overflow),
-        AtomicValue::Decimal(d) => Ok(*d),
+        AtomicValue::Decimal(d) => Ok(d.clone()),
         _ => Ok(Decimal::ZERO),
     }
 }
 
 /// Applies a binary arithmetic operator to two atomic operands.
 ///
-/// `xs:untypedAtomic` operands are cast to `xs:double` first. Non-numeric
-/// operands raise `XPTY0004` (date/time and duration arithmetic is not
-/// implemented yet).
-pub fn arithmetic(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue) -> Result<AtomicValue> {
+/// `xs:untypedAtomic` operands are cast to `xs:double` first. Numeric,
+/// duration and date/time operands follow the operator mapping of XPath 3.1
+/// Appendix B.2; `implicit_timezone` (minutes) is used when subtracting
+/// date/time values without a timezone. Other combinations raise `XPTY0004`.
+pub fn arithmetic(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue, implicit_timezone: i16) -> Result<AtomicValue> {
     let a = untyped_to_double(a)?;
     let b = untyped_to_double(b)?;
+    if is_temporal(&a) || is_temporal(&b) {
+        return temporal(op, &a, &b, implicit_timezone);
+    }
     let (la, lb) = match (level(&a), level(&b)) {
         (Some(x), Some(y)) => (x, y),
         _ => {
@@ -201,11 +207,155 @@ pub fn negate(v: &AtomicValue) -> Result<AtomicValue> {
         AtomicValue::Decimal(d) => d.checked_neg().map(AtomicValue::Decimal).ok_or_else(overflow),
         AtomicValue::Float(f) => Ok(AtomicValue::Float(-f)),
         AtomicValue::Double(d) => Ok(AtomicValue::Double(-d)),
+        AtomicValue::Duration(d, t) => {
+            let negated = Duration::new(
+                d.months().checked_neg().ok_or_else(duration_overflow)?,
+                d.seconds().checked_neg().ok_or_else(duration_overflow)?,
+            )?;
+            Ok(duration_value(negated, t))
+        }
         other => Err(Error::new(
             "XPTY0004",
             format!("unary minus is not defined for xs:{}", other.atomic_type().local_name()),
         )),
     }
+}
+
+fn is_temporal(v: &AtomicValue) -> bool {
+    matches!(v, AtomicValue::DateTime(..) | AtomicValue::Duration(..))
+}
+
+fn not_defined(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue) -> Error {
+    Error::new(
+        "XPTY0004",
+        format!(
+            "operator '{}' is not defined for xs:{} and xs:{}",
+            op.symbol(),
+            a.atomic_type().local_name(),
+            b.atomic_type().local_name()
+        ),
+    )
+}
+
+fn duration_overflow() -> Error {
+    Error::new("FODT0002", "duration overflow")
+}
+
+fn duration_value(d: Duration, t: AtomicType) -> AtomicValue {
+    AtomicValue::Duration(Arc::new(d), t)
+}
+
+/// The numeric operand of duration multiplication/division as a decimal
+/// (the operand type is xs:double, F&O §8.4).
+fn factor(v: &AtomicValue) -> Result<Option<f64>> {
+    if !v.is_numeric() {
+        return Ok(None);
+    }
+    let f = v.to_f64().unwrap_or(f64::NAN);
+    if f.is_nan() {
+        return Err(Error::new("FOCA0005", "NaN supplied as a duration factor"));
+    }
+    Ok(Some(f))
+}
+
+fn temporal(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue, tz: i16) -> Result<AtomicValue> {
+    use ArithmeticOp::*;
+    use AtomicType::{DayTimeDuration as Dt, YearMonthDuration as Ym};
+    match (a, b) {
+        (AtomicValue::Duration(x, tx), AtomicValue::Duration(y, ty)) if tx == ty && matches!(tx, Ym | Dt) => match op {
+            Add | Subtract => {
+                let (months, seconds) = if op == Add {
+                    (x.months().checked_add(y.months()), x.seconds().checked_add(y.seconds()))
+                } else {
+                    (x.months().checked_sub(y.months()), x.seconds().checked_sub(y.seconds()))
+                };
+                let d = Duration::new(months.ok_or_else(duration_overflow)?, seconds.ok_or_else(duration_overflow)?)?;
+                Ok(duration_value(d, *tx))
+            }
+            Divide => {
+                let (n, d) = if *tx == Ym {
+                    (Decimal::from_parts(i128::from(x.months()), 0), Decimal::from_parts(i128::from(y.months()), 0))
+                } else {
+                    (x.seconds().clone(), y.seconds().clone())
+                };
+                if d.is_zero() {
+                    return Err(division_by_zero());
+                }
+                n.checked_div(&d).map(AtomicValue::Decimal).ok_or_else(overflow)
+            }
+            _ => Err(not_defined(op, a, b)),
+        },
+        (AtomicValue::Duration(d, t), n) | (n, AtomicValue::Duration(d, t))
+            if matches!(t, Ym | Dt) && n.is_numeric() && (op == Multiply || (op == Divide && std::ptr::eq(n, b))) =>
+        {
+            let Some(f) = factor(n)? else {
+                return Err(not_defined(op, a, b));
+            };
+            scale_duration(d, *t, f, op == Divide)
+        }
+        (AtomicValue::DateTime(x, tx), AtomicValue::DateTime(y, ty))
+            if op == Subtract
+                && family(*tx) == family(*ty)
+                && matches!(family(*tx), AtomicType::DateTime | AtomicType::Date | AtomicType::Time) =>
+        {
+            let seconds = x.timeline(tz).checked_sub(&y.timeline(tz)).ok_or_else(duration_overflow)?;
+            Ok(duration_value(Duration::new(0, seconds)?, Dt))
+        }
+        (AtomicValue::DateTime(x, tx), AtomicValue::Duration(d, td)) if matches!(op, Add | Subtract) => {
+            add_duration(x, *tx, d, *td, op == Subtract)
+                .map_err(|e| if e.is("XPTY0004") { not_defined(op, a, b) } else { e })
+        }
+        (AtomicValue::Duration(d, td), AtomicValue::DateTime(x, tx)) if op == Add => {
+            add_duration(x, *tx, d, *td, false).map_err(|e| if e.is("XPTY0004") { not_defined(op, a, b) } else { e })
+        }
+        _ => Err(not_defined(op, a, b)),
+    }
+}
+
+fn family(t: AtomicType) -> AtomicType {
+    if t == AtomicType::DateTimeStamp { AtomicType::DateTime } else { t }
+}
+
+/// Duration multiplication or division by a double (F&O §8.4.3–8.4.4).
+/// yearMonthDurations round to the nearest month, halves upwards.
+fn scale_duration(d: &Duration, t: AtomicType, f: f64, divide: bool) -> Result<AtomicValue> {
+    if divide && f == 0.0 {
+        return Err(duration_overflow());
+    }
+    if f.is_infinite() {
+        if divide {
+            return Ok(duration_value(Duration::zero(), t));
+        }
+        return Err(duration_overflow());
+    }
+    let factor = Decimal::from_f64(f).ok_or_else(duration_overflow)?;
+    if t == AtomicType::YearMonthDuration {
+        let months = Decimal::from_parts(i128::from(d.months()), 0);
+        let raw = if divide { months.checked_div(&factor) } else { months.checked_mul(&factor) };
+        let rounded = raw.and_then(|m| m.round(0, super::RoundingMode::HalfUp)).ok_or_else(duration_overflow)?;
+        let months = rounded.trunc_to_integer().to_i64().ok_or_else(duration_overflow)?;
+        Ok(duration_value(Duration::new(months, Decimal::ZERO)?, t))
+    } else {
+        let raw = if divide { d.seconds().checked_div(&factor) } else { d.seconds().checked_mul(&factor) };
+        Ok(duration_value(Duration::new(0, raw.ok_or_else(duration_overflow)?)?, t))
+    }
+}
+
+/// Adds (or subtracts) a duration to a date/time value (F&O §9.7).
+fn add_duration(x: &DateTime, tx: AtomicType, d: &Duration, td: AtomicType, subtract: bool) -> Result<AtomicValue> {
+    let result = match (family(tx), td) {
+        (AtomicType::DateTime | AtomicType::Date, AtomicType::YearMonthDuration) => {
+            let months = if subtract { d.months().checked_neg().ok_or_else(duration_overflow)? } else { d.months() };
+            x.add_months(months)?
+        }
+        (AtomicType::DateTime | AtomicType::Date | AtomicType::Time, AtomicType::DayTimeDuration) => {
+            let seconds =
+                if subtract { d.seconds().checked_neg().ok_or_else(duration_overflow)? } else { d.seconds().clone() };
+            x.add_seconds(&seconds)?.project(family(tx))
+        }
+        _ => return Err(Error::new("XPTY0004", "unsupported date/time arithmetic")),
+    };
+    Ok(AtomicValue::DateTime(Arc::new(result), tx))
 }
 
 #[cfg(test)]
@@ -217,7 +367,7 @@ mod tests {
     }
 
     fn eval(op: ArithmeticOp, a: AtomicValue, b: AtomicValue) -> Result<String> {
-        arithmetic(op, &a, &b).map(|v| format!("{}:{}", v.atomic_type().local_name(), v.string_value()))
+        arithmetic(op, &a, &b, 0).map(|v| format!("{}:{}", v.atomic_type().local_name(), v.string_value()))
     }
 
     #[test]
@@ -230,7 +380,7 @@ mod tests {
         assert!(eval(ArithmeticOp::Divide, i(1), i(0)).unwrap_err().is("FOAR0001"));
         assert!(eval(ArithmeticOp::Modulo, i(1), i(0)).unwrap_err().is("FOAR0001"));
         let big = AtomicValue::integer(Integer::from_i128(i128::MAX));
-        assert!(eval(ArithmeticOp::Add, big, i(1)).unwrap_err().is("FOAR0002"));
+        assert_eq!(eval(ArithmeticOp::Add, big, i(1)).unwrap(), "integer:170141183460469231731687303715884105728");
     }
 
     #[test]

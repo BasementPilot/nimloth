@@ -38,10 +38,18 @@ impl Evaluator<'_> {
         };
         let from = self.range_bound(a, focus)?;
         let to = self.range_bound(b, focus)?;
-        Ok(Some(match (from, to) {
-            (Some(from), Some(to)) if from <= to => Some(Bounds { from, to }),
-            _ => None,
-        }))
+        let (Some(from), Some(to)) = (from, to) else {
+            return Ok(Some(None));
+        };
+        if from > to {
+            return Ok(Some(None));
+        }
+        match (from.to_i128(), to.to_i128()) {
+            (Some(from), Some(to)) if to.checked_sub(from).is_some_and(|d| d < i128::MAX) => {
+                Ok(Some(Some(Bounds { from, to })))
+            }
+            _ => Err(pegnix_xdm::Error::dynamic_limit("range bounds exceed implementation limits")),
+        }
     }
 
     /// Materializes a range, enforcing the sequence-length limit.
@@ -170,17 +178,17 @@ fn exists_in_range(op: ComparisonOp, a: &AtomicValue, b: Bounds) -> Result<bool>
     let hi = integer(b.to);
     Ok(match op {
         ComparisonOp::Eq => {
-            value_compare(a, &lo, ComparisonOp::Ge)? && value_compare(a, &hi, ComparisonOp::Le)? && is_integral(a)
+            value_compare(a, &lo, ComparisonOp::Ge, 0)? && value_compare(a, &hi, ComparisonOp::Le, 0)? && is_integral(a)
         }
         ComparisonOp::Ne => {
             // Raises XPTY0004 for incomparable types, like the item-wise rule.
-            let differs_from_lo = value_compare(a, &lo, ComparisonOp::Ne)?;
+            let differs_from_lo = value_compare(a, &lo, ComparisonOp::Ne, 0)?;
             b.from != b.to || differs_from_lo
         }
-        ComparisonOp::Lt => value_compare(a, &hi, ComparisonOp::Lt)?,
-        ComparisonOp::Le => value_compare(a, &hi, ComparisonOp::Le)?,
-        ComparisonOp::Gt => value_compare(a, &lo, ComparisonOp::Gt)?,
-        ComparisonOp::Ge => value_compare(a, &lo, ComparisonOp::Ge)?,
+        ComparisonOp::Lt => value_compare(a, &hi, ComparisonOp::Lt, 0)?,
+        ComparisonOp::Le => value_compare(a, &hi, ComparisonOp::Le, 0)?,
+        ComparisonOp::Gt => value_compare(a, &lo, ComparisonOp::Gt, 0)?,
+        ComparisonOp::Ge => value_compare(a, &lo, ComparisonOp::Ge, 0)?,
     })
 }
 

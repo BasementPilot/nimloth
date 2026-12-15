@@ -4,6 +4,7 @@ mod accessor;
 mod aggregate;
 mod boolean;
 mod context;
+mod datetime;
 mod error;
 mod math;
 mod node;
@@ -28,6 +29,8 @@ pub(crate) fn register_all(library: &mut FunctionLibrary) -> Vec<String> {
     aggregate::register(&mut r);
     boolean::register(&mut r);
     context::register(&mut r);
+    datetime::register(&mut r);
+    datetime::register_parse_ietf_date(&mut r);
     error::register(&mut r);
     math::register(&mut r);
     node::register(&mut r);
@@ -79,6 +82,14 @@ impl Registrar<'_> {
     pub(crate) fn add_focus(&mut self, local: &str, params: &[&str], result: &str, f: NativeFunction) {
         if let Some(sig) = self.build(local, params, result) {
             self.insert(FunctionDefinition::new(sig, f).focus_dependent());
+        }
+    }
+
+    /// Registers a function that reads the dynamic context (clock,
+    /// implicit timezone) but not the focus.
+    pub(crate) fn add_context(&mut self, local: &str, params: &[&str], result: &str, f: NativeFunction) {
+        if let Some(sig) = self.build(local, params, result) {
+            self.insert(FunctionDefinition::new(sig, f).context_dependent());
         }
     }
 

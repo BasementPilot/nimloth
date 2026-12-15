@@ -6,7 +6,7 @@
 
 use std::cmp::Ordering;
 
-use super::{AtomicValue, Decimal};
+use super::{AtomicType, AtomicValue, Decimal, Duration, Integer};
 use crate::error::{Error, Result};
 
 /// A value comparison operator.
@@ -59,50 +59,50 @@ impl ComparisonOp {
     }
 }
 
-enum Num {
-    Integer(i128),
-    Decimal(Decimal),
+enum Num<'a> {
+    Integer(&'a Integer),
+    Decimal(&'a Decimal),
     Float(f32),
     Double(f64),
 }
 
-fn numeric(v: &AtomicValue) -> Option<Num> {
+fn numeric(v: &AtomicValue) -> Option<Num<'_>> {
     Some(match v {
-        AtomicValue::Integer(i, _) => Num::Integer(i.to_i128()?),
-        AtomicValue::Decimal(d) => Num::Decimal(*d),
+        AtomicValue::Integer(i, _) => Num::Integer(i),
+        AtomicValue::Decimal(d) => Num::Decimal(d),
         AtomicValue::Float(f) => Num::Float(*f),
         AtomicValue::Double(d) => Num::Double(*d),
         _ => return None,
     })
 }
 
-fn num_to_f64(n: &Num) -> f64 {
+fn num_to_f64(n: &Num<'_>) -> f64 {
     match n {
-        Num::Integer(i) => *i as f64,
+        Num::Integer(i) => i.to_f64(),
         Num::Decimal(d) => d.to_f64(),
         Num::Float(f) => f64::from(*f),
         Num::Double(d) => *d,
     }
 }
 
-fn num_to_f32(n: &Num) -> f32 {
+fn num_to_f32(n: &Num<'_>) -> f32 {
     match n {
-        Num::Integer(i) => *i as f32,
+        Num::Integer(i) => i.to_f32(),
         Num::Decimal(d) => d.to_f32(),
         Num::Float(f) => *f,
         Num::Double(d) => *d as f32,
     }
 }
 
-fn num_to_decimal(n: &Num) -> Decimal {
+fn num_to_decimal(n: &Num<'_>) -> Decimal {
     match n {
-        Num::Integer(i) => Decimal::from_parts(*i, 0),
-        Num::Decimal(d) => *d,
+        Num::Integer(i) => Decimal::from_integer(i).unwrap_or(Decimal::ZERO),
+        Num::Decimal(d) => (*d).clone(),
         _ => Decimal::ZERO,
     }
 }
 
-fn compare_numbers(a: &Num, b: &Num) -> Option<Ordering> {
+fn compare_numbers(a: &Num<'_>, b: &Num<'_>) -> Option<Ordering> {
     match (a, b) {
         (Num::Double(_), _) | (_, Num::Double(_)) => num_to_f64(a).partial_cmp(&num_to_f64(b)),
         (Num::Float(_), _) | (_, Num::Float(_)) => num_to_f32(a).partial_cmp(&num_to_f32(b)),
@@ -114,10 +114,12 @@ fn compare_numbers(a: &Num, b: &Num) -> Option<Ordering> {
 /// Compares two atomic values that are comparable under value comparison.
 ///
 /// `xs:untypedAtomic` is treated as `xs:string` and `xs:anyURI` is promoted
-/// to `xs:string`. Returns `Ok(None)` when the values are unordered (NaN
-/// operands, or distinct QNames which have no ordering), and `XPTY0004`
-/// when the types are not comparable.
-pub fn compare(a: &AtomicValue, b: &AtomicValue) -> Result<Option<Ordering>> {
+/// to `xs:string`. Date/time values without a timezone are compared using
+/// `implicit_timezone` (minutes). Returns `Ok(None)` when the values are
+/// unordered (NaN operands, unequal values of types that only support
+/// equality such as QNames, gYear or mixed duration subtypes), and
+/// `XPTY0004` when the types are not comparable at all.
+pub fn compare(a: &AtomicValue, b: &AtomicValue, implicit_timezone: i16) -> Result<Option<Ordering>> {
     if let (Some(x), Some(y)) = (numeric(a), numeric(b)) {
         return Ok(compare_numbers(&x, &y));
     }
@@ -127,7 +129,48 @@ pub fn compare(a: &AtomicValue, b: &AtomicValue) -> Result<Option<Ordering>> {
     match (a, b) {
         (AtomicValue::Boolean(x), AtomicValue::Boolean(y)) => Ok(Some(x.cmp(y))),
         (AtomicValue::QName(x), AtomicValue::QName(y)) => Ok(if x == y { Some(Ordering::Equal) } else { None }),
+        (AtomicValue::DateTime(x, tx), AtomicValue::DateTime(y, ty))
+            if date_time_family(*tx) == date_time_family(*ty) =>
+        {
+            let ordering = x.timeline(implicit_timezone).cmp(&y.timeline(implicit_timezone));
+            Ok(if is_ordered_date_time(*tx) || ordering == Ordering::Equal { Some(ordering) } else { None })
+        }
+        (AtomicValue::Duration(x, tx), AtomicValue::Duration(y, ty)) => Ok(compare_durations(x, *tx, y, *ty)),
+        (AtomicValue::Binary(x, tx), AtomicValue::Binary(y, ty)) if tx == ty => Ok(Some(x.cmp(y))),
         _ => Err(incomparable(a, b)),
+    }
+}
+
+/// The primitive date/time type (dateTimeStamp compares as dateTime).
+fn date_time_family(t: AtomicType) -> AtomicType {
+    if t == AtomicType::DateTimeStamp { AtomicType::DateTime } else { t }
+}
+
+/// dateTime, date and time are totally ordered; the Gregorian types only
+/// support equality (F&O §9.4).
+fn is_ordered_date_time(t: AtomicType) -> bool {
+    matches!(t, AtomicType::DateTime | AtomicType::DateTimeStamp | AtomicType::Date | AtomicType::Time)
+}
+
+/// Durations of any subtype compare for equality; only two
+/// yearMonthDurations or two dayTimeDurations are ordered (F&O §8.2).
+fn compare_durations(x: &Duration, tx: AtomicType, y: &Duration, ty: AtomicType) -> Option<Ordering> {
+    match (tx, ty) {
+        (AtomicType::YearMonthDuration, AtomicType::YearMonthDuration) => Some(x.months().cmp(&y.months())),
+        (AtomicType::DayTimeDuration, AtomicType::DayTimeDuration) => Some(x.seconds().cmp(y.seconds())),
+        _ => (x == y).then_some(Ordering::Equal),
+    }
+}
+
+/// Whether ordering comparisons (`lt`, `gt`, ...) are defined for the pair.
+fn supports_ordering(a: &AtomicValue, b: &AtomicValue) -> bool {
+    match (a, b) {
+        (AtomicValue::QName(_), AtomicValue::QName(_)) => false,
+        (AtomicValue::DateTime(_, t), AtomicValue::DateTime(..)) => is_ordered_date_time(*t),
+        (AtomicValue::Duration(_, x), AtomicValue::Duration(_, y)) => {
+            x == y && matches!(x, AtomicType::YearMonthDuration | AtomicType::DayTimeDuration)
+        }
+        _ => true,
     }
 }
 
@@ -139,21 +182,29 @@ fn incomparable(a: &AtomicValue, b: &AtomicValue) -> Error {
 }
 
 /// Performs a value comparison (`eq`, `lt`, ...) on two atomic values.
-pub fn value_compare(a: &AtomicValue, b: &AtomicValue, op: ComparisonOp) -> Result<bool> {
-    if op.is_ordering() && matches!((a, b), (AtomicValue::QName(_), AtomicValue::QName(_))) {
-        return Err(Error::new("XPTY0004", "xs:QName values can only be compared for equality"));
+pub fn value_compare(a: &AtomicValue, b: &AtomicValue, op: ComparisonOp, implicit_timezone: i16) -> Result<bool> {
+    let ordering = compare(a, b, implicit_timezone)?;
+    if op.is_ordering() && !supports_ordering(a, b) {
+        return Err(Error::new(
+            "XPTY0004",
+            format!(
+                "values of type xs:{} and xs:{} can only be compared for equality",
+                a.atomic_type().local_name(),
+                b.atomic_type().local_name()
+            ),
+        ));
     }
-    Ok(op.holds(compare(a, b)?))
+    Ok(op.holds(ordering))
 }
 
 /// Equality used by `fn:distinct-values`, `fn:index-of` and `fn:deep-equal`
 /// (F&O 3.1 §14.2.1): NaN equals NaN and incomparable values are simply
 /// unequal instead of raising an error.
-pub fn values_equal_for_grouping(a: &AtomicValue, b: &AtomicValue) -> bool {
+pub fn values_equal_for_grouping(a: &AtomicValue, b: &AtomicValue, implicit_timezone: i16) -> bool {
     if a.is_nan() && b.is_nan() {
         return true;
     }
-    matches!(compare(a, b), Ok(Some(Ordering::Equal)))
+    matches!(compare(a, b, implicit_timezone), Ok(Some(Ordering::Equal)))
 }
 
 #[cfg(test)]
@@ -168,21 +219,21 @@ mod tests {
     #[test]
     fn numeric_promotion() {
         let half = AtomicValue::Decimal(Decimal::parse("0.5").unwrap());
-        assert!(value_compare(&i(1), &AtomicValue::Double(1.0), ComparisonOp::Eq).unwrap());
-        assert!(value_compare(&half, &AtomicValue::Double(0.5), ComparisonOp::Eq).unwrap());
-        assert!(value_compare(&half, &i(1), ComparisonOp::Lt).unwrap());
+        assert!(value_compare(&i(1), &AtomicValue::Double(1.0), ComparisonOp::Eq, 0).unwrap());
+        assert!(value_compare(&half, &AtomicValue::Double(0.5), ComparisonOp::Eq, 0).unwrap());
+        assert!(value_compare(&half, &i(1), ComparisonOp::Lt, 0).unwrap());
         let nan = AtomicValue::Double(f64::NAN);
-        assert!(!value_compare(&nan, &nan, ComparisonOp::Eq).unwrap());
-        assert!(value_compare(&nan, &nan, ComparisonOp::Ne).unwrap());
-        assert!(values_equal_for_grouping(&nan, &nan));
+        assert!(!value_compare(&nan, &nan, ComparisonOp::Eq, 0).unwrap());
+        assert!(value_compare(&nan, &nan, ComparisonOp::Ne, 0).unwrap());
+        assert!(values_equal_for_grouping(&nan, &nan, 0));
     }
 
     #[test]
     fn strings_and_errors() {
         let a = AtomicValue::string("abc");
         let b = AtomicValue::untyped("abd");
-        assert!(value_compare(&a, &b, ComparisonOp::Lt).unwrap());
-        assert!(value_compare(&a, &i(1), ComparisonOp::Eq).unwrap_err().is("XPTY0004"));
-        assert!(!values_equal_for_grouping(&a, &i(1)));
+        assert!(value_compare(&a, &b, ComparisonOp::Lt, 0).unwrap());
+        assert!(value_compare(&a, &i(1), ComparisonOp::Eq, 0).unwrap_err().is("XPTY0004"));
+        assert!(!values_equal_for_grouping(&a, &i(1), 0));
     }
 }

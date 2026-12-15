@@ -53,13 +53,23 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome) -> Verdict {
     match name.as_str() {
         "any-of" => {
             let mut failures = Vec::new();
+            let mut unsupported = false;
             for a in element_children(assertion) {
                 match evaluate(&a, outcome) {
                     Verdict::Pass => return Verdict::Pass,
-                    Verdict::Fail(m) | Verdict::Unsupported(m) => failures.push(m),
+                    Verdict::Fail(m) => failures.push(m),
+                    Verdict::Unsupported(m) => {
+                        unsupported = true;
+                        failures.push(m);
+                    }
                 }
             }
-            Verdict::Fail(format!("none of: {}", failures.join(" | ")))
+            // If an alternative could not be evaluated, the outcome is unknown.
+            if unsupported {
+                Verdict::Unsupported(format!("any-of with an unsupported alternative: {}", failures.join(" | ")))
+            } else {
+                Verdict::Fail(format!("none of: {}", failures.join(" | ")))
+            }
         }
         "all-of" => {
             for a in element_children(assertion) {

@@ -10,15 +10,18 @@ Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | Tests |
 |---|---|
-| Passed | 10,227 |
+| Passed | 15,723 |
 | Failed | 135 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 11,639 |
+| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 6,143 |
 | Not applicable (XQuery-only, optional features, other spec versions) | 9,820 |
 | **Total in catalog** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 46.5%.
+Pass rate over applicable tests (pass + fail + unsupported): 71.5%.
 All 135 failures use the optional UCA collation family
 (`http://www.w3.org/2013/collation/UCA`), which Pegnix rejects with FOCH0002.
+
+An `any-of` assertion whose alternatives fail except for ones that cannot be
+evaluated (because they use unsupported features) counts as unsupported.
 
 Runner caveats: `assert-xml` is checked with `fn:deep-equal` after dropping
 whitespace-only text, plus an exact comparison of comments and processing
@@ -38,17 +41,19 @@ as pass or fail.
 | XPath §3.2 | Postfix: predicates | Done | xpath, integration | Dynamic calls, lookups unsupported |
 | XPath §3.3 | Paths, steps, all axes, node tests | Done | integration | Namespace axis unsupported (XPST0010), as allowed |
 | XPath §3.4 | Sequence, range, union/intersect/except | Done | xpath, integration | Ranges are lazy only when counted, sliced, iterated by `for` or compared; elsewhere materialized (limit) |
-| XPath §3.5 | Arithmetic | Numeric only | xdm, xpath | Date/duration arithmetic missing |
+| XPath §3.5 | Arithmetic | Done (numeric, duration, date/time) | xdm, xpath | — |
 | XPath §3.6 | String concatenation | Done | xpath | — |
 | XPath §3.7 | Value/general/node comparisons | Done (implemented types) | xpath | — |
 | XPath §3.8 | Logical expressions | Done | xpath | — |
 | XPath §3.10–3.12 | for, let, map (!), some/every | Done | xpath | — |
 | XPath §3.13 | if | Done | xpath | — |
-| XPath §3.14 | instance of, cast, castable, treat | Done (implemented types) | xpath | Unions other than `xs:numeric`/`xs:error` |
+| XPath §3.14 | instance of, cast, castable, treat | Done | xpath | User-defined (schema) types n/a |
 | XPath §3.11 | Maps and arrays | Not started | — | M5 |
 | XPath §3.16 | Arrow operator | Static names only | xpath | Dynamic specifiers |
 | XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration | Untyped only (not schema-aware) |
-| XDM | Atomic types | Partial | xdm | string family, boolean, decimal, integer family, float, double, anyURI, QName, untypedAtomic. No date/time/duration/binary |
+| XDM | Atomic types | Done | xdm, datetime | All XSD 1.1 built-in primitive and derived atomic types; list types in casts; NOTATION abstract |
+| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time | Done | datetime | `format-date`/`-time`/`-dateTime` missing (picture strings) |
+| F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
 | F&O §5 | String functions | Partial | functions | No regex functions, normalize-unicode, encode-for-uri |
 | F&O §5.3 | Collations | Codepoint + HTML ASCII case-insensitive | QT3 | UCA collations unsupported (FOCH0002) |
@@ -57,18 +62,23 @@ as pass or fail.
 | F&O §6 | `resolve-uri` | Done | functions | Other URI functions missing |
 | F&O §13 | Node functions | Partial | integration | `path`, `generate-id`, `id`, `idref` missing |
 | F&O §14 | Sequence & aggregate functions | Partial | functions | `sort`, HOFs, `doc`, `collection` missing |
-| F&O §16 | Context functions | Partial | functions | current-dateTime etc. need date types |
+| F&O §16 | Context functions | Done except `available-environment-variables`, `environment-variable`, `default-language` | functions | — |
 | XML 1.0 | Parsing & well-formedness | Done (non-validating) | xml tests | No parameter entities; external entities/DTD never loaded |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | Serialization | XML output | Basic | xml tests | No parameters, no other methods |
 
 ## Implementation-defined and implementation-dependent choices
 
-- `xs:integer`: i128 range (±1.7×10^38); overflow raises FOAR0002 (casts: FOCA0003).
-- `xs:decimal`: up to 38 significant digits, 36 fractional digits; `div`
-  yields ≥18 fractional digits, rounded half-to-even; excess digits on
-  casting raise FOCA0006. Decimal literals with excess fractional digits are
-  rounded half-to-even; literals whose integer part exceeds the limit raise FOAR0002.
+- `xs:integer`: arbitrary precision up to 2^20 bits (about 315,000 decimal
+  digits); beyond that FOAR0002 (arithmetic) or FOCA0003 (casts).
+- `xs:decimal`: arbitrary precision (same limit); `+`, `-`, `*` are exact;
+  `div` yields `max(18, operand scales)` fractional digits, rounded half-to-even.
+- Date/time: years up to ±200,000,000,000 (FODT0001 beyond); fractional
+  seconds of arbitrary precision; `current-dateTime()` has millisecond precision.
+- Durations: months fit in i64 and whole seconds below 2^63 (FODT0002 beyond).
+- Implicit timezone: UTC unless set by the host (`DynamicContext::set_implicit_timezone`).
+- Duration × / ÷ number: the number (an xs:double) is converted exactly via its
+  shortest decimal representation; yearMonthDuration results round half up to whole months.
 - Double/float formatting: shortest round-trip digits (F&O §19.1.2.2 rules).
 - Document order across trees: order of document creation (stable).
 - Default collation: Unicode codepoint.

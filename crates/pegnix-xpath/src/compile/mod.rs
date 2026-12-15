@@ -89,7 +89,7 @@ impl Compiler<'_> {
     fn other(&mut self, expr: &Expr) -> Result<IrKind> {
         Ok(match &expr.kind {
             ExprKind::Integer(i) => IrKind::Const(Sequence::from(AtomicValue::integer(i.clone()))),
-            ExprKind::Decimal(d) => IrKind::Const(Sequence::from(AtomicValue::Decimal(*d))),
+            ExprKind::Decimal(d) => IrKind::Const(Sequence::from(AtomicValue::Decimal(d.clone()))),
             ExprKind::Double(d) => IrKind::Const(Sequence::from(AtomicValue::Double(*d))),
             ExprKind::String(s) => IrKind::Const(Sequence::from(AtomicValue::string(s.clone()))),
             ExprKind::ContextItem => IrKind::ContextItem,
@@ -209,6 +209,9 @@ impl Compiler<'_> {
             let target = match name.local_name() {
                 "numeric" => Some(CastTarget::Numeric),
                 "error" => Some(CastTarget::Error),
+                "NMTOKENS" => Some(CastTarget::List(AtomicType::NmToken)),
+                "IDREFS" => Some(CastTarget::List(AtomicType::IdRef)),
+                "ENTITIES" => Some(CastTarget::List(AtomicType::Entity)),
                 _ => AtomicType::from_qname(name).filter(|t| *t != AtomicType::AnyAtomic).map(CastTarget::Atomic),
             };
             if let Some(target) = target {

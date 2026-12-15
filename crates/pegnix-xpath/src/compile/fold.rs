@@ -29,6 +29,11 @@ pub(super) fn fold(ir: Ir, context: &StaticContext) -> Ir {
     if !is_foldable(&ir) || !ir.children().iter().all(|c| c.as_const().is_some()) {
         return ir;
     }
+    // Results involving date/time values without a timezone depend on the
+    // implicit timezone, which is only known at evaluation time.
+    if ir.children().iter().filter_map(|c| c.as_const()).any(|seq| seq.iter().any(is_timezone_dependent)) {
+        return ir;
+    }
     match eval::evaluate_constant(&ir, context) {
         Ok(value) if value.len() <= MAX_FOLDED_LENGTH => Ir::new(IrKind::Const(value), ir.span),
         _ => ir,
@@ -52,9 +57,14 @@ fn is_foldable(ir: &Ir) -> bool {
         IrKind::Call { function, .. } => {
             let name = function.name();
             !function.is_focus_dependent()
+                && !function.is_context_dependent()
                 && name.namespace() == Some(namespaces::FN)
                 && !matches!(name.local_name(), "error" | "trace" | "default-collation" | "static-base-uri")
         }
         _ => false,
     }
+}
+
+fn is_timezone_dependent(item: &pegnix_xdm::Item) -> bool {
+    matches!(item, pegnix_xdm::Item::Atomic(pegnix_xdm::AtomicValue::DateTime(d, _)) if d.timezone().is_none())
 }

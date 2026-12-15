@@ -24,7 +24,9 @@ pub(crate) fn opt_string(arg: &Sequence) -> Option<String> {
 pub(crate) fn integer_arg(arg: &Sequence) -> Result<i128> {
     match opt_atomic(arg) {
         Some(AtomicValue::Integer(i, _)) => {
-            i.to_i128().ok_or_else(|| Error::dynamic_limit("integer argument exceeds implementation limits"))
+            // Positions and precisions beyond i128 behave like the extreme
+            // values, so saturating is exact for every caller.
+            Ok(i.to_i128().unwrap_or(if i.signum() < 0 { i128::MIN } else { i128::MAX }))
         }
         _ => Err(Error::new("XPTY0004", "expected an xs:integer argument")),
     }

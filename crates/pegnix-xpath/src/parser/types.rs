@@ -91,6 +91,8 @@ impl Parser<'_> {
             CastTarget::Numeric
         } else if name.is(Some(namespaces::XS), "error") {
             CastTarget::Error
+        } else if let Some(item) = list_item_type(&name) {
+            CastTarget::List(item)
         } else {
             CastTarget::Atomic(atomic_type(&name, span)?)
         };
@@ -190,10 +192,26 @@ impl Parser<'_> {
     }
 }
 
+/// The item type of a built-in list type name.
+pub(crate) fn list_item_type(name: &QName) -> Option<AtomicType> {
+    if name.namespace() != Some(namespaces::XS) {
+        return None;
+    }
+    match name.local_name() {
+        "NMTOKENS" => Some(AtomicType::NmToken),
+        "IDREFS" => Some(AtomicType::IdRef),
+        "ENTITIES" => Some(AtomicType::Entity),
+        _ => None,
+    }
+}
+
 /// Resolves an atomic type name.
 fn atomic_type(name: &QName, span: Span) -> Result<AtomicType> {
     if let Some(t) = AtomicType::from_qname(name) {
         return Ok(t);
+    }
+    if list_item_type(name).is_some() {
+        return Err(Error::new("XPST0051", format!("{name} is a list type, not an atomic type")).with_span(span));
     }
     if AtomicType::is_known_unsupported(name) {
         return Err(Error::unsupported(format!("the type {name} is not supported yet")).with_span(span));

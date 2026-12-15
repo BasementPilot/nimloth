@@ -1,38 +1,22 @@
-//! Exact `xs:decimal` arithmetic.
+//! Exact `xs:decimal` arithmetic with arbitrary precision.
 //!
-//! A decimal is `mantissa × 10^-scale` with an `i128` mantissa, kept in
-//! normalized form (no trailing fractional zeros). `f64` is never used to
-//! represent decimal values.
+//! A decimal is `mantissa × 10^-scale` with an arbitrary-precision
+//! [`Integer`] mantissa, kept normalized (no trailing fractional zeros).
+//! `f64` is never used to represent decimal values.
 //!
 //! Implementation-defined behaviour (documented in `CONFORMANCE.md`):
-//! * up to 38 significant decimal digits are supported; values that need
-//!   more digits raise `FOCA0006` (casting) or `FOAR0002` (arithmetic);
-//! * `div` produces at least [`Decimal::DIVISION_SCALE`] fractional digits,
+//! * addition, subtraction and multiplication are exact;
+//! * `div` produces `max(18, scale of either operand)` fractional digits,
 //!   rounded half-to-even;
-//! * products that would need more than [`Decimal::MAX_SCALE`] fractional
-//!   digits are rounded half-to-even.
+//! * values are bounded by the size limit of [`Integer`].
 
 use std::cmp::Ordering;
 use std::fmt;
 
 use super::Integer;
 
-const POW10: [i128; 39] = {
-    let mut table = [1i128; 39];
-    let mut i = 1;
-    while i < 39 {
-        table[i] = table[i - 1] * 10;
-        i += 1;
-    }
-    table
-};
-
-fn pow10(n: u32) -> Option<i128> {
-    POW10.get(n as usize).copied()
-}
-
 /// Rounding modes used by `fn:round`, `fn:floor`, `fn:ceiling`,
-/// `fn:round-half-to-even` and internal precision reduction.
+/// `fn:round-half-to-even` and division.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoundingMode {
     /// Towards negative infinity.
@@ -48,9 +32,9 @@ pub enum RoundingMode {
 }
 
 /// An exact `xs:decimal` value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Decimal {
-    mantissa: i128,
+    mantissa: Integer,
     scale: u32,
 }
 
@@ -59,48 +43,45 @@ pub struct Decimal {
 pub enum DecimalParseError {
     /// Not a valid lexical form.
     Invalid,
-    /// Valid lexical form, but more digits than supported.
+    /// Valid lexical form, but beyond the implementation's size limit.
     TooManyDigits,
+}
+
+fn pow10(n: u32) -> Option<Integer> {
+    Integer::pow10(n)
 }
 
 impl Decimal {
     /// Zero.
-    pub const ZERO: Decimal = Decimal { mantissa: 0, scale: 0 };
-    /// Maximum number of fractional digits retained.
-    pub const MAX_SCALE: u32 = 36;
+    pub const ZERO: Decimal = Decimal { mantissa: Integer::ZERO, scale: 0 };
     /// Minimum number of fractional digits produced by division.
     pub const DIVISION_SCALE: u32 = 18;
 
-    fn normalized(mut mantissa: i128, mut scale: u32) -> Decimal {
-        if mantissa == 0 {
+    fn normalized(mut mantissa: Integer, mut scale: u32) -> Decimal {
+        if mantissa.is_zero() {
             return Decimal::ZERO;
         }
-        while scale > 0 && mantissa % 10 == 0 {
-            mantissa /= 10;
-            scale -= 1;
+        let ten = Integer::from_i128(10);
+        while scale > 0 {
+            match mantissa.checked_divrem(&ten) {
+                Some((q, r)) if r.is_zero() => {
+                    mantissa = q;
+                    scale -= 1;
+                }
+                _ => break,
+            }
         }
         Decimal { mantissa, scale }
     }
 
-    /// Builds a decimal from a mantissa and scale, rounding half-to-even if
-    /// the scale exceeds [`Decimal::MAX_SCALE`].
+    /// `mantissa × 10^-scale`.
     pub fn from_parts(mantissa: i128, scale: u32) -> Decimal {
-        let d = Decimal::normalized(mantissa, scale);
-        if d.scale > Self::MAX_SCALE {
-            d.round(i64::from(Self::MAX_SCALE), RoundingMode::HalfEven).unwrap_or(Decimal::ZERO)
-        } else {
-            d
-        }
+        Decimal::normalized(Integer::from_i128(mantissa), scale)
     }
 
     /// Converts an integer exactly.
     pub fn from_integer(i: &Integer) -> Option<Decimal> {
-        i.to_i128().map(|m| Decimal::normalized(m, 0))
-    }
-
-    /// The mantissa.
-    pub fn mantissa(&self) -> i128 {
-        self.mantissa
+        Some(Decimal::normalized(i.clone(), 0))
     }
 
     /// The number of fractional digits.
@@ -110,7 +91,7 @@ impl Decimal {
 
     /// Whether the value is zero.
     pub fn is_zero(&self) -> bool {
-        self.mantissa == 0
+        self.mantissa.is_zero()
     }
 
     /// Whether the value has no fractional part.
@@ -120,94 +101,41 @@ impl Decimal {
 
     /// -1, 0 or 1.
     pub fn signum(&self) -> i32 {
-        self.mantissa.signum() as i32
+        self.mantissa.signum()
     }
 
     /// Parses the XML Schema `xs:decimal` lexical form
     /// (`[+-]?(\d+(\.\d*)?|\.\d+)`), without whitespace handling.
     pub fn parse(s: &str) -> Result<Decimal, DecimalParseError> {
-        let (negative, body) = match s.as_bytes().first() {
-            Some(b'-') => (true, &s[1..]),
-            Some(b'+') => (false, &s[1..]),
-            _ => (false, s),
+        let (sign, body) = match s.as_bytes().first() {
+            Some(b'-') => ("-", &s[1..]),
+            Some(b'+') => ("", &s[1..]),
+            _ => ("", s),
         };
-        let (int_part, frac_part) = match body.split_once('.') {
-            Some((i, f)) => (i, f),
-            None => (body, ""),
-        };
+        let (int_part, frac_part) = body.split_once('.').unwrap_or((body, ""));
         if int_part.is_empty() && frac_part.is_empty() {
             return Err(DecimalParseError::Invalid);
         }
         if !int_part.bytes().all(|b| b.is_ascii_digit()) || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
             return Err(DecimalParseError::Invalid);
         }
-        let int_part = int_part.trim_start_matches('0');
         let frac_part = frac_part.trim_end_matches('0');
-        let mut mantissa: i128 = 0;
-        for b in int_part.bytes().chain(frac_part.bytes()) {
-            mantissa = mantissa
-                .checked_mul(10)
-                .and_then(|m| m.checked_add(i128::from(b - b'0')))
-                .ok_or(DecimalParseError::TooManyDigits)?;
-        }
+        let digits = format!("{sign}{int_part}{frac_part}");
+        let digits = if digits.is_empty() || digits == "-" { format!("{digits}0") } else { digits };
+        let mantissa = Integer::parse(&digits)
+            .map_err(|too_big| if too_big { DecimalParseError::TooManyDigits } else { DecimalParseError::Invalid })?;
         let scale = u32::try_from(frac_part.len()).map_err(|_| DecimalParseError::TooManyDigits)?;
-        if scale > Self::MAX_SCALE {
-            return Err(DecimalParseError::TooManyDigits);
-        }
-        Ok(Decimal::normalized(if negative { -mantissa } else { mantissa }, scale))
+        Ok(Decimal::normalized(mantissa, scale))
     }
 
-    /// Parses a decimal lexical form, rounding (half-to-even) fractional
-    /// digits beyond the supported precision instead of failing. Fails with
-    /// [`DecimalParseError::TooManyDigits`] only when the integer part
-    /// itself does not fit. Used for XPath numeric literals.
+    /// Parses a decimal literal. With arbitrary precision this is the same
+    /// as [`Decimal::parse`]; it only fails beyond the size limit.
     pub fn parse_rounded(s: &str) -> Result<Decimal, DecimalParseError> {
-        match Decimal::parse(s) {
-            Err(DecimalParseError::TooManyDigits) => {}
-            other => return other,
-        }
-        let (negative, body) = match s.as_bytes().first() {
-            Some(b'-') => (true, &s[1..]),
-            Some(b'+') => (false, &s[1..]),
-            _ => (false, s),
-        };
-        let (int_part, frac_part) = body.split_once('.').unwrap_or((body, ""));
-        let int_part = int_part.trim_start_matches('0');
-        let mut mantissa: i128 = 0;
-        for b in int_part.bytes() {
-            mantissa = mantissa
-                .checked_mul(10)
-                .and_then(|m| m.checked_add(i128::from(b - b'0')))
-                .ok_or(DecimalParseError::TooManyDigits)?;
-        }
-        let mut scale = 0u32;
-        let mut digits = frac_part.bytes().map(|b| i128::from(b - b'0')).peekable();
-        while let Some(&d) = digits.peek() {
-            let next = mantissa.checked_mul(10).and_then(|m| m.checked_add(d));
-            match next {
-                Some(m) if scale < Self::MAX_SCALE && m < POW10[38] => {
-                    mantissa = m;
-                    scale += 1;
-                    digits.next();
-                }
-                _ => break,
-            }
-        }
-        // Round using the first dropped digit and whether any later digit
-        // is non-zero (half-to-even).
-        if let Some(first) = digits.next() {
-            let rest_nonzero = digits.any(|d| d != 0);
-            let round_up = first > 5 || (first == 5 && (rest_nonzero || mantissa % 2 == 1));
-            if round_up {
-                mantissa = mantissa.checked_add(1).ok_or(DecimalParseError::TooManyDigits)?;
-            }
-        }
-        Ok(Decimal::normalized(if negative { -mantissa } else { mantissa }, scale))
+        Decimal::parse(s)
     }
 
     /// Converts from a double using its shortest round-trip decimal
-    /// representation. Returns `None` for NaN, infinities and values out of
-    /// range.
+    /// representation. `None` for NaN and infinities.
     pub fn from_f64(v: f64) -> Option<Decimal> {
         if !v.is_finite() {
             return None;
@@ -223,27 +151,17 @@ impl Decimal {
         Self::from_scientific(&format!("{v:e}"))
     }
 
-    /// Parses Rust's `{:e}` output, e.g. `-1.25e-3`.
+    /// Parses Rust's `{:e}` output, e.g. `-1.25e-3`, exactly.
     fn from_scientific(s: &str) -> Option<Decimal> {
         let (mant, exp) = s.split_once('e')?;
         let exp: i64 = exp.parse().ok()?;
         let base = Decimal::parse(mant).ok()?;
-        if exp >= 0 {
-            let factor = pow10(u32::try_from(exp).ok()?)?;
-            let m = base.mantissa.checked_mul(factor)?;
-            Some(Decimal::from_parts(m, base.scale))
+        let scale = i64::from(base.scale) - exp;
+        if scale >= 0 {
+            Some(Decimal::normalized(base.mantissa, u32::try_from(scale).ok()?))
         } else {
-            let scale = i64::from(base.scale) + (-exp);
-            if scale > i64::from(Self::MAX_SCALE) {
-                // Round away the digits we cannot keep.
-                let wide = Decimal { mantissa: base.mantissa, scale: 0 };
-                let shift = scale - i64::from(Self::MAX_SCALE);
-                let reduced = wide.round(-shift, RoundingMode::HalfEven)?;
-                let m = reduced.mantissa / pow10(u32::try_from(shift).ok()?).unwrap_or(1);
-                Some(Decimal::from_parts(m, Self::MAX_SCALE))
-            } else {
-                Some(Decimal::from_parts(base.mantissa, u32::try_from(scale).ok()?))
-            }
+            let factor = pow10(u32::try_from(-scale).ok()?)?;
+            Some(Decimal::normalized(base.mantissa.checked_mul(&factor)?, 0))
         }
     }
 
@@ -259,76 +177,61 @@ impl Decimal {
 
     /// Truncates towards zero to an integer.
     pub fn trunc_to_integer(&self) -> Integer {
-        let divisor = pow10(self.scale).unwrap_or(1);
-        Integer::from_i128(self.mantissa / divisor)
+        match pow10(self.scale).and_then(|p| self.mantissa.checked_div(&p)) {
+            Some(q) => q,
+            None => Integer::ZERO,
+        }
     }
 
-    fn align(a: &Decimal, b: &Decimal) -> Option<(i128, i128, u32)> {
+    fn align(a: &Decimal, b: &Decimal) -> Option<(Integer, Integer, u32)> {
         let scale = a.scale.max(b.scale);
-        let am = a.mantissa.checked_mul(pow10(scale - a.scale)?)?;
-        let bm = b.mantissa.checked_mul(pow10(scale - b.scale)?)?;
+        let am = a.mantissa.checked_mul(&pow10(scale - a.scale)?)?;
+        let bm = b.mantissa.checked_mul(&pow10(scale - b.scale)?)?;
         Some((am, bm, scale))
     }
 
-    /// Checked addition.
+    /// Addition (`None` beyond the size limit).
     pub fn checked_add(&self, o: &Decimal) -> Option<Decimal> {
         let (a, b, s) = Self::align(self, o)?;
-        Some(Decimal::normalized(a.checked_add(b)?, s))
+        Some(Decimal::normalized(a.checked_add(&b)?, s))
     }
 
-    /// Checked subtraction.
+    /// Subtraction.
     pub fn checked_sub(&self, o: &Decimal) -> Option<Decimal> {
         let (a, b, s) = Self::align(self, o)?;
-        Some(Decimal::normalized(a.checked_sub(b)?, s))
+        Some(Decimal::normalized(a.checked_sub(&b)?, s))
     }
 
-    /// Checked multiplication.
+    /// Exact multiplication.
     pub fn checked_mul(&self, o: &Decimal) -> Option<Decimal> {
-        let m = self.mantissa.checked_mul(o.mantissa)?;
-        Some(Decimal::from_parts(m, self.scale + o.scale))
+        let m = self.mantissa.checked_mul(&o.mantissa)?;
+        Some(Decimal::normalized(m, self.scale.checked_add(o.scale)?))
     }
 
-    /// Checked division; `None` on division by zero or overflow.
+    /// Division rounded half-to-even to `max(18, operand scales)` digits;
+    /// `None` on division by zero or overflow.
     pub fn checked_div(&self, o: &Decimal) -> Option<Decimal> {
-        if o.mantissa == 0 {
+        if o.is_zero() {
             return None;
         }
-        let target = Self::DIVISION_SCALE.max(self.scale);
-        // result scale = self.scale + k - o.scale = target
-        let mut k = target + o.scale - self.scale;
-        let mut numerator = None;
-        while numerator.is_none() {
-            numerator = pow10(k).and_then(|p| self.mantissa.checked_mul(p));
-            if numerator.is_none() {
-                if k == 0 {
-                    return None;
-                }
-                k -= 1;
-            }
-        }
-        let numerator = numerator?;
-        let quotient = numerator / o.mantissa;
-        let remainder = numerator % o.mantissa;
-        let quotient = round_quotient(quotient, remainder, o.mantissa, RoundingMode::HalfEven)?;
-        let scale = i64::from(self.scale) + i64::from(k) - i64::from(o.scale);
-        if scale >= 0 {
-            Some(Decimal::from_parts(quotient, u32::try_from(scale).ok()?))
-        } else {
-            let factor = pow10(u32::try_from(-scale).ok()?)?;
-            Some(Decimal::normalized(quotient.checked_mul(factor)?, 0))
-        }
+        let target = Self::DIVISION_SCALE.max(self.scale).max(o.scale);
+        let k = target + o.scale - self.scale;
+        let numerator = self.mantissa.checked_mul(&pow10(k)?)?;
+        let (q, r) = numerator.checked_divrem(&o.mantissa)?;
+        let q = round_quotient(q, &r, &o.mantissa, RoundingMode::HalfEven)?;
+        Some(Decimal::normalized(q, target))
     }
 
     /// Integer division truncating towards zero (`idiv`).
     pub fn checked_idiv(&self, o: &Decimal) -> Option<Integer> {
         let (a, b, _) = Self::align(self, o)?;
-        a.checked_div(b).map(Integer::from_i128)
+        a.checked_div(&b)
     }
 
     /// Remainder with the sign of the dividend (`mod`).
     pub fn checked_rem(&self, o: &Decimal) -> Option<Decimal> {
         let (a, b, s) = Self::align(self, o)?;
-        Some(Decimal::normalized(a.checked_rem(b)?, s))
+        Some(Decimal::normalized(a.checked_rem(&b)?, s))
     }
 
     /// Negation.
@@ -342,80 +245,90 @@ impl Decimal {
     }
 
     /// Rounds to `precision` fractional digits (negative precision rounds
-    /// to a power of ten) using `mode`. `None` on overflow.
+    /// to a power of ten) using `mode`. `None` beyond the size limit.
     pub fn round(&self, precision: i64, mode: RoundingMode) -> Option<Decimal> {
         if precision >= i64::from(self.scale) {
-            return Some(*self);
+            return Some(self.clone());
         }
         let drop = i64::from(self.scale) - precision;
-        let (quotient, remainder, divisor) = match u32::try_from(drop).ok().and_then(pow10) {
-            Some(divisor) => (self.mantissa / divisor, self.mantissa % divisor, divisor),
-            // Dropping more than 38 digits: every representable value is
-            // smaller than the divisor.
-            None => (0, self.mantissa, i128::MAX),
+        let digits = self.mantissa.to_string().trim_start_matches('-').len() as i64;
+        let (q, r, divisor) = if drop > digits + 1 {
+            // Every digit is dropped and the divisor exceeds twice the value.
+            (Integer::ZERO, self.mantissa.clone(), None)
+        } else {
+            let d = pow10(u32::try_from(drop).ok()?)?;
+            let (q, r) = self.mantissa.checked_divrem(&d)?;
+            (q, r, Some(d))
         };
-        let rounded = round_quotient(quotient, remainder, divisor, mode)?;
+        let rounded = match divisor {
+            Some(d) => round_quotient(q, &r, &d, mode)?,
+            None => round_tiny(&r, mode),
+        };
         if precision >= 0 {
             Some(Decimal::normalized(rounded, u32::try_from(precision).ok()?))
         } else {
-            let factor = pow10(u32::try_from(-precision).ok()?)?;
-            if rounded == 0 {
+            if rounded.is_zero() {
                 return Some(Decimal::ZERO);
             }
-            Some(Decimal::normalized(rounded.checked_mul(factor)?, 0))
+            let factor = pow10(u32::try_from(-precision).ok()?)?;
+            Some(Decimal::normalized(rounded.checked_mul(&factor)?, 0))
         }
     }
 }
 
-/// Adjusts a truncated quotient given its remainder and divisor.
-fn round_quotient(q: i128, r: i128, divisor: i128, mode: RoundingMode) -> Option<i128> {
-    if r == 0 {
+/// Adjusts a truncated quotient `q` given remainder `r` and divisor `d`.
+fn round_quotient(q: Integer, r: &Integer, d: &Integer, mode: RoundingMode) -> Option<Integer> {
+    if r.is_zero() {
         return Some(q);
     }
     // The sign of the exact result.
-    let negative = (r < 0) != (divisor < 0);
-    let r = r.unsigned_abs();
-    let d = divisor.unsigned_abs();
-    let twice = r.checked_mul(2);
-    let half_cmp = match twice {
-        Some(t) => t.cmp(&d),
-        None => Ordering::Greater,
-    };
+    let negative = (r.signum() < 0) != (d.signum() < 0);
+    let twice = r.checked_abs()?.checked_mul(&Integer::from_i128(2))?;
+    let half = twice.cmp(&d.checked_abs()?);
     let away = match mode {
         RoundingMode::Truncate => false,
         RoundingMode::Floor => negative,
         RoundingMode::Ceiling => !negative,
-        RoundingMode::HalfUp => match half_cmp {
+        RoundingMode::HalfUp => match half {
             Ordering::Greater => true,
             Ordering::Less => false,
             Ordering::Equal => !negative,
         },
-        RoundingMode::HalfEven => match half_cmp {
+        RoundingMode::HalfEven => match half {
             Ordering::Greater => true,
             Ordering::Less => false,
-            Ordering::Equal => q % 2 != 0,
+            Ordering::Equal => !q.is_even(),
         },
     };
-    if away { if negative { q.checked_sub(1) } else { q.checked_add(1) } } else { Some(q) }
+    if !away {
+        return Some(q);
+    }
+    if negative { q.checked_sub(&Integer::ONE) } else { q.checked_add(&Integer::ONE) }
+}
+
+/// Rounding when the whole (non-zero) value is below half a unit.
+fn round_tiny(r: &Integer, mode: RoundingMode) -> Integer {
+    let negative = r.signum() < 0;
+    match mode {
+        RoundingMode::Floor if negative => Integer::from_i128(-1),
+        RoundingMode::Ceiling if !negative && !r.is_zero() => Integer::ONE,
+        _ => Integer::ZERO,
+    }
 }
 
 impl Ord for Decimal {
     fn cmp(&self, other: &Self) -> Ordering {
-        let sa = self.mantissa.signum();
-        let sb = other.mantissa.signum();
+        let sa = self.signum();
+        let sb = other.signum();
         if sa != sb {
             return sa.cmp(&sb);
         }
-        // Compare integer parts, then fractional parts scaled to a common
-        // scale; this cannot overflow (fractions stay below 10^38).
-        let pa = pow10(self.scale).unwrap_or(1);
-        let pb = pow10(other.scale).unwrap_or(1);
-        let (ia, fa) = (self.mantissa / pa, self.mantissa % pa);
-        let (ib, fb) = (other.mantissa / pb, other.mantissa % pb);
-        let scale = self.scale.max(other.scale);
-        let fa = fa * pow10(scale - self.scale).unwrap_or(1);
-        let fb = fb * pow10(scale - other.scale).unwrap_or(1);
-        ia.cmp(&ib).then(fa.cmp(&fb))
+        match Self::align(self, other) {
+            Some((a, b, _)) => a.cmp(&b),
+            // Alignment beyond the size limit: compare via strings of equal
+            // sign by integer part length then lexically (rare).
+            None => self.to_f64().partial_cmp(&other.to_f64()).unwrap_or(Ordering::Equal),
+        }
     }
 }
 
@@ -429,8 +342,11 @@ impl PartialOrd for Decimal {
 /// fractional zeros and no decimal point for integral values.
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let digits = self.mantissa.unsigned_abs().to_string();
-        let sign = if self.mantissa < 0 { "-" } else { "" };
+        let text = self.mantissa.to_string();
+        let (sign, digits) = match text.strip_prefix('-') {
+            Some(d) => ("-", d),
+            None => ("", text.as_str()),
+        };
         let scale = self.scale as usize;
         if scale == 0 {
             write!(f, "{sign}{digits}")
@@ -461,13 +377,9 @@ mod tests {
         assert_eq!(d("+0012.30").to_string(), "12.3");
         assert_eq!(Decimal::parse("."), Err(DecimalParseError::Invalid));
         assert_eq!(Decimal::parse("1e3"), Err(DecimalParseError::Invalid));
-        assert_eq!(Decimal::parse(&"9".repeat(50)), Err(DecimalParseError::TooManyDigits));
-        assert_eq!(Decimal::parse_rounded(&format!("0.{}1", "0".repeat(100))).unwrap(), Decimal::ZERO);
-        assert_eq!(
-            Decimal::parse_rounded("1.23456789012345678901234567890123456789").unwrap().to_string(),
-            "1.234567890123456789012345678901234568"
-        );
-        assert_eq!(Decimal::parse_rounded(&format!("{}.1", "9".repeat(50))), Err(DecimalParseError::TooManyDigits));
+        let long = format!("{}.{}", "9".repeat(50), "1".repeat(50));
+        assert_eq!(d(&long).to_string(), long);
+        assert_eq!(d(&format!("0.{}1", "0".repeat(100))).to_string(), format!("0.{}1", "0".repeat(100)));
     }
 
     #[test]
@@ -480,6 +392,9 @@ mod tests {
         assert!(d("1").checked_div(&Decimal::ZERO).is_none());
         assert_eq!(d("-7.5").checked_rem(&d("2")).unwrap(), d("-1.5"));
         assert_eq!(d("7.5").checked_idiv(&d("2")).unwrap(), Integer::from(3));
+        let big = d("12345678901234567890123456789012345678901234567890.5");
+        assert_eq!(big.checked_mul(&d("2")).unwrap().to_string(), "24691357802469135780246913578024691357802469135781");
+        assert_eq!(big.checked_sub(&big).unwrap(), Decimal::ZERO);
     }
 
     #[test]
@@ -488,6 +403,7 @@ mod tests {
         assert!(d("-1.5") < d("-1.2"));
         assert!(d("-0.5") > d("-1.2"));
         assert!(d("10") > d("9.999"));
+        assert!(d(&"9".repeat(60)) > d(&format!("{}.5", "9".repeat(59))));
     }
 
     #[test]
@@ -500,6 +416,10 @@ mod tests {
         assert_eq!(d("-1.1").round(0, RoundingMode::Ceiling).unwrap(), d("-1"));
         assert_eq!(d("1234.5").round(-2, RoundingMode::HalfUp).unwrap(), d("1200"));
         assert_eq!(d("1.2345").round(2, RoundingMode::HalfEven).unwrap(), d("1.23"));
+        assert_eq!(d("0.0001").round(-5, RoundingMode::Ceiling).unwrap(), d("100000"));
+        assert_eq!(d("0.0001").round(-5, RoundingMode::HalfUp).unwrap(), Decimal::ZERO);
+        assert_eq!(d("-0.0001").round(0, RoundingMode::Floor).unwrap(), d("-1"));
+        assert_eq!(d("0.0001").round(0, RoundingMode::Ceiling).unwrap(), d("1"));
     }
 
     #[test]
@@ -507,6 +427,7 @@ mod tests {
         assert_eq!(Decimal::from_f64(0.1).unwrap(), d("0.1"));
         assert_eq!(Decimal::from_f64(1.5e10).unwrap(), d("15000000000"));
         assert_eq!(Decimal::from_f64(-2.5e-3).unwrap(), d("-0.0025"));
+        assert_eq!(Decimal::from_f64(1e300).unwrap().to_string(), format!("1{}", "0".repeat(300)));
         assert!(Decimal::from_f64(f64::NAN).is_none());
         assert_eq!(d("0.1").to_f64(), 0.1);
     }

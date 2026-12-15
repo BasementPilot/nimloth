@@ -75,13 +75,13 @@ impl Evaluator<'_> {
         }
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
-        Ok(Sequence::from(compare::general(op, &l, &r)?))
+        Ok(Sequence::from(compare::general(op, &l, &r, self.env.implicit_timezone)?))
     }
 
     pub(super) fn value_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
-        compare::value(op, &l, &r)
+        compare::value(op, &l, &r, self.env.implicit_timezone)
     }
 
     pub(super) fn node_comparison(&mut self, op: NodeComparison, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
@@ -110,7 +110,7 @@ impl Evaluator<'_> {
         let l = single_atomic(self.eval(a, focus)?, "an arithmetic operator")?;
         let r = single_atomic(self.eval(b, focus)?, "an arithmetic operator")?;
         match (l, r) {
-            (Some(l), Some(r)) => Ok(Sequence::from(arithmetic(op, &l, &r)?)),
+            (Some(l), Some(r)) => Ok(Sequence::from(arithmetic(op, &l, &r, self.env.implicit_timezone)?)),
             _ => Ok(Sequence::empty()),
         }
     }

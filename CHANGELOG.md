@@ -4,7 +4,29 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (milestone 4)
+- Arbitrary-precision `xs:integer` and `xs:decimal` (exact `+ - *`).
+- All date/time types (dateTime, dateTimeStamp, date, time, gYearMonth, gYear,
+  gMonthDay, gDay, gMonth), durations (duration, yearMonthDuration,
+  dayTimeDuration), hexBinary and base64Binary: lexical forms, canonical
+  forms, complete casting table, comparison and arithmetic.
+- Casts to `xs:NMTOKENS`, `xs:IDREFS`, `xs:ENTITIES`.
+- Date/time functions: component extraction, `adjust-*-to-timezone`,
+  `dateTime`, `parse-ietf-date`, `current-dateTime`/`-date`/`-time`,
+  `implicit-timezone`; `sum`/`avg`/`max`/`min` over durations and dates.
+- Implicit timezone and fixed current date/time in the dynamic context
+  (`Evaluation::implicit_timezone`, `Evaluation::current_date_time`).
+
 ### Fixed
+- General comparisons cast untyped operands to the other operand's dynamic
+  type (not its primitive type).
+- `distinct-values` treats equal date/time instants in different timezones
+  as equal.
+- Casts of integers beyond 128 bits to bounded integer types are range-checked
+  correctly; ranges with huge bounds raise XPDY0130 instead of being empty;
+  integer position arguments saturate.
+- Invalid date/time lexical forms with huge years report FORG0001, not FODT0001.
+- QT3 runner: `any-of` with an unevaluable alternative counts as unsupported.
 - Stack overflows on deeply nested expressions and long operator chains:
   the parser uses precedence climbing, recursive phases check a measured
   stack budget, and tree walks (serialization, `deep-equal`, `base-uri`) are iterative.

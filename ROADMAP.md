@@ -40,11 +40,12 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [ ] Static type inference
 
 ## Milestone 4 — Complete atomic type system
-- [ ] Arbitrary-precision integers (replace i128 behind `Integer`)
-- [~] Decimals: exact, 36 fractional digits; arbitrary precision pending
-- [ ] Date/time types, durations, timezones, arithmetic
-- [ ] hexBinary, base64Binary, list types
-- [ ] Full casting table (19.1)
+- [x] Arbitrary-precision integers (i128 fast path, big-integer fallback)
+- [x] Arbitrary-precision decimals
+- [x] Date/time types, durations, timezones, comparison, arithmetic
+- [x] Date/time component, adjustment and current-time functions, `parse-ietf-date`
+- [x] hexBinary, base64Binary, list-type casts
+- [x] Full casting table (19.1)
 
 ## Milestone 5 — Advanced XPath 3.1
 - [ ] Function items, named references, inline functions, closures

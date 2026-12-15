@@ -82,6 +82,13 @@ const XPATH_SEEDS: &[&str] = &[
     "subsequence(reverse(1 to 100), 2.5, 3)",
     "'a' cast as xs:integer?",
     "-(1 to 3)[. instance of xs:integer] = 2",
+    "xs:dateTime('2002-10-09T11:00:00.5Z') - xs:dateTime('1999-01-01T00:00:00-05:00')",
+    "xs:date('2000-01-31') + xs:yearMonthDuration('P1M') - xs:dayTimeDuration('PT36H')",
+    "adjust-time-to-timezone(xs:time('24:00:00'), xs:dayTimeDuration('-PT14H'))",
+    "xs:duration('P1Y2M3DT4H5M6.789S') = xs:yearMonthDuration('P14M')",
+    "parse-ietf-date('Wed, 06 Jun 1994 07:29:35 GMT') - current-dateTime()",
+    "xs:base64Binary(xs:hexBinary('0FA1')) || xs:NMTOKENS('a b')[2]",
+    "123456789012345678901234567890 * -98765432109876543210.5 idiv 7",
 ];
 
 const XPATH_TOKENS: &[&str] = &[
@@ -173,6 +180,15 @@ const XPATH_TOKENS: &[&str] = &[
     "map{",
     "function(",
     "9999999999999999999999999999999999999999",
+    "xs:date('2000-02-29')",
+    "xs:time('24:00:00')",
+    "xs:dayTimeDuration('-PT0.5S')",
+    "xs:yearMonthDuration('P1Y')",
+    "xs:gYear('-0001Z')",
+    "xs:hexBinary('00')",
+    "'P1D'",
+    "'2000-01-01T'",
+    "'+14:00'",
 ];
 
 fn mutate(rng: &mut Rng, seed: &str, fragments: &[&str]) -> String {

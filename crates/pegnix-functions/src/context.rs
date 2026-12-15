@@ -69,6 +69,10 @@ pub trait FunctionContext {
     fn default_collation(&self) -> &str;
     /// The static base URI.
     fn static_base_uri(&self) -> Option<&str>;
+    /// The implicit timezone, in minutes east of UTC.
+    fn implicit_timezone(&self) -> i16;
+    /// The current date and time, stable during one evaluation.
+    fn current_date_time(&self) -> &pegnix_xdm::atomic::DateTime;
 }
 
 /// Returns the context item or raises `XPDY0002`.

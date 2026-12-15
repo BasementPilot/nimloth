@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use super::binary::{parse_base64, parse_hex};
 use super::decimal::DecimalParseError;
 use super::format::parse_double_lexical;
 use super::{AtomicType, AtomicValue, Decimal, Integer};
+use super::{DateTime, Duration};
 use crate::chars::{
     collapse_whitespace, is_name, is_ncname, is_nmtoken, is_qname, replace_whitespace, trim_xml_whitespace,
 };
@@ -52,8 +54,39 @@ pub fn cast(value: &AtomicValue, target: AtomicType) -> Result<AtomicValue> {
             AtomicValue::QName(q) => Ok(AtomicValue::QName(q.clone())),
             _ => Err(not_castable(value, target)),
         },
+        t if t.is_date_time() => date_time_cast(value, target),
+        AtomicType::Duration => match value {
+            AtomicValue::Duration(d, _) => Ok(AtomicValue::Duration(Arc::new(d.project(target)), target)),
+            _ => Err(not_castable(value, target)),
+        },
+        AtomicType::HexBinary | AtomicType::Base64Binary => match value {
+            AtomicValue::Binary(b, _) => Ok(AtomicValue::Binary(b.clone(), target)),
+            _ => Err(not_castable(value, target)),
+        },
         _ => Err(not_castable(value, target)),
     }
+}
+
+/// Casts between date/time types (F&O §19.1.6): dateTime casts to every
+/// date/time type, date to every one except xs:time, the others only to
+/// themselves.
+fn date_time_cast(value: &AtomicValue, target: AtomicType) -> Result<AtomicValue> {
+    let AtomicValue::DateTime(d, source) = value else {
+        return Err(not_castable(value, target));
+    };
+    let source = if *source == AtomicType::DateTimeStamp { AtomicType::DateTime } else { *source };
+    let allowed = match source {
+        AtomicType::DateTime => true,
+        AtomicType::Date => target != AtomicType::Time,
+        other => other == target || (other == AtomicType::DateTime && target == AtomicType::DateTimeStamp),
+    };
+    if !allowed {
+        return Err(not_castable(value, target));
+    }
+    if target == AtomicType::DateTimeStamp && d.timezone().is_none() {
+        return Err(Error::new("FORG0001", "xs:dateTimeStamp requires a timezone"));
+    }
+    Ok(AtomicValue::DateTime(Arc::new(d.project(target)), target))
 }
 
 fn not_castable(value: &AtomicValue, target: AtomicType) -> Error {
@@ -86,7 +119,7 @@ fn numeric_cast(value: &AtomicValue, target: AtomicType) -> Result<AtomicValue> 
             AtomicValue::Integer(i, _) => Decimal::from_integer(i)
                 .map(AtomicValue::Decimal)
                 .ok_or_else(|| Error::new("FOCA0001", "integer too large for xs:decimal")),
-            AtomicValue::Decimal(d) => Ok(AtomicValue::Decimal(*d)),
+            AtomicValue::Decimal(d) => Ok(AtomicValue::Decimal(d.clone())),
             AtomicValue::Float(_) | AtomicValue::Double(_) => {
                 let f = value.to_f64().unwrap_or(f64::NAN);
                 if !f.is_finite() {
@@ -104,7 +137,7 @@ fn numeric_cast(value: &AtomicValue, target: AtomicType) -> Result<AtomicValue> 
         AtomicType::Float => match value {
             AtomicValue::Boolean(b) => Ok(AtomicValue::Float(if *b { 1.0 } else { 0.0 })),
             AtomicValue::Decimal(d) => Ok(AtomicValue::Float(d.to_f32())),
-            AtomicValue::Integer(i, _) => Ok(AtomicValue::Float(i.to_i128().map_or(f32::NAN, |v| v as f32))),
+            AtomicValue::Integer(i, _) => Ok(AtomicValue::Float(i.to_f32())),
             AtomicValue::Double(d) => Ok(AtomicValue::Float(*d as f32)),
             AtomicValue::Float(f) => Ok(AtomicValue::Float(*f)),
             _ => Err(not_castable(value, target)),
@@ -124,19 +157,15 @@ pub(crate) fn double_to_integer(f: f64) -> Result<Integer> {
     if !f.is_finite() {
         return Err(Error::new("FOCA0002", format!("cannot convert {f} to xs:integer")));
     }
-    let t = f.trunc();
-    if t >= i128::MIN as f64 && t < i128::MAX as f64 {
-        Ok(Integer::from_i128(t as i128))
-    } else {
-        Err(Error::new("FOCA0003", "value too large for xs:integer"))
-    }
+    Integer::from_f64_integral(f.trunc()).ok_or_else(|| Error::new("FOCA0003", "value too large for xs:integer"))
 }
 
 fn check_integer_bounds(i: Integer, target: AtomicType) -> Result<AtomicValue> {
     let (min, max) = target.integer_bounds();
-    let v = i.to_i128().unwrap_or(0);
-    if min.is_some_and(|m| v < m) || max.is_some_and(|m| v > m) {
-        return Err(Error::new("FORG0001", format!("{v} is out of range for xs:{}", target.local_name())));
+    let below = min.is_some_and(|m| i < Integer::from_i128(m));
+    let above = max.is_some_and(|m| i > Integer::from_i128(m));
+    if below || above {
+        return Err(Error::new("FORG0001", format!("{i} is out of range for xs:{}", target.local_name())));
     }
     Ok(AtomicValue::Integer(i, target))
 }
@@ -194,6 +223,18 @@ pub fn cast_from_str(s: &str, target: AtomicType) -> Result<AtomicValue> {
             .map(AtomicValue::Double)
             .ok_or_else(|| invalid_lexical(s, target)),
         T::QName => Err(Error::new("XPTY0117", "casting to xs:QName requires a string literal and namespace context")),
+        t if t.is_date_time() => {
+            DateTime::parse(&collapse_whitespace(s), t).map(|d| AtomicValue::DateTime(Arc::new(d), t))
+        }
+        t if t.is_duration() => {
+            Duration::parse(&collapse_whitespace(s), t).map(|d| AtomicValue::Duration(Arc::new(d), t))
+        }
+        T::HexBinary => parse_hex(s)
+            .map(|b| AtomicValue::Binary(Arc::from(b), T::HexBinary))
+            .ok_or_else(|| invalid_lexical(s, target)),
+        T::Base64Binary => parse_base64(s)
+            .map(|b| AtomicValue::Binary(Arc::from(b), T::Base64Binary))
+            .ok_or_else(|| invalid_lexical(s, target)),
         t if t.is_integer() => match Integer::parse(trim_xml_whitespace(s)) {
             Ok(i) => check_integer_bounds(i, t),
             Err(false) => Err(invalid_lexical(s, target)),
@@ -250,7 +291,7 @@ mod tests {
         assert_eq!(s(&cast(&d, T::Integer).unwrap()), "3");
         assert!(cast(&AtomicValue::Double(f64::NAN), T::Integer).unwrap_err().is("FOCA0002"));
         assert!(cast(&AtomicValue::Double(f64::INFINITY), T::Decimal).unwrap_err().is("FOCA0002"));
-        assert!(cast(&AtomicValue::Double(1e300), T::Integer).unwrap_err().is("FOCA0003"));
+        assert_eq!(s(&cast(&AtomicValue::Double(1e30), T::Integer).unwrap()), "1000000000000000019884624838656");
         assert_eq!(s(&cast(&AtomicValue::Boolean(true), T::Double).unwrap()), "1");
         assert_eq!(s(&cast(&AtomicValue::Double(0.0), T::Boolean).unwrap()), "false");
         assert_eq!(s(&cast(&AtomicValue::integer(5), T::Short).unwrap()), "5");

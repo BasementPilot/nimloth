@@ -19,23 +19,24 @@ fn value_operand(seq: &Sequence) -> Result<Option<AtomicValue>> {
 }
 
 /// `eq`, `ne`, `lt`, `le`, `gt`, `ge`.
-pub(super) fn value(op: ComparisonOp, l: &Sequence, r: &Sequence) -> Result<Sequence> {
+pub(super) fn value(op: ComparisonOp, l: &Sequence, r: &Sequence, tz: i16) -> Result<Sequence> {
     match (value_operand(l)?, value_operand(r)?) {
-        (Some(a), Some(b)) => Ok(Sequence::from(value_compare(&a, &b, op)?)),
+        (Some(a), Some(b)) => Ok(Sequence::from(value_compare(&a, &b, op, tz)?)),
         _ => Ok(Sequence::empty()),
     }
 }
 
 /// Applies the untyped-value conversions of general comparisons (§3.7.2)
 /// to one pair of atomic values.
-fn general_pair(op: ComparisonOp, a: &AtomicValue, b: &AtomicValue) -> Result<bool> {
+fn general_pair(op: ComparisonOp, a: &AtomicValue, b: &AtomicValue, tz: i16) -> Result<bool> {
     fn convert(untyped: &str, other: &AtomicValue) -> Result<AtomicValue> {
         match other {
             AtomicValue::UntypedAtomic(_) | AtomicValue::String(..) | AtomicValue::AnyUri(_) => {
                 Ok(AtomicValue::string(untyped))
             }
             o if o.is_numeric() => cast_from_str(untyped, AtomicType::Double),
-            o => cast_from_str(untyped, o.atomic_type().primitive()),
+            // Cast to the dynamic type of the other operand (§3.7.2).
+            o => cast_from_str(untyped, o.atomic_type()),
         }
     }
     match (a, b) {
@@ -45,19 +46,19 @@ fn general_pair(op: ComparisonOp, a: &AtomicValue, b: &AtomicValue) -> Result<bo
                 AtomicValue::UntypedAtomic(s) => AtomicValue::string(s.clone()),
                 other => other.clone(),
             };
-            value_compare(&x, &y, op)
+            value_compare(&x, &y, op, tz)
         }
         (_, AtomicValue::UntypedAtomic(y)) => {
             let y = convert(y, a)?;
-            value_compare(a, &y, op)
+            value_compare(a, &y, op, tz)
         }
-        _ => value_compare(a, b, op),
+        _ => value_compare(a, b, op, tz),
     }
 }
 
 /// `=`, `!=`, `<`, `<=`, `>`, `>=`: existentially quantified over the
 /// atomized operands.
-pub(super) fn general(op: ComparisonOp, l: &Sequence, r: &Sequence) -> Result<bool> {
+pub(super) fn general(op: ComparisonOp, l: &Sequence, r: &Sequence, tz: i16) -> Result<bool> {
     let left = l.atomize();
     if left.is_empty() {
         return Ok(false);
@@ -65,7 +66,7 @@ pub(super) fn general(op: ComparisonOp, l: &Sequence, r: &Sequence) -> Result<bo
     let right = r.atomize();
     for a in &left {
         for b in &right {
-            if general_pair(op, a, b)? {
+            if general_pair(op, a, b, tz)? {
                 return Ok(true);
             }
         }

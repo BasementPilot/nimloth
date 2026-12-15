@@ -41,10 +41,24 @@ pub enum AtomicType {
     Float,
     Double,
     QName,
+    DateTime,
+    DateTimeStamp,
+    Date,
+    Time,
+    GYearMonth,
+    GYear,
+    GMonthDay,
+    GDay,
+    GMonth,
+    Duration,
+    YearMonthDuration,
+    DayTimeDuration,
+    HexBinary,
+    Base64Binary,
 }
 
 /// Every supported atomic type.
-pub const ALL_TYPES: [AtomicType; 31] = {
+pub const ALL_TYPES: [AtomicType; 45] = {
     use AtomicType::*;
     [
         AnyAtomic,
@@ -78,29 +92,25 @@ pub const ALL_TYPES: [AtomicType; 31] = {
         Float,
         Double,
         QName,
+        DateTime,
+        DateTimeStamp,
+        Date,
+        Time,
+        GYearMonth,
+        GYear,
+        GMonthDay,
+        GDay,
+        GMonth,
+        Duration,
+        YearMonthDuration,
+        DayTimeDuration,
+        HexBinary,
+        Base64Binary,
     ]
 };
 
 /// Built-in XSD types that are recognized but not implemented yet.
-const KNOWN_UNSUPPORTED: &[&str] = &[
-    "date",
-    "time",
-    "dateTime",
-    "dateTimeStamp",
-    "duration",
-    "yearMonthDuration",
-    "dayTimeDuration",
-    "gYear",
-    "gYearMonth",
-    "gMonth",
-    "gMonthDay",
-    "gDay",
-    "hexBinary",
-    "base64Binary",
-    "NMTOKENS",
-    "IDREFS",
-    "ENTITIES",
-];
+const KNOWN_UNSUPPORTED: &[&str] = &["NMTOKENS", "IDREFS", "ENTITIES"];
 
 impl AtomicType {
     /// The local name in the XML Schema namespace.
@@ -138,6 +148,20 @@ impl AtomicType {
             Float => "float",
             Double => "double",
             QName => "QName",
+            DateTime => "dateTime",
+            DateTimeStamp => "dateTimeStamp",
+            Date => "date",
+            Time => "time",
+            GYearMonth => "gYearMonth",
+            GYear => "gYear",
+            GMonthDay => "gMonthDay",
+            GDay => "gDay",
+            GMonth => "gMonth",
+            Duration => "duration",
+            YearMonthDuration => "yearMonthDuration",
+            DayTimeDuration => "dayTimeDuration",
+            HexBinary => "hexBinary",
+            Base64Binary => "base64Binary",
         }
     }
 
@@ -166,7 +190,10 @@ impl AtomicType {
         use AtomicType::*;
         Some(match self {
             AnyAtomic => return None,
-            UntypedAtomic | String | AnyUri | Boolean | Decimal | Float | Double | QName => AnyAtomic,
+            UntypedAtomic | String | AnyUri | Boolean | Decimal | Float | Double | QName | DateTime | Date | Time
+            | GYearMonth | GYear | GMonthDay | GDay | GMonth | Duration | HexBinary | Base64Binary => AnyAtomic,
+            DateTimeStamp => DateTime,
+            YearMonthDuration | DayTimeDuration => Duration,
             NormalizedString => String,
             Token => NormalizedString,
             Language | NmToken | Name => Token,
@@ -212,6 +239,17 @@ impl AtomicType {
     /// Whether the type is numeric (derived from decimal, float or double).
     pub fn is_numeric(self) -> bool {
         matches!(self.primitive(), AtomicType::Decimal | AtomicType::Float | AtomicType::Double)
+    }
+
+    /// Whether the type is one of the nine date/time types.
+    pub fn is_date_time(self) -> bool {
+        use AtomicType::*;
+        matches!(self, DateTime | DateTimeStamp | Date | Time | GYearMonth | GYear | GMonthDay | GDay | GMonth)
+    }
+
+    /// Whether the type is `xs:duration` or derived from it.
+    pub fn is_duration(self) -> bool {
+        self.derives_from(AtomicType::Duration)
     }
 
     /// Whether the type is `xs:integer` or derived from it.

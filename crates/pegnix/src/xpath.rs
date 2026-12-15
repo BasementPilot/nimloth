@@ -178,6 +178,20 @@ impl Evaluation<'_> {
         Ok(self)
     }
 
+    /// Sets the implicit timezone in minutes east of UTC (default: UTC).
+    pub fn implicit_timezone(mut self, minutes: i16) -> Result<Self> {
+        self.dynamic.set_implicit_timezone(minutes)?;
+        Ok(self)
+    }
+
+    /// Fixes the value of `fn:current-dateTime()` (by default the system
+    /// clock is read once per evaluation).
+    #[must_use]
+    pub fn current_date_time(mut self, value: pegnix_xdm::atomic::DateTime) -> Self {
+        self.dynamic.set_current_date_time(Some(value));
+        self
+    }
+
     /// Sets evaluation limits.
     #[must_use]
     pub fn limits(mut self, limits: EvaluationLimits) -> Self {

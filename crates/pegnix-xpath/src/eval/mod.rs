@@ -34,6 +34,10 @@ pub(crate) struct Environment<'a> {
     pub namespaces: &'a HashMap<String, String>,
     pub default_element_namespace: Option<&'a str>,
     pub base_uri: Option<&'a str>,
+    /// Minutes east of UTC.
+    pub implicit_timezone: i16,
+    /// Stable for the whole evaluation (F&O §9: current-dateTime).
+    pub current_date_time: &'a pegnix_xdm::atomic::DateTime,
 }
 
 pub(crate) struct Evaluator<'a> {
@@ -46,12 +50,17 @@ pub(crate) struct Evaluator<'a> {
 /// Evaluates a closed constant expression at compile time.
 pub(crate) fn evaluate_constant(ir: &Ir, context: &StaticContext) -> Result<Sequence> {
     let limits = EvaluationLimits::default();
+    // Folding never evaluates context-dependent expressions (see fold.rs),
+    // so the clock and timezone used here are irrelevant placeholders.
+    let epoch = pegnix_xdm::atomic::DateTime::from_unix_seconds(&pegnix_xdm::Decimal::ZERO, 0)?;
     let env = Environment {
         externals: &[],
         limits: &limits,
         namespaces: context.namespaces(),
         default_element_namespace: context.default_element_namespace(),
         base_uri: context.base_uri(),
+        implicit_timezone: 0,
+        current_date_time: &epoch,
     };
     Evaluator::new(&env, 0).eval(ir, None)
 }
@@ -149,7 +158,7 @@ impl<'a> Evaluator<'a> {
         Ok(Sequence::from(root))
     }
 
-    pub(super) fn range_bound(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<i128>> {
+    pub(super) fn range_bound(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<pegnix_xdm::Integer>> {
         let Some(v) = single_atomic(self.eval(ir, focus)?, "a range expression")? else {
             return Ok(None);
         };
@@ -158,7 +167,7 @@ impl<'a> Evaluator<'a> {
             other => other,
         };
         match v {
-            AtomicValue::Integer(i, _) => Ok(i.to_i128()),
+            AtomicValue::Integer(i, _) => Ok(Some(i)),
             other => Err(Error::new(
                 "XPTY0004",
                 format!("range operands must be xs:integer, got xs:{}", other.atomic_type().local_name()),
@@ -184,6 +193,29 @@ impl<'a> Evaluator<'a> {
             // Union cast (§3.14.2): numeric values already belong to a member
             // type; anything else is tried against the members in order,
             // xs:double first, which accepts every numeric lexical form.
+            // List types (F&O §19.3.6): the whitespace-separated tokens
+            // of a string, each cast to the item type; at least one.
+            CastTarget::List(item) => {
+                let text = match &v {
+                    AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) => s.clone(),
+                    other => {
+                        return Err(Error::new(
+                            "XPTY0004",
+                            format!("cannot cast xs:{} to a list type", other.atomic_type().local_name()),
+                        ));
+                    }
+                };
+                let tokens: Vec<&str> =
+                    text.split(pegnix_xdm::chars::is_xml_whitespace).filter(|t| !t.is_empty()).collect();
+                if tokens.is_empty() {
+                    return Err(Error::new("FORG0001", "a list value must contain at least one item"));
+                }
+                return tokens
+                    .into_iter()
+                    .map(|t| pegnix_xdm::atomic::cast_from_str(t, item).map(Item::Atomic))
+                    .collect::<Result<Vec<_>>>()
+                    .map(Sequence::from_vec);
+            }
             CastTarget::Numeric => {
                 return if v.is_numeric() {
                     Ok(Sequence::from(v))

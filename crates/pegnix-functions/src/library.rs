@@ -18,12 +18,13 @@ pub struct FunctionDefinition {
     signature: FunctionSignature,
     implementation: NativeFunction,
     focus_dependent: bool,
+    context_dependent: bool,
 }
 
 impl FunctionDefinition {
     /// Creates a definition.
     pub fn new(signature: FunctionSignature, implementation: NativeFunction) -> Self {
-        Self { signature, implementation, focus_dependent: false }
+        Self { signature, implementation, focus_dependent: false, context_dependent: false }
     }
 
     /// Marks the function as depending on the focus (context item,
@@ -32,6 +33,20 @@ impl FunctionDefinition {
     pub fn focus_dependent(mut self) -> Self {
         self.focus_dependent = true;
         self
+    }
+
+    /// Marks the function as depending on the dynamic context beyond the
+    /// focus (current date/time, implicit timezone), which prevents
+    /// constant folding.
+    #[must_use]
+    pub fn context_dependent(mut self) -> Self {
+        self.context_dependent = true;
+        self
+    }
+
+    /// Whether the function reads the dynamic context (other than focus).
+    pub fn is_context_dependent(&self) -> bool {
+        self.context_dependent
     }
 
     /// The signature.
