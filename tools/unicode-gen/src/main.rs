@@ -19,9 +19,15 @@
 //! `pegnix-unicode-gen --languages <CLDR common directory> <output.rs>`
 //! generates `crates/pegnix-functions/src/languages/table.rs` from a release of
 //! the Common Locale Data Repository (<https://www.unicode.org/Public/cldr/>).
+//!
+//! `pegnix-unicode-gen --collations <CLDR common directory> <ucd-dir>
+//! <allkeys.txt> <output.rs>` generates
+//! `crates/pegnix-functions/src/unicode/tailorings.rs` from the same and
+//! `Scripts.txt` and `PropertyValueAliases.txt` of `UCD.zip`.
 
 #![forbid(unsafe_code)]
 
+mod collations;
 mod ducet;
 mod languages;
 mod zones;
@@ -45,12 +51,18 @@ fn main() -> ExitCode {
         }
         [option, dir, out] if option == "--zones" => (zones::generate(Path::new(dir)), out),
         [option, dir, out] if option == "--languages" => (languages::generate(Path::new(dir)), out),
+        [option, cldr, ucd, allkeys, out] if option == "--collations" => {
+            (collations::generate(Path::new(cldr), Path::new(ucd), Path::new(allkeys)), out)
+        }
         [dir, out] => (generate(Path::new(dir)), out),
         _ => {
             eprintln!("usage: pegnix-unicode-gen <ucd-dir> <output.rs>");
             eprintln!("       pegnix-unicode-gen --ducet <allkeys.txt> <output.rs>");
             eprintln!("       pegnix-unicode-gen --zones <tzdb directory> <output.rs>");
             eprintln!("       pegnix-unicode-gen --languages <CLDR common directory> <output.rs>");
+            eprintln!(
+                "       pegnix-unicode-gen --collations <CLDR common directory> <ucd-dir> <allkeys.txt> <output.rs>"
+            );
             return ExitCode::from(2);
         }
     };

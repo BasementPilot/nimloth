@@ -30,7 +30,7 @@ One QT3 schema (`substitution.xsd`) is marked as valid for XSD 1.0 only and is
 treated that way: XSD 1.1 rejects it (e-props-correct.4).
 
 UCA collations follow the Unicode Collation Algorithm with the default table
-of version 18.0 (see "Collations" below).
+of version 18.0 and the rules of the Unicode CLDR 49 for languages (see "Collations" below).
 
 An `any-of` assertion whose alternatives fail except for ones that cannot be
 evaluated (because they use unsupported features) counts as unsupported.
@@ -79,7 +79,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
 | F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD), `contains-token` | Done | functions, regex | `FULLY-NORMALIZED` raises FOCH0003; Unicode 18.0 tables |
-| F&O §5.3 | Collations: codepoint, HTML ASCII case-insensitive, UCA URIs, `collation-key`, default and host-declared collations | Done | misc_functions, collation, QT3 | UCA with the default table; no tailorings for languages, no `reorder` |
+| F&O §5.3 | Collations: codepoint, HTML ASCII case-insensitive, UCA URIs, `collation-key`, default and host-declared collations | Done | misc_functions, collation, QT3 | UCA with the rules of the Unicode CLDR 49 for languages |
 | F&O §7 | Boolean functions | Done | functions | — |
 | F&O §10 | QName functions | Done | functions | — |
 | F&O §6 | `resolve-uri`, `encode-for-uri`, `iri-to-uri`, `escape-html-uri` | Done | functions, misc_functions | — |
@@ -222,9 +222,11 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Default collation: Unicode codepoint (hosts may set another one).
 - Collations: UCA URIs use the Default Unicode Collation Element Table 18.0
   (ADR 0016). `alternate` defaults to `non-ignorable`, `maxVariable` to `punct`,
-  `strength` to `tertiary`. `lang` and `reorder` have no effect; with
-  `fallback=no` they raise `FOCH0002`, except the languages `de`, `en`, `fr`,
-  `ga`, `id`, `it`, `nl` and `pt`, whose order is that of the table.
+  `strength` to `tertiary`, unless the rules of the language say otherwise.
+  `lang` and `reorder` follow the Unicode CLDR 49 (ADR 0019), with other kinds of
+  order as in `de-u-co-phonebk`; without `lang` the order is that of the table.
+  Languages that the CLDR does not know, other extensions of language tags and
+  unknown codes of scripts are ignored; with `fallback=no` they raise `FOCH0002`.
 - Time zones: IANA database 2026f, part of the library (ADR 0017). The default
   place is none. Formatting an `xs:time` in a zone uses its standard time.
 - Unicode data: version 18.0.0 tables (categories, blocks, decompositions);

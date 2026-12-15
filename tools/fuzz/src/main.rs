@@ -185,6 +185,7 @@ const XPATH_SEEDS: &[&str] = &[
     "parse-json('{a: [1, /* b */ ''c'',], $d: \"e\"} // f', map{'liberal': true()}) => serialize(map{'method': 'json'})",
     "xml-to-json(json-to-xml('[1, \"x\", {\"k\": true}]')) || serialize(parse-xml('<a b=\"1\"><c/></a>'), map{'indent': true()})",
     "normalize-unicode('e\u{301}', 'NFC') || encode-for-uri('a b/é') || path(parse-xml('<a><b/></a>')//b)",
+    "sort(('cha', 'ca', 'ä'), 'http://www.w3.org/2013/collation/UCA?lang=cs;reorder=Cyrl,Latn')",
     "compare('Straße', 'STRASSE', 'http://www.w3.org/2013/collation/UCA?strength=primary') + random-number-generator(1)?number",
 ];
 

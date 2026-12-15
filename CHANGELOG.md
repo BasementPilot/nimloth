@@ -5,6 +5,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ## [Unreleased]
 
 ### Added (languages)
+- UCA collations honour `lang`, with the rules of the Unicode CLDR 49 for about
+  100 languages and other kinds of order such as `de-u-co-phonebk`, and `reorder`.
+  Strings under `lang=sv` and the like now sort differently than before, when the
+  language was ignored. With `fallback=no`, `FOCH0002` is raised only for what
+  the CLDR does not know.
 - `fn:format-integer`, `fn:format-date`, `fn:format-dateTime` and
   `fn:format-time` support German, French, Italian and Spanish besides English:
   names, number words and ordinals of the Unicode CLDR 49.

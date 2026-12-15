@@ -145,7 +145,9 @@ of the innermost failing expression and compute line/column from the source.
   lookup, normalization forms.
 - `regex/`: parser → tree → program → backtracking machine (ADR 0010).
 - `collation.rs`: codepoint, HTML ASCII and UCA collations; `uca.rs`: the
-  Unicode Collation Algorithm with the table `unicode/ducet.rs` (ADR 0016).
+  Unicode Collation Algorithm with the table `unicode/ducet.rs` (ADR 0016);
+  `tailoring.rs`: the rules of languages in `unicode/tailorings.rs` and the order
+  of scripts (ADR 0019).
 - `zones/`: IANA time zones for `fn:format-dateTime` (ADR 0017).
 - `languages/`: names of months and days, rules for number words (ADR 0018).
 - `json.rs`: event-based JSON parser with an explicit stack.

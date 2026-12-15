@@ -44,9 +44,22 @@ fn uca_collation() {
     assert_eval(&format!("sort(('b', 'A', 'a'), '{UCA}') => string-join()"), "aAb");
     assert_eval(&format!("max(('b', 'C', 'a'), '{UCA}')"), "C");
     assert_eval(&format!("deep-equal(('a', 'b'), ('A', 'B'), '{UCA}?strength=primary')"), "true");
-    assert_error(&format!("compare('a', 'b', '{UCA}?fallback=no;reorder=Grek')"), "FOCH0002");
+    assert_error(&format!("compare('a', 'b', '{UCA}?fallback=no;reorder=Nope')"), "FOCH0002");
     assert_eval(&format!("compare('a', 'b', '{UCA}?fallback=no')"), "-1");
     assert_error("compare('a', 'b', 'http://example.com/no-such-collation')", "FOCH0002");
+}
+
+#[test]
+fn collations_of_languages() {
+    let words = "('zon', 'ära', 'apa', 'ål', 'öl')";
+    assert_eval(&format!("sort({words}, '{UCA}?lang=sv;fallback=no')"), "apa zon ål ära öl");
+    assert_eval(&format!("sort({words}, '{UCA}?lang=de;fallback=no')"), "ål apa ära öl zon");
+    assert_eval(&format!("compare('α', 'a', '{UCA}?reorder=Grek,Latn;fallback=no')"), "-1");
+    assert_eval(&format!("contains('chata', 'c', '{UCA}?lang=cs')"), "false");
+    assert_eval(&format!("contains('chata', 'CH', '{UCA}?lang=cs;strength=primary')"), "true");
+    assert_eval(&format!("collation-key('z', '{UCA}?lang=da') lt collation-key('æ', '{UCA}?lang=da')"), "true");
+    assert_eval(&format!("compare('z', 'å', '{UCA}?lang=tlh')"), "1");
+    assert_error(&format!("compare('z', 'å', '{UCA}?lang=tlh;fallback=no')"), "FOCH0002");
 }
 
 #[test]

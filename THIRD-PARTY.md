@@ -8,7 +8,9 @@ distribute Pegnix, also as part of a program, keep these notices.
 
 `crates/pegnix-functions/src/unicode/tables.rs` (Unicode Character Database
 18.0.0), `crates/pegnix-functions/src/unicode/ducet.rs` (Default Unicode
-Collation Element Table 18.0.0) and
+Collation Element Table 18.0.0),
+`crates/pegnix-functions/src/unicode/tailorings.rs` (Common Locale Data
+Repository 49 and Unicode Character Database 18.0.0) and
 `crates/pegnix-functions/src/languages/table.rs` (Common Locale Data
 Repository 49) are generated from data files of Unicode, Inc.
 

@@ -5,15 +5,16 @@
 //! * the UCA collation URI family (§5.3.4): the Unicode Collation Algorithm
 //!   with the Default Unicode Collation Element Table (module `uca`). The
 //!   parameters `strength`, `maxVariable`, `alternate`, `backwards`,
-//!   `caseLevel`, `caseFirst` and `numeric` are honoured. Strings are always
-//!   normalized. There are no tailorings for languages (`lang`) and no
-//!   reordering of scripts (`reorder`): with `fallback=yes` (the default)
-//!   these are ignored, with `fallback=no` they raise `FOCH0002`.
+//!   `caseLevel`, `caseFirst`, `numeric`, `lang` and `reorder` are honoured
+//!   (module `tailoring` for the last two). Strings are always normalized.
+//!   What is not supported is ignored with `fallback=yes` (the default), and
+//!   raises `FOCH0002` with `fallback=no`.
 
 use std::cmp::Ordering;
 
 use pegnix_xdm::{Error, Result, WorkBudget};
 
+use crate::tailoring::{Order, Reordering, Tailoring};
 use crate::uca::{self, Alternate, Element};
 use crate::unicode::{self, NormalizationForm, ducet};
 
@@ -23,10 +24,6 @@ pub(crate) const HTML_ASCII_CASE_INSENSITIVE: &str =
 
 /// Prefix of UCA collation URIs.
 const UCA: &str = "http://www.w3.org/2013/collation/UCA";
-
-/// Languages whose standard order is that of the default table, so that no
-/// tailoring is missing.
-const UNTAILORED: [&str; 8] = ["de", "en", "fr", "ga", "id", "it", "nl", "pt"];
 
 /// Parameters of a UCA collation URI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +37,9 @@ pub struct UcaParams {
     upper_first: Option<bool>,
     case_level: bool,
     numeric: bool,
+    /// The rules of the language, if its order is not that of the table.
+    tailoring: Option<&'static Tailoring>,
+    reorder: Option<Reordering>,
 }
 
 /// A collation (F&O 3.1 §5.3): the codepoint collation, the HTML ASCII
@@ -77,10 +77,17 @@ struct Unit {
 }
 
 /// Appends a weight. Comparing such characters compares the weights.
-fn push_weight(key: &mut String, weight: u16) {
-    let code = u32::from(weight);
+fn push_weight(key: &mut String, weight: u64) {
+    // 0 is the end of a level.
+    let code = u32::from(uca::root(weight)) + 1;
     // Skip the surrogates.
     key.extend(char::from_u32(if code < 0xD800 { code } else { code + 0x800 }));
+    // What was put after a weight of the table comes after that weight with
+    // whatever follows it. These characters are greater than all of the above.
+    let place = uca::place(weight) as u32;
+    if place != 0 {
+        key.extend(char::from_u32(0x2_0000 + place));
+    }
 }
 
 /// Below every weight.
@@ -104,9 +111,25 @@ impl UcaParams {
             upper_first: None,
             case_level: false,
             numeric: false,
+            tailoring: None,
+            reorder: None,
         };
         let mut fallback = true;
         let mut invalid = false;
+        // The language comes first: parameters take precedence over its settings.
+        for tag in query.split(';').filter_map(|s| s.strip_prefix("lang=")) {
+            let (order, exact) = Order::find(tag);
+            invalid |= !exact;
+            p.tailoring = order.tailoring();
+        }
+        if let Some(settings) = p.tailoring.map(|t| &t.settings) {
+            p.strength = settings.strength.unwrap_or(p.strength);
+            p.alternate = settings.alternate.unwrap_or(p.alternate);
+            p.backwards = settings.backwards.unwrap_or(p.backwards);
+            p.case_level = settings.case_level.unwrap_or(p.case_level);
+            p.upper_first = settings.upper_first.unwrap_or(p.upper_first);
+            p.reorder.clone_from(&settings.reorder);
+        }
         for part in query.split(';').filter(|s| !s.is_empty()) {
             let Some((name, value)) = part.split_once('=') else {
                 invalid = true;
@@ -166,16 +189,13 @@ impl UcaParams {
                     "currency" => p.last_variable = ducet::DIGIT - 1,
                     _ => invalid = true,
                 },
-                "lang" => {
-                    let language = value.split('-').next().unwrap_or_default();
-                    // Variants such as `de-u-co-phonebk` have other orders.
-                    let variant = value.split('-').skip(1).any(|part| part.len() != 2 && part.len() != 4);
-                    invalid |= variant || value == "fr-CA" || !UNTAILORED.contains(&language);
-                }
+                "lang" => {}
                 "version" => invalid |= has_version(value) != Some(true),
                 "normalization" => invalid |= yes_no(value).is_none(),
-                // Not supported.
-                "reorder" => invalid = true,
+                "reorder" => match Reordering::new(value.split(',').map(str::trim)) {
+                    Some(reorder) => p.reorder = Some(reorder),
+                    None => invalid = true,
+                },
                 _ => invalid = true,
             }
         }
@@ -187,43 +207,60 @@ impl UcaParams {
     }
 
     fn elements(&self, s: &str) -> Vec<Element> {
-        let mut elements = uca::elements(s, self.numeric);
+        let mut elements = uca::elements(s, self.numeric, self.tailoring);
         uca::alternate(&mut elements, self.alternate, self.last_variable);
         elements
     }
 
     /// Whether the fourth level counts.
     fn quaternary(&self) -> bool {
-        self.strength >= 4 && self.alternate == Alternate::Shifted
+        self.strength >= 4 && (self.alternate == Alternate::Shifted || self.tailoring.is_some_and(|t| t.quaternary))
+    }
+
+    /// The weight of the first level, in the order of scripts.
+    fn primary_weight(&self, e: &Element, weight: u64) -> u64 {
+        match &self.reorder {
+            Some(reorder) if !e.continued => reorder.apply(weight),
+            _ => weight,
+        }
     }
 
     /// The weight of the third level, with the case before everything else
     /// if `caseFirst` was given.
-    fn tertiary_weight(&self, e: &Element) -> u16 {
-        let case = self.upper_first.is_some_and(|first| e.is_upper() != first);
-        u16::from(e.tertiary) + if case { 0x20 } else { 0 }
+    fn tertiary_weight(&self, e: &Element) -> u64 {
+        let case = match self.upper_first {
+            None => 0,
+            // Marks that only this level distinguishes stay after all others.
+            Some(_) if e.primary == 0 && e.secondary == 0 => 3,
+            Some(first) => {
+                if first {
+                    2 - e.case
+                } else {
+                    e.case
+                }
+            }
+        };
+        // Those of the table are less than 32.
+        e.tertiary + uca::weight(u16::from(case) * 0x20)
     }
 
     /// The weight of the case level.
-    fn case_weight(&self, e: &Element) -> u16 {
-        1 + u16::from(e.is_upper() != self.upper_first.unwrap_or(false))
+    fn case_weight(&self, e: &Element) -> u64 {
+        uca::weight(u16::from(if self.upper_first == Some(true) { 2 - e.case } else { e.case }))
     }
 
     /// The sort key (UTS #10 §7.3).
     fn sort_key(&self, s: &str) -> String {
         let elements = self.elements(s);
         let mut key = String::with_capacity(elements.len() * 5);
-        let mut level = |weights: &mut dyn Iterator<Item = u16>| {
-            weights.filter(|w| *w != 0).for_each(|w| push_weight(&mut key, w));
+        let mut level = |weights: &mut dyn Iterator<Item = u64>| {
+            weights.for_each(|w| push_weight(&mut key, w));
             key.push(LEVEL_END);
         };
-        level(&mut elements.iter().map(|e| e.primary));
+        level(&mut elements.iter().filter(|e| e.primary != 0).map(|e| self.primary_weight(e, e.primary)));
         if self.strength >= 2 {
-            if self.backwards {
-                level(&mut elements.iter().rev().map(|e| e.secondary));
-            } else {
-                level(&mut elements.iter().map(|e| e.secondary));
-            }
+            let mut weights = elements.iter().map(|e| e.secondary).filter(|w| *w != 0);
+            if self.backwards { level(&mut weights.rev()) } else { level(&mut weights) }
         }
         if self.case_level {
             let letters = elements.iter().filter(|e| e.primary != 0 && !e.continued);
@@ -234,7 +271,8 @@ impl UcaParams {
             level(&mut kept.map(|e| self.tertiary_weight(e)));
         }
         if self.quaternary() {
-            level(&mut elements.iter().filter(|e| !e.continued).map(|e| e.quaternary));
+            let kept = elements.iter().filter(|e| !e.continued && e.quaternary != 0);
+            level(&mut kept.map(|e| self.primary_weight(e, e.quaternary)));
         }
         if self.strength >= 5 {
             key.push_str(&unicode::normalize(s, NormalizationForm::Nfd));
@@ -260,7 +298,8 @@ impl UcaParams {
         // The start of the input that was added to a key.
         let mut identified = None;
         for e in self.elements(s) {
-            let variable = e.primary == 0 && e.quaternary != 0 && e.quaternary != 0xFFFF && self.quaternary();
+            let variable =
+                e.primary == 0 && e.quaternary != 0 && uca::root(e.quaternary) != 0xFFFF && self.quaternary();
             let identify = self.strength >= 5 && identified != Some(e.start);
             let mark = e.primary == 0
                 && (e.secondary != 0 && self.strength >= 2 || e.tertiary != 0 && self.strength >= 3 || identify);
@@ -286,7 +325,7 @@ impl UcaParams {
             } else if self.case_level && e.primary != 0 && !e.continued {
                 push_weight(third, self.case_weight(&e));
             }
-            if variable {
+            if self.quaternary() && e.quaternary != 0 && !e.continued {
                 push_weight(fourth, e.quaternary);
             }
             if identify {
@@ -555,6 +594,14 @@ mod tests {
             "",
             "lang=en",
             "lang=de-AT",
+            "lang=sv",
+            "lang=nb",
+            "lang=fr-CA",
+            "lang=de-u-co-phonebk",
+            "lang=es-u-co-trad",
+            "lang=ja-u-co-search",
+            "reorder=Grek,Latn",
+            "reorder=digit,others,latn",
             "version=6.2",
             "version=18.0.0",
             "strength=quaternary;alternate=shifted;maxVariable=currency",
@@ -563,12 +610,16 @@ mod tests {
             assert_eq!(code(good), "ok", "{good}");
         }
         for bad in [
-            "lang=sv",
-            "lang=fr-CA",
-            "lang=de-u-co-phonebk",
+            "lang=xx",
+            "lang=",
+            "lang=sv-u-co-phonebk",
+            "lang=sv-u-co-nothing",
+            "lang=sv-u-kn-true",
             "version=99",
             "version=x",
-            "reorder=Grek,Latn",
+            "reorder=Abcd",
+            "reorder=Grek,grek",
+            "reorder=",
             "strength=6",
             "maxVariable=letters",
             "unknown=1",
@@ -580,11 +631,89 @@ mod tests {
     }
 
     #[test]
+    fn languages() {
+        ascending("lang=sv", &["a", "o", "z", "å", "ä", "ö"]);
+        ascending("lang=sv-SE", &["z", "å"]);
+        ascending("lang=de", &["a", "ä", "az", "o", "ö", "z"]);
+        ascending("lang=de-u-co-phonebk", &["ad", "ae", "ä", "Ä", "af"]);
+        ascending("lang=DE-u-co-phonebk", &["ad", "ä", "af"]);
+        ascending("lang=da", &["Z", "z", "Æ", "æ", "Ø", "ø", "Å", "å"]);
+        ascending("lang=da", &["zz", "aa"]);
+        ascending("lang=nb", &["z", "æ", "ø", "å"]);
+        ascending("lang=tr", &["h", "ı", "I", "i", "İ", "j"]);
+        ascending("lang=lt", &["i", "y", "j"]);
+        // Contractions.
+        ascending("lang=es", &["cg", "ch", "ci", "n", "nz", "ñ", "o"]);
+        ascending("lang=es-u-co-trad", &["cg", "cz", "ch", "Ch", "CH", "d", "lz", "ll", "m"]);
+        ascending("lang=cs", &["hz", "ch", "i"]);
+        ascending("lang=hu", &["cs", "ccs", "cst", "d"]);
+        // French of Canada compares accents from the end.
+        ascending("lang=fr", &["cote", "coté", "côte", "côté"]);
+        ascending("lang=fr-CA", &["cote", "côte", "coté", "côté"]);
+        // Punctuation is ignored in Thai; text before decides in Japanese.
+        same("lang=th", &["ก-ข", "กข"]);
+        ascending("lang=ja", &["カー", "カア"]);
+        ascending("lang=ja;strength=quaternary", &["あ", "ア"]);
+        same("lang=ja", &["あ", "ア"]);
+        // Ideographs: by pronunciation, or by strokes.
+        ascending("", &["一", "丁", "阿"]);
+        ascending("lang=zh", &["阿", "丁", "一"]);
+        ascending("lang=zh-TW", &["一", "丁", "阿"]);
+        ascending("lang=zh-Hant", &["一", "人", "阿"]);
+        // Unknown languages and kinds have the usual order.
+        ascending("lang=xx", &["a", "å", "z"]);
+        ascending("lang=sv-u-co-nothing", &["z", "å"]);
+    }
+
+    #[test]
+    fn language_settings_are_defaults() {
+        // The place of `lang` among the parameters makes no difference.
+        ascending("caseFirst=lower;lang=da", &["a", "A"]);
+        ascending("lang=da;caseFirst=lower", &["a", "A"]);
+        ascending("backwards=no;lang=fr-CA", &["coté", "côte"]);
+        ascending("alternate=non-ignorable;lang=th", &["ก-ข", "กข"]);
+        ascending("lang=uk", &["я", "a"]);
+        ascending("reorder=Latn;lang=uk", &["a", "я"]);
+    }
+
+    #[test]
+    fn reordering() {
+        ascending("", &["1", "a", "α", "я", "一"]);
+        ascending("reorder=Grek,Latn", &[" ", "$", "1", "α", "a", "я", "一"]);
+        ascending("reorder=Hani", &["1", "一", "a", "я"]);
+        ascending("reorder=others,digit", &[" ", "$", "a", "я", "一", "1"]);
+        ascending("reorder=others,Latn", &["1", "я", "一", "a", "z"]);
+        // Groups that are not mentioned come first, if they are no scripts.
+        ascending("reorder=digit,space", &["-", "$", "1", " ", "a"]);
+        ascending("reorder=Cyrl;alternate=shifted;strength=quaternary", &["a b", "a-b", "ab"]);
+        // The kana are one group.
+        ascending("reorder=Hira", &["1", "あ", "カ", "a"]);
+        // Unassigned characters stay last.
+        ascending("reorder=others,Latn", &["z", "\u{50000}"]);
+    }
+
+    #[test]
+    fn substrings_of_languages() {
+        let c = uca("lang=cs;strength=primary");
+        // `ch` is a letter, of which `c` is no part.
+        assert_eq!(c.find("chci", "c"), Some((2, 3)));
+        assert_eq!(c.find("a CH", "ch"), Some((2, 4)));
+        assert!(!c.starts_with("chata", "c"));
+        let c = uca("lang=de-u-co-phonebk;strength=primary");
+        assert_eq!(c.find("Göthe", "oe"), Some((1, 3)));
+        let c = uca("lang=sv;strength=primary");
+        assert_eq!(c.find("Malmö", "o"), None);
+        assert_eq!(c.find("Malmo\u{308}", "Ö"), Some((4, 7)));
+    }
+
+    #[test]
     fn long_runs_of_marks() {
         // Linear, also for marks that start contractions.
         for marks in ["\u{F71}", "\u{F71}\u{F72}", "\u{301}\u{323}", "\u{FB2}\u{F71}"] {
-            let text = format!("a{}", marks.repeat(200_000));
-            assert_eq!(uca("").compare(&text, &format!("{text}b")), Ordering::Less);
+            for (query, count) in [("", 200_000), ("lang=vi", 50_000), ("lang=ar", 50_000), ("lang=bo", 50_000)] {
+                let text = format!("a{}", marks.repeat(count));
+                assert_eq!(uca(query).compare(&text, &format!("{text}b")), Ordering::Less);
+            }
         }
     }
 

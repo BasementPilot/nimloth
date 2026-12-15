@@ -33,13 +33,10 @@ the context item), B6 (`liberal` in `parse-json`), B7 (`xsi:schemaLocation`).
 ### C. Needs data files from the maintainer
 
 Nothing may be downloaded without approval. The generators exist or extend
-`tools/unicode-gen`; new data needs an entry in THIRD-PARTY.md. Done: C1
-(tables of Unicode 18.0; case mappings still come from the Rust standard library)
-and C2 (German, French, Spanish and Italian names and number words, from CLDR 49).
-
-| # | Limitation | Data |
-|---|---|---|
-| C3 | No tailorings of collations for languages; no `reorder` | CLDR collation rules; `reorder` needs only the scripts (`Scripts.txt` of the Unicode Character Database) |
+`tools/unicode-gen`; new data needs an entry in THIRD-PARTY.md. All done: C1
+(tables of Unicode 18.0; case mappings still come from the Rust standard library),
+C2 (German, French, Spanish and Italian names and number words) and C3 (orders of
+languages and `reorder` in collations), both from CLDR 49.
 
 ### D. Optional features, when someone needs them
 
@@ -65,5 +62,4 @@ and C2 (German, French, Spanish and Italian names and number words, from CLDR 49
 
 ### Suggested order
 
-1. C3.
-2. Group D on demand.
+Group D on demand.

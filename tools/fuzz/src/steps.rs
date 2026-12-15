@@ -39,6 +39,7 @@ const OPERATIONS: &[&str] = &[
     "contains($s, 'zz', 'http://www.w3.org/2013/collation/UCA?strength=primary')",
     "compare($s, $t)",
     "compare($s, $t, 'http://www.w3.org/2013/collation/UCA')",
+    "compare($s, $t, 'http://www.w3.org/2013/collation/UCA?lang=ja;reorder=Grek')",
     "collation-key($s)",
     "codepoint-equal($s, $t)",
     "index-of($n ! 'x', $s, 'http://www.w3.org/2013/collation/UCA')",

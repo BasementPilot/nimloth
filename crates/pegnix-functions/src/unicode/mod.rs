@@ -9,6 +9,8 @@
 pub(crate) mod ducet;
 #[allow(clippy::unreadable_literal)]
 pub(crate) mod tables;
+#[rustfmt::skip]
+pub(crate) mod tailorings;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

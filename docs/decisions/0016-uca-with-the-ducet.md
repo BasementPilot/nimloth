@@ -1,6 +1,6 @@
 # 0016 — The Unicode Collation Algorithm with the DUCET
 
-Status: accepted (replaces ADR 0011)
+Status: accepted (replaces ADR 0011; ADR 0019 adds languages and `reorder`)
 
 ## Context
 

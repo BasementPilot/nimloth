@@ -25,6 +25,7 @@ mod library;
 mod regex;
 mod resources;
 mod signature;
+mod tailoring;
 mod uca;
 mod unicode;
 mod zones;
