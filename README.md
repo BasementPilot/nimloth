@@ -69,6 +69,7 @@ pegnix xpath --encoding UTF-16 / books.xml
 pegnix xpath --schema books.xsd "sum(//price)" books.xml
 pegnix validate --schema books.xsd books.xml
 pegnix validate --use-locations books.xml
+pegnix validate --dtd --entities . books.xml
 cat books.xml | pegnix xpath "//title" -
 ```
 

@@ -25,6 +25,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Internal DTD subset: general entities, ATTLIST defaults
 - [x] External entities and DTDs through a resolver; parameter entities;
       conditional sections
+- [x] Validation against DTDs: all validity constraints of XML 1.0
 - [x] Run the W3C XML test suite (`tools/xml-runner`): all failures explained
 - [x] Security limits: entity expansion count/size/nesting, element depth
 - [x] Arena document storage, stable node identity, document order

@@ -5,19 +5,23 @@
 //! expansion recurses, bounded by `ParseOptions::max_entity_nesting`.
 
 mod content;
+mod content_model;
 mod cursor;
 mod dtd;
+mod validity;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace, is_xml11_char};
-use pegnix_xdm::{Error, Location, PegnixCode, Result, WorkBudget, namespaces};
+use pegnix_xdm::{AttributeType, Error, Location, PegnixCode, Result, WorkBudget, namespaces};
 
 use crate::decode::{self, Version};
 use crate::options::ParseOptions;
 use crate::sink::Sink;
 use cursor::{Cursor, Origin};
+pub use validity::DtdViolation;
+use validity::Validity;
 
 /// An entity declaration.
 #[derive(Clone)]
@@ -79,11 +83,57 @@ pub(crate) struct Place {
     entity_floor: Option<usize>,
 }
 
-pub(crate) struct AttributeDefault {
+/// `AttType` (§3.3.1).
+#[derive(PartialEq, Eq)]
+pub(crate) enum AttributeKind {
+    Cdata,
+    Id,
+    Idref,
+    Idrefs,
+    Entity,
+    Entities,
+    Nmtoken,
+    Nmtokens,
+    Notation(Vec<String>),
+    Enumeration(Vec<String>),
+}
+
+impl AttributeKind {
+    /// What the data model needs to know.
+    fn attribute_type(&self) -> AttributeType {
+        match self {
+            AttributeKind::Cdata => AttributeType::Untyped,
+            AttributeKind::Id => AttributeType::Id,
+            AttributeKind::Idref | AttributeKind::Idrefs => AttributeType::Idrefs,
+            _ => AttributeType::Other,
+        }
+    }
+}
+
+/// `DefaultDecl` (§3.3.2).
+pub(crate) enum Presence {
+    Required,
+    Implied,
+    Fixed(String),
+    Default(String),
+}
+
+impl Presence {
+    fn value(&self) -> Option<&String> {
+        match self {
+            Presence::Fixed(value) | Presence::Default(value) => Some(value),
+            Presence::Required | Presence::Implied => None,
+        }
+    }
+}
+
+/// The binding declaration of an attribute.
+pub(crate) struct AttributeDeclaration {
     name: String,
-    cdata: bool,
-    ty: pegnix_xdm::AttributeType,
-    default: Option<String>,
+    kind: AttributeKind,
+    presence: Presence,
+    /// Whether the declaration is in external markup (§2.9).
+    external: bool,
 }
 
 pub(crate) struct Parser<'a> {
@@ -99,7 +149,8 @@ pub(crate) struct Parser<'a> {
     loaded: HashMap<Rc<str>, Option<Expansion>>,
     place: Place,
     standalone: bool,
-    attribute_defaults: HashMap<String, Vec<AttributeDefault>>,
+    /// The declared attributes of each element type.
+    attributes: HashMap<String, Vec<AttributeDeclaration>>,
     declared_attributes: std::collections::HashSet<(String, String)>,
     /// Prefixes declared by each open element (for scope exit).
     scopes: Vec<Vec<Option<String>>>,
@@ -126,15 +177,20 @@ pub(crate) struct Parser<'a> {
     /// Position in the main document of the outermost entity reference
     /// being expanded, for error locations.
     reference_position: Option<usize>,
+    /// What is checked besides well-formedness, if anything.
+    validity: Option<Validity>,
 }
 
+/// Parses a document. With `max_violations` it is also checked against its
+/// DTD, and the result are so many violations at most.
 pub(crate) fn parse(
     text: &str,
     version: Version,
     options: &ParseOptions,
     sink: &mut dyn Sink,
     budget: &WorkBudget,
-) -> Result<()> {
+    max_violations: Option<usize>,
+) -> Result<Vec<DtdViolation>> {
     let mut parser = Parser {
         options,
         sink,
@@ -150,7 +206,7 @@ pub(crate) fn parse(
             entity_floor: None,
         },
         standalone: false,
-        attribute_defaults: HashMap::new(),
+        attributes: HashMap::new(),
         declared_attributes: std::collections::HashSet::new(),
         scopes: Vec::new(),
         bindings: HashMap::new(),
@@ -164,9 +220,11 @@ pub(crate) fn parse(
         expanded_bytes: 0,
         defaulted_bytes: 0,
         reference_position: None,
+        validity: max_violations.map(Validity::new),
     };
     let mut c = Cursor::new(text, Origin::Main);
-    parser.document(&mut c)
+    parser.document(&mut c)?;
+    Ok(parser.finish_validation())
 }
 
 impl Parser<'_> {
@@ -207,6 +265,8 @@ impl Parser<'_> {
         if c.starts_with("<!DOCTYPE") {
             self.doctype(c)?;
             self.misc(c)?;
+        } else {
+            self.missing_declaration(c);
         }
         if !c.starts_with("<") || c.starts_with("</") || c.starts_with("<!") || c.starts_with("<?") {
             return Err(self.error(c, "expected the document element"));
@@ -385,6 +445,10 @@ impl Parser<'_> {
             None if self.unread && !self.standalone => Err(Error::unsupported(format!(
                 "entity '{name}' is not declared, or in a part of the DTD that is not loaded: that takes a resolver"
             ))),
+            None if self.external_declarations && !self.standalone && self.validates() => {
+                self.violation(c, "Entity Declared", format!("the entity '{name}' is not declared"));
+                self.enter(c, name, Expansion { text: Rc::from(""), origin: Origin::Internal })
+            }
             None if self.external_declarations && !self.standalone => Err(Error::unsupported(format!(
                 "entity '{name}' is not declared: the document is not valid, and there is no text for the reference"
             ))),
@@ -418,6 +482,16 @@ impl Parser<'_> {
 
     /// Reads an external entity, once per URI. `None` if it stays unread.
     pub(crate) fn load(&mut self, id: &ExternalId) -> Result<Option<Expansion>> {
+        let loaded = self.load_if_available(id)?;
+        if loaded.is_none() && self.validates() {
+            // §5.1: validating processors read everything.
+            let message = format!("'{}' is not loaded, and validation needs it: that takes a resolver", id.uri);
+            return Err(Error::unsupported(message));
+        }
+        Ok(loaded)
+    }
+
+    fn load_if_available(&mut self, id: &ExternalId) -> Result<Option<Expansion>> {
         let Some(resolver) = &self.options.resolver else { return Ok(None) };
         if let Some(known) = self.loaded.get(&id.uri) {
             return Ok(known.clone());

@@ -6,7 +6,8 @@ use pegnix_xdm::chars::{is_ncname, is_xml_whitespace};
 use pegnix_xdm::{Error, QName, Result, namespaces};
 
 use super::cursor::Cursor;
-use super::{Parser, Place, predefined_entity};
+use super::validity::{Item, normalize_tokens};
+use super::{AttributeKind, Parser, Place, predefined_entity};
 use crate::decode::Version;
 use crate::sink::Attribute;
 
@@ -37,15 +38,18 @@ impl Parser<'_> {
             self.end_tag(c)
         } else if c.starts_with("<!--") {
             let text = self.comment(c)?;
+            self.validate_item(c, Item::Other, "");
             self.sink.comment(&text)
         } else if c.starts_with("<![CDATA[") {
             c.eat("<![CDATA[");
             let text = c.until("]]>").ok_or_else(|| self.error(c, "unterminated CDATA section"))?;
             c.eat("]]>");
+            self.validate_item(c, Item::Data, text);
             self.sink.text(text)
         } else if c.starts_with("<?") {
             let (target, data) = self.processing_instruction(c)?;
             self.announce_entity()?;
+            self.validate_item(c, Item::Other, "");
             self.sink.processing_instruction(&target, &data)
         } else if c.starts_with("<!") {
             Err(self.error(c, "unexpected markup declaration in content"))
@@ -75,6 +79,7 @@ impl Parser<'_> {
             c.pos += i;
             return Err(self.error(c, "']]>' is not allowed in character data"));
         }
+        self.validate_item(c, Item::Text, text);
         c.pos += end;
         self.sink.text(text)
     }
@@ -84,12 +89,15 @@ impl Parser<'_> {
         if c.eat("#") {
             let ch = self.char_reference(c)?;
             let mut buf = [0u8; 4];
+            self.validate_item(c, Item::Data, "");
             return self.sink.text(ch.encode_utf8(&mut buf));
         }
         let name = self.entity_name(c)?;
         if let Some(text) = predefined_entity(name) {
+            self.validate_item(c, Item::Data, text);
             return self.sink.text(text);
         }
+        self.validate_item(c, Item::Other, "");
         let expansion = self.begin_expansion(c, name, false)?;
         let saved_floor = self.floor;
         self.floor = self.open.len();
@@ -116,6 +124,7 @@ impl Parser<'_> {
     }
 
     fn end_tag(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        let start = c.pos;
         c.eat("</");
         let name = c.name().ok_or_else(|| self.error(c, "expected an element name in the end tag"))?;
         c.skip_ws();
@@ -133,12 +142,16 @@ impl Parser<'_> {
             }
             None => return Err(self.error(c, format!("unexpected end tag </{name}>"))),
         }
+        let end = std::mem::replace(&mut c.pos, start);
+        self.validate_end(c);
+        c.pos = end;
         self.open.pop();
         self.pop_scope();
         self.sink.end_element()
     }
 
     fn start_tag(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        let start = c.pos;
         c.eat("<");
         let name = c.name().ok_or_else(|| self.error(c, "expected an element name"))?.to_owned();
         let mut raw: Vec<(String, String)> = Vec::new();
@@ -167,12 +180,20 @@ impl Parser<'_> {
             self.budget.spend(1)?;
             raw.push((attribute, value));
         };
+        let specified = raw.len();
+        let given = if self.standalone && self.validates() { raw.clone() } else { Vec::new() };
         self.apply_attribute_defaults(&name, &mut raw)?;
+        // Violations are at the start of the tag.
+        let end = std::mem::replace(&mut c.pos, start);
+        self.validate_start(c, &name)?;
+        self.validate_attributes(c, &name, &raw, specified, &given)?;
+        c.pos = end;
         if self.open.len() >= self.options.max_depth {
             return Err(Error::limit(format!("element nesting exceeds {} levels", self.options.max_depth)));
         }
         self.namespaces_and_emit(c, &name, raw)?;
         if empty {
+            self.validate_end(c);
             self.pop_scope();
             self.sink.end_element()
         } else {
@@ -218,8 +239,8 @@ impl Parser<'_> {
         let mut resolved: Vec<Attribute> = Vec::with_capacity(attributes.len());
         // Distinct prefixes can be bound to the same namespace.
         let mut names: std::collections::HashSet<QName> = std::collections::HashSet::new();
-        let types: HashMap<&str, pegnix_xdm::AttributeType> = match self.attribute_defaults.get(name) {
-            Some(defs) => defs.iter().map(|d| (d.name.as_str(), d.ty)).collect(),
+        let types: HashMap<&str, pegnix_xdm::AttributeType> = match self.attributes.get(name) {
+            Some(declared) => declared.iter().map(|d| (d.name.as_str(), d.kind.attribute_type())).collect(),
             None => HashMap::new(),
         };
         for (attribute, value) in attributes {
@@ -324,30 +345,25 @@ impl Parser<'_> {
         const MAX_FACTOR: usize = 64;
         /// What an attribute needs besides its name and value.
         const OVERHEAD: usize = 32;
-        let Some(defaults) = self.attribute_defaults.get(element) else {
+        let Some(declared) = self.attributes.get(element) else {
             return Ok(());
         };
-        self.budget.spend_items(defaults.len())?;
+        self.budget.spend_items(declared.len())?;
         let allowed = self.options.max_expanded_bytes.saturating_add(self.main_text.len().saturating_mul(MAX_FACTOR));
         let present: HashMap<String, usize> = attributes.iter().enumerate().map(|(i, (n, _))| (n.clone(), i)).collect();
-        for def in defaults {
+        for def in declared {
+            let cdata = def.kind == AttributeKind::Cdata;
             match present.get(&def.name).and_then(|i| attributes.get_mut(*i)) {
-                Some((_, value)) if !def.cdata => {
-                    *value = value.split(' ').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
-                }
+                Some((_, value)) if !cdata => *value = normalize_tokens(value),
                 Some(_) => {}
                 None => {
-                    if let Some(default) = &def.default {
+                    if let Some(default) = def.presence.value() {
                         self.defaulted_bytes += def.name.len() + default.len() + OVERHEAD;
                         if self.defaulted_bytes > allowed {
                             return Err(Error::limit("the default values of attributes are too large"));
                         }
                         self.budget.spend_text(default.len())?;
-                        let value = if def.cdata {
-                            default.clone()
-                        } else {
-                            default.split(' ').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
-                        };
+                        let value = if cdata { default.clone() } else { normalize_tokens(default) };
                         attributes.push((def.name.clone(), value));
                     }
                 }

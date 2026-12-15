@@ -21,7 +21,7 @@ No cycles. Lower crates never depend on language crates.
 | Crate | Owns | Must not know about |
 |---|---|---|
 | `pegnix-xdm` | `Error`/`Span`/codes, `QName`, atomic types and operations, node arena, `Item`, `Sequence`, `SequenceType` | XML syntax, XPath syntax |
-| `pegnix-xml` | Decoding, well-formedness, namespaces, DTD subset (incl. ID types), `Sink` events, serialization (all string methods) | XPath |
+| `pegnix-xml` | Decoding, well-formedness, namespaces, DTDs (incl. validation), `Sink` events, serialization (all string methods) | XPath |
 | `pegnix-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, `Resources`, collations, regex engine, Unicode tables, JSON parser, picture formatting, built-ins | Any expression syntax |
 | `pegnix-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator | File I/O |
 | `pegnix-xsd` | Schema documents, components, content models, validation | File I/O (asks a resolver) |

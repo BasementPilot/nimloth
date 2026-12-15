@@ -73,12 +73,10 @@ fn declared_encoding(bytes: &[u8]) -> Result<Option<String>> {
 }
 
 fn encoding_attribute(bytes: &[u8]) -> Option<&str> {
-    let head = &bytes[..bytes.len().min(256)];
-    if !head.starts_with(b"<?xml") {
-        return None;
-    }
-    let end = head.windows(2).position(|w| w == b"?>")?;
-    let decl = std::str::from_utf8(&head[..end]).ok()?;
+    // Other names, such as `<?xml-model`, are processing instructions.
+    let rest = bytes.strip_prefix(b"<?xml").filter(|r| matches!(r.first(), Some(b' ' | b'\t' | b'\r' | b'\n')))?;
+    let end = rest.windows(2).position(|w| w == b"?>")?;
+    let decl = std::str::from_utf8(&rest[..end]).ok()?;
     let after = &decl[decl.find("encoding")? + "encoding".len()..];
     let after = after.trim_start().strip_prefix('=')?.trim_start();
     let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
@@ -191,6 +189,10 @@ mod tests {
         assert_eq!(code(b"<?xml version='1.0' encoding=' UTF-8'?><a/>"), "PGNX0003");
         assert!(decode(b"<a>\xFF</a>").is_err());
         assert!(decode(b"<?xml version='1.0' encoding='EBCDIC'?><a/>").is_err());
+        // A processing instruction, and a long declaration.
+        assert!(decode(b"<?xml-model encoding='EBCDIC'?><a/>").is_ok());
+        let long = format!("<?xml version='1.0'{}encoding='ISO-8859-1'?><a>", " ".repeat(300));
+        assert!(decode(&[long.as_bytes(), b"\xE4</a>"].concat()).unwrap().ends_with("\u{e4}</a>"));
     }
 
     #[test]

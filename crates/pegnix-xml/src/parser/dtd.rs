@@ -2,8 +2,8 @@
 //!
 //! Supported: general and parameter entities, the external subset,
 //! conditional sections, attribute-list declarations (default values and
-//! value normalization), and the syntax of element and notation
-//! declarations, which have no effect. External entities are read through the resolver of the
+//! value normalization), and element and notation declarations, which only
+//! matter for validation (`validity.rs`). External entities are read through the resolver of the
 //! options; what it does not provide stays unread, and then the rules of
 //! §5.1 for non-validating processors apply.
 
@@ -12,8 +12,12 @@ use std::rc::Rc;
 use pegnix_xdm::chars::{is_name_start_char, is_ncname, is_nmtoken, trim_xml_whitespace};
 use pegnix_xdm::{Error, Result};
 
+use super::content_model::{Content, Fragment, ModelBuilder, Occurrence};
 use super::cursor::{Cursor, Origin};
-use super::{AttributeDefault, Entity, EntityContent, Expansion, ExternalId, Parser, Place, predefined_entity};
+use super::{
+    AttributeDeclaration, AttributeKind, Entity, EntityContent, Expansion, ExternalId, Parser, Place, Presence,
+    predefined_entity,
+};
 
 impl Parser<'_> {
     /// `doctypedecl ::= '<!DOCTYPE' S Name (S ExternalID)? S? ('[' intSubset ']' S?)? '>'`
@@ -22,7 +26,8 @@ impl Parser<'_> {
         if !c.skip_ws() {
             return Err(self.error(c, "expected whitespace after <!DOCTYPE"));
         }
-        c.name().ok_or_else(|| self.error(c, "expected the document type name"))?;
+        let root = c.name().ok_or_else(|| self.error(c, "expected the document type name"))?;
+        self.declare_root(root);
         let had_ws = c.skip_ws();
         let mut subset = None;
         if had_ws && (c.starts_with("SYSTEM") || c.starts_with("PUBLIC")) {
@@ -42,10 +47,11 @@ impl Parser<'_> {
         }
         // The external subset comes after the internal one, so that the
         // latter takes precedence (§2.8).
-        match subset {
-            Some(id) => self.external_subset(c, &id),
-            None => Ok(()),
+        if let Some(id) = subset {
+            self.external_subset(c, &id)?;
         }
+        self.check_dtd(c);
+        Ok(())
     }
 
     fn external_subset(&mut self, c: &Cursor<'_>, id: &ExternalId) -> Result<()> {
@@ -85,6 +91,11 @@ impl Parser<'_> {
     fn parameter_reference(&mut self, c: &mut Cursor<'_>) -> Result<Option<Expansion>> {
         let name = self.entity_name(c)?;
         self.external_declarations = true;
+        if self.validates() && !self.parameter_entities.contains_key(name) {
+            self.violation(c, "Entity Declared", format!("the parameter entity '{name}' is not declared"));
+            let nothing = Expansion { text: Rc::from(""), origin: Origin::Internal };
+            return self.enter(c, &format!("%{name}"), nothing).map(Some);
+        }
         let expansion = match self.parameter_entities.get(name).map(|e| e.content.clone()) {
             Some(EntityContent::Internal(text)) => Some(Expansion { text, origin: Origin::Internal }),
             Some(EntityContent::Parsed(id)) => self.load(&id)?,
@@ -223,6 +234,8 @@ impl Parser<'_> {
                                 return Err(Error::unsupported(message));
                             }
                             bracket = true;
+                            let message = "a conditional section starts in a parameter entity and ends outside";
+                            self.violation(c, "Proper Conditional Section/PE Nesting", message.to_owned());
                             keyword
                         }
                         None => &expansion.text,
@@ -285,6 +298,7 @@ impl Parser<'_> {
             match ch {
                 '%' if out.quote.is_none() && c.peek().is_some_and(is_name_start_char) => {
                     out.text.push(' ');
+                    let start = out.text.len();
                     match self.parameter_reference(c)? {
                         Some(expansion) => {
                             let saved = self.enter_markup(&expansion);
@@ -293,10 +307,19 @@ impl Parser<'_> {
                             self.place = saved;
                             self.end_expansion();
                             result?;
+                            if out.text.starts_with("<!ELEMENT")
+                                && !is_balanced(out.text.get(start..).unwrap_or_default())
+                            {
+                                let message =
+                                    "a group starts or ends in a parameter entity, but is not in it as a whole";
+                                self.violation(c, "Proper Group/PE Nesting", message.to_owned());
+                            }
                             if out.ended {
                                 // The declaration ends in the entity, which
                                 // is only a validity error (VC: Proper
                                 // Declaration/PE Nesting).
+                                let message = "a declaration ends in a parameter entity, but starts outside";
+                                self.violation(c, "Proper Declaration/PE Nesting", message.to_owned());
                                 inner.skip_ws();
                                 if !inner.at_end() {
                                     let message = "a parameter entity with the end of a declaration and more";
@@ -349,7 +372,8 @@ impl Parser<'_> {
                     return Err(self.error(c, "parameter entities cannot be unparsed"));
                 }
                 self.require_ws(c)?;
-                self.nc_name(c, "a notation")?;
+                let notation = self.nc_name(c, "a notation")?;
+                self.use_notation(c, "Notation Declared", notation);
                 EntityContent::Unparsed
             } else {
                 EntityContent::Parsed(id)
@@ -439,42 +463,42 @@ impl Parser<'_> {
             }
             let name = c.name().ok_or_else(|| self.error(c, "expected an attribute name"))?.to_owned();
             self.require_ws(c)?;
-            let ty = self.attribute_type(c)?;
-            let cdata = ty == pegnix_xdm::AttributeType::Untyped;
+            let kind = self.attribute_type(c)?;
             self.require_ws(c)?;
-            let default = if c.eat("#REQUIRED") || c.eat("#IMPLIED") {
-                None
+            let presence = if c.eat("#REQUIRED") {
+                Presence::Required
+            } else if c.eat("#IMPLIED") {
+                Presence::Implied
+            } else if c.eat("#FIXED") {
+                self.require_ws(c)?;
+                Presence::Fixed(self.attribute_value(c)?)
             } else {
-                if c.eat("#FIXED") {
-                    self.require_ws(c)?;
-                }
-                Some(self.attribute_value(c)?)
+                Presence::Default(self.attribute_value(c)?)
             };
             // The first declaration of an attribute is binding (XML §3.3).
             if !self.ignoring && self.declared_attributes.insert((element.clone(), name.clone())) {
-                let defs = self.attribute_defaults.entry(element.clone()).or_default();
-                defs.push(AttributeDefault { name, cdata, ty, default });
+                let external = self.place.external_markup;
+                let declaration = AttributeDeclaration { name, kind, presence, external };
+                self.check_attribute_declaration(c, &element, &declaration);
+                self.attributes.entry(element.clone()).or_default().push(declaration);
             }
         }
     }
 
-    /// Parses an `AttType` (`Untyped` stands for `CDATA`).
-    fn attribute_type(&mut self, c: &mut Cursor<'_>) -> Result<pegnix_xdm::AttributeType> {
-        use pegnix_xdm::AttributeType;
-        if c.eat("CDATA") {
-            return Ok(AttributeType::Untyped);
-        }
-        for (keyword, ty) in [
-            ("IDREFS", AttributeType::Idrefs),
-            ("IDREF", AttributeType::Idrefs),
-            ("ID", AttributeType::Id),
-            ("ENTITY", AttributeType::Other),
-            ("ENTITIES", AttributeType::Other),
-            ("NMTOKENS", AttributeType::Other),
-            ("NMTOKEN", AttributeType::Other),
+    /// Parses an `AttType`.
+    fn attribute_type(&mut self, c: &mut Cursor<'_>) -> Result<AttributeKind> {
+        for (keyword, kind) in [
+            ("CDATA", AttributeKind::Cdata),
+            ("IDREFS", AttributeKind::Idrefs),
+            ("IDREF", AttributeKind::Idref),
+            ("ID", AttributeKind::Id),
+            ("ENTITY", AttributeKind::Entity),
+            ("ENTITIES", AttributeKind::Entities),
+            ("NMTOKENS", AttributeKind::Nmtokens),
+            ("NMTOKEN", AttributeKind::Nmtoken),
         ] {
             if c.eat(keyword) {
-                return Ok(ty);
+                return Ok(kind);
             }
         }
         let notation = c.eat("NOTATION");
@@ -487,17 +511,19 @@ impl Parser<'_> {
         let list = c.until(")").ok_or_else(|| self.error(c, "unterminated enumeration"))?;
         c.eat(")");
         let valid = |t: &str| if notation { is_ncname(t) } else { is_nmtoken(t) };
-        if !list.split('|').all(|t| valid(trim_xml_whitespace(t))) {
+        let values: Vec<String> = list.split('|').map(|t| trim_xml_whitespace(t).to_owned()).collect();
+        if !values.iter().all(|t| valid(t)) {
             return Err(self.error(c, "invalid enumerated attribute type"));
         }
-        Ok(AttributeType::Other)
+        Ok(if notation { AttributeKind::Notation(values) } else { AttributeKind::Enumeration(values) })
     }
 
     /// `NotationDecl ::= '<!NOTATION' S Name S (ExternalID | PublicID) S? '>'`
     fn notation_declaration(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         c.eat("<!NOTATION");
         self.require_ws(c)?;
-        self.nc_name(c, "a notation")?;
+        let name = self.nc_name(c, "a notation")?;
+        self.declare_notation(c, name);
         self.require_ws(c)?;
         if c.eat("PUBLIC") {
             self.require_ws(c)?;
@@ -520,68 +546,111 @@ impl Parser<'_> {
     fn element_declaration(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         c.eat("<!ELEMENT");
         self.require_ws(c)?;
-        c.name().ok_or_else(|| self.error(c, "expected an element name"))?;
+        let name = c.name().ok_or_else(|| self.error(c, "expected an element name"))?;
         self.require_ws(c)?;
-        if c.starts_with("(") {
-            self.content_model(c)?;
-        } else if !c.eat("EMPTY") && !c.eat("ANY") {
+        let content = if c.starts_with("(") {
+            self.content_model(c)?
+        } else if c.eat("EMPTY") {
+            Content::Empty
+        } else if c.eat("ANY") {
+            Content::Any
+        } else {
             return Err(self.error(c, "expected EMPTY, ANY or a content model"));
-        }
-        self.end_declaration(c)
+        };
+        self.end_declaration(c)?;
+        self.declare_element(c, name, content);
+        Ok(())
     }
 
     /// `Mixed` or `children` (§3.2.1, §3.2.2).
-    fn content_model(&self, c: &mut Cursor<'_>) -> Result<()> {
+    fn content_model(&self, c: &mut Cursor<'_>) -> Result<Content> {
         c.eat("(");
         c.skip_ws();
-        if c.eat("#PCDATA") {
-            let mut names = false;
-            loop {
-                c.skip_ws();
-                if c.eat(")") {
-                    return match c.eat("*") || !names {
-                        true => Ok(()),
-                        false => Err(self.error(c, "expected '*' after a mixed content model with elements")),
-                    };
-                }
-                if !c.eat("|") {
-                    return Err(self.error(c, "expected '|' or ')' in the mixed content model"));
-                }
-                c.skip_ws();
-                c.name().ok_or_else(|| self.error(c, "expected an element name in the mixed content model"))?;
-                names = true;
+        if c.eat("#PCDATA") { self.mixed_model(c) } else { self.element_model(c) }
+    }
+
+    /// The rest of `Mixed` after `#PCDATA`.
+    fn mixed_model(&self, c: &mut Cursor<'_>) -> Result<Content> {
+        let mut names = Vec::new();
+        loop {
+            c.skip_ws();
+            if c.eat(")") {
+                return match c.eat("*") || names.is_empty() {
+                    true => Ok(Content::Mixed(names)),
+                    false => Err(self.error(c, "expected '*' after a mixed content model with elements")),
+                };
             }
+            if !c.eat("|") {
+                return Err(self.error(c, "expected '|' or ')' in the mixed content model"));
+            }
+            c.skip_ws();
+            let name = c.name().ok_or_else(|| self.error(c, "expected an element name in the mixed content model"))?;
+            names.push(name.to_owned());
         }
-        // The separators of the open groups.
-        let mut groups: Vec<Option<char>> = vec![None];
+    }
+
+    /// The rest of `children` after the first parenthesis.
+    fn element_model(&self, c: &mut Cursor<'_>) -> Result<Content> {
+        /// An open group with its separator.
+        #[derive(Default)]
+        struct Group {
+            members: Vec<Fragment>,
+            separator: Option<char>,
+        }
+        let mut builder = ModelBuilder::default();
+        let mut groups: Vec<Group> = vec![Group::default()];
         loop {
             c.skip_ws();
             if c.eat("(") {
-                groups.push(None);
+                groups.push(Group::default());
                 continue;
             }
-            c.name().ok_or_else(|| self.error(c, "expected an element name or '(' in the content model"))?;
+            let name = c.name().ok_or_else(|| self.error(c, "expected an element name or '(' in the content model"))?;
+            let mut particle = builder.element(name);
             loop {
                 // The end of a particle.
-                if c.peek().is_some_and(|ch| matches!(ch, '?' | '*' | '+')) {
+                let occurrence = match c.peek() {
+                    Some('?') => Occurrence::Optional,
+                    Some('*') => Occurrence::ZeroOrMore,
+                    Some('+') => Occurrence::OneOrMore,
+                    _ => Occurrence::Once,
+                };
+                if occurrence != Occurrence::Once {
                     c.bump();
                 }
-                let Some(separator) = groups.last_mut() else { return Ok(()) };
+                particle = builder.occurring(particle, occurrence);
+                let Some(group) = groups.last_mut() else { return Ok(Content::Children(builder.finish(particle))) };
+                group.members.push(particle);
                 c.skip_ws();
                 if c.eat(")") {
+                    particle = builder.group(&group.members, group.separator == Some('|'));
                     groups.pop();
                     continue;
                 }
                 let next = c.peek().filter(|ch| matches!(ch, '|' | ','));
-                if next.is_none() || separator.is_some_and(|s| Some(s) != next) {
+                if next.is_none() || group.separator.is_some_and(|s| Some(s) != next) {
                     return Err(self.error(c, "expected the separator of the group or ')' in the content model"));
                 }
-                *separator = next;
+                group.separator = next;
                 c.bump();
                 break;
             }
         }
     }
+}
+
+/// Whether every parenthesis has its partner in the text.
+fn is_balanced(text: &str) -> bool {
+    let mut open = 0_usize;
+    for c in text.chars() {
+        match c {
+            '(' => open += 1,
+            ')' if open == 0 => return false,
+            ')' => open -= 1,
+            _ => {}
+        }
+    }
+    open == 0
 }
 
 /// The text of a declaration after the replacement of parameter entities.

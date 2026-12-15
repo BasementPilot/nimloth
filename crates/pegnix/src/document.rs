@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::Path;
 
 use pegnix_xdm::{Error, Node, PegnixCode, Result, WorkBudget};
-use pegnix_xml::ParseOptions;
+use pegnix_xml::{DtdViolation, ParseOptions};
 
 /// An immutable, parsed XML document. Cloning is cheap.
 #[derive(Clone)]
@@ -35,6 +35,50 @@ impl Document {
         pegnix_xml::parse_document_within(bytes, options, budget).map(|inner| Document { inner })
     }
 
+    /// Parses a document and checks it against its document type definition.
+    /// The result has `max_violations` at most.
+    ///
+    /// Errors are only for documents that are not well-formed or cannot be
+    /// checked: without a resolver, external DTDs and entities raise
+    /// `pgnx:PGNX0002`. A document without DTD is not valid.
+    ///
+    /// ```
+    /// use pegnix::{Document, ParseOptions};
+    ///
+    /// let text = "<!DOCTYPE a [<!ELEMENT a (b, c?)><!ELEMENT b EMPTY>]><a><c/></a>";
+    /// let result = Document::validate_dtd(text.as_bytes(), &ParseOptions::default(), 100)?;
+    /// assert!(!result.is_valid());
+    /// assert_eq!(result.violations()[0].constraint, "Element Valid");
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    pub fn validate_dtd(bytes: &[u8], options: &ParseOptions, max_violations: usize) -> Result<DtdValidation> {
+        let budget = WorkBudget::new(options.max_steps).with_cancellation(options.cancellation.clone());
+        Self::validate_dtd_within(bytes, options, max_violations, &budget)
+    }
+
+    /// Like [`Document::validate_dtd`], with steps from `budget`, which
+    /// replaces the step limit and the cancellation token of the options.
+    pub fn validate_dtd_within(
+        bytes: &[u8],
+        options: &ParseOptions,
+        max_violations: usize,
+        budget: &WorkBudget,
+    ) -> Result<DtdValidation> {
+        let result = pegnix_xml::validate_document_within(bytes, options, max_violations, budget)?;
+        Ok(DtdValidation { document: Document { inner: result.document().clone() }, result })
+    }
+
+    /// Reads a file and checks it like [`Document::validate_dtd`]. The
+    /// document URI is that of [`Document::from_file`].
+    pub fn validate_file_dtd(
+        path: impl AsRef<Path>,
+        options: &ParseOptions,
+        max_violations: usize,
+    ) -> Result<DtdValidation> {
+        let (bytes, options) = read_file(path.as_ref(), options)?;
+        Self::validate_dtd(&bytes, &options, max_violations)
+    }
+
     /// Reads and parses a file. The document URI is the file's absolute
     /// `file:` URI.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Document> {
@@ -57,15 +101,7 @@ impl Document {
     /// # Ok::<(), pegnix::Error>(())
     /// ```
     pub fn from_file_with(path: impl AsRef<Path>, options: &ParseOptions) -> Result<Document> {
-        let path = path.as_ref();
-        let bytes = std::fs::read(path)
-            .map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot read {}: {e}", path.display())))?;
-        if options.document_uri.is_some() {
-            return Self::parse_bytes(&bytes, options);
-        }
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        let uri = pegnix_xdm::uri::file_path_to_uri(&absolute.display().to_string());
-        let options = ParseOptions { document_uri: Some(uri), ..options.clone() };
+        let (bytes, options) = read_file(path.as_ref(), options)?;
         Self::parse_bytes(&bytes, &options)
     }
 
@@ -82,6 +118,50 @@ impl Document {
     /// The underlying XDM tree.
     pub fn as_xdm(&self) -> &pegnix_xdm::Document {
         &self.inner
+    }
+}
+
+/// The content of a file, and the options with its URI.
+fn read_file(path: &Path, options: &ParseOptions) -> Result<(Vec<u8>, ParseOptions)> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot read {}: {e}", path.display())))?;
+    let uri = options.document_uri.clone().unwrap_or_else(|| {
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        pegnix_xdm::uri::file_path_to_uri(&absolute.display().to_string())
+    });
+    Ok((bytes, ParseOptions { document_uri: Some(uri), ..options.clone() }))
+}
+
+/// The result of checking a document against its DTD
+/// ([`Document::validate_dtd`]).
+#[derive(Debug)]
+pub struct DtdValidation {
+    document: Document,
+    result: pegnix_xml::DtdValidation,
+}
+
+impl DtdValidation {
+    /// Whether the document is valid.
+    pub fn is_valid(&self) -> bool {
+        self.result.is_valid()
+    }
+
+    /// The violations of validity constraints, at most as many as were asked
+    /// for.
+    pub fn violations(&self) -> &[DtdViolation] {
+        self.result.violations()
+    }
+
+    /// The document, valid or not. References to undeclared entities, which
+    /// the parser rejects and which are violations here, leave no text.
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// The document if it is valid, else an error with the first violation
+    /// (`pgnx:PGNX0007`).
+    pub fn into_document(self) -> Result<Document> {
+        self.result.into_document().map(|inner| Document { inner })
     }
 }
 

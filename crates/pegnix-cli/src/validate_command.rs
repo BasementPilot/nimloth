@@ -2,18 +2,19 @@
 
 use std::io::Write;
 
-use pegnix::{ParseOptions, RootMode, ValidationOptions};
+use pegnix::{Document, ParseOptions, Result, RootMode, ValidationOptions};
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options as parse_options, working_directory};
+use crate::input::{load, load_schema, options as parse_options, read, working_directory};
 
 pub(crate) const HELP: &str = "\
-Validate documents against an XML Schema (XSD 1.1).
+Validate documents against an XML Schema (XSD 1.1), or against their DTD.
 
 USAGE:
     pegnix validate --schema XSD [OPTIONS] [FILE | -]...
     pegnix validate --use-locations [OPTIONS] FILE...
+    pegnix validate --dtd [--entities DIR] [OPTIONS] FILE...
 
 Without FILE only the schema is checked. Schema documents that XSD
 includes or imports are read from the file system, never from the network.
@@ -24,6 +25,9 @@ OPTIONS:
                           in xsi:schemaLocation, for namespaces that XSD does
                           not cover. The document then chooses what it is
                           validated against
+        --dtd             Check the validity constraints of XML against the
+                          document type definition of each document instead
+                          of a schema. An external one takes --entities
         --entities DIR    Let documents and schemas refer to external entities
                           and DTDs in files below the directory DIR
         --lax             Accept document elements that the schema does
@@ -37,7 +41,8 @@ OPTIONS:
 
 Each violation is printed on its own line as
 'FILE: RULE: MESSAGE (at PATH)', where RULE is the name of the violated
-rule in the XSD specification.
+rule in the XSD specification, or of the validity constraint in that of XML;
+with --dtd the place is a line and a column.
 
 EXIT STATUS:
     0 valid, 1 not valid, 2 usage error, 3 input error (unreadable or
@@ -49,6 +54,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--max-errors", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--use-locations", aliases: &[], takes_value: false },
+    Spec { name: "--dtd", aliases: &[], takes_value: false },
     Spec { name: "--lax", aliases: &[], takes_value: false },
     Spec { name: "--quiet", aliases: &["-q"], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
@@ -57,6 +63,12 @@ const SPECS: &[Spec] = &[
 fn usage_error(stderr: &mut dyn Write, message: &str) -> Status {
     let _ = writeln!(stderr, "pegnix validate: {message}\nRun 'pegnix help validate' for usage.");
     Status::Usage
+}
+
+fn dtd_violations(path: &str, options: &ParseOptions, max: usize) -> Result<Vec<String>> {
+    let (bytes, options) = read(path, options)?;
+    let validation = Document::validate_dtd(&bytes, &options, max)?;
+    Ok(validation.violations().iter().map(ToString::to_string).collect())
 }
 
 pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> Status {
@@ -97,17 +109,25 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         }
     }
     let use_locations = flag("--use-locations");
+    let dtd = flag("--dtd");
+    if dtd && (use_locations || flag("--lax") || !schemas.is_empty()) {
+        return usage_error(stderr, "--dtd cannot be used with --schema, --use-locations or --lax");
+    }
+    if dtd && parsed.positionals.is_empty() {
+        return usage_error(stderr, "--dtd needs a document");
+    }
     if use_locations && parsed.positionals.is_empty() {
         return usage_error(stderr, "--use-locations needs a document");
     }
-    if schemas.is_empty() && !use_locations {
+    if schemas.is_empty() && !use_locations && !dtd {
         return usage_error(stderr, "missing --schema");
     }
     if schemas.iter().copied().chain(parsed.positionals.iter().map(String::as_str)).filter(|p| *p == "-").count() > 1 {
         return usage_error(stderr, "standard input can only be read once");
     }
     // With locations, every document has a schema of its own.
-    let shared = parse_options(entities, options.max_steps).and_then(|p| match use_locations {
+    let shared = parse_options(entities, options.max_steps).and_then(|p| match use_locations || dtd {
+        true if dtd => Ok((None, p)),
         true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
         false => Ok((Some(load_schema(schemas.iter().copied(), None, &p)?), p)),
     });
@@ -118,21 +138,26 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             return Status::Input;
         }
     };
-    let mut status = Status::Success;
-    for path in &parsed.positionals {
-        let result = load(path, &parsing).and_then(|document| match &shared {
+    let against_schema = |path: &str| {
+        let document = load(path, &parsing)?;
+        let validation = match &shared {
             Some(schema) => schema.assess(&document, &options),
             None => load_schema(schemas.iter().copied(), Some(&document), &parsing)?.assess(&document, &options),
-        });
+        }?;
+        Ok(validation.violations().iter().map(ToString::to_string).collect())
+    };
+    let mut status = Status::Success;
+    for path in &parsed.positionals {
+        let result = if dtd { dtd_violations(path, &parsing, options.max_violations) } else { against_schema(path) };
         match result {
-            Ok(validation) if validation.is_valid() => {
+            Ok(violations) if violations.is_empty() => {
                 if !flag("--quiet") {
                     let _ = writeln!(stdout, "{path}: valid");
                 }
             }
-            Ok(validation) => {
+            Ok(violations) => {
                 if !flag("--quiet") {
-                    for violation in validation.violations() {
+                    for violation in violations {
                         let _ = writeln!(stdout, "{path}: {violation}");
                     }
                 }

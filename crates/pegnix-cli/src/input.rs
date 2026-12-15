@@ -23,8 +23,9 @@ pub(crate) fn working_directory() -> Option<String> {
     Some(format!("{}/", pegnix::uri::file_path_to_uri(&directory.display().to_string())))
 }
 
-/// Reads the document `path`, or standard input for `-`.
-pub(crate) fn load(path: &str, options: &ParseOptions) -> Result<Document> {
+/// The content of the file `path`, or of standard input for `-`, and the
+/// options with its URI.
+pub(crate) fn read(path: &str, options: &ParseOptions) -> Result<(Vec<u8>, ParseOptions)> {
     if path == "-" {
         let mut bytes = Vec::new();
         std::io::stdin()
@@ -32,10 +33,19 @@ pub(crate) fn load(path: &str, options: &ParseOptions) -> Result<Document> {
             .map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot read standard input: {e}")))?;
         // Entities are relative to the working directory.
         let base_uri = options.base_uri.clone().or_else(|| options.resolver.as_ref().and_then(|_| working_directory()));
-        Document::parse_bytes(&bytes, &ParseOptions { base_uri, ..options.clone() })
-    } else {
-        Document::from_file_with(path, options)
+        return Ok((bytes, ParseOptions { base_uri, ..options.clone() }));
     }
+    let bytes =
+        std::fs::read(path).map_err(|e| Error::pegnix(PegnixCode::Resource, format!("cannot read {path}: {e}")))?;
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let uri = pegnix::uri::file_path_to_uri(&absolute.display().to_string());
+    Ok((bytes, ParseOptions { document_uri: Some(uri), ..options.clone() }))
+}
+
+/// Reads the document `path`, or standard input for `-`.
+pub(crate) fn load(path: &str, options: &ParseOptions) -> Result<Document> {
+    let (bytes, options) = read(path, options)?;
+    Document::parse_bytes(&bytes, &options)
 }
 
 /// Reads the schema that the files `paths` make up, with the schema documents

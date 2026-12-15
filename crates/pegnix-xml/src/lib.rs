@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 mod decode;
+mod dtd;
 mod options;
 mod output;
 mod parser;
@@ -30,10 +31,12 @@ mod sink;
 
 use pegnix_xdm::{Document, Result, WorkBudget};
 
+pub use dtd::{DtdValidation, validate_document, validate_document_within};
 pub use options::ParseOptions;
 pub use output::{
     Method, OutputParams, indent_json, serialize_sequence, serialize_sequence_within, serialize_to_bytes,
 };
+pub use parser::DtdViolation;
 pub use resolver::{FileResolver, ResourceResolver};
 pub use serialize::{serialize_adaptive, serialize_node};
 pub use sink::{Attribute, Sink};
@@ -68,13 +71,24 @@ pub fn parse_events(bytes: &[u8], options: &ParseOptions, sink: &mut dyn Sink) -
     budget.spend_text(bytes.len())?;
     let text = decode::decode(bytes)?;
     let (text, version) = decode::prepare(&text, None)?;
-    parser::parse(&text, version, options, sink, &budget)
+    parser::parse(&text, version, options, sink, &budget, None)?;
+    Ok(())
 }
 
 fn build(text: &str, options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
+    read(text, options, budget, None).map(|(document, _)| document)
+}
+
+/// Parses a document, and checks it against its DTD with `max_violations`.
+fn read(
+    text: &str,
+    options: &ParseOptions,
+    budget: &WorkBudget,
+    max_violations: Option<usize>,
+) -> Result<(Document, Vec<DtdViolation>)> {
     budget.spend_text(text.len())?;
     let (text, version) = decode::prepare(text, None)?;
     let mut sink = sink::TreeSink::new(options);
-    parser::parse(&text, version, options, &mut sink, budget)?;
-    sink.finish()
+    let violations = parser::parse(&text, version, options, &mut sink, budget, max_violations)?;
+    Ok((sink.finish()?, violations))
 }

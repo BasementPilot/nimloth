@@ -20,14 +20,14 @@ Born in Franconia. Forged in Rust.
 
 USAGE:
     pegnix xpath [OPTIONS] <EXPRESSION> [FILE | -]
-    pegnix validate [--schema XSD] [OPTIONS] [FILE | -]...
+    pegnix validate [--schema XSD | --dtd] [OPTIONS] [FILE | -]...
     pegnix help [COMMAND]
     pegnix --version
     pegnix --help
 
 COMMANDS:
     xpath       Evaluate an XPath 3.1 expression
-    validate    Validate documents against an XML Schema (XSD 1.1)
+    validate    Validate documents against an XML Schema (XSD 1.1) or a DTD
 
 Run 'pegnix help COMMAND' for the options of a command.";
 

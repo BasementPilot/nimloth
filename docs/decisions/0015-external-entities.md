@@ -39,4 +39,5 @@ them at all makes documents that rely on them unusable.
 - A parameter entity may contain the end of a declaration that starts outside
   of it (a validity error), but with more text after that it raises
   `pgnx:PGNX0002`.
-- The parser does not validate against DTDs.
+- With validation (ADR 0020) undeclared entities are violations instead, and
+  everything must be read.

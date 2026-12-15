@@ -21,3 +21,4 @@
 | [0017](0017-iana-time-zones.md) | IANA time zones for formatting |
 | [0018](0018-language-data-from-cldr.md) | Names and number words from the Unicode CLDR |
 | [0019](0019-orders-of-languages.md) | Orders of languages from the rules of the CLDR |
+| [0020](0020-validation-against-dtds.md) | Validation against DTDs while parsing |

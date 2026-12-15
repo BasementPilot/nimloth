@@ -47,6 +47,7 @@ const XML_SEEDS: &[&str] = &[
     "<!DOCTYPE a [<!ENTITY e 'v<b/>'><!ATTLIST a d CDATA 'x'>]><a>&e;&#65;&#x42;</a>",
     "<?xml version='1.1'?><a xmlns:p='urn:p' x='\u{85}'><p:b>&#1;\r\u{85}</p:b><c xmlns:p=''>\u{2028}</c></a>",
     "<r><s id='1'><t>one</t></s><s id='2'/></r>",
+    "<!DOCTYPE a [<!ELEMENT a (b|c?,(d+|b)*)><!ELEMENT b (#PCDATA|c)*><!ATTLIST a i ID #IMPLIED r IDREFS #IMPLIED>%x;]><a i='k' r='k l'> <b>t<c/></b><d/></a>",
 ];
 
 /// External DTD subsets and entities, for [`Fuzzed`].
@@ -99,6 +100,23 @@ struct Fuzzed(String);
 impl ResourceResolver for Fuzzed {
     fn load(&self, _: &str, _: Option<&str>) -> pegnix::Result<Option<Vec<u8>>> {
         Ok(Some(self.0.clone().into_bytes()))
+    }
+}
+
+/// Validation must give the same document as the parser, and only accept what
+/// that accepts, except for references to undeclared entities.
+fn check_validation(text: &str, options: &ParseOptions) {
+    let parsed = Document::parse_with(text, options);
+    match (parsed, Document::validate_dtd(text.as_bytes(), options, 10)) {
+        (Ok(parsed), Ok(validation)) => {
+            assert!(parsed.to_xml() == validation.document().to_xml(), "another document: {text}");
+        }
+        (Err(e), Ok(validation)) => {
+            let undeclared = validation.violations().iter().any(|v| v.constraint == "Entity Declared");
+            assert!(e.code().local_name() == "PGNX0002" && undeclared, "{e}: {text}");
+        }
+        (Ok(_), Err(e)) => assert!(e.code().local_name() == "PGNX0002", "{e}: {text}"),
+        (Err(_), Err(_)) => {}
     }
 }
 
@@ -502,7 +520,15 @@ fn run(iterations: usize, seed: u64) -> usize {
         let capped = Cell::new(false);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             if kind == "xml" {
-                let _ = Document::parse_with(&input, &options);
+                check_validation(&input, &options);
+                let position = rng.next();
+                check_budget(
+                    |budget| {
+                        Document::validate_dtd_within(input.as_bytes(), &options, 10, budget)
+                            .map(|v| format!("{:?}", v.violations()))
+                    },
+                    position,
+                )?;
                 let position = rng.next();
                 check_budget(
                     |budget| Document::parse_within(input.as_bytes(), &options, budget).map(|d| d.to_xml()),

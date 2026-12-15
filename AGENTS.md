@@ -99,7 +99,8 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
 - Error codes and `Error` type: `crates/pegnix-xdm/src/error.rs`
 - Atomic types, casting, comparison, arithmetic: `crates/pegnix-xdm/src/atomic/`
 - Node store and axes: `crates/pegnix-xdm/src/node/`
-- XML parser: `crates/pegnix-xml/src/parser/` (DTDs: `dtd.rs`); external
+- XML parser: `crates/pegnix-xml/src/parser/` (DTDs: `dtd.rs`,
+  validation: `validity.rs` and `content_model.rs`, ADR 0020); external
   entities: `crates/pegnix-xml/src/resolver.rs` (ADR 0015)
 - Built-in functions: `crates/pegnix-functions/src/builtins/` (register in `mod.rs`;
   list of all spec function names in `known.rs`)

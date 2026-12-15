@@ -4,6 +4,16 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (validation against DTDs)
+- `Document::validate_dtd`, `validate_file_dtd` and `validate_dtd_within` check a
+  document against its document type definition, with all validity constraints of
+  XML 1.0, and `pegnix validate --dtd` does so on the command line.
+
+### Fixed (encodings)
+- `encoding` in a processing instruction such as `<?xml-model ...?>` at the start
+  of a document no longer counts as its encoding, and the one in an XML
+  declaration of more than 256 bytes is no longer ignored.
+
 ### Added (calendars)
 - `fn:format-date` and `fn:format-dateTime` support the calendars `AH` (Islamic),
   `AM` (Jewish), `BE` (Buddhist), `CE`, `EE` (Ethiopian), `JE` (Japanese), `OS`

@@ -95,6 +95,27 @@ fn validate() {
 }
 
 #[test]
+fn against_the_dtd() {
+    let files = Files::new("cli-dtd");
+    std::fs::write(files.0.join("v.dtd"), "<!ELEMENT v (w?)>").unwrap();
+    std::fs::write(files.0.join("d.xml"), "<!DOCTYPE v SYSTEM 'v.dtd'><v/>").unwrap();
+    let run =
+        |arguments: &str| files.run(&format!("validate {arguments}"), "<!DOCTYPE v SYSTEM 'v.dtd'>\n<v><w/>x</v>");
+    assert_eq!(run("--dtd --entities . d.xml"), (0, "d.xml: valid\n".into(), String::new()));
+    let (status, out, _) = run("--dtd --entities . - d.xml ok.xml");
+    assert_eq!((status, out.lines().count()), (1, 4), "{out}");
+    assert!(out.starts_with("-: Element Valid: ") && out.contains("(line 2, column 4)"), "{out}");
+    assert!(out.contains("ok.xml: Document Type Declaration: "), "{out}");
+    assert_eq!(run("--dtd --entities . --max-errors 1 -").1.lines().count(), 1);
+    // The DTD is needed, and only read with permission.
+    let (status, out, error) = run("--dtd d.xml");
+    assert!(status == 3 && out.is_empty() && error.contains("PGNX0002"), "{out}{error}");
+    for wrong in ["--dtd", "--dtd -s s.xsd d.xml", "--dtd --use-locations d.xml", "--dtd --lax d.xml"] {
+        assert_eq!(run(wrong).0, 2, "{wrong}");
+    }
+}
+
+#[test]
 fn locations() {
     let files = Files::new("cli-locations");
     let good =

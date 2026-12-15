@@ -1,6 +1,7 @@
 //! A dependency-free runner for the W3C XML Conformance Test Suite
 //! (<https://www.w3.org/XML/Test/>), restricted to the tests that apply to a
-//! non-validating, namespace-aware parser for XML 1.0, fifth edition, and XML 1.1.
+//! namespace-aware parser for XML 1.0, fifth edition, and XML 1.1. Documents are
+//! parsed with and without validation against their DTD.
 //!
 //! Usage: `xml-runner [SUITE_DIR] [--filter TEXT] [--report FILE]`
 //!
@@ -164,6 +165,25 @@ fn parse(path: &Path, options: &ParseOptions) -> Parsed {
     }
 }
 
+/// Compares the result of validation with the type of the test. Returns the
+/// violations of an invalid document.
+fn validate(test: &Node, path: &Path, options: &ParseOptions) -> Result<String, String> {
+    let kind = attribute(test, "TYPE").unwrap_or_default();
+    let result = catch_unwind(AssertUnwindSafe(|| Document::validate_file_dtd(path, options, 100)));
+    let violations = match result {
+        Err(_) => return Err("validation: panic".to_owned()),
+        Ok(Err(e)) if kind == "not-wf" && e.code().local_name() == "PGNX0003" => return Ok(String::new()),
+        Ok(Err(e)) => return Err(format!("validation: {e}")),
+        Ok(Ok(validation)) => validation.violations().iter().map(ToString::to_string).collect::<Vec<_>>().join("; "),
+    };
+    match (kind.as_str(), violations.is_empty()) {
+        ("not-wf", _) => Err("validation: accepted, but not well-formed".to_owned()),
+        ("invalid", true) => Err("validation: no violation found".to_owned()),
+        ("valid", false) => Err(format!("validation: {violations}")),
+        _ => Ok(violations),
+    }
+}
+
 fn judge(test: &Node, base: &str, resolver: &Arc<dyn ResourceResolver>) -> (Status, String) {
     if let Some(reason) = not_applicable(test) {
         return (Status::NotApplicable, reason.to_owned());
@@ -202,6 +222,11 @@ fn judge(test: &Node, base: &str, resolver: &Arc<dyn ResourceResolver>) -> (Stat
     if outcome.0 != Status::Pass {
         return outcome;
     }
+    let outcome = match validate(test, &path, &options) {
+        Ok(reasons) if outcome.1.is_empty() => (Status::Pass, reasons),
+        Ok(_) => outcome,
+        Err(failure) => return (Status::Fail, failure),
+    };
     let alone = attribute(test, "ENTITIES").is_none_or(|e| e == "none");
     match parse(&path, &ParseOptions::default()) {
         Parsed::Malformed(e) if !not_well_formed => (Status::Fail, format!("without entities: {e}")),
@@ -267,8 +292,7 @@ fn report(results: &[TestResult]) -> (String, String, usize) {
         .collect();
     let unexplained = fail - reasons.len();
     let mut summary = String::new();
-    let _ =
-        writeln!(summary, "XML conformance test suite (XML 1.0, fifth edition, and XML 1.1, non-validating) results");
+    let _ = writeln!(summary, "XML conformance test suite (XML 1.0, fifth edition, and XML 1.1) results");
     let _ = writeln!(summary, "total tests:     {}", results.len());
     let _ = writeln!(summary, "passed:          {pass}");
     let _ = writeln!(summary, "failed:          {fail} ({unexplained} without a known reason)");

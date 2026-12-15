@@ -101,7 +101,7 @@ mod document;
 mod schema;
 mod xpath;
 
-pub use document::Document;
+pub use document::{Document, DtdValidation};
 pub use pegnix_functions::{DecimalFormat, Resources, UNICODE_VERSION};
 pub use pegnix_xdm::atomic::{DateTime, Duration};
 pub use pegnix_xdm::node::Axis;
@@ -114,8 +114,8 @@ pub use pegnix_xdm::{
 pub use pegnix_xdm::{CancellationToken, WorkBudget};
 pub use pegnix_xdm::{FunctionItem, XdmArray, XdmMap};
 pub use pegnix_xml::{
-    FileResolver, Method, OutputParams, ParseOptions, ResourceResolver, serialize_adaptive, serialize_node,
-    serialize_sequence, serialize_to_bytes,
+    DtdViolation, FileResolver, Method, OutputParams, ParseOptions, ResourceResolver, serialize_adaptive,
+    serialize_node, serialize_sequence, serialize_to_bytes,
 };
 pub use pegnix_xpath::EvaluationLimits;
 pub use pegnix_xsd::{Annotation, ComponentKind, RootMode, ValidationOptions, Violation};

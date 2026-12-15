@@ -37,7 +37,6 @@ languages and `reorder` in collations), both from CLDR 49.
 
 | # | Limitation | Remark |
 |---|---|---|
-| D4 | Validation against DTDs | Large: content models, attribute types and all validity constraints. XML Schema covers the need |
 | D6 | Ranges and sequences are only evaluated lazily in some places | Only if measurements justify it |
 
 ### E. Stays as it is

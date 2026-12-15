@@ -85,7 +85,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §13 | Node functions incl. `path`, `generate-id`, `id`, `idref`, `element-with-id`, `nilled` | Done | integration, misc_functions | IDs from `xml:id`, DTD `ID`/`IDREF(S)` declarations and schema types |
 | F&O §14 | Sequence and aggregate functions, `doc`, `doc-available`, `collection`, `uri-collection`, `unparsed-text` family, `parse-xml`, `parse-xml-fragment`, `serialize` | Done | functions, resources, serialize | Resources are opt-in (`Resources`), external entities separately |
 | F&O §16 | Context functions incl. environment variables and `default-language` | Done | functions, resources | Environment variables only when the host exposes them |
-| XML 1.0, XML 1.1 | Parsing & well-formedness | Done (non-validating) | xml tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default); no validation against DTDs. W3C XML test suite: see below |
+| XML 1.0, XML 1.1 | Parsing & well-formedness, validity | Done | xml, validity tests | External entities, DTDs and parameter entities are read through a `ResourceResolver` (none by default). Validation against DTDs on request (`Document::validate_dtd`, ADR 0020). W3C XML test suite: see below |
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | Words and ordinals in German, English, French, Italian and Spanish |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` also accepts comments, a comma after the last member, strings in single quotes and keys without quotes; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
@@ -166,8 +166,8 @@ automaton, and the schema reader with the schema for schema documents.
 ## W3C XML test suite
 
 The suite of 2013-09-23 (`xmlts20130923.zip`) with
-`cargo run --release -p xml-runner` on 2026-12-15, for a non-validating,
-namespace-aware parser of XML 1.0, fifth edition, and XML 1.1:
+`cargo run --release -p xml-runner` on 2026-12-15, for a namespace-aware parser,
+with and without validation, of XML 1.0, fifth edition, and XML 1.1:
 
 | Status | Tests |
 |---|---|
@@ -179,7 +179,8 @@ namespace-aware parser of XML 1.0, fifth edition, and XML 1.1:
 Not well-formed documents must be rejected with `pgnx:PGNX0003`, all others
 accepted, with the expected canonical output where the suite has one
 (without notations and the version, which the data model does not have). Every document is
-also parsed without access to external entities.
+also parsed without access to external entities, and validated against its DTD:
+valid documents must have no violation, and invalid ones at least one.
 
 Three of the failures expect processing instructions of the DTD in the output,
 which are not part of the data model; for one, the suite says that no entities
@@ -291,8 +292,11 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Entities referenced but only declarable in an unread external DTD subset
   or parameter entity raise `pgnx:PGNX0002` (not a well-formedness error, XML
   1.0 §4.1), as do external entities that the resolver does not provide.
+- Content models of DTDs that are not deterministic, and several declarations of
+  one attribute or entity, are not reported: XML 1.0 leaves that to the processor.
 - A reference to an undeclared entity raises `pgnx:PGNX0002` where XML 1.0
   only calls for a validity error, since there is no text for it (ADR 0015).
+  With validation it is a violation instead.
 - A parameter entity with the end of a declaration (or the start of a
   conditional section) that began outside of it, and more text after that,
   raises `pgnx:PGNX0002` (a validity error in XML 1.0).
