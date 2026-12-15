@@ -11,6 +11,7 @@ mod complex;
 mod declarations;
 mod simple;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -134,6 +135,8 @@ pub(crate) struct Builder {
     references: Vec<PendingReference>,
     constraint_references: Vec<PendingConstraint>,
     guard: StackGuard,
+    /// What is left for the static checks of content models.
+    work: Cell<usize>,
 }
 
 /// Builds the components of all loaded schema documents.
@@ -157,6 +160,7 @@ pub(crate) fn build(loader: Loader) -> Result<Components> {
         references: Vec::new(),
         constraint_references: Vec::new(),
         guard: StackGuard::new(DEFAULT_STACK_BUDGET),
+        work: Cell::new(check::MAX_WORK),
     };
     b.builtins();
     b.allocate();

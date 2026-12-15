@@ -54,6 +54,9 @@ fn occurs(node: &Node) -> Result<Option<(u32, Option<u32>)>> {
     Ok(if max == Some(0) { None } else { Some((clamp(min), max.map(clamp))) })
 }
 
+/// The largest size of a model group, with the groups it refers to.
+const MAX_PARTICLES: usize = 100_000;
+
 impl Builder {
     /// The default or fixed value `text` for the simple type `ty`.
     pub(super) fn value_constraint(
@@ -319,11 +322,16 @@ impl Builder {
             }
         }
         let items = Arc::new(items);
-        Ok(match kind.as_str() {
+        let term = match kind.as_str() {
             "all" => Term::All(items),
             "choice" => Term::Choice(items),
             _ => Term::Sequence(items),
-        })
+        };
+        // Groups that refer to others several times grow exponentially.
+        if Particle::once(term.clone()).is_larger_than(MAX_PARTICLES) {
+            return Err(pegnix_xdm::Error::limit(format!("a model group has more than {MAX_PARTICLES} particles")));
+        }
+        Ok(term)
     }
 
     fn element_term(&mut self, node: &Node, scope: &Scope) -> Result<Term> {

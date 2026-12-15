@@ -331,7 +331,10 @@ impl Validator<'_> {
             Expect::Elements { state, .. } => {
                 let model = self.schema.type_def(frame.ty).complex().and_then(|c| c.model.as_ref());
                 let (Some(current), Some(model)) = (state.take(), model) else { return Ok(Binding::Unknown) };
-                if let Some((next, attribution)) = model.step(self.schema, &current, name)? {
+                // The work per child is limited, so that for the document is
+                // proportional to its size.
+                let mut work = usize::MAX;
+                if let Some((next, attribution)) = model.step(self.schema, &current, name, &mut work)? {
                     *state = Some(next);
                     return Ok(match attribution {
                         Attribution::Element(id) => Binding::Declared(id),

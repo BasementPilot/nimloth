@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pegnix_xdm::schema::{AttributeDeclaration, ElementDeclaration, SchemaType};
-use pegnix_xdm::{Node, QName, Result};
+use pegnix_xdm::{Error, Node, QName, Result};
 
 use super::{AttributeSet, Builder};
-use crate::content::{Model, check_attribution, check_restriction};
+use crate::content::{Model, charge, check_attribution, check_restriction};
 use crate::facets::values_key;
 use crate::identity::ConstraintKind;
 use crate::model::{
@@ -21,7 +21,22 @@ use crate::wildcard::{Process, Wildcard};
 /// The blocking keywords of "validly substitutable as a restriction".
 const AS_RESTRICTION: Derivations = Derivations::EXTENSION.union(Derivations::LIST).union(Derivations::UNION);
 
+/// The budget of all static checks of a schema together, and of one check.
+pub(super) const MAX_WORK: usize = 50_000_000;
+const MAX_WORK_PER_CHECK: usize = 2_000_000;
+/// The largest number of members of all substitution groups together.
+const MAX_SUBSTITUTES: usize = 1_000_000;
+
 impl Builder {
+    /// Runs a check that counts down its budget.
+    fn limited<T>(&self, check: impl FnOnce(&mut usize) -> Result<T>) -> Result<T> {
+        let given = self.work.get().min(MAX_WORK_PER_CHECK);
+        let mut left = given;
+        let result = check(&mut left);
+        self.work.set(self.work.get() - (given - left));
+        result
+    }
+
     pub(super) fn finish(mut self) -> Result<Components> {
         self.drain()?;
         self.resolve_references()?;
@@ -34,10 +49,12 @@ impl Builder {
         for (own, previous, node) in std::mem::take(&mut self.group_restrictions) {
             let model = |particle| {
                 let content = ContentType::Complex { mixed: false, particle, open: None };
-                Model::new(&self.schema, &content)
+                self.limited(|work| Model::new(&self.schema, &content, work))
             };
             if let (Some(own), Some(previous)) = (model(own)?, model(previous)?) {
-                if let Some(problem) = check_restriction(&self.schema, &own, &previous, &|_, _| None)? {
+                let problem =
+                    self.limited(|work| check_restriction(&self.schema, &own, &previous, &|_, _| None, work))?;
+                if let Some(problem) = problem {
                     let message = format!("the group is not a restriction of the one it redefines: {problem}");
                     return Err(schema_error("src-redefine.6.2.2", message, &node));
                 }
@@ -158,6 +175,7 @@ impl Builder {
     /// Substitution Group OK (Transitive), §3.3.6.3.
     fn substitution_groups(&mut self) -> Result<()> {
         let mut members: HashMap<ElementId, Vec<ElementId>> = HashMap::new();
+        let mut size = 0;
         for index in 0..self.schema.elements.len() {
             let member = ElementId(index as u32);
             let mut seen = HashSet::from([member]);
@@ -166,6 +184,10 @@ impl Builder {
                 if !seen.insert(head) {
                     continue;
                 }
+                size += 1;
+                if size > MAX_SUBSTITUTES {
+                    return Err(Error::limit("the substitution groups are too large"));
+                }
                 pending.extend(self.schema.element(head).heads.iter().copied());
                 if self.may_substitute(member, head) {
                     members.entry(head).or_default().push(member);
@@ -173,6 +195,11 @@ impl Builder {
             }
         }
         self.schema.substitutes = members;
+        for head in self.schema.substitutes.keys() {
+            let group = self.schema.substitution_group(*head);
+            let names = group.into_iter().map(|e| (self.schema.element(e).name.clone(), e)).collect();
+            self.schema.substitute_names.insert(*head, Arc::new(names));
+        }
         Ok(())
     }
 
@@ -202,7 +229,7 @@ impl Builder {
             let id = TypeId(index as u32);
             let Some(complex) = self.schema.type_def(id).complex() else { continue };
             let content = complex.content.clone();
-            let model = Model::new(&self.schema, &content)?;
+            let model = self.limited(|work| Model::new(&self.schema, &content, work))?;
             let mut names = HashMap::new();
             if let (Some(node), ContentType::Complex { particle, open, .. }) =
                 (self.type_nodes.get(&id).cloned(), &content)
@@ -214,8 +241,8 @@ impl Builder {
                     Term::Wildcard(w) => wildcards.push(Arc::clone(w)),
                     _ => {}
                 });
-                names = self.check_consistency(&elements, &wildcards, &node)?;
-                if let Some(conflict) = check_attribution(&self.schema, &content)? {
+                names = self.limited(|work| self.check_consistency(&elements, &wildcards, &node, work))?;
+                if let Some(conflict) = self.limited(|work| check_attribution(&self.schema, &content, work))? {
                     return Err(schema_error(
                         "cos-nonambig",
                         format!("the content model is ambiguous: {conflict}"),
@@ -237,11 +264,14 @@ impl Builder {
         elements: &[ElementId],
         wildcards: &[Arc<Wildcard>],
         node: &Node,
+        work: &mut usize,
     ) -> Result<HashMap<QName, ElementId>> {
         let mut names: HashMap<QName, ElementId> = HashMap::new();
         let mut seen = HashSet::new();
         for direct in elements.iter().filter(|e| seen.insert(**e)) {
             for id in self.schema.substitution_group(*direct) {
+                // These tables are kept, so the budget also limits memory.
+                charge(work, 10)?;
                 let decl = self.schema.element(id);
                 let Some(other) = names.insert(decl.name.clone(), id).filter(|o| *o != id) else { continue };
                 let other = self.schema.element(other);
@@ -296,6 +326,10 @@ impl Builder {
             }
         }
         if is_extension {
+            if let Some(problem) = self.two_step_problem(id) {
+                let message = format!("the extension conflicts with what a base type restricted: {problem}");
+                return Err(schema_error("cos-ct-extends.1.5", message, node));
+            }
             return Ok(());
         }
         let content_error = |message: String| Err(schema_error("derivation-ok-restriction.2", message, node));
@@ -311,7 +345,8 @@ impl Builder {
                 }
                 if let (Some(a), Some(b)) = (&own.model, &base.model) {
                     let subsumes = |derived, base| self.subsumes(base, derived);
-                    if let Some(problem) = check_restriction(&self.schema, a, b, &subsumes)? {
+                    let problem = self.limited(|work| check_restriction(&self.schema, a, b, &subsumes, work))?;
+                    if let Some(problem) = problem {
                         let message =
                             format!("the content model is not a restriction of that of the base type: {problem}");
                         return Err(schema_error("cos-content-act-restrict", message, node));
@@ -326,6 +361,44 @@ impl Builder {
             return Err(schema_error("derivation-ok-restriction.3", message, node));
         }
         Ok(())
+    }
+
+    /// Clause 1.5 of Derivation Valid (Extension): the type could also be
+    /// derived by one extension followed by one restriction. The steps since
+    /// `xs:anyType` are collapsed into that extension, leaving out the
+    /// restrictions, and the type must restrict the result. The content
+    /// always does if the element types agree (clause 1.6), so only the
+    /// attributes are left to check.
+    fn two_step_problem(&self, id: TypeId) -> Option<String> {
+        let mut steps = Vec::new();
+        let mut current = Some(id);
+        while let Some(id) = current.filter(|id| *id != ANY_TYPE) {
+            let def = self.schema.type_def(id);
+            let Some(complex) = def.complex() else { break };
+            steps.push(complex);
+            current = def.base;
+        }
+        let own = steps.first().copied()?;
+        let mut steps = steps.into_iter().rev();
+        let root = steps.next()?;
+        if steps.clone().all(|s| s.method == Derivations::EXTENSION) {
+            return None;
+        }
+        let name_of = |u: &AttributeUse| &self.schema.attribute(u.decl).name;
+        let mut attributes = root.attributes.clone();
+        let mut wildcard = root.wildcard.clone();
+        for step in steps.filter(|s| s.method == Derivations::EXTENSION) {
+            for u in &step.attributes {
+                if !attributes.iter().any(|known| name_of(known) == name_of(u)) {
+                    attributes.push(u.clone());
+                }
+            }
+            wildcard = match (wildcard, &step.wildcard) {
+                (Some(a), Some(b)) => Some(a.union(b)),
+                (a, b) => a.or_else(|| b.clone()),
+            };
+        }
+        self.restricts_attributes((&own.attributes, own.wildcard.as_ref()), (&attributes, wildcard.as_ref()))
     }
 
     /// Whether the element declaration `general` subsumes `specific`

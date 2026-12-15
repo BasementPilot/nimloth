@@ -24,7 +24,7 @@ pub(crate) enum Attribution {
 /// An element declaration or wildcard of the model.
 struct Leaf {
     /// Names matched by an element term: its own and its substitutes.
-    names: HashMap<QName, ElementId>,
+    names: Arc<HashMap<QName, ElementId>>,
     wildcard: Option<Arc<Wildcard>>,
 }
 
@@ -80,11 +80,20 @@ pub(crate) struct Model {
 const MAX_STATES: usize = 100_000;
 /// The largest size of a compiled model.
 const MAX_CODE: usize = 1_000_000;
-/// The largest number of simultaneous configurations.
-const MAX_CONFIGURATIONS: usize = 100_000;
+/// The largest total size of the tabulated positions of a model.
+const MAX_TABLE: usize = 1_000_000;
+/// The largest number of simultaneous configurations of a model with
+/// counters, beyond one for each instruction.
+const MAX_CONFIGURATIONS: usize = 20_000;
 
 fn too_complex() -> Error {
     Error::limit("the content model is too complex")
+}
+
+/// Takes `amount` from a budget.
+pub(crate) fn charge(work: &mut usize, amount: usize) -> Result<()> {
+    *work = work.checked_sub(amount).ok_or_else(too_complex)?;
+    Ok(())
 }
 
 struct Compiler<'a> {
@@ -101,12 +110,9 @@ struct Compiler<'a> {
 impl Compiler<'_> {
     fn leaf(&mut self, term: &Term) -> usize {
         let (names, wildcard) = match term {
-            Term::Element(id) => {
-                let group = self.schema.substitution_group(*id);
-                (group.into_iter().map(|e| (self.schema.element(e).name.clone(), e)).collect(), None)
-            }
-            Term::Wildcard(w) => (HashMap::new(), Some(self.resolve_siblings(w))),
-            _ => (HashMap::new(), None),
+            Term::Element(id) => (self.schema.names_of(*id), None),
+            Term::Wildcard(w) => (Arc::default(), Some(self.resolve_siblings(w))),
+            _ => (Arc::default(), None),
         };
         self.leaves.push(Leaf { names, wildcard });
         self.leaves.len() - 1
@@ -224,20 +230,25 @@ fn shrink(min: u32, max: Option<u32>) -> (u32, Option<u32>) {
 
 impl Model {
     /// Compiles complex content.
-    pub(crate) fn new(schema: &Components, content: &ContentType) -> Result<Option<Model>> {
-        Self::compile(schema, content, false)
+    pub(crate) fn new(schema: &Components, content: &ContentType, work: &mut usize) -> Result<Option<Model>> {
+        Self::compile(schema, content, false, work)
     }
 
-    fn compile(schema: &Components, content: &ContentType, shrink: bool) -> Result<Option<Model>> {
+    fn compile(schema: &Components, content: &ContentType, shrink: bool, work: &mut usize) -> Result<Option<Model>> {
         let ContentType::Complex { particle, open, .. } = content else {
             return Ok(None);
         };
-        let mut siblings = Vec::new();
-        particle.visit_terms(&mut |p| {
-            if let Term::Element(id) = &p.term {
-                siblings.extend(schema.substitution_group(*id).iter().map(|e| schema.element(*e).name.clone()));
-            }
+        let (mut elements, mut excludes) = (HashSet::new(), open.as_ref().is_some_and(|o| o.wildcard.not_sibling));
+        particle.visit_terms(&mut |p| match &p.term {
+            Term::Element(id) => drop(elements.insert(*id)),
+            Term::Wildcard(w) => excludes |= w.not_sibling,
+            _ => {}
         });
+        let mut siblings: Vec<QName> = Vec::new();
+        for id in elements.into_iter().filter(|_| excludes) {
+            siblings.extend(schema.names_of(id).keys().cloned());
+        }
+        let copies = if excludes { siblings.len() } else { 0 };
         let mut compiler =
             Compiler { schema, siblings: &siblings, leaves: Vec::new(), code: Vec::new(), counters: 0, shrink };
         let open =
@@ -249,40 +260,54 @@ impl Model {
         }
         compiler.particle(particle)?;
         compiler.push(Inst::Accept)?;
+        let wildcards = compiler.leaves.iter().filter(|l| l.wildcard.is_some()).count();
+        charge(work, compiler.code.len() + wildcards.saturating_mul(copies))?;
         let Compiler { leaves, code, counters, .. } = compiler;
         let mut model =
             Model { leaves, body: Body::Program { code, counters, start: Arc::default(), follow: Vec::new() }, open };
-        model.prepare()?;
+        model.prepare(work)?;
         Ok(Some(model))
     }
 
     /// Computes the start positions and, for models without counters, the
     /// positions after each leaf.
-    fn prepare(&mut self) -> Result<()> {
+    fn prepare(&mut self, work: &mut usize) -> Result<()> {
         let Body::Program { code, counters, .. } = &self.body else { return Ok(()) };
-        let mut start = Positions::default();
-        closure(code, 0, vec![0; *counters], &mut start)?;
-        start.configurations.sort_unstable();
+        let start = closure(code, [(0, vec![0; *counters])], work)?;
         let mut follow = Vec::new();
         if *counters == 0 {
-            let mut known: HashMap<Positions, Arc<Positions>> = HashMap::new();
-            let mut size = 0usize;
+            // The positions after a leaf only depend on where it continues.
+            let mut known: HashMap<usize, Arc<Positions>> = HashMap::new();
+            let none = Arc::new(Positions::default());
+            let mut left = MAX_TABLE;
             for (pc, inst) in code.iter().enumerate() {
-                let mut next = Positions::default();
-                if matches!(inst, Inst::Leaf(_)) {
-                    closure(code, pc + 1, Vec::new(), &mut next)?;
-                    next.configurations.sort_unstable();
+                if !matches!(inst, Inst::Leaf(_)) {
+                    follow.push(Arc::clone(&none));
+                    continue;
                 }
-                let shared = known.entry(next).or_insert_with_key(|k| Arc::new(k.clone()));
-                if Arc::strong_count(shared) == 1 {
-                    size += shared.configurations.len();
+                let mut next = pc + 1;
+                while let Some(Inst::Split(targets)) = code.get(next) {
+                    let [target] = targets.as_slice() else { break };
+                    next = *target;
                 }
-                follow.push(Arc::clone(shared));
-                if size > 4 * MAX_CODE {
-                    // Too large to tabulate: computed on demand instead.
-                    follow.clear();
-                    break;
-                }
+                let positions = match known.get(&next) {
+                    Some(positions) => Arc::clone(positions),
+                    None => {
+                        let available = left.min(*work);
+                        let mut rest = available;
+                        let Ok(positions) = closure(code, [(next, Vec::new())], &mut rest) else {
+                            // Too large to tabulate: computed on demand.
+                            follow.clear();
+                            break;
+                        };
+                        left -= available - rest;
+                        charge(work, available - rest)?;
+                        let positions = Arc::new(positions);
+                        known.insert(next, Arc::clone(&positions));
+                        positions
+                    }
+                };
+                follow.push(positions);
             }
         }
         if let Body::Program { start: s, follow: f, .. } = &mut self.body {
@@ -342,9 +367,16 @@ impl Model {
         }
     }
 
-    fn advance(&self, schema: &Components, state: &State, name: &QName) -> Result<Option<(State, Attribution)>> {
+    fn advance(
+        &self,
+        schema: &Components,
+        state: &State,
+        name: &QName,
+        work: &mut usize,
+    ) -> Result<Option<(State, Attribution)>> {
         match (&self.body, state) {
             (Body::Program { code, follow, .. }, State::Sequence(positions)) => {
+                charge(work, positions.configurations.len())?;
                 let candidates =
                     positions.configurations.iter().filter_map(|(pc, counters)| match code.get(*pc as usize) {
                         Some(Inst::Leaf(leaf)) => Some((*leaf, (*pc as usize, counters))),
@@ -358,15 +390,11 @@ impl Model {
                         return Ok(Some((State::Sequence(Arc::clone(next)), attribution)));
                     }
                 }
-                let mut next = Positions::default();
-                for (pc, counters) in matched {
-                    closure(code, pc + 1, counters.clone(), &mut next)?;
-                }
-                next.configurations.sort_unstable();
-                next.configurations.dedup();
+                let next = closure(code, matched.into_iter().map(|(pc, counters)| (pc + 1, counters.clone())), work)?;
                 Ok(Some((State::Sequence(Arc::new(next)), attribution)))
             }
             (Body::All { members, .. }, State::All(counts)) => {
+                charge(work, members.len())?;
                 let candidates = members
                     .iter()
                     .zip(counts)
@@ -395,9 +423,10 @@ impl Model {
         schema: &Components,
         state: &State,
         name: &QName,
+        work: &mut usize,
     ) -> Result<Option<(State, Attribution)>> {
         if *state != State::Suffix {
-            if let Some(next) = self.advance(schema, state, name)? {
+            if let Some(next) = self.advance(schema, state, name, work)? {
                 return Ok(Some(next));
             }
         }
@@ -457,38 +486,27 @@ impl Model {
     }
 }
 
-/// Follows the program from `pc` without consuming an element.
-fn closure(code: &[Inst], pc: usize, counters: Counters, out: &mut Positions) -> Result<()> {
+/// Follows the program from `starts` without consuming an element.
+fn closure(code: &[Inst], starts: impl IntoIterator<Item = (usize, Counters)>, work: &mut usize) -> Result<Positions> {
+    let mut out = Positions::default();
     // Loops entered without consuming since: re-entering one would be an
     // empty iteration, which never adds matches.
-    let mut pending: Vec<(usize, Counters, Vec<usize>)> = vec![(pc, counters, Vec::new())];
+    let mut pending: Vec<(usize, Counters, Vec<usize>)> =
+        starts.into_iter().map(|(pc, counters)| (pc, counters, Vec::new())).collect();
     let mut seen: HashSet<(usize, Counters, Vec<usize>)> = HashSet::new();
-    let mut leaves: HashSet<(u32, Counters)> = HashSet::new();
-    let trivial = code.iter().all(|i| !matches!(i, Inst::Loop { .. }));
-    let mut visited = if trivial { vec![false; code.len()] } else { Vec::new() };
     while let Some((pc, counters, entered)) = pending.pop() {
-        if trivial {
-            match visited.get_mut(pc) {
-                Some(v) if !*v => *v = true,
-                _ => continue,
-            }
-        } else if !seen.insert((pc, counters.clone(), entered.clone())) {
+        charge(work, 1)?;
+        if !seen.insert((pc, counters.clone(), entered.clone())) {
             continue;
         }
-        if seen.len() > MAX_CONFIGURATIONS {
+        if seen.len() > MAX_CONFIGURATIONS + code.len() {
             return Err(too_complex());
         }
         match code.get(pc) {
-            Some(Inst::Leaf(_)) => {
-                let key = (pc as u32, counters);
-                if leaves.insert(key.clone()) {
-                    out.configurations.push(key);
-                }
-            }
+            Some(Inst::Leaf(_)) => out.configurations.push((pc as u32, counters)),
             Some(Inst::Split(targets)) => {
-                for t in targets.iter().rev() {
-                    pending.push((*t, counters.clone(), entered.clone()));
-                }
+                charge(work, targets.len())?;
+                pending.extend(targets.iter().rev().map(|t| (*t, counters.clone(), entered.clone())));
             }
             Some(Inst::Init(c)) => {
                 let (mut counters, mut entered) = (counters, entered);
@@ -521,24 +539,33 @@ fn closure(code: &[Inst], pc: usize, counters: Counters, out: &mut Positions) ->
             None => {}
         }
     }
-    Ok(())
+    out.configurations.sort_unstable();
+    out.configurations.dedup();
+    Ok(out)
 }
 
 /// Unique Particle Attribution (§3.8.6.4): no child can be matched by two
 /// different particles. An element declaration competing with a wildcard
 /// is allowed. Returns a description of the conflict.
-pub(crate) fn check_attribution(schema: &Components, content: &ContentType) -> Result<Option<String>> {
-    let Some(model) = Model::compile(schema, content, true)? else {
+pub(crate) fn check_attribution(
+    schema: &Components,
+    content: &ContentType,
+    work: &mut usize,
+) -> Result<Option<String>> {
+    let Some(model) = Model::compile(schema, content, true, work)? else {
         return Ok(None);
     };
-    let Body::Program { code, .. } = &model.body else {
+    let Body::Program { code, follow, .. } = &model.body else {
         let all: Vec<usize> = (0..model.leaves.len()).collect();
-        return Ok(model.conflict(&all));
+        return model.conflict(&all, work);
     };
     let State::Sequence(start) = model.start() else { return Ok(None) };
+    // Sets from the table are shared, so comparing addresses is enough.
+    let mut tabulated: HashSet<*const Positions> = HashSet::new();
     let mut seen: HashSet<Arc<Positions>> = HashSet::from([Arc::clone(&start)]);
     let mut pending = vec![start];
     while let Some(positions) = pending.pop() {
+        charge(work, positions.configurations.len())?;
         let mut by_pc: Vec<(u32, Vec<&Counters>)> = Vec::new();
         for (pc, counters) in &positions.configurations {
             match by_pc.last_mut() {
@@ -553,16 +580,17 @@ pub(crate) fn check_attribution(schema: &Components, content: &ContentType) -> R
                 _ => None,
             })
             .collect();
-        if let Some(conflict) = model.conflict(&leaves) {
+        if let Some(conflict) = model.conflict(&leaves, work)? {
             return Ok(Some(conflict));
         }
         for (pc, list) in by_pc {
-            let mut next = Positions::default();
-            for counters in list {
-                closure(code, pc as usize + 1, counters.clone(), &mut next)?;
+            if let Some(next) = follow.get(pc as usize) {
+                if tabulated.insert(Arc::as_ptr(next)) {
+                    pending.push(Arc::clone(next));
+                }
+                continue;
             }
-            next.configurations.sort_unstable();
-            next.configurations.dedup();
+            let next = closure(code, list.into_iter().map(|c| (pc as usize + 1, c.clone())), work)?;
             let next = Arc::new(next);
             if seen.insert(Arc::clone(&next)) {
                 if seen.len() > MAX_STATES {
@@ -576,23 +604,24 @@ pub(crate) fn check_attribution(schema: &Components, content: &ContentType) -> R
 }
 
 impl Model {
-    fn conflict(&self, leaves: &[usize]) -> Option<String> {
+    fn conflict(&self, leaves: &[usize], work: &mut usize) -> Result<Option<String>> {
         let mut names: HashSet<&QName> = HashSet::new();
         let mut wildcards: Vec<&Wildcard> = Vec::new();
         for leaf in leaves.iter().filter_map(|l| self.leaves.get(*l)) {
+            charge(work, leaf.names.len() + wildcards.len())?;
             for name in leaf.names.keys() {
                 if !names.insert(name) {
-                    return Some(format!("two particles match the element {}", name.readable()));
+                    return Ok(Some(format!("two particles match the element {}", name.readable())));
                 }
             }
             if let Some(w) = &leaf.wildcard {
                 if wildcards.iter().any(|other| other.overlaps(w)) {
-                    return Some("two wildcards match the same elements".to_owned());
+                    return Ok(Some("two wildcards match the same elements".to_owned()));
                 }
                 wildcards.push(w);
             }
         }
-        None
+        Ok(None)
     }
 
     fn wildcards(&self) -> impl Iterator<Item = &Arc<Wildcard>> {
@@ -653,6 +682,7 @@ pub(crate) fn check_restriction(
     derived: &Model,
     base: &Model,
     subsumes: &dyn Fn(ElementId, ElementId) -> Option<String>,
+    work: &mut usize,
 ) -> Result<Option<String>> {
     let names = representative_names(schema, [derived, base]);
     let start = (derived.start(), base.start());
@@ -663,13 +693,14 @@ pub(crate) fn check_restriction(
             let missing = base.expected(schema, &b).join(", ");
             return Ok(Some(format!("the base type requires more content ({missing})")));
         }
+        charge(work, names.len())?;
         for name in &names {
-            let Some((next_d, bound_d)) = derived.step(schema, &d, name)? else { continue };
+            let Some((next_d, bound_d)) = derived.step(schema, &d, name, work)? else { continue };
             // Elements cannot have an abstract declaration.
             if matches!(bound_d, Attribution::Element(id) if schema.element(id).is_abstract) {
                 continue;
             }
-            let Some((next_b, bound_b)) = base.step(schema, &b, name)? else {
+            let Some((next_b, bound_b)) = base.step(schema, &b, name, work)? else {
                 let name = if name.local_name() == "0" { "an arbitrary element".to_owned() } else { name.readable() };
                 return Ok(Some(format!("the base type does not allow {name} here")));
             };

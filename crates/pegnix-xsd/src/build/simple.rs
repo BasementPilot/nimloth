@@ -7,7 +7,7 @@ use std::sync::Arc;
 use pegnix_functions::SchemaPattern;
 use pegnix_xdm::chars::collapse_whitespace;
 use pegnix_xdm::schema::Variety;
-use pegnix_xdm::{AtomicType, AtomicValue, Node, Result, SchemaType};
+use pegnix_xdm::{AtomicType, AtomicValue, Error, Node, Result, SchemaType};
 
 use super::{Builder, Scope, Source};
 use crate::facets::{Bound, Facet, Facets, PatternStep, Timezone, WhiteSpace, is_applicable, schema_order, values_key};
@@ -194,6 +194,7 @@ impl Builder {
             restricted_union: false,
             simple: None,
         });
+        check_union_size(&xdm)?;
         let def = SimpleDef { final_set, method: Derivations::UNION, facets: Arc::default() };
         Ok(TypeDef { xdm, base: Some(ANY_SIMPLE_TYPE), kind: TypeKind::Simple(def) })
     }
@@ -374,6 +375,28 @@ pub(super) fn is_builtin(ty: &Arc<SchemaType>) -> bool {
         .filter(|n| n.namespace() == Some(pegnix_xdm::namespaces::XS))
         .and_then(|n| SchemaType::builtin(n.local_name()))
         .is_some_and(|b| Arc::ptr_eq(&b, ty))
+}
+
+/// The largest number of transitive members of a union type, counting every
+/// use of a shared type, and how deeply they may be nested.
+const MAX_MEMBERS: usize = 10_000;
+const MAX_UNION_DEPTH: usize = 100;
+
+fn check_union_size(ty: &SchemaType) -> Result<()> {
+    let mut pending = vec![(ty, 0)];
+    let mut seen = 0;
+    while let Some((ty, depth)) = pending.pop() {
+        seen += 1;
+        if seen > MAX_MEMBERS || depth > MAX_UNION_DEPTH {
+            return Err(Error::limit("a union type has too many members"));
+        }
+        match &ty.variety {
+            Variety::Union(members) => pending.extend(members.iter().map(|m| (&**m, depth + 1))),
+            Variety::List(item) => pending.push((item, depth + 1)),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Atomic types and unions without list members can be list items.

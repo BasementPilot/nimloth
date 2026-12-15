@@ -153,6 +153,26 @@ impl Particle {
         Particle::once(Term::Sequence(Arc::new(Vec::new())))
     }
 
+    /// Whether the particle has more than `limit` parts, counting every use
+    /// of a shared group.
+    pub(crate) fn is_larger_than(&self, limit: usize) -> bool {
+        let mut pending = vec![self];
+        let mut seen = 0usize;
+        while let Some(p) = pending.pop() {
+            seen += 1;
+            match &p.term {
+                Term::Element(_) | Term::Wildcard(_) => {}
+                Term::Sequence(items) | Term::All(items) | Term::Choice(items) => {
+                    if seen + pending.len() + items.len() > limit {
+                        return true;
+                    }
+                    pending.extend(items.iter());
+                }
+            }
+        }
+        seen > limit
+    }
+
     /// Whether the particle matches the empty sequence (§3.9.6.3).
     pub(crate) fn is_emptiable(&self) -> bool {
         self.min == 0
@@ -261,6 +281,8 @@ pub(crate) struct Components {
     /// The members of each substitution group, transitively and without the
     /// members blocked by the head, by head.
     pub substitutes: HashMap<ElementId, Vec<ElementId>>,
+    /// The names of each of these groups, with the head.
+    pub substitute_names: HashMap<ElementId, Arc<HashMap<QName, ElementId>>>,
     pub element_declarations: HashMap<QName, Arc<ElementDeclaration>>,
     pub attribute_declarations: HashMap<QName, Arc<AttributeDeclaration>>,
 }
@@ -287,21 +309,29 @@ impl Components {
         out
     }
 
+    /// The names of the element and of the elements that may be substituted
+    /// for it.
+    pub(crate) fn names_of(&self, id: ElementId) -> Arc<HashMap<QName, ElementId>> {
+        match self.substitute_names.get(&id) {
+            Some(names) => Arc::clone(names),
+            None => Arc::new(HashMap::from([(self.element(id).name.clone(), id)])),
+        }
+    }
+
     /// Type Derivation OK (§3.4.6.5 and §3.16.6.3): whether `derived` is
     /// `base` or derived from it without any of the `blocked` methods.
     pub(crate) fn derives(&self, derived: TypeId, base: TypeId, blocked: Derivations) -> bool {
+        // A simple type is also derived from a union by being one of its
+        // members, directly or through other unions, if those have no facets.
+        let members = self.pure_union_members(base);
         let mut current = derived;
         loop {
             if current == base {
                 return true;
             }
             let def = self.type_def(current);
-            // A simple type is also derived from a union by being one of
-            // its members, if the union has no facets.
-            if let (TypeKind::Simple(_), Some(members)) = (&def.kind, self.pure_union_members(base)) {
-                if members.iter().any(|m| self.derives(current, *m, blocked)) {
-                    return true;
-                }
+            if matches!(def.kind, TypeKind::Simple(_)) && members.contains(&Arc::as_ptr(&def.xdm)) {
+                return true;
             }
             let Some(next) = def.base else { return false };
             // Lists and unions derive from xs:anySimpleType, which counts
@@ -353,24 +383,18 @@ impl Components {
         None
     }
 
-    fn pure_union_members(&self, id: TypeId) -> Option<Vec<TypeId>> {
-        let xdm = &self.type_def(id).xdm;
-        match &xdm.variety {
-            pegnix_xdm::schema::Variety::Union(members) if !xdm.restricted_union => {
-                Some(members.iter().filter_map(|m| self.type_of(m)).collect())
-            }
-            _ => None,
-        }
-    }
-
-    /// The id of a type given its data model counterpart.
-    pub(crate) fn type_of(&self, ty: &Arc<SchemaType>) -> Option<TypeId> {
-        if let Some(id) = ty.name.as_ref().and_then(|n| self.type_names.get(n)) {
-            if Arc::ptr_eq(&self.type_def(*id).xdm, ty) {
-                return Some(*id);
+    /// The transitive members of a union type without facets.
+    fn pure_union_members(&self, id: TypeId) -> HashSet<*const SchemaType> {
+        let mut out = HashSet::new();
+        let mut pending = vec![&self.type_def(id).xdm];
+        while let Some(ty) = pending.pop() {
+            if let pegnix_xdm::schema::Variety::Union(members) = &ty.variety {
+                if !ty.restricted_union {
+                    pending.extend(members.iter().filter(|m| out.insert(Arc::as_ptr(m))));
+                }
             }
         }
-        self.types.iter().position(|t| Arc::ptr_eq(&t.xdm, ty)).map(|i| TypeId(i as u32))
+        out
     }
 
     pub(crate) fn is_global_element(&self, name: &QName) -> bool {

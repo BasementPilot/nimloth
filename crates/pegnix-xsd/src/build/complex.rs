@@ -254,6 +254,11 @@ impl Builder {
                             let message = "an all group can only be extended by an all group";
                             return Err(schema_error("cos-all-limited.1.2", message, node));
                         }
+                        // Long chains of extensions stay flat.
+                        (Term::Sequence(items), _) if (base.min, base.max) == (1, Some(1)) => {
+                            let items = items.iter().cloned().chain([own]).collect();
+                            Particle::once(Term::Sequence(Arc::new(items)))
+                        }
                         _ => Particle::once(Term::Sequence(Arc::new(vec![base, own]))),
                     };
                     ContentType::Complex { mixed, particle, open }

@@ -438,6 +438,25 @@ fn final_and_circular_types() {
 }
 
 #[test]
+fn extensions_after_restrictions() {
+    // cos-ct-extends.1.5: what a restriction removed can only come back as
+    // a restriction of what it was.
+    let types = |added: &str| {
+        format!(
+            "<xs:complexType name='a'><xs:sequence><xs:element name='x' type='xs:integer' minOccurs='0'/></xs:sequence><xs:attribute name='p' type='xs:integer'/></xs:complexType>
+             <xs:complexType name='b'><xs:complexContent><xs:restriction base='a'><xs:sequence/><xs:attribute name='p' use='prohibited'/></xs:restriction></xs:complexContent></xs:complexType>
+             <xs:complexType name='c'><xs:complexContent><xs:extension base='b'>{added}</xs:extension></xs:complexContent></xs:complexType>"
+        )
+    };
+    schema(&types("<xs:sequence><xs:element name='y'/></xs:sequence><xs:attribute name='q'/>"));
+    schema(&types(
+        "<xs:sequence><xs:element name='x' type='xs:int'/></xs:sequence><xs:attribute name='p' type='xs:int'/>",
+    ));
+    bad(&types("<xs:sequence><xs:element name='x' type='xs:string'/></xs:sequence>"), "cos-ct-extends.1.6");
+    bad(&types("<xs:attribute name='p' type='xs:string'/>"), "cos-ct-extends.1.5");
+}
+
+#[test]
 fn mixed_and_simple_content() {
     let s = schema(
         "<xs:complexType name='m' mixed='true'><xs:sequence><xs:element name='a' minOccurs='0'/></xs:sequence></xs:complexType>
