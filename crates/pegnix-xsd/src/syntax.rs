@@ -122,6 +122,7 @@ enum Kind {
     Boolean,
     Count,
     CountOrUnbounded,
+    ZeroOrOne,
     OneOf(&'static [&'static str]),
     /// `#all` or a list of the given words.
     AllOrSome(&'static [&'static str]),
@@ -187,7 +188,7 @@ fn attributes_of(node: &Node) -> Vec<(&'static str, Kind, bool)> {
         }
         "attributeGroup" => vec![("ref", QName, true)],
         "all" | "choice" | "sequence" if parent == "group" => vec![],
-        "all" => vec![("minOccurs", OneOf(&["0", "1"]), false), ("maxOccurs", OneOf(&["0", "1"]), false)],
+        "all" => vec![("minOccurs", ZeroOrOne, false), ("maxOccurs", ZeroOrOne, false)],
         "choice" | "sequence" => occurs.to_vec(),
         "any" | "anyAttribute" => {
             let mut v =
@@ -282,6 +283,9 @@ fn is_valid(kind: Kind, value: &str) -> bool {
         Kind::Boolean => matches!(value, "true" | "false" | "1" | "0"),
         Kind::Count => is_count(value) || is_negative_zero(value),
         Kind::CountOrUnbounded => value == "unbounded" || is_count(value) || is_negative_zero(value),
+        Kind::ZeroOrOne => {
+            is_negative_zero(value) || is_count(value) && matches!(value.trim_start_matches(['+', '0']), "" | "1")
+        }
         Kind::OneOf(words) => words.contains(&value),
         Kind::AllOrSome(words) => value == "#all" || value.is_empty() || value.split(' ').all(|w| words.contains(&w)),
     }

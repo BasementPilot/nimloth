@@ -95,12 +95,37 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 ## XML Schema 1.1
 
 The whole of Structures and Datatypes is implemented except for the points
-below. **The W3C XSD test suite has not been run**, so there is no measured
-conformance figure. What was checked: our own tests (cases derived from the
-specification), the QT3 tests that need schemas, all QT3 catalog
-files against `catalog-schema.xsd`, and a fuzzer that compares validity,
-Unique Particle Attribution and Content Type Restricts with an independent
-automaton.
+below. Results of the W3C XML Schema test suite
+(https://github.com/w3c/xsdtests), run for XSD 1.1 with
+`cargo run --release -p xsd-runner` on 2026-12-15:
+
+| | Tests |
+|---|---|
+| Total | 41,675 |
+| Passed | 41,374 |
+| Failed | 245 |
+| Unsupported (documents in XML 1.1) | 4 |
+| Not applicable (other versions, or no result to compare) | 52 |
+| Pass rate of applicable tests | 99.40 % |
+
+All 245 failures are deliberate: the expected result contradicts our reading
+of the specification. `tools/xsd-runner/src/deviations.txt` lists every test
+with its reason, and the runner fails if another one appears. They still
+count as failures, and expected results are used as they are.
+
+- 195 (100 schemas and their documents): a restriction declares an element or
+  attribute that the base type only allows through a strict wildcard and that
+  has no global declaration. XSD 1.1 §3.4.6.4 does not allow this; the
+  expectation is that of XSD 1.0 (W3C bug 4067). A schema written for XSD
+  1.0 may therefore be rejected.
+- 38 are marked as queried or disputed in the suite itself (patterns of
+  W3C bug 4113, `xsi:schemaLocation` hints, and single cases).
+- 12 expect other rules of XSD 1.0 or an older `xml.xsd`.
+
+The suite does not test everything; beyond it there are our own tests, the
+QT3 tests that need schemas, and a fuzzer that compares validity, Unique
+Particle Attribution and Content Type Restricts with an independent
+automaton, and the schema reader with the schema for schema documents.
 
 | Spec section | Feature | Status | Known limitations |
 |---|---|---|---|
@@ -112,11 +137,11 @@ automaton.
 | Part 1 §3.14–3.16 | Notations, annotations | Done | Annotations are checked, but not available to the host |
 | Part 2 | Built-in types, all facets including `assertion` and `explicitTimezone` | Done | — |
 
-- The schema for schema documents is built in as a grammar, not as
-  components: a schema that refers to elements of the XSD namespace
-  (such as `schema-for-xslt30.xsd`) is rejected with `src-resolve`.
-- The components for the results of `fn:analyze-string` and `fn:json-to-xml`
-  are built in; importing their namespace is enough.
+- The components for schema documents (Part 1 appendix A), and those for the
+  results of `fn:analyze-string` and `fn:json-to-xml`, are built in; importing
+  their namespace is enough. The published schema for schema documents has no
+  `notQName` in open content and needs a name for identity constraints with
+  `ref`; the schema reader follows the prose, which allows both.
 - Validation starts at the document element, which needs a global
   declaration (`RootMode::Strict`) or may lack one (`RootMode::Lax`).
 - Identity constraints and assertions are only evaluated for documents that
@@ -128,8 +153,9 @@ automaton.
 - Limits (`PGNX0001`): 1,000 derivation steps, 200 nested schema documents,
   100,000 particles in a group, 10,000 members of a union, 1,000,000
   substitution group memberships, 20,000 simultaneous counter states, and a
-  budget for the static checks of content models. Very large occurrence
-  bounds in restrictions (above about 100,000) exceed the last one.
+  budget for the static checks of content models. Occurrence bounds
+  above about 100,000 in restrictions exceed the last one, unless those of
+  the base type are small or unbounded and the restriction has no wildcards.
 
 ## Static analysis
 

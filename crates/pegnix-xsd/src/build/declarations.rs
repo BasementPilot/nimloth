@@ -13,7 +13,7 @@ use super::{
     AttributeParts, AttributeSet, Builder, PendingConstraint, PendingReference, PendingValue, Progress, Scope, Source,
     xs,
 };
-use crate::facets::values_key;
+use crate::facets::{Facet, WhiteSpace, values_key};
 use crate::identity::{self, Constraint, ConstraintKind};
 use crate::loader::{Definition, Space, attribute, derivations, token};
 use crate::model::{
@@ -614,6 +614,7 @@ impl Builder {
                 // xml:lang may be empty to cancel an inherited language.
                 let empty = crate::facets::Facets {
                     enumeration: Some(Arc::new(HashSet::from([values_key(&[pegnix_xdm::AtomicValue::string("")])]))),
+                    white_space: Some(Facet { value: WhiteSpace::Preserve, fixed: false }),
                     ..Default::default()
                 };
                 let empty = self.builtin_member(AtomicType::String, empty);

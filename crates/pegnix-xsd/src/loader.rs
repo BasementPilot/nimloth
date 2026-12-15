@@ -104,6 +104,8 @@ pub(crate) struct Loader {
     pub unresolved: Vec<String>,
     /// The index of each document that was read.
     loaded: HashMap<String, usize>,
+    /// Whether some document imports the namespace of XML Schema.
+    imports_schemas: bool,
     /// Documents from files by location in lower case.
     files: HashMap<String, Vec<Document>>,
     /// Overrides that replaced something.
@@ -274,6 +276,14 @@ impl Loader {
     /// Adds a schema document and everything it refers to.
     pub(crate) fn add(&mut self, source: &dyn Source, document: &Document) -> Result<()> {
         self.load(source, document, None, &[]).map(|_| ())
+    }
+
+    /// Whether a document imports the namespace of XML Schema, but none
+    /// defines its components. A document for it can come with any import,
+    /// so this is known only in the end.
+    pub(crate) fn needs_schemas_document(&self) -> bool {
+        let namespace = Some(namespaces::XS.to_owned());
+        self.imports_schemas && !self.documents.iter().any(|d| d.namespace == namespace)
     }
 
     /// `including`: the target namespace of the document that includes this
@@ -510,6 +520,7 @@ impl Loader {
         if document.is_none() {
             document = source.for_namespace(imported.as_deref());
         }
+        self.imports_schemas |= imported.as_deref() == Some(namespaces::XS);
         let Some(document) = document else { return Ok(()) };
         if let Some(root) = document.root().children().find(|n| n.kind() == NodeKind::Element) {
             let found = attribute(&root, "targetNamespace");

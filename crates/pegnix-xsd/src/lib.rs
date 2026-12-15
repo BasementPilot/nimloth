@@ -123,6 +123,12 @@ fn functions_document() -> Result<Document> {
     parse_str(include_str!("functions.xsd"), &ParseOptions::default())
 }
 
+/// The schema for schema documents, without the built-in types (XSD 1.1
+/// Part 1 appendix A, Part 2 appendix A).
+fn schemas_document() -> Result<Document> {
+    parse_str(include_str!("schemas.xsd"), &ParseOptions::default())
+}
+
 /// Assembles a [`Schema`] from documents.
 #[derive(Default)]
 pub struct SchemaBuilder {
@@ -168,6 +174,9 @@ impl SchemaBuilder {
         let mut loader = loader::Loader::default();
         for schema in &self.schemas {
             loader.add(&self, schema)?;
+        }
+        if loader.needs_schemas_document() {
+            loader.add(&self, &schemas_document()?)?;
         }
         Ok(Schema { components: Arc::new(build::build(loader)?) })
     }

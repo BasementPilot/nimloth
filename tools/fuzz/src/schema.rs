@@ -5,6 +5,8 @@
 //! an automaton (Glushkov's construction). Validity, unique particle
 //! attribution and restriction must agree with it. Schemas and documents
 //! that use every feature are mutated to look for panics and slow inputs.
+//! What the schema reader accepts must be valid against the schema for
+//! schema documents, and what it calls malformed must not be.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fmt::Write;
@@ -702,6 +704,36 @@ fn check_instance(schema: &Schema, text: &str) -> Result<bool, String> {
     schema.validate(&again).map(|_| true).map_err(|e| format!("the typed copy is not valid: {e}"))
 }
 
+/// A schema that contains the schema for schema documents.
+const SCHEMAS: &str = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
+  <xs:import namespace='http://www.w3.org/2001/XMLSchema'/></xs:schema>";
+
+/// Compares the judgement of the schema reader with validation against the
+/// schema for schema documents.
+fn check_syntax(schemas: &Schema, text: &str, outcome: &Result<Schema, pegnix::Error>) -> Result<(), String> {
+    let Ok(document) = Document::parse(text) else { return Ok(()) };
+    let Ok(validation) = schemas.assess(&document, &ValidationOptions::default()) else { return Ok(()) };
+    let violations: Vec<String> = validation.violations().iter().map(ToString::to_string).collect();
+    match outcome {
+        // Assertions without a test and unknown `##` words are rejected,
+        // although the types of the schema for schemas allow them.
+        Err(e) if e.message().contains("attribute 'test'") || e.message().contains("unexpected '##") => Ok(()),
+        Err(e) if validation.is_valid() && e.message().starts_with("s4s-") => {
+            Err(format!("the schema for schemas accepts this schema, the reader does not: {e}"))
+        }
+        // The published schema disagrees with the prose of the specification
+        // about constraints with `ref` and `notQName` in open content.
+        Ok(_) => match violations
+            .iter()
+            .find(|v| !v.contains("xs:identityConstraint has no value") && !v.contains("attribute notQName"))
+        {
+            Some(v) => Err(format!("the schema for schemas rejects this schema, the reader does not: {v}")),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 /// Runs the checks; returns the number of problems.
 pub fn run(iterations: usize, seed: u64) -> usize {
     std::panic::set_hook(Box::new(|_| {}));
@@ -717,6 +749,13 @@ pub fn run(iterations: usize, seed: u64) -> usize {
         println!("the seed document is not valid: {e}");
         return 1;
     }
+    let schemas_schema = match Schema::parse(SCHEMAS) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("the schema for schemas is not valid: {e}");
+            return 1;
+        }
+    };
     let mut problems = 0;
     let (mut restrictions, mut schemas, mut valid) = (0, 0, 0);
     for i in 0..iterations {
@@ -728,7 +767,9 @@ pub fn run(iterations: usize, seed: u64) -> usize {
             2 => {
                 let rarity = 60 + rng.below(400);
                 input = mutated(&mut rng, &schema_seed, rarity);
-                if let Ok(s) = Schema::parse(&input) {
+                let parsed = Schema::parse(&input);
+                check_syntax(&schemas_schema, &input, &parsed)?;
+                if let Ok(s) = parsed {
                     schemas += 1;
                     let rarity = 10 + rng.below(100);
                     input.push_str("\n\n");

@@ -94,8 +94,8 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Validator: typed copies, identity constraints, assertions, alternatives
 - [x] Facade (`Schema`), `pegnix validate`, `pegnix xpath --schema`
 - [x] Schema-aware QT3 tests; schema fuzzer with an independent oracle
-- [ ] Run the W3C XSD test suite (needs a decision to download it)
-- [ ] Components of the schema for schemas (`xs:schema` as a type library)
+- [x] Run the W3C XSD test suite (`tools/xsd-runner`): 99.4 %, all failures explained
+- [x] Components of the schema for schemas (`xs:schema` as a type library)
 
 ## Future
 XSLT 3.0 · XQuery 3.1 · WebAssembly · `pegnix xslt|xquery`

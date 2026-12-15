@@ -104,6 +104,9 @@ unrolled; models without counters use precomputed position sets. Unique
 Particle Attribution and Content Type Restricts explore the same states under
 a work budget.
 
+`schemas.xsd` and `functions.xsd` are the built-in schema documents, read
+when a schema imports their namespaces and no other document defines them.
+
 ## Stack safety
 
 Parsing, compiling and evaluating nested expressions is recursive. Each

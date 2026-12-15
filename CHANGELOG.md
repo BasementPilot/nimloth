@@ -14,8 +14,13 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - Error codes `PGNX0006` (schema not valid) and `PGNX0007` (document not
   valid).
 - The type `xs:numeric`.
+- Importing the namespace of XML Schema makes the elements and types of schema
+  documents available, for schemas that refer to them.
+- `tools/xsd-runner` runs the W3C XML Schema test suite.
 
 ### Fixed
+- Regular expressions: an unescaped hyphen cannot start or end a range
+  (`[--a]`, `[a--]`), and a hyphen before `-[` is literal.
 - `castable as` raises the errors of atomizing its operand.
 - `element-with-id` returns the parent of an element whose content is an ID,
   and `id` that element itself.

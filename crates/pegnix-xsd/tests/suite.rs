@@ -317,3 +317,65 @@ fn restrictions_with_wildcards_and_counters() {
         "cos-content-act-restrict",
     );
 }
+
+#[test]
+fn components_of_the_schema_for_schemas() {
+    let s = schema(
+        "<xs:import namespace='http://www.w3.org/2001/XMLSchema'/>
+         <xs:element name='r'><xs:complexType><xs:sequence><xs:element ref='xs:schema'/><xs:element name='f' type='xs:formChoice' minOccurs='0'/></xs:sequence></xs:complexType></xs:element>",
+    );
+    let r = |body: &str| format!("<r><xs:schema {XS}>{body}</xs:schema></r>");
+    ok(
+        &s,
+        &r(
+            "<xs:element name='a' type='xs:int'/><xs:simpleType name='t'><xs:restriction base='xs:int'><xs:minInclusive value='1'/></xs:restriction></xs:simpleType>",
+        ),
+    );
+    no(&s, &r("<xs:element type='xs:int'/>"), "cvc-complex-type.4");
+    no(&s, &r("<xs:element name='a'/><xs:element name='a'/>"), "cvc-identity-constraint.4");
+    no(&s, &r("<xs:element name='a' minOccurs='0'/>"), "cvc-complex-type.3.2");
+    ok(&s, &format!("<r><xs:schema {XS}/><f>qualified</f></r>"));
+    no(&s, &format!("<r><xs:schema {XS}/><f>maybe</f></r>"), "cvc-datatype-valid");
+    // Without an import there are only the built-in types.
+    bad("<xs:element name='r' type='xs:formChoice'/>", "src-resolve");
+    // A document of the user takes precedence, wherever it is imported.
+    let main = |location: &str| {
+        format!(
+            "<xs:schema {XS}><xs:import namespace='http://www.w3.org/2001/XMLSchema'/>{location}<xs:element name='r' type='xs:own'/></xs:schema>"
+        )
+    };
+    let own = format!(
+        "<xs:schema {XS} targetNamespace='http://www.w3.org/2001/XMLSchema'><xs:simpleType name='own'><xs:restriction base='xs:int'/></xs:simpleType></xs:schema>"
+    );
+    fails(&[("main.xsd", main(""))], "src-resolve");
+    let location = "<xs:import namespace='http://www.w3.org/2001/XMLSchema' schemaLocation='own.xsd'/>";
+    let s = build(&[("main.xsd", main(location)), ("own.xsd", own)]).unwrap();
+    ok(&s, "<r>1</r>");
+    no(&s, "<r>x</r>", "cvc-datatype-valid");
+}
+
+#[test]
+fn xml_lang_is_empty_or_a_language() {
+    let built_in = "<xs:import namespace='http://www.w3.org/XML/1998/namespace'/><xs:element name='r'><xs:complexType><xs:attribute ref='xml:lang'/></xs:complexType></xs:element>";
+    let same = "<xs:element name='r'><xs:complexType><xs:attribute name='lang'><xs:simpleType><xs:union memberTypes='xs:language'><xs:simpleType><xs:restriction base='xs:string'><xs:enumeration value=''/></xs:restriction></xs:simpleType></xs:union></xs:simpleType></xs:attribute></xs:complexType></xs:element>";
+    for (s, name) in [(schema(built_in), "xml:lang"), (schema(same), "lang")] {
+        for (value, valid) in [("", true), ("de", true), (" de ", true), (" ", false), ("d1", false)] {
+            let document = doc(&format!("<r {name}='{value}'/>"));
+            assert_eq!(s.validate(&document).is_ok(), valid, "{name} '{value}'");
+        }
+    }
+}
+
+#[test]
+fn occurrences_of_all_groups_are_numbers() {
+    let of = |min: &str, max: &str| {
+        format!(
+            "<xs:element name='r'><xs:complexType><xs:all minOccurs='{min}' maxOccurs='{max}'><xs:element name='a'/></xs:all></xs:complexType></xs:element>"
+        )
+    };
+    ok(&schema(&of("-0", "+01")), "<r/>");
+    no(&schema(&of("+1", "1")), "<r/>", "cvc-complex-type.2.4");
+    for (min, max) in [("0", "2"), ("-1", "1"), ("", "1"), ("1", "unbounded"), ("1", "11")] {
+        bad(&of(min, max), "s4s-att-invalid-value");
+    }
+}

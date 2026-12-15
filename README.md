@@ -13,8 +13,9 @@ XQuery 3.1 and WebAssembly support are planned on the same foundations.
 > F&O 3.1 function library are implemented; every applicable QT3 test passes
 > except 10 that need a time zone database, external entities or the
 > namespace axis (reported as unsupported). XML Schema 1.1 is implemented
-> but has not been measured with the W3C XSD test suite yet. Unsupported features fail with the
-> explicit error `pgnx:PGNX0002`. Pegnix does **not** claim
+> and passes 99.4 % of the applicable tests of the W3C XSD test suite; the
+> reason for every other result is documented. Unsupported features fail
+> with the explicit error `pgnx:PGNX0002`. Pegnix does **not** claim
 > compliance with either. See [CONFORMANCE.md](CONFORMANCE.md).
 
 ## Quick start
@@ -84,6 +85,7 @@ Exit codes: 0 success, 1 expression error or invalid document, 2 usage error, 3 
 | `pegnix-xsd` | XML Schema 1.1: schema reader, components and validator |
 | `pegnix-cli` | The `pegnix` binary |
 | `tools/qt3-runner` | W3C QT3 conformance runner |
+| `tools/xsd-runner` | W3C XML Schema test suite runner |
 | `tools/bench` | Dependency-free benchmark harness |
 | `tools/fuzz` | Dependency-free mutation fuzzer |
 
@@ -97,6 +99,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo doc --workspace --no-deps
 cargo run --release -p qt3-runner        # needs the QT3 suite, see tests/conformance/README.md
+cargo run --release -p xsd-runner        # needs the W3C XSD suite, likewise
 cargo run --release -p pegnix-bench
 cargo run --release -p pegnix-fuzz -- 400000 1   # mutation fuzzing, must report no problems
 ```

@@ -27,7 +27,8 @@ Reserved crate names: `pegnix-xslt`, `pegnix-xquery`, `pegnix-wasm`
    Use the exact W3C error codes. Unsupported features must raise
    `pgnx:PGNX0002` — never return a wrong result silently.
 5. Never present incomplete features as complete; keep CONFORMANCE.md honest.
-6. Never modify official QT3 expected results. Never count skipped or
+6. Never modify official QT3 or XSD expected results; explain deviations in
+   `tools/xsd-runner/src/deviations.txt`. Never count skipped or
    unsupported tests as passed.
 7. Do not publish crates, push, or create releases without explicit authorization.
 8. Commits in this repository are authored solely by the configured git user;
@@ -43,6 +44,7 @@ Reserved crate names: `pegnix-xslt`, `pegnix-xquery`, `pegnix-wasm`
 - XSD 1.1 Structures: https://www.w3.org/TR/xmlschema11-1/
 - XSD 1.1 Datatypes: https://www.w3.org/TR/xmlschema11-2/
 - QT3 tests: https://github.com/w3c/qt3tests
+- XSD tests: https://github.com/w3c/xsdtests
 
 ## Architecture in one paragraph
 
@@ -63,6 +65,8 @@ After each meaningful increment:
 4. `cargo doc --workspace --no-deps`
 5. Dependency check (rule 1)
 6. Run QT3 when behaviour changed: `cargo run --release -p qt3-runner`
+   (after schema changes `cargo run --release -p xsd-runner`, which must
+   report no failure without a known reason)
    and the fuzzer after parser/evaluator changes:
    `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
    after schema changes also `-- schema 60000 <seed>`
@@ -95,7 +99,7 @@ Put specification references in comments where behaviour is subtle.
 - XML Schema: `crates/pegnix-xsd/src/`: `loader.rs` (documents, include/import/
   redefine/override), `syntax.rs` (schema for schemas), `build/` (components and
   their constraints), `content.rs` (content models, UPA, restriction),
-  `facets.rs`, `identity.rs`, `assertion.rs`, `validate.rs`. The data model only
+  `schemas.xsd` (built-in components for schema documents), `facets.rs`, `identity.rs`, `assertion.rs`, `validate.rs`. The data model only
   knows `SchemaType` and the `SchemaComponents` trait (`pegnix-xdm/src/schema.rs`)
 - Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`
