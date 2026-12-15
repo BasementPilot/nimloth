@@ -24,6 +24,14 @@ struct RuleSet {
     rules: &'static [Rule],
 }
 
+/// Names of a calendar, which has a code in F&O.
+pub(crate) struct CalendarNames {
+    code: &'static str,
+    /// Empty for those of the Gregorian calendar.
+    pub(crate) months: &'static [Name],
+    pub(crate) eras: &'static [&'static str],
+}
+
 pub(crate) struct Language {
     code: &'static str,
     /// From January.
@@ -34,6 +42,9 @@ pub(crate) struct Language {
     pub(crate) halves: [&'static str; 2],
     /// Before and after the year 1.
     pub(crate) eras: [&'static str; 2],
+    /// The same without reference to Christ.
+    pub(crate) common_eras: [&'static str; 2],
+    calendars: &'static [CalendarNames],
     rule_sets: &'static [RuleSet],
 }
 
@@ -54,6 +65,11 @@ pub(crate) fn english() -> &'static Language {
 impl Language {
     pub(crate) fn is_english(&self) -> bool {
         self.code == "en"
+    }
+
+    /// The names of the calendar with this code, if it has names of its own.
+    pub(crate) fn calendar(&self, code: &str) -> Option<&'static CalendarNames> {
+        self.calendars.iter().find(|c| c.code == code)
     }
 
     fn rule_set(&self, name: &str) -> Option<&'static RuleSet> {

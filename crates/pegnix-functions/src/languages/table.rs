@@ -6,7 +6,7 @@
 //! Copyright (c) 1991-2026 Unicode, Inc. Unicode License V3,
 //! see LICENSES/Unicode-3.0.txt and THIRD-PARTY.md.
 
-use super::{Language, Name, Rule, RuleSet};
+use super::{CalendarNames, Language, Name, Rule, RuleSet};
 
 /// Sorted by code.
 pub static LANGUAGES: &[Language] = &[
@@ -37,6 +37,44 @@ pub static LANGUAGES: &[Language] = &[
         ],
         halves: ["AM", "PM"],
         eras: ["v. Chr.", "n. Chr."],
+        common_eras: ["v. u. Z.", "u. Z."],
+        calendars: &[
+            CalendarNames {
+                code: "AH",
+                months: &[Name { wide: "Muharram", short: &[] }, Name { wide: "Safar", short: &[] }, Name { wide: "Rabiʻ I", short: &[] }, Name { wide: "Rabiʻ II", short: &[] }, Name { wide: "Dschumada I", short: &[] }, Name { wide: "Dschumada II", short: &[] }, Name { wide: "Radschab", short: &[] }, Name { wide: "Shaʻban", short: &[] }, Name { wide: "Ramadan", short: &[] }, Name { wide: "Shawwal", short: &[] }, Name { wide: "Dhu l-qaʿda", short: &[] }, Name { wide: "Dhu l-Hiddscha", short: &[] }, ],
+                eras: &["AH"],
+            },
+            CalendarNames {
+                code: "AM",
+                months: &[Name { wide: "Tischri", short: &[] }, Name { wide: "Cheschwan", short: &[] }, Name { wide: "Kislew", short: &[] }, Name { wide: "Tevet", short: &[] }, Name { wide: "Schevat", short: &[] }, Name { wide: "Adar I", short: &[] }, Name { wide: "Adar", short: &[] }, Name { wide: "Nisan", short: &[] }, Name { wide: "Ijjar", short: &[] }, Name { wide: "Siwan", short: &[] }, Name { wide: "Tammus", short: &[] }, Name { wide: "Aw", short: &[] }, Name { wide: "Elul", short: &[] }, Name { wide: "Adar II", short: &[] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "BE",
+                months: &[],
+                eras: &["BE"],
+            },
+            CalendarNames {
+                code: "EE",
+                months: &[Name { wide: "Mäskäräm", short: &[] }, Name { wide: "Ṭəqəmt", short: &[] }, Name { wide: "Ḫədar", short: &[] }, Name { wide: "Taḫśaś", short: &[] }, Name { wide: "Ṭərr", short: &[] }, Name { wide: "Yäkatit", short: &[] }, Name { wide: "Mägabit", short: &[] }, Name { wide: "Miyazya", short: &[] }, Name { wide: "Gənbot", short: &[] }, Name { wide: "Säne", short: &[] }, Name { wide: "Ḥamle", short: &[] }, Name { wide: "Nähase", short: &[] }, Name { wide: "Ṗagumen", short: &[] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "JE",
+                months: &[],
+                eras: &["Meiji", "Taishō", "Shōwa", "Heisei", "Reiwa"],
+            },
+            CalendarNames {
+                code: "SE",
+                months: &[Name { wide: "Chaitra", short: &[] }, Name { wide: "Vaisakha", short: &[] }, Name { wide: "Jyaishtha", short: &[] }, Name { wide: "Ashadha", short: &[] }, Name { wide: "Sravana", short: &[] }, Name { wide: "Bhadrapada", short: &[] }, Name { wide: "Ashvina", short: &[] }, Name { wide: "Kartika", short: &[] }, Name { wide: "Margasirsha", short: &[] }, Name { wide: "Pausha", short: &[] }, Name { wide: "Magha", short: &[] }, Name { wide: "Phalguna", short: &[] }, ],
+                eras: &["Śaka"],
+            },
+            CalendarNames {
+                code: "SH",
+                months: &[Name { wide: "Farwardin", short: &[] }, Name { wide: "Ordibehescht", short: &[] }, Name { wide: "Chordād", short: &[] }, Name { wide: "Tir", short: &[] }, Name { wide: "Mordād", short: &[] }, Name { wide: "Schahriwar", short: &[] }, Name { wide: "Mehr", short: &[] }, Name { wide: "Ābān", short: &[] }, Name { wide: "Āsar", short: &[] }, Name { wide: "Déi", short: &[] }, Name { wide: "Bahman", short: &[] }, Name { wide: "Essfand", short: &[] }, ],
+                eras: &["AP"],
+            },
+        ],
         rule_sets: &[
             RuleSet {
                 name: "%spellout-numbering-year",
@@ -485,6 +523,44 @@ pub static LANGUAGES: &[Language] = &[
         ],
         halves: ["AM", "PM"],
         eras: ["BC", "AD"],
+        common_eras: ["BCE", "CE"],
+        calendars: &[
+            CalendarNames {
+                code: "AH",
+                months: &[Name { wide: "Muharram", short: &["muh"] }, Name { wide: "Safar", short: &["saf"] }, Name { wide: "Rabiʻ I", short: &[] }, Name { wide: "Rabiʻ II", short: &[] }, Name { wide: "Jumada I", short: &[] }, Name { wide: "Jumada II", short: &[] }, Name { wide: "Rajab", short: &["raj"] }, Name { wide: "Shaʻban", short: &["sha"] }, Name { wide: "Ramadan", short: &["ram"] }, Name { wide: "Shawwal", short: &["shaw"] }, Name { wide: "Dhuʻl-Qiʻdah", short: &[] }, Name { wide: "Dhuʻl-Hijjah", short: &[] }, ],
+                eras: &["AH"],
+            },
+            CalendarNames {
+                code: "AM",
+                months: &[Name { wide: "Tishri", short: &[] }, Name { wide: "Heshvan", short: &[] }, Name { wide: "Kislev", short: &[] }, Name { wide: "Tevet", short: &[] }, Name { wide: "Shevat", short: &[] }, Name { wide: "Adar I", short: &[] }, Name { wide: "Adar", short: &[] }, Name { wide: "Nisan", short: &[] }, Name { wide: "Iyar", short: &[] }, Name { wide: "Sivan", short: &[] }, Name { wide: "Tamuz", short: &[] }, Name { wide: "Av", short: &[] }, Name { wide: "Elul", short: &[] }, Name { wide: "Adar II", short: &[] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "BE",
+                months: &[],
+                eras: &["BE"],
+            },
+            CalendarNames {
+                code: "EE",
+                months: &[Name { wide: "Meskerem", short: &[] }, Name { wide: "Tekemt", short: &[] }, Name { wide: "Hedar", short: &[] }, Name { wide: "Tahsas", short: &[] }, Name { wide: "Ter", short: &[] }, Name { wide: "Yekatit", short: &[] }, Name { wide: "Megabit", short: &[] }, Name { wide: "Miazia", short: &[] }, Name { wide: "Genbot", short: &[] }, Name { wide: "Sene", short: &[] }, Name { wide: "Hamle", short: &[] }, Name { wide: "Nehasse", short: &[] }, Name { wide: "Pagumen", short: &[] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "JE",
+                months: &[],
+                eras: &["Meiji", "Taishō", "Shōwa", "Heisei", "Reiwa"],
+            },
+            CalendarNames {
+                code: "SE",
+                months: &[Name { wide: "Chaitra", short: &[] }, Name { wide: "Vaisakha", short: &[] }, Name { wide: "Jyaistha", short: &[] }, Name { wide: "Asadha", short: &[] }, Name { wide: "Sravana", short: &[] }, Name { wide: "Bhadra", short: &[] }, Name { wide: "Asvina", short: &[] }, Name { wide: "Kartika", short: &[] }, Name { wide: "Agrahayana", short: &[] }, Name { wide: "Pausa", short: &[] }, Name { wide: "Magha", short: &[] }, Name { wide: "Phalguna", short: &[] }, ],
+                eras: &["Śaka"],
+            },
+            CalendarNames {
+                code: "SH",
+                months: &[Name { wide: "Farvardin", short: &[] }, Name { wide: "Ordibehesht", short: &[] }, Name { wide: "Khordad", short: &[] }, Name { wide: "Tir", short: &[] }, Name { wide: "Mordad", short: &[] }, Name { wide: "Shahrivar", short: &[] }, Name { wide: "Mehr", short: &[] }, Name { wide: "Aban", short: &[] }, Name { wide: "Azar", short: &[] }, Name { wide: "Dey", short: &[] }, Name { wide: "Bahman", short: &[] }, Name { wide: "Esfand", short: &[] }, ],
+                eras: &["AP"],
+            },
+        ],
         rule_sets: &[
             RuleSet {
                 name: "%%2d-year",
@@ -716,6 +792,44 @@ pub static LANGUAGES: &[Language] = &[
         ],
         halves: ["a.\u{202f}m.", "p.\u{202f}m."],
         eras: ["a. C.", "d. C."],
+        common_eras: ["a. e. c.", "e. c."],
+        calendars: &[
+            CalendarNames {
+                code: "AH",
+                months: &[Name { wide: "muharram", short: &["muh"] }, Name { wide: "safar", short: &["saf"] }, Name { wide: "rabiʻ I", short: &[] }, Name { wide: "rabiʻ II", short: &[] }, Name { wide: "jumada I", short: &[] }, Name { wide: "jumada II", short: &[] }, Name { wide: "rajab", short: &["raj"] }, Name { wide: "shaʻban", short: &["sha"] }, Name { wide: "ramadán", short: &["ram"] }, Name { wide: "shawwal", short: &["shaw"] }, Name { wide: "dhuʻl-qiʻdah", short: &[] }, Name { wide: "dhuʻl-hijjah", short: &[] }, ],
+                eras: &["AH"],
+            },
+            CalendarNames {
+                code: "AM",
+                months: &[Name { wide: "tishri", short: &[] }, Name { wide: "heshvan", short: &[] }, Name { wide: "kislev", short: &[] }, Name { wide: "tevet", short: &[] }, Name { wide: "shevat", short: &[] }, Name { wide: "adar I", short: &[] }, Name { wide: "adar", short: &[] }, Name { wide: "nisan", short: &[] }, Name { wide: "iyar", short: &[] }, Name { wide: "sivan", short: &[] }, Name { wide: "tamuz", short: &[] }, Name { wide: "av", short: &[] }, Name { wide: "elul", short: &[] }, Name { wide: "adar II", short: &[] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "BE",
+                months: &[],
+                eras: &["BE"],
+            },
+            CalendarNames {
+                code: "EE",
+                months: &[Name { wide: "meskerem", short: &[] }, Name { wide: "tekemt", short: &[] }, Name { wide: "hedar", short: &[] }, Name { wide: "tahsas", short: &[] }, Name { wide: "ter", short: &[] }, Name { wide: "yekatit", short: &[] }, Name { wide: "megabit", short: &[] }, Name { wide: "miazia", short: &[] }, Name { wide: "genbot", short: &[] }, Name { wide: "sene", short: &[] }, Name { wide: "hamle", short: &[] }, Name { wide: "nehasse", short: &[] }, Name { wide: "pagumen", short: &[] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "JE",
+                months: &[],
+                eras: &["Meiji", "Taishō", "Shōwa", "Heisei", "Reiwa"],
+            },
+            CalendarNames {
+                code: "SE",
+                months: &[Name { wide: "chaitra", short: &[] }, Name { wide: "vaisakha", short: &[] }, Name { wide: "jyaistha", short: &[] }, Name { wide: "asadha", short: &[] }, Name { wide: "sravana", short: &[] }, Name { wide: "bhadra", short: &[] }, Name { wide: "asvina", short: &[] }, Name { wide: "kartika", short: &[] }, Name { wide: "agrahayana", short: &[] }, Name { wide: "pausa", short: &[] }, Name { wide: "magha", short: &[] }, Name { wide: "phalguna", short: &[] }, ],
+                eras: &["saka"],
+            },
+            CalendarNames {
+                code: "SH",
+                months: &[Name { wide: "farvardin", short: &[] }, Name { wide: "ordibehesht", short: &[] }, Name { wide: "khordad", short: &[] }, Name { wide: "tir", short: &[] }, Name { wide: "mordad", short: &[] }, Name { wide: "shahrivar", short: &[] }, Name { wide: "mehr", short: &[] }, Name { wide: "aban", short: &[] }, Name { wide: "azar", short: &[] }, Name { wide: "dey", short: &[] }, Name { wide: "bahman", short: &[] }, Name { wide: "esfand", short: &[] }, ],
+                eras: &["AP"],
+            },
+        ],
         rule_sets: &[
             RuleSet {
                 name: "%spellout-numbering-year",
@@ -1058,6 +1172,44 @@ pub static LANGUAGES: &[Language] = &[
         ],
         halves: ["AM", "PM"],
         eras: ["av. J.-C.", "ap. J.-C."],
+        common_eras: ["AEC", "EC"],
+        calendars: &[
+            CalendarNames {
+                code: "AH",
+                months: &[Name { wide: "mouharram", short: &["mouh"] }, Name { wide: "safar", short: &["saf"] }, Name { wide: "rabia al awal", short: &[] }, Name { wide: "rabia ath-thani", short: &[] }, Name { wide: "joumada al oula", short: &[] }, Name { wide: "joumada ath-thania", short: &[] }, Name { wide: "rajab", short: &["raj"] }, Name { wide: "chaabane", short: &["chaa"] }, Name { wide: "ramadan", short: &["ram"] }, Name { wide: "chawwal", short: &["chaw"] }, Name { wide: "dhou al qi`da", short: &[] }, Name { wide: "dhou al-hijja", short: &[] }, ],
+                eras: &["AH"],
+            },
+            CalendarNames {
+                code: "AM",
+                months: &[Name { wide: "tichri", short: &["tich"] }, Name { wide: "hèchvan", short: &["hèch"] }, Name { wide: "kislev", short: &["kis"] }, Name { wide: "téveth", short: &["tév"] }, Name { wide: "chevat", short: &["chev"] }, Name { wide: "adar I", short: &[] }, Name { wide: "adar", short: &[] }, Name { wide: "nissan", short: &["nis"] }, Name { wide: "iyar", short: &[] }, Name { wide: "sivan", short: &["siv"] }, Name { wide: "tamouz", short: &["tam"] }, Name { wide: "av", short: &[] }, Name { wide: "éloul", short: &["él"] }, Name { wide: "adar II", short: &[] }, ],
+                eras: &["A. M."],
+            },
+            CalendarNames {
+                code: "BE",
+                months: &[],
+                eras: &["E. B."],
+            },
+            CalendarNames {
+                code: "EE",
+                months: &[Name { wide: "mäskäräm", short: &["mäs"] }, Name { wide: "teqemt", short: &["teq"] }, Name { wide: "hedar", short: &["hed"] }, Name { wide: "tahesas", short: &["tah"] }, Name { wide: "ter", short: &[] }, Name { wide: "yäkatit", short: &["yäk"] }, Name { wide: "mägabit", short: &["mäg"] }, Name { wide: "miyazya", short: &["miy"] }, Name { wide: "guenbot", short: &["gue"] }, Name { wide: "säné", short: &["sän"] }, Name { wide: "hamlé", short: &["ham"] }, Name { wide: "nähasé", short: &["näh"] }, Name { wide: "pagumén", short: &["pag"] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "JE",
+                months: &[],
+                eras: &["Meiji", "Taishō", "Shōwa", "Heisei", "Reiwa"],
+            },
+            CalendarNames {
+                code: "SE",
+                months: &[Name { wide: "chaitra", short: &["chai"] }, Name { wide: "vaishākh", short: &["vai"] }, Name { wide: "jyaishtha", short: &["jyai"] }, Name { wide: "āshādha", short: &["āsha"] }, Name { wide: "shrāvana", short: &["shrā"] }, Name { wide: "bhādrapad", short: &["bhā"] }, Name { wide: "āshwin", short: &["āshw"] }, Name { wide: "kārtik", short: &["kār"] }, Name { wide: "mārgashīrsha", short: &["mār"] }, Name { wide: "paush", short: &["pau"] }, Name { wide: "māgh", short: &[] }, Name { wide: "phālgun", short: &["phāl"] }, ],
+                eras: &["Śaka"],
+            },
+            CalendarNames {
+                code: "SH",
+                months: &[Name { wide: "farvardin", short: &["far"] }, Name { wide: "ordibehešt", short: &["ord"] }, Name { wide: "khordâd", short: &["kho"] }, Name { wide: "tir", short: &[] }, Name { wide: "mordâd", short: &["mor"] }, Name { wide: "šahrivar", short: &["šah"] }, Name { wide: "mehr", short: &[] }, Name { wide: "âbân", short: &[] }, Name { wide: "âzar", short: &[] }, Name { wide: "dey", short: &[] }, Name { wide: "bahman", short: &["bah"] }, Name { wide: "esfand", short: &["esf"] }, ],
+                eras: &["A. P."],
+            },
+        ],
         rule_sets: &[
             RuleSet {
                 name: "%spellout-numbering-year",
@@ -1322,6 +1474,44 @@ pub static LANGUAGES: &[Language] = &[
         ],
         halves: ["AM", "PM"],
         eras: ["a.C.", "d.C."],
+        common_eras: ["a.E.V.", "E.V."],
+        calendars: &[
+            CalendarNames {
+                code: "AH",
+                months: &[Name { wide: "Muharram", short: &["muh"] }, Name { wide: "Safar", short: &["saf"] }, Name { wide: "Rabiʻ I", short: &[] }, Name { wide: "Rabiʻ II", short: &[] }, Name { wide: "Jumada I", short: &[] }, Name { wide: "Jumada II", short: &[] }, Name { wide: "Rajab", short: &["raj"] }, Name { wide: "Shaʻban", short: &["sha"] }, Name { wide: "Ramadan", short: &["ram"] }, Name { wide: "Shawwal", short: &["shaw"] }, Name { wide: "Dhuʻl-Qiʻdah", short: &[] }, Name { wide: "Dhuʻl-Hijjah", short: &[] }, ],
+                eras: &["AH"],
+            },
+            CalendarNames {
+                code: "AM",
+                months: &[Name { wide: "Tishri", short: &[] }, Name { wide: "Heshvan", short: &[] }, Name { wide: "Kislev", short: &[] }, Name { wide: "Tevet", short: &[] }, Name { wide: "Shevat", short: &[] }, Name { wide: "Adar I", short: &[] }, Name { wide: "Adar", short: &[] }, Name { wide: "Nisan", short: &[] }, Name { wide: "Iyar", short: &[] }, Name { wide: "Sivan", short: &[] }, Name { wide: "Tamuz", short: &[] }, Name { wide: "Av", short: &[] }, Name { wide: "Elul", short: &[] }, Name { wide: "Adar II", short: &[] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "BE",
+                months: &[],
+                eras: &["EB"],
+            },
+            CalendarNames {
+                code: "EE",
+                months: &[Name { wide: "Meskerem", short: &[] }, Name { wide: "Tekemt", short: &[] }, Name { wide: "Hedar", short: &[] }, Name { wide: "Tahsas", short: &[] }, Name { wide: "Ter", short: &[] }, Name { wide: "Yekatit", short: &[] }, Name { wide: "Megabit", short: &[] }, Name { wide: "Miazia", short: &[] }, Name { wide: "Genbot", short: &[] }, Name { wide: "Sene", short: &[] }, Name { wide: "Hamle", short: &[] }, Name { wide: "Nehasse", short: &[] }, Name { wide: "Pagumen", short: &[] }, ],
+                eras: &["AM"],
+            },
+            CalendarNames {
+                code: "JE",
+                months: &[],
+                eras: &["Meiji", "Taishō", "Shōwa", "Heisei", "Reiwa"],
+            },
+            CalendarNames {
+                code: "SE",
+                months: &[Name { wide: "Chaitra", short: &[] }, Name { wide: "Vaisakha", short: &[] }, Name { wide: "Jyaistha", short: &[] }, Name { wide: "Asadha", short: &[] }, Name { wide: "Sravana", short: &[] }, Name { wide: "Bhadra", short: &[] }, Name { wide: "Asvina", short: &[] }, Name { wide: "Kartika", short: &[] }, Name { wide: "Agrahayana", short: &[] }, Name { wide: "Pausa", short: &[] }, Name { wide: "Magha", short: &[] }, Name { wide: "Phalguna", short: &[] }, ],
+                eras: &["Śaka"],
+            },
+            CalendarNames {
+                code: "SH",
+                months: &[Name { wide: "Farvardin", short: &[] }, Name { wide: "Ordibehesht", short: &[] }, Name { wide: "Khordad", short: &[] }, Name { wide: "Tir", short: &[] }, Name { wide: "Mordad", short: &[] }, Name { wide: "Shahrivar", short: &[] }, Name { wide: "Mehr", short: &[] }, Name { wide: "Aban", short: &[] }, Name { wide: "Azar", short: &[] }, Name { wide: "Dey", short: &[] }, Name { wide: "Bahman", short: &[] }, Name { wide: "Esfand", short: &[] }, ],
+                eras: &["AP"],
+            },
+        ],
         rule_sets: &[
             RuleSet {
                 name: "%spellout-numbering-year",

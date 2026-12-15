@@ -72,12 +72,41 @@ fn format_dates() {
         "15:58 -05:00 GMT-05:00",
     );
     assert_eval("format-date(xs:date('2002-12-31'), '[Y]', 'nl', (), ())", "[Language: en]2002");
-    assert_eval("format-date(xs:date('2002-12-31'), '[Y]', (), 'OS', ())", "[Calendar: AD]2002");
+    assert_eval("format-date(xs:date('2002-12-31'), '[Y]', (), 'CB', ())", "[Calendar: AD]2002");
     assert_eval("format-date((), '[Y]')", "");
     assert_error("format-date(xs:date('2002-12-31'), '[H]')", "FOFD1350");
     assert_error("format-date(xs:date('2002-12-31'), '[Q]')", "FOFD1340");
     assert_error("format-date(xs:date('2002-12-31'), '[Y', (), (), ())", "FOFD1340");
     assert_error("format-date(xs:date('2002-12-31'), '[Y]', (), 'NOSUCH', ())", "FOFD1340");
+}
+
+#[test]
+fn dates_in_other_calendars() {
+    let date = |date: &str, picture: &str, language: &str, calendar: &str, expected: &str| {
+        assert_eval(&format!("format-date(xs:date('{date}'), '{picture}', '{language}', '{calendar}', ())"), expected);
+    };
+    date("1917-11-07", "[D] [MNn] [Y] [C]", "en", "OS", "25 October 1917 os");
+    date("1917-11-07", "[FNn], [d]", "de", "Q{}OS", "Mittwoch, 298");
+    date("2024-07-08", "[D] [MNn] [Y] [EN]", "en", "AH", "1 Muharram 1446 AH");
+    date("2024-03-20", "[D] [MNn] [Y]", "en", "AM", "10 Adar II 5784");
+    date("2023-03-20", "[D] [Mn] [M] [Y]", "fr", "AM", "27 adar 6 5783");
+    date("2024-03-20", "[D] [MNn] [Y]", "de", "SH", "1 Farwardin 1403");
+    date("2023-09-11", "[D] [MNn] [Y] [d]", "en", "EE", "6 Pagumen 2015 366");
+    date("2024-03-21", "[Y]-[M01]-[D01]", "en", "SE", "1946-01-01");
+    date("2024-05-06", "[MNn] [Y] [EN]", "en", "BE", "May 2567 BE");
+    date("2019-05-01", "[ENn] [Y]", "en", "JE", "Reiwa 1");
+    date("2019-04-30", "[ENn] [Y], [W]", "en", "JE", "Heisei 31, 18");
+    date("-0044-03-15", "[Y] [EN]", "en", "CE", "-44 BCE");
+    date("2024-03-15", "[EN] [C]", "en", "CE", "CE ce");
+    date("2024-07-08", "[MNn,3-3]", "en", "AH", "Muh");
+    // Days before the calendar starts, or that its rules do not cover.
+    date("0600-01-01", "[Y]", "en", "AH", "[Calendar: AD]600");
+    date("1800-01-01", "[Y] [EN]", "en", "JE", "[Calendar: AD]1800 AD");
+    date("2200-01-01", "[Y]", "de", "SH", "[Calendar: AD]2200");
+    date("2024-07-08", "[Y]", "en", "KY", "[Calendar: AD]2024");
+    assert_eval("format-time(xs:time('10:00:00'), '[H]', 'en', 'AH', ())", "10");
+    assert_eval("format-time(xs:time('10:00:00'), '[H]', 'en', 'KY', ())", "[Calendar: AD]10");
+    assert_eval("format-dateTime(xs:dateTime('2024-07-08T10:00:00'), '[Y] [H]', 'en', 'AH', ())", "1446 10");
 }
 
 #[track_caller]

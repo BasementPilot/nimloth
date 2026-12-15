@@ -40,7 +40,65 @@ fn find(node: &Node, path: &[&str]) -> Option<Node> {
         .find_map(|c| find(&c, rest))
 }
 
+/// The codes of F&O of calendars with months of their own or other eras, and
+/// their names in the CLDR.
+const CALENDARS: [(&str, &str, usize); 7] = [
+    ("AH", "islamic", 12),
+    ("AM", "hebrew", 13),
+    ("BE", "buddhist", 0),
+    ("EE", "ethiopic", 13),
+    ("JE", "japanese", 0),
+    ("SE", "indian", 12),
+    ("SH", "persian", 12),
+];
+
 const CALENDAR: [&str; 4] = ["ldml", "dates", "calendars", "calendar:gregorian"];
+
+/// The names of one of those calendars, from the first of `roots` that has them.
+fn other_calendar(
+    out: &mut String,
+    roots: [&Node; 2],
+    (code, name, months): (&str, &str, usize),
+) -> Result<(), String> {
+    let step = format!("calendar:{name}");
+    let calendars: Vec<Node> = roots.iter().filter_map(|r| find(r, &["ldml", "dates", "calendars", &step])).collect();
+    let month = |calendar: &Node, width: &str, number: usize, leap: bool| {
+        let width = find(calendar, &["months", "monthContext:format", &format!("monthWidth:{width}")])?;
+        let found = elements(&width).find(|m| {
+            attribute(m, "type").as_deref() == Some(&number.to_string()) && attribute(m, "yeartype").is_some() == leap
+        });
+        found.map(|m| m.string_value())
+    };
+    let _ = write!(out, "            CalendarNames {{\n                code: {code:?},\n                months: &[");
+    // The last name for the Hebrew calendar is that of Adar in leap years.
+    let keys = (1..=months).map(|n| (n, false)).chain((code == "AM").then_some((7, true)));
+    for (number, leap) in keys {
+        let (calendar, wide) = calendars
+            .iter()
+            .find_map(|c| Some((c, month(c, "wide", number, leap)?)))
+            .ok_or_else(|| format!("no name of month {number} of {name}"))?;
+        let short = month(calendar, "abbreviated", number, leap).map(|s| s.trim_end_matches('.').to_lowercase());
+        let short: Vec<String> = short
+            .into_iter()
+            .filter(|s| s.chars().count() < wide.chars().count() && s.chars().all(char::is_alphabetic))
+            .collect();
+        let _ = write!(out, "Name {{ wide: {wide:?}, short: &{short:?} }}, ");
+    }
+    let eras = calendars.iter().find_map(|c| {
+        find(c, &["eras", "eraAbbr"]).filter(|e| elements(e).next().is_some_and(|e| attribute(&e, "type").is_some()))
+    });
+    let eras = eras.ok_or_else(|| format!("no eras of {name}"))?;
+    let mut eras: Vec<String> = elements(&eras).map(|e| e.string_value()).collect();
+    match code {
+        // The era before comes after it, or in front of it.
+        "AH" => eras.truncate(1),
+        "EE" => drop(eras.remove(0)),
+        "JE" => drop(eras.drain(..eras.len().saturating_sub(5))),
+        _ => {}
+    }
+    let _ = writeln!(out, "],\n                eras: &{eras:?},\n            }},");
+    Ok(())
+}
 
 fn calendar(root: &Node, path: &[&str]) -> Option<String> {
     let path: Vec<&str> = CALENDAR.iter().chain(path).copied().collect();
@@ -182,6 +240,23 @@ fn language(out: &mut String, dir: &Path, code: &str, root: &(Node, Vec<RuleSet>
         calendar(&main, &path).or_else(|| calendar(&root.0, &path)).ok_or(format!("no {key}"))
     };
     let _ = writeln!(out, "        eras: [{:?}, {:?}],", era("era:0")?, era("era:1")?);
+    let common = |key: &str| {
+        [&main, &root.0].into_iter().find_map(|r| {
+            let path: Vec<&str> = CALENDAR.iter().copied().chain(["eras", "eraAbbr"]).collect();
+            let eras: Vec<Node> =
+                elements(&find(r, &path)?).filter(|e| attribute(e, "type").as_deref() == Some(key)).collect();
+            let variant = eras.iter().find(|e| attribute(e, "alt").as_deref() == Some("variant"));
+            variant.or(eras.first()).map(|e| e.string_value())
+        })
+    };
+    let no = || "no common era".to_owned();
+    let _ =
+        writeln!(out, "        common_eras: [{:?}, {:?}],", common("0").ok_or_else(no)?, common("1").ok_or_else(no)?);
+    out.push_str("        calendars: &[\n");
+    for calendar in CALENDARS {
+        other_calendar(out, [&main, &root.0], calendar)?;
+    }
+    out.push_str("        ],\n");
     let mut sets = rule_sets(&read(dir, "rbnf", code)?.string_value())?;
     if !sets.iter().any(|s| s.name == "%digits-ordinal") {
         let inherited = root.1.iter().find(|s| s.name == "%digits-ordinal").ok_or("no digits-ordinal")?;
@@ -216,7 +291,7 @@ pub fn generate(dir: &Path) -> Result<String, String> {
          //! Regenerate with `cargo run -p pegnix-unicode-gen -- --languages <CLDR common directory> <this file>`.\n//!\n\
          //! Copyright (c) 1991-2026 Unicode, Inc. Unicode License V3,\n\
          //! see LICENSES/Unicode-3.0.txt and THIRD-PARTY.md.\n\n\
-         use super::{Language, Name, Rule, RuleSet};\n\n\
+         use super::{CalendarNames, Language, Name, Rule, RuleSet};\n\n\
          /// Sorted by code.\n\
          pub static LANGUAGES: &[Language] = &[\n",
     );

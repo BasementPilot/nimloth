@@ -1,16 +1,17 @@
 //! `fn:format-dateTime`, `fn:format-date` and `fn:format-time`
-//! (F&O 3.1 §9.8). The languages of `crate::languages` and the Gregorian
-//! calendar (`AD`, `ISO`) are provided; other languages and calendars fall
-//! back to English and the latter with the `[Language: en]` / `[Calendar: AD]`
-//! prefixes the specification prescribes.
+//! (F&O 3.1 §9.8). The languages of `crate::languages` and the calendars of
+//! `super::calendars` are provided; others fall back to English and the
+//! Gregorian calendar with the `[Language: en]` / `[Calendar: AD]` prefixes the
+//! specification prescribes.
 
 use pegnix_xdm::atomic::DateTime;
-use pegnix_xdm::atomic::{civil_from_days, days_from_civil};
+use pegnix_xdm::atomic::days_from_civil;
 use pegnix_xdm::{Error, Result};
 
-use crate::languages::{self, Language};
+use crate::languages::{self, Language, Name};
 use crate::zones::{self, Place};
 
+use super::calendars::{Calendar, Fields};
 use super::numbering::{self, Numbering, Style};
 
 fn picture_error(message: impl Into<String>) -> Error {
@@ -150,30 +151,58 @@ fn weekday(days: i64) -> i64 {
     (days + 3).rem_euclid(7) + 1
 }
 
-/// ISO week of the year.
-fn iso_week(year: i64, month: u8, day: u8) -> i64 {
-    let days = days_from_civil(year, month, day);
+/// The week of a day in its year. Weeks go from Monday to Sunday, and belong to
+/// the year of their Thursday (as in ISO 8601).
+fn week_in_year(calendar: Calendar, days: i64) -> i64 {
     let thursday = days - weekday(days) + 4;
-    let (ty, _, _) = civil_from_days(thursday);
-    (thursday - days_from_civil(ty, 1, 1)) / 7 + 1
+    // The first days of a calendar are in its first week.
+    calendar.fields(thursday).map_or(1, |f| (thursday - f.year_start) / 7 + 1)
 }
 
-/// Week of the month: week 1 is the Monday-to-Sunday week containing the
-/// month's first Thursday; days before it belong to the previous month's
-/// last week.
-fn week_in_month(year: i64, month: u8, day: u8) -> i64 {
-    let days = days_from_civil(year, month, day);
-    let first_monday = |y: i64, m: u8| {
-        let first = days_from_civil(y, m, 1);
-        let first_thursday = first + (4 - weekday(first)).rem_euclid(7);
-        first_thursday - 3
-    };
-    let start = first_monday(year, month);
-    if days >= start {
-        return (days - start) / 7 + 1;
+/// The week of a day in its month: week 1 is the one with the month's first
+/// Thursday; days before it belong to the last week of the month before.
+fn week_in_month(calendar: Calendar, days: i64) -> i64 {
+    let first_monday = |month_start: i64| month_start + (4 - weekday(month_start)).rem_euclid(7) - 3;
+    let Some(f) = calendar.fields(days) else { return 1 };
+    let mut start = first_monday(f.month_start);
+    if days < start {
+        match calendar.fields(f.month_start - 1) {
+            Some(previous) => start = first_monday(previous.month_start),
+            None => return 1,
+        }
     }
-    let (py, pm) = if month == 1 { (year - 1, 12) } else { (year, month - 1) };
-    (days - first_monday(py, pm)) / 7 + 1
+    (days - start) / 7 + 1
+}
+
+/// The number of the day of a date, from 1970-01-01.
+fn day_number(value: &DateTime) -> i64 {
+    days_from_civil(value.year(), value.month(), value.day())
+}
+
+/// What determines the names of months and eras.
+#[derive(Clone, Copy)]
+struct Names {
+    language: &'static Language,
+    calendar: Calendar,
+    /// The day in that calendar.
+    fields: Fields,
+}
+
+impl Names {
+    fn month(&self) -> Option<&'static Name> {
+        match self.language.calendar(self.calendar.code()).filter(|c| !c.months.is_empty()) {
+            Some(own) => own.months.get(self.fields.month_name),
+            None => self.language.months.get(self.fields.month_name),
+        }
+    }
+
+    fn era(&self) -> &'static str {
+        match self.language.calendar(self.calendar.code()) {
+            Some(own) => own.eras.get(self.fields.era).copied().unwrap_or_default(),
+            None if self.calendar == Calendar::Common => self.language.common_eras[usize::from(self.fields.year > 0)],
+            None => self.language.eras[usize::from(self.fields.year > 0)],
+        }
+    }
 }
 
 /// What a component produces.
@@ -185,21 +214,22 @@ enum Value {
     Timezone(Option<i16>, bool),
 }
 
-fn component_value(marker: &Marker, value: &DateTime, kind: Kind, language: &'static Language) -> Result<Value> {
+fn component_value(marker: &Marker, value: &DateTime, kind: Kind, names: Names) -> Result<Value> {
+    let Names { language, calendar, fields } = names;
     let date_only = matches!(marker.component, 'Y' | 'M' | 'D' | 'd' | 'F' | 'W' | 'w' | 'E');
     let time_only = matches!(marker.component, 'H' | 'h' | 'P' | 'm' | 's' | 'f');
     if (kind == Kind::Time && date_only) || (kind == Kind::Date && time_only) {
         return Err(Error::new("FOFD1350", format!("component '{}' is not available", marker.component)));
     }
-    let (y, mo, d) = (value.year(), value.month(), value.day());
+    let days = day_number(value);
     Ok(match marker.component {
-        'Y' => Value::Number(y),
-        'M' => Value::Number(i64::from(mo)),
-        'D' => Value::Number(i64::from(d)),
-        'd' => Value::Number(days_from_civil(y, mo, d) - days_from_civil(y, 1, 1) + 1),
-        'F' => Value::Number(weekday(days_from_civil(y, mo, d))),
-        'W' => Value::Number(iso_week(y, mo, d)),
-        'w' => Value::Number(week_in_month(y, mo, d)),
+        'Y' => Value::Number(fields.year),
+        'M' => Value::Number(fields.month),
+        'D' => Value::Number(fields.day),
+        'd' => Value::Number(days - fields.year_start + 1),
+        'F' => Value::Number(weekday(days)),
+        'W' => Value::Number(week_in_year(calendar, days)),
+        'w' => Value::Number(week_in_month(calendar, days)),
         'H' => Value::Number(i64::from(value.hour())),
         'h' => Value::Number(match value.hour() % 12 {
             0 => 12,
@@ -214,8 +244,8 @@ fn component_value(marker: &Marker, value: &DateTime, kind: Kind, language: &'st
         }
         'Z' => Value::Timezone(value.timezone(), false),
         'z' => Value::Timezone(value.timezone(), true),
-        'C' => Value::Name("ISO"),
-        'E' => Value::Name(language.eras[usize::from(y > 0)]),
+        'C' => Value::Name(calendar.code()),
+        'E' => Value::Name(names.era()),
         other => return Err(picture_error(format!("unknown component '{other}'"))),
     })
 }
@@ -262,8 +292,12 @@ fn format_name(name: &str, short: &[&str], presentation: &str, marker: &Marker) 
             None => {}
         }
     }
-    // Names with points have capitals where their language wants them.
-    if presentation != "Nn" || !name.contains('.') {
+    // Names with points or of several words have capitals where their language
+    // wants them ("Adar II").
+    if presentation == "Nn" && name.contains(' ') && !name.contains('.') {
+        let mut chars = name.chars();
+        name = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
+    } else if presentation != "Nn" || !name.contains('.') {
         name = apply_case(&name, presentation);
     }
     let missing = min.saturating_sub(name.chars().count());
@@ -444,15 +478,10 @@ fn format_number(n: i64, marker: &Marker, presentation: &str, language: &'static
     Ok(out)
 }
 
-fn format_component(
-    marker: &Marker,
-    value: &DateTime,
-    kind: Kind,
-    zone: Option<&str>,
-    language: &'static Language,
-) -> Result<String> {
+fn format_component(marker: &Marker, value: &DateTime, kind: Kind, zone: Option<&str>, names: Names) -> Result<String> {
     let presentation = marker.presentation.clone().unwrap_or_else(|| default_presentation(marker.component).to_owned());
-    let v = component_value(marker, value, kind, language)?;
+    let language = names.language;
+    let v = component_value(marker, value, kind, names)?;
     let name_presentation = matches!(presentation.as_str(), "n" | "N" | "Nn");
     match v {
         Value::Timezone(tz, gmt) => {
@@ -473,7 +502,7 @@ fn format_component(
         }
         Value::Number(n) if name_presentation => {
             let name = match marker.component {
-                'M' => language.months.get((n - 1) as usize),
+                'M' => names.month(),
                 'F' => language.days.get((n - 1) as usize),
                 _ => None,
             };
@@ -488,13 +517,13 @@ fn format_component(
     }
 }
 
-/// Whether `calendar` (an EQName or NCName) is valid, and whether it is
-/// one Pegnix supports.
-fn check_calendar(calendar: &str) -> Result<bool> {
+/// The calendar of a name (an EQName or NCName), `None` if Pegnix does not
+/// have it.
+fn find_calendar(calendar: &str) -> Result<Option<Calendar>> {
     use pegnix_xdm::chars::is_ncname;
     let c = calendar.trim();
     if c.is_empty() {
-        return Ok(true);
+        return Ok(Some(Calendar::Gregorian));
     }
     let invalid = || picture_error(format!("invalid calendar name '{c}'"));
     let local = if let Some(rest) = c.strip_prefix("Q{") {
@@ -504,21 +533,21 @@ fn check_calendar(calendar: &str) -> Result<bool> {
         }
         if !uri.is_empty() {
             // Implementation-defined calendars in a namespace.
-            return Ok(false);
+            return Ok(None);
         }
         local
     } else if let Some((prefix, local)) = c.split_once(':') {
         if !is_ncname(prefix) || !is_ncname(local) {
             return Err(invalid());
         }
-        return Ok(false);
+        return Ok(None);
     } else {
         c
     };
     match local {
-        "AD" | "ISO" => Ok(true),
+        _ if Calendar::find(local).is_some() => Ok(Calendar::find(local)),
         "AH" | "AME" | "AM" | "AP" | "AS" | "BE" | "CB" | "CE" | "CL" | "CS" | "EE" | "FE" | "JE" | "KE" | "KY"
-        | "ME" | "MS" | "NS" | "OS" | "RS" | "SE" | "SH" | "SS" | "TE" | "VE" | "VS" => Ok(false),
+        | "ME" | "MS" | "NS" | "OS" | "RS" | "SE" | "SH" | "SS" | "TE" | "VE" | "VS" => Ok(None),
         _ => Err(picture_error(format!("unknown calendar '{c}'"))),
     }
 }
@@ -570,10 +599,13 @@ pub(crate) fn format(
     let pieces = parse_picture(picture)?;
     let (value, zone) = at_place(value, kind, place)?;
     let mut out = String::new();
-    let calendar_supported = match calendar {
-        Some(c) => check_calendar(c)?,
-        None => true,
+    let calendar = match calendar {
+        Some(c) => find_calendar(c)?,
+        None => Some(Calendar::Gregorian),
     };
+    // The calendar may not have the day.
+    let days = day_number(&value);
+    let day = calendar.and_then(|c| Some((c, c.fields(days)?)));
     let language = match language.filter(|l| !l.is_empty()) {
         Some(requested) => languages::find(requested).unwrap_or_else(|| {
             out.push_str("[Language: en]");
@@ -581,13 +613,20 @@ pub(crate) fn format(
         }),
         None => languages::english(),
     };
-    if !calendar_supported {
-        out.push_str("[Calendar: AD]");
-    }
+    let names = match day {
+        Some((calendar, fields)) => Names { language, calendar, fields },
+        None => {
+            // Times are the same in all calendars that Pegnix has.
+            if kind != Kind::Time || calendar.is_none() {
+                out.push_str("[Calendar: AD]");
+            }
+            Names { language, calendar: Calendar::Gregorian, fields: Fields::gregorian(days) }
+        }
+    };
     for piece in &pieces {
         match piece {
             Piece::Literal(l) => out.push_str(l),
-            Piece::Marker(m) => out.push_str(&format_component(m, &value, kind, zone, language)?),
+            Piece::Marker(m) => out.push_str(&format_component(m, &value, kind, zone, names)?),
         }
     }
     Ok(out)

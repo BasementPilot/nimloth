@@ -75,7 +75,7 @@ What is planned for the known limitations, and what stays as it is:
 | F&O §16.2, §16.3, §17 | Higher-order functions, `map:` and `array:` functions, `fn:sort`, `fn:apply`, `random-number-generator` | Done | function_items, misc_functions | — |
 | XDM | Nodes, identity, order, string/typed values, base URIs (`xml:base`) | Done | xdm, integration, schemas | Typed trees come from validation; untyped otherwise |
 | XDM | Atomic types | Done | xdm, datetime | All XSD 1.1 built-in primitive and derived atomic types; list types in casts; NOTATION abstract |
-| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | Names in German, English, French, Italian and Spanish (other languages output `[Language: en]`); Gregorian calendar only (`[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
+| F&O §8, §9 | Durations, dates and times: comparison, arithmetic, components, timezone adjustment, `dateTime`, `parse-ietf-date`, current date/time, `format-date`/`-time`/`-dateTime` | Done | datetime, formatting | Names in German, English, French, Italian and Spanish (other languages output `[Language: en]`); calendars `AD`, `ISO`, `CE`, `OS`, `AH`, `AM`, `BE`, `EE`, `JE`, `SE`, `SH` (others output `[Calendar: AD]`); `$place`: IANA time zones (2026f) and countries |
 | F&O §19 | Casting table | Done | xdm, xpath | — |
 | F&O §4 | Numeric functions, math: | Done | functions | — |
 | F&O §5 | String functions, regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`), `normalize-unicode` (NFC, NFD, NFKC, NFKD), `contains-token` | Done | functions, regex | `FULLY-NORMALIZED` raises FOCH0003; Unicode 18.0 tables |
@@ -230,6 +230,14 @@ Dynamic errors (such as division by zero) are never raised statically.
   place is none. Formatting an `xs:time` in a zone uses its standard time.
 - Unicode data: version 18.0.0 tables (categories, blocks, decompositions);
   case mappings from the Rust standard library.
+- Calendars: `AH` is the tabular Islamic calendar from 16 July 622 (Julian), `SE`
+  the national calendar of India, `BE` the Gregorian calendar with years from 543
+  BC, `JE` starts with the Gregorian calendar in Japan (1873), and `SH` covers the
+  years 1178 to 1501 (1799 to 2123), where its leap years follow a simple rule.
+  Earlier and later dates output `[Calendar: AD]`. All calendars are applied
+  before their introduction, too. Months of `AM` are counted from Tishri. Weeks
+  go from Monday to Sunday and belong to the year of their Thursday; week 1 of a
+  month is the one with its first Thursday.
 - Regular expressions: step budget of 300 million per input string
   (XPDY0130 beyond); nesting depth 200.
 - `random-number-generator`: SplitMix64 seeded from the seed's type and
