@@ -50,6 +50,9 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 
 ## Coverage matrix
 
+What is planned for the known limitations, and what stays as it is:
+[docs/implementation-plan.md](docs/implementation-plan.md).
+
 | Spec section | Feature | Status | Tests | Known limitations |
 |---|---|---|---|---|
 | XPath §2.1 | Static/dynamic context incl. default collation, decimal formats, available documents/collections (via `Resources`) | Done | xpath tests | No context item static type |
@@ -88,7 +91,7 @@ outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | English words and ordinals only |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` accepts strict JSON only; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
 | F&O §17.6 | `load-xquery-module`, `transform` | Not available | misc_functions | Raise FOQM0006 / FOXT0004 (no XQuery or XSLT processor) |
-| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored); XHTML namespace-prefix normalization for version 5.0 not applied |
+| Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Output is a string (byte-order-mark ignored); XHTML prefix normalization, which is required for `html-version` 5.0, is missing |
 
 ## XML Schema 1.1
 
