@@ -17,6 +17,7 @@ mod builtins;
 mod context;
 mod conversion;
 mod format;
+mod json;
 mod known;
 mod library;
 mod regex;

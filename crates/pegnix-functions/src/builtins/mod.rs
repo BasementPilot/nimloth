@@ -9,6 +9,7 @@ mod datetime;
 mod error;
 mod format;
 mod hof;
+mod json;
 mod maps;
 mod math;
 mod node;
@@ -39,6 +40,7 @@ pub(crate) fn register_all(library: &mut FunctionLibrary) -> Vec<String> {
     error::register(&mut r);
     format::register(&mut r);
     hof::register(&mut r);
+    json::register(&mut r);
     maps::register(&mut r);
     arrays::register(&mut r);
     math::register(&mut r);

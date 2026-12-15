@@ -217,6 +217,9 @@ fn fn_analyze_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
     require_nonempty_matches(&regex)?;
     let input: Vec<char> = string_arg(&a[0]).chars().collect();
     let mut b = DocumentBuilder::new();
+    if let Some(base) = ctx.static_base_uri() {
+        b.set_base_uri(base);
+    }
     b.start_element(fn_name("analyze-string-result"), &[(Some("fn"), namespaces::FN)])?;
     let mut last = 0;
     for m in regex.find_all(&input)? {
@@ -238,7 +241,6 @@ fn fn_analyze_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
     }
     b.end_element()?;
     let doc = b.finish()?;
-    let _ = ctx;
     let element = doc.root().children().next().ok_or_else(|| Error::new("FOER0000", "empty analyze-string result"))?;
     Ok(Sequence::from(Item::Node(element)))
 }

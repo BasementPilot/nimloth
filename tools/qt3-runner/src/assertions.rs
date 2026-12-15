@@ -89,7 +89,7 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome) -> Verdict {
         "error" => {
             let code = attr(assertion, "code").unwrap_or_default();
             match outcome {
-                Err(e) => verdict(code == "*" || e.code().local_name() == code, || {
+                Err(e) => verdict(code == "*" || error_matches(e.code(), &code), || {
                     format!("expected error {code}, got {}", e.code().local_name())
                 }),
                 Ok(r) => Verdict::Fail(format!("expected error {code}, got result {}", describe(r))),
@@ -103,6 +103,15 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome) -> Verdict {
             };
             value_assertion(&name, assertion, &text, result)
         }
+    }
+}
+
+/// Whether an error code matches the expected code: a local name in the
+/// `err` namespace, or an EQName `Q{uri}local`.
+fn error_matches(actual: &pegnix::QName, expected: &str) -> bool {
+    match expected.strip_prefix("Q{").and_then(|r| r.split_once('}')) {
+        Some((uri, local)) => actual.local_name() == local && actual.namespace().unwrap_or("") == uri,
+        None => actual.local_name() == expected,
     }
 }
 

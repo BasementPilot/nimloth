@@ -117,12 +117,33 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
     evaluation.evaluate()
 }
 
+/// The `file:` URI of a path.
+fn file_uri(path: &Path) -> String {
+    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = absolute.to_string_lossy().replace(char::from(92), "/");
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    let mut out = String::from("file://");
+    if !text.starts_with('/') {
+        out.push('/');
+    }
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~:!$&'()*+,;=@".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 struct Runner {
     global_environments: HashMap<String, Environment>,
     cache: DocumentCache,
     failures: Vec<String>,
     unsupported: BTreeMap<String, usize>,
     verbose: bool,
+    /// The URI of the test set file being run: the default static base URI.
+    current_base: Option<String>,
 }
 
 impl Runner {
@@ -159,7 +180,10 @@ impl Runner {
             totals.not_applicable += 1;
             return totals;
         }
-        let env = self.environment(test_case, local, directory);
+        let mut env = self.environment(test_case, local, directory);
+        if env.static_base_uri.is_none() {
+            env.static_base_uri.clone_from(&self.current_base);
+        }
         let expression = match child(test_case, "test") {
             Some(t) => match attr(&t, "file") {
                 Some(f) => std::fs::read_to_string(directory.join(f)).unwrap_or_default(),
@@ -197,6 +221,7 @@ impl Runner {
     }
 
     fn run_test_set(&mut self, path: &Path) -> Result<(String, Totals), String> {
+        self.current_base = Some(file_uri(path));
         let loaded = catalog::load(path)?;
         let set = attr(&loaded.element, "name").unwrap_or_default();
         let mut totals = Totals::default();
@@ -231,6 +256,7 @@ fn run(options: Options) -> Result<(), String> {
         failures: Vec::new(),
         unsupported: BTreeMap::new(),
         verbose: options.verbose,
+        current_base: None,
     };
     for env in children(&catalog.element, "environment") {
         if let Some(name) = attr(&env, "name") {
