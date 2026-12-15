@@ -4,25 +4,20 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-**Milestone 7 remainder: exact `assert-xml`.** The QT3 runner compares
-`assert-xml` results with `fn:deep-equal` (plus comments and processing
-instructions). Implement the canonical comparison the QT3 documentation
-describes (serialize both sides with `pegnix_xml::serialize_sequence` after
-normalizing namespace declarations, honouring `ignore-prefixes`), and run the
-`serialization-matches`/`assert-serialization-error` assertions with
-`fn:serialize` for tests whose dependencies allow it.
+**Milestone 8: general lazy sequences.** Paths and filters materialize
+their inputs; ranges are lazy only in a few consumers (see
+docs/performance.md). Make positional predicates beyond constants (`[last()]`,
+`[position() < n]`) stop early, and stream `head`, `exists`, `empty` and
+`subsequence` over paths.
 
 ## Queue
 
-1. Milestone 8: general lazy sequences for paths and filters; positional
-   predicate optimization beyond constants (see docs/performance.md).
-2. Milestone 8: API review (facade naming, error ergonomics), diagnostics
+1. Milestone 8: API review (facade naming, error ergonomics), diagnostics
    polish, security review of the resource and serializer paths.
-3. Exact UCA (DUCET) collation once `allkeys.txt` is available to
+2. Exact UCA (DUCET) collation once `allkeys.txt` is available to
    `tools/unicode-gen` (replaces the fallback of ADR 0011).
-4. IANA time zone data for the `$place` argument of `format-dateTime`.
+3. IANA time zone data for the `$place` argument of `format-dateTime`.
 
 ## Dependencies between tasks
 
-- Exact `assert-xml` uses the serializer from milestone 6.
 - DUCET tables reuse the generator of ADR 0009.

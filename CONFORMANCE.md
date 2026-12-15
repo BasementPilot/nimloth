@@ -36,10 +36,12 @@ Runner notes: the default static base URI is the test set file; environment
 (with file access); `<collation>` declares collation URIs (QT3's
 `caseblind` maps to the UCA fallback at secondary strength). `assert-xml`
 is checked with `fn:deep-equal` after dropping whitespace-only text, plus an
-exact comparison of comments and processing instructions (namespace
-declarations and prefixes are not compared); `serialization-matches` and the
-other serialization assertions are reported as unsupported (their tests
-depend on the optional Serialization feature and are not applicable). Any
+exact comparison of comments, processing instructions and (unless
+`ignore-prefixes` is set) element and attribute prefixes; namespace
+declarations themselves are not compared. `serialization-matches`,
+`assert-serialization` and `assert-serialization-error` serialize the result
+with `fn:serialize` and default parameters; the runner declares the
+`serialization` feature. Any
 outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
 
 ## Coverage matrix

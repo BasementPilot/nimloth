@@ -20,7 +20,6 @@ const UNSUPPORTED_FEATURES: &[&str] = &[
     "fn-transform-XSLT30",
     "fn-load-xquery-module",
     "infoset-dtd",
-    "serialization",
     "remote_http",
     "olderSchemaVersion",
 ];

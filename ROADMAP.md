@@ -69,7 +69,8 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 ## Milestone 7 — Conformance
 - [x] Native QT3 runner (catalog, environments, dependencies, assertions)
 - [x] First full run recorded in CONFORMANCE.md
-- [ ] Exact `assert-xml` canonical comparison, `serialization-matches`
+- [x] `assert-xml` with prefix checking (`ignore-prefixes`), assertion files;
+      `serialization-matches`, `assert-serialization(-error)` via `fn:serialize`
 - [x] Systematic failure resolution (0 failures; 151 unsupported)
 - [x] Runner support for `<resource>`, `<collection>`, `<collation>`, `<decimal-format>`
 
