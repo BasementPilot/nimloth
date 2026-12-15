@@ -36,8 +36,9 @@ them at all makes documents that rely on them unusable.
 - A reference to an undeclared entity is only a validity error if there is an
   external subset or a parameter-entity reference, even if everything was
   read. There is no text to put in place, so it raises `pgnx:PGNX0002`.
-- A parameter entity may contain the end of a declaration that starts outside
-  of it (a validity error), but with more text after that it raises
-  `pgnx:PGNX0002`.
+- A parameter entity may contain the end of a declaration or conditional
+  section that starts outside of it, and the beginning of one that ends
+  outside. These are validity errors only, so the reader of declarations keeps
+  what is open across entities (`Markup` in `parser/dtd.rs`).
 - With validation (ADR 0020) undeclared entities are violations instead, and
   everything must be read.

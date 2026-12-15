@@ -171,6 +171,17 @@ fn parameter_entities() {
         "<!ELEMENT b EMPTY><!ENTITY % i 'INCLUDE['><![%i;<!ELEMENT a (b)>]]>",
         "Proper Conditional Section/PE Nesting",
     );
+    let declaration = "Proper Declaration/PE Nesting";
+    check("<!ENTITY % m 'EMPTY> <!--c-->'><!ELEMENT a (b)><!ELEMENT b %m;", declaration);
+    // Declarations in the rest of an entity are as good as others.
+    check("<!ENTITY % m '(b)> <!ELEMENT b EMPTY>'><!ELEMENT a %m;", declaration);
+    check("<!ENTITY % m '(b)> <!ELEMENT b'><!ELEMENT a %m; EMPTY>", &format!("{declaration}, {declaration}"));
+    let section = "Proper Conditional Section/PE Nesting";
+    let both = format!("{declaration}, {section}");
+    check("<!ELEMENT b EMPTY><!ENTITY % m '(b)> ]]>'><![INCLUDE[<!ELEMENT a %m;", &both);
+    check("<!ELEMENT b EMPTY><!ENTITY % m '(b)> <![INCLUDE['><!ELEMENT a %m; ]]>", &both);
+    check("<!ELEMENT b EMPTY><!ENTITY % m '(b)> <![IGNORE['><!ELEMENT a %m; ]]>", &both);
+    check("<!ELEMENT b EMPTY><!ENTITY % m '(b)> <![INCLUDE[]]> <![IGNORE[]]>'><!ELEMENT a %m;", declaration);
 }
 
 #[test]

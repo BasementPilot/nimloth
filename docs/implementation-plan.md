@@ -59,11 +59,10 @@ vectors, but the first items are computed without the rest, ADR 0021).
 
 | # | Limitation | Remark |
 |---|---|---|
-| F1 | A parameter entity with the end of a declaration and more text after it raises `PGNX0002` | The parser expands a declaration before it reads it; the rest of the entity has to be read afterwards. Documents like that are not valid |
 | F2 | Documents in Shift_JIS, EUC-JP, GB18030 and the like | Needs large tables, and so data files from the maintainer. All encodings with one byte for a character are done |
 | F3 | Other languages in `format-*` | With the CLDR files in `target/` and `tools/unicode-gen`. The maintainer chooses the languages |
 | F4 | Defaulted QNames whose prefix means something else in the document | XSD 1.1 does not say what to do. Another prefix could be chosen for the value |
 
 ### Suggested order
 
-F1 first. F2 needs data files, F3 and F4 a decision of the maintainer.
+F2 needs data files, F3 and F4 a decision of the maintainer.

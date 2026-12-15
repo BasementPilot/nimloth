@@ -250,11 +250,70 @@ fn parameter_entity_errors() {
     ] {
         gives("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", dtd)], "<r x=\"1\"/>");
     }
-    for dtd in ["<!ENTITY % a 'ANY><!--c-->'><!ELEMENT r %a;", "<!ENTITY % a 'INCLUDE[<!--c-->'><![%a;]]>"] {
-        fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", dtd)], "PGNX0002");
-    }
     let files = [("doc/r.dtd", "<!ENTITY % a 'r x'><!ATTLIST %a; CDATA>")];
     fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &files, "PGNX0003");
+}
+
+/// A parameter entity may contain the end of markup that starts outside,
+/// and the beginning of other markup. Each of these is only a validity error.
+#[test]
+fn markup_across_parameter_entities() {
+    let x = "<!ATTLIST r x CDATA '1'>";
+    for dtd in [
+        format!("<!ENTITY % a 'ANY><!--c--><?p?> '><!ELEMENT r %a;{x}"),
+        "<!ENTITY % a 'ANY> <!ATTLIST r x CDATA \"1\">'><!ELEMENT r %a;".to_owned(),
+        // A declaration starts in the entity, with a reference outside.
+        "<!ENTITY % b 'CDATA'><!ENTITY % a 'ANY> <!ATTLIST r'><!ELEMENT r %a; x %b; '1'>".to_owned(),
+        // Through two entities, and back in the first one.
+        "<!ENTITY % b 'ANY> <!ENTITY e \"\">'><!ENTITY % a '&#37;b; <!ATTLIST r x CDATA'><!ELEMENT r %a; '1'>"
+            .to_owned(),
+        // Entities between declarations there.
+        format!("<!ENTITY % b \"{x}\"><!ENTITY % a 'ANY> &#37;b; '><!ELEMENT r %a;"),
+        // Conditional sections.
+        format!("<!ENTITY % a 'INCLUDE[<!--c-->'><![%a;{x}]]>"),
+        format!("<!ENTITY % a 'INCLUDE'><!ENTITY % b 'ANY> <![ &#37;a;'><!ELEMENT r %b; [{x}]]>"),
+        format!("<!ENTITY % a 'ANY> <![INCLUDE['><!ELEMENT r %a;{x}]]>"),
+        format!("<![INCLUDE[ <!ENTITY % a 'ANY> ]]&gt;'>]]>{x}"),
+        format!("<!ENTITY % a 'ANY> ]]>'><![INCLUDE[ <!ELEMENT r %a;{x}"),
+        // What is ignored may go across, too.
+        format!("<!ENTITY % a 'ANY> <![IGNORE[ <![ '><!ELEMENT r %a;<!ATTLIST r x CDATA '2'>]]> ]]>{x}"),
+        format!("<!ENTITY % a 'IGNORE[ <!ATTLIST r x CDATA \"2\"> ]]> <!ELEMENT r ANY>'><![%a;{x}"),
+    ] {
+        gives("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", &dtd)], "<r x=\"1\"/>");
+    }
+    for dtd in [
+        // Nothing ends what starts in the entity.
+        "<!ENTITY % a 'ANY> <!ATTLIST r'><!ELEMENT r %a;",
+        "<!ENTITY % a 'ANY> <![INCLUDE['><!ELEMENT r %a;",
+        "<!ENTITY % a 'ANY> <![INCLUDE'><!ELEMENT r %a;",
+        "<!ENTITY % a 'ANY> <![IGNORE['><!ELEMENT r %a; <![ ]]>",
+        // Comments are tokens, which an entity has as a whole (§4.4.8).
+        "<!ENTITY % a 'ANY> <!-- '><!ELEMENT r %a; -->",
+        "<!ENTITY % a 'ANY> ]]>'><!ELEMENT r %a;",
+        "<!ENTITY % a 'ANY> >'><!ELEMENT r %a;",
+        "<!ENTITY % a 'ANY> r'><!ELEMENT r %a;",
+        "<!ENTITY % a 'OTHER['><![%a;]]>",
+        "<!ENTITY % a 'INCLUDE,['><![%a;]]>",
+        // WFC: No Recursion.
+        "<!ENTITY % a 'ANY> <!ELEMENT b &#37;a;'><!ELEMENT r %a;",
+        "<!ENTITY % a 'ANY> &#37;a;'><!ELEMENT r %a;",
+        // WFC: PE Between Declarations.
+        "<!ENTITY % b '<!ATTLIST r'><!ENTITY % a 'ANY> &#37;b;'><!ELEMENT r %a; >",
+    ] {
+        fails("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", &[("doc/r.dtd", dtd)], "PGNX0003");
+    }
+    // System identifiers are relative to the entity where a declaration
+    // starts.
+    let files = [
+        ("doc/r.dtd", "<!ENTITY % a SYSTEM 'sub/a'><!ENTITY e %a; SYSTEM 'f'>"),
+        ("doc/sub/a", "SYSTEM 'e'> <!ENTITY f"),
+        ("doc/e", "1"),
+        ("doc/sub/f", "2"),
+    ];
+    gives("<!DOCTYPE r SYSTEM 'r.dtd'><r>&e;&f;</r>", &files, "<r>12</r>");
+    // With the rest of an unread entity, nothing after it is certain.
+    let files = [("doc/r.dtd", "<!ENTITY % a 'ANY> &#37;b;'><!ENTITY % b SYSTEM 'b'><!ELEMENT r %a;<!ENTITY e 'x'>")];
+    fails("<!DOCTYPE r SYSTEM 'r.dtd'><r>&e;</r>", &files, "PGNX0002");
 }
 
 #[test]

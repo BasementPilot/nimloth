@@ -98,7 +98,6 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 
 | Limitation | What happens | Allowed by the specification | Plan |
 |---|---|---|---|
-| A parameter entity that contains the end of a declaration (or the start of a conditional section) and more text after it | `PGNX0002` | No: well-formed, but not valid | F1 |
 | References to undeclared entities, where that is only a validity error, without validation | `PGNX0002`, as there is no text to put in place (ADR 0015) | No: such a document is well-formed (XML 1.0 §4.1) | E |
 | Documents in EBCDIC and in encodings with several bytes for a character, such as Shift_JIS, EUC-JP and GB18030 | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | F2 |
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
@@ -329,7 +328,7 @@ Dynamic errors (such as division by zero) are never raised statically.
 - A reference to an undeclared entity raises `pgnx:PGNX0002` where XML 1.0
   only calls for a validity error, since there is no text for it (ADR 0015).
   With validation it is a violation instead.
-- A parameter entity with the end of a declaration (or the start of a
-  conditional section) that began outside of it, and more text after that,
-  raises `pgnx:PGNX0002` (a validity error in XML 1.0).
+- A parameter entity referred to within a declaration may contain the end of it
+  and more, even the beginning of other markup. That is only a validity error;
+  comments and processing instructions must be in one entity (§4.4.8).
 - `Document::from_file` assigns the file's absolute `file:` URI as document URI.

@@ -3,14 +3,16 @@
 //! Supported: general and parameter entities, the external subset,
 //! conditional sections, attribute-list declarations (default values and
 //! value normalization), and element and notation declarations, which only
-//! matter for validation (`validity.rs`). External entities are read through the resolver of the
-//! options; what it does not provide stays unread, and then the rules of
-//! §5.1 for non-validating processors apply.
+//! matter for validation (`validity.rs`). External entities are read through
+//! the resolver of the options; what it does not provide stays unread, and
+//! then the rules of §5.1 for non-validating processors apply.
 
 use std::rc::Rc;
 
-use pegnix_xdm::chars::{is_name_start_char, is_ncname, is_nmtoken, trim_xml_whitespace};
-use pegnix_xdm::{Error, Result};
+use pegnix_xdm::Result;
+use pegnix_xdm::chars::{
+    is_name_char, is_name_start_char, is_ncname, is_nmtoken, is_xml_whitespace, trim_xml_whitespace,
+};
 
 use super::content_model::{Content, Fragment, ModelBuilder, Occurrence};
 use super::cursor::{Cursor, Origin};
@@ -159,8 +161,7 @@ impl Parser<'_> {
     /// `intSubset` up to its `]`, or the declarations of a whole entity
     /// (`extSubsetDecl`).
     fn declarations(&mut self, c: &mut Cursor<'_>) -> Result<()> {
-        // `INCLUDE` sections that are open.
-        let mut sections = 0_usize;
+        let mut markup = Markup::default();
         let mut start = c.pos;
         loop {
             c.skip_ws();
@@ -168,39 +169,58 @@ impl Parser<'_> {
             self.charge(c, start)?;
             start = c.pos;
             if c.at_end() {
-                return match (c.is_main(), sections) {
+                return match (c.is_main(), markup.sections.is_empty()) {
                     (true, _) => Err(self.error(c, "unterminated internal subset")),
-                    (false, 0) => Ok(()),
-                    (false, _) => Err(self.error(c, "unterminated conditional section")),
+                    (false, true) => Ok(()),
+                    (false, false) => Err(self.error(c, "unterminated conditional section")),
                 };
             }
             if c.is_main() && c.starts_with("]") {
                 return Ok(());
             }
-            if sections > 0 && c.eat("]]>") {
-                sections -= 1;
-            } else if c.eat("%") {
-                if let Some(expansion) = self.parameter_reference(c)? {
-                    let result = self.included_declarations(&expansion);
-                    self.end_expansion();
-                    result?;
+            self.markup(c, &mut markup, 0)?;
+            match markup.state {
+                State::Between => {}
+                State::Declaration => return Err(self.error(c, "unterminated declaration")),
+                State::Section | State::Ignored(_) => {
+                    return Err(self.error(c, "unterminated conditional section"));
                 }
-            } else if c.starts_with("<!--") {
-                self.comment(c)?;
-            } else if c.starts_with("<?") {
-                self.processing_instruction(c)?;
-            } else if c.starts_with("<![") && self.place.external_markup {
-                sections += usize::from(self.conditional_section(c)?);
-            } else if ["<!ENTITY", "<!ATTLIST", "<!ELEMENT", "<!NOTATION"].iter().any(|d| c.starts_with(d)) {
-                if self.place.external_markup && has_parameter_references(c) {
-                    self.expanded_declaration(c)?;
-                } else {
-                    self.declaration(c)?;
-                }
-            } else {
-                return Err(self.error(c, "invalid markup in the document type declaration"));
             }
         }
+    }
+
+    /// Reads what starts at `c`, as far as it is in this text. `entity`
+    /// numbers the text among those of [`Markup`].
+    fn markup(&mut self, c: &mut Cursor<'_>, m: &mut Markup, entity: usize) -> Result<()> {
+        if !m.sections.is_empty() && c.eat("]]>") {
+            if m.sections.pop() != Some(entity) {
+                self.improper_section(c);
+            }
+        } else if c.eat("%") {
+            if let Some(expansion) = self.parameter_reference(c)? {
+                let result = self.included_declarations(&expansion);
+                self.end_expansion();
+                result?;
+            }
+        } else if c.starts_with("<!--") {
+            self.comment(c)?;
+        } else if c.starts_with("<?") {
+            self.processing_instruction(c)?;
+        } else if c.starts_with("<![") && self.place.external_markup {
+            c.eat("<![");
+            m.begin(State::Section, entity, &self.place);
+            self.expand(c, m, entity)?;
+        } else if ["<!ENTITY", "<!ATTLIST", "<!ELEMENT", "<!NOTATION"].iter().any(|d| c.starts_with(d)) {
+            if self.place.external_markup && !is_whole_declaration(c) {
+                m.begin(State::Declaration, entity, &self.place);
+                self.expand(c, m, entity)?;
+            } else {
+                self.declaration(c)?;
+            }
+        } else {
+            return Err(self.error(c, "invalid markup in the document type declaration"));
+        }
+        Ok(())
     }
 
     fn declaration(&mut self, c: &mut Cursor<'_>) -> Result<()> {
@@ -215,134 +235,155 @@ impl Parser<'_> {
         }
     }
 
-    /// `includeSect` or `ignoreSect` (§3.4). Skips the latter; returns
-    /// whether an `INCLUDE` section was opened.
-    fn conditional_section(&mut self, c: &mut Cursor<'_>) -> Result<bool> {
-        c.eat("<![");
-        c.skip_ws();
-        // The bracket in the entity is only a validity error (VC: Proper
-        // Conditional Section/PE Nesting).
-        let mut bracket = false;
-        let keyword = if c.eat("%") {
-            match self.parameter_reference(c)? {
-                Some(expansion) => {
-                    self.end_expansion();
-                    let text = match expansion.text.split_once('[') {
-                        Some((keyword, rest)) => {
-                            if !trim_xml_whitespace(rest).is_empty() {
-                                let message = "a conditional section starts in a parameter entity and ends outside";
-                                return Err(Error::unsupported(message));
-                            }
-                            bracket = true;
-                            let message = "a conditional section starts in a parameter entity and ends outside";
-                            self.violation(c, "Proper Conditional Section/PE Nesting", message.to_owned());
-                            keyword
-                        }
-                        None => &expansion.text,
+    /// Continues the declaration or conditional section (§3.4) of `m`, up to
+    /// its end or that of the text. References to parameter entities are
+    /// replaced first, except in literals (§4.4.8).
+    fn expand(&mut self, c: &mut Cursor<'_>, m: &mut Markup, entity: usize) -> Result<()> {
+        loop {
+            match m.state {
+                State::Between => return Ok(()),
+                State::Ignored(depth) => {
+                    let Some(next) = c.rest().find(['<', ']']) else {
+                        c.pos = c.text.len();
+                        return Ok(());
                     };
-                    trim_xml_whitespace(text).to_owned()
-                }
-                // What it would include does not count anyway.
-                None => "IGNORE".to_owned(),
-            }
-        } else {
-            c.name().unwrap_or_default().to_owned()
-        };
-        c.skip_ws();
-        if !(bracket || c.eat("[")) || !matches!(keyword.as_str(), "INCLUDE" | "IGNORE") {
-            return Err(self.error(c, "expected 'INCLUDE [' or 'IGNORE ['"));
-        }
-        if keyword == "INCLUDE" {
-            return Ok(true);
-        }
-        let mut depth = 1_usize;
-        while depth > 0 {
-            let next = c.rest().find(['<', ']']).ok_or_else(|| self.error(c, "unterminated conditional section"))?;
-            c.pos += next;
-            if c.eat("<![") {
-                depth += 1;
-            } else if c.eat("]]>") {
-                depth -= 1;
-            } else {
-                c.pos += 1;
-            }
-        }
-        Ok(false)
-    }
-
-    /// A declaration with parameter-entity references, which are replaced
-    /// first, except in literals (§4.4.8).
-    fn expanded_declaration(&mut self, c: &mut Cursor<'_>) -> Result<()> {
-        let mut expansion = ExpandedDeclaration { text: String::new(), quote: None, complete: true, ended: false };
-        self.expand_parameters(c, &mut expansion)?;
-        if !expansion.ended {
-            return Err(self.error(c, "unterminated declaration"));
-        }
-        if !expansion.complete {
-            // It depends on an unread entity.
-            return Ok(());
-        }
-        let origin = match &self.place.base {
-            Some(uri) => Origin::Expanded(Rc::clone(uri)),
-            None => Origin::Internal,
-        };
-        let mut expanded = Cursor::new(&expansion.text, origin);
-        self.declaration(&mut expanded)?;
-        expanded.skip_ws();
-        if expanded.at_end() { Ok(()) } else { Err(self.error(&expanded, "unexpected text in a declaration")) }
-    }
-
-    /// Copies `c` to `out`, up to the end of the declaration or of the text.
-    fn expand_parameters(&mut self, c: &mut Cursor<'_>, out: &mut ExpandedDeclaration) -> Result<()> {
-        while let Some(ch) = c.bump() {
-            match ch {
-                '%' if out.quote.is_none() && c.peek().is_some_and(is_name_start_char) => {
-                    out.text.push(' ');
-                    let start = out.text.len();
-                    match self.parameter_reference(c)? {
-                        Some(expansion) => {
-                            let saved = self.enter_markup(&expansion);
-                            let mut inner = expansion.cursor();
-                            let result = self.expand_parameters(&mut inner, out);
-                            self.place = saved;
-                            self.end_expansion();
-                            result?;
-                            if out.text.starts_with("<!ELEMENT")
-                                && !is_balanced(out.text.get(start..).unwrap_or_default())
-                            {
-                                let message =
-                                    "a group starts or ends in a parameter entity, but is not in it as a whole";
-                                self.violation(c, "Proper Group/PE Nesting", message.to_owned());
-                            }
-                            if out.ended {
-                                // The declaration ends in the entity, which
-                                // is only a validity error (VC: Proper
-                                // Declaration/PE Nesting).
-                                let message = "a declaration ends in a parameter entity, but starts outside";
-                                self.violation(c, "Proper Declaration/PE Nesting", message.to_owned());
-                                inner.skip_ws();
-                                if !inner.at_end() {
-                                    let message = "a parameter entity with the end of a declaration and more";
-                                    return Err(Error::unsupported(message));
-                                }
-                                return Ok(());
-                            }
+                    c.pos += next;
+                    if c.eat("<![") {
+                        m.state = State::Ignored(depth + 1);
+                    } else if !c.eat("]]>") {
+                        c.pos += 1;
+                    } else if depth > 1 {
+                        m.state = State::Ignored(depth - 1);
+                    } else {
+                        m.state = State::Between;
+                        if m.start != entity {
+                            self.improper_section(c);
                         }
-                        None => out.complete = false,
                     }
-                    out.text.push(' ');
-                    continue;
                 }
-                '"' | '\'' if out.quote.is_none() => out.quote = Some(ch),
-                _ if out.quote == Some(ch) => out.quote = None,
-                '>' if out.quote.is_none() => {
-                    out.text.push(ch);
-                    out.ended = true;
-                    return Ok(());
-                }
-                _ => {}
+                State::Section => match c.bump() {
+                    None => return Ok(()),
+                    Some('%') => self.expand_reference(c, m)?,
+                    Some('[') => self.open_section(c, m, entity)?,
+                    Some(ch) if is_name_char(ch) || is_xml_whitespace(ch) => m.text.push(ch),
+                    Some(_) => return Err(self.error(c, "expected 'INCLUDE [' or 'IGNORE ['")),
+                },
+                State::Declaration => match c.bump() {
+                    None => return Ok(()),
+                    Some('%') if m.quote.is_none() && c.peek().is_some_and(is_name_start_char) => {
+                        self.expand_reference(c, m)?;
+                    }
+                    Some(ch) => {
+                        m.text.push(ch);
+                        match m.quote {
+                            None if ch == '>' => self.end_expanded(c, m, entity)?,
+                            None if matches!(ch, '"' | '\'') => m.quote = Some(ch),
+                            Some(quote) if quote == ch => m.quote = None,
+                            _ => {}
+                        }
+                    }
+                },
             }
-            out.text.push(ch);
+        }
+    }
+
+    /// A reference after `%` within a declaration or the beginning of a
+    /// conditional section. The entity may contain the end of it, and more
+    /// after that, even the beginning of something that ends outside. All
+    /// that is only a validity error.
+    fn expand_reference(&mut self, c: &mut Cursor<'_>, m: &mut Markup) -> Result<()> {
+        m.text.push(' ');
+        let start = m.text.len();
+        m.reference = start;
+        let Some(expansion) = self.parameter_reference(c)? else {
+            m.text.push(' ');
+            m.complete = false;
+            return Ok(());
+        };
+        let begun = m.begun;
+        let saved = self.enter_markup(&expansion);
+        m.entities += 1;
+        let result = self.expand_entity(&mut expansion.cursor(), m, m.entities);
+        self.place = saved;
+        self.end_expansion();
+        result?;
+        if m.begun == begun && m.state == State::Declaration {
+            self.check_groups(c, m, start);
+        }
+        m.text.push(' ');
+        Ok(())
+    }
+
+    /// All of an entity that is referred to within markup.
+    fn expand_entity(&mut self, c: &mut Cursor<'_>, m: &mut Markup, entity: usize) -> Result<()> {
+        loop {
+            if m.state != State::Between {
+                self.expand(c, m, entity)?;
+            }
+            // Outside of declarations, white space may also be at the end.
+            if m.state == State::Between {
+                c.skip_ws();
+            }
+            if c.at_end() {
+                return Ok(());
+            }
+            self.markup(c, m, entity)?;
+        }
+    }
+
+    /// The `[` after the keyword of a conditional section.
+    fn open_section(&mut self, c: &mut Cursor<'_>, m: &mut Markup, entity: usize) -> Result<()> {
+        if m.start != entity {
+            self.improper_section(c);
+        }
+        match trim_xml_whitespace(&m.text) {
+            "INCLUDE" => {
+                m.sections.push(m.start);
+                m.state = State::Between;
+            }
+            "IGNORE" => m.state = State::Ignored(1),
+            // What it would include does not count anyway.
+            "" if !m.complete => m.state = State::Ignored(1),
+            _ => return Err(self.error(c, "expected 'INCLUDE [' or 'IGNORE ['")),
+        }
+        Ok(())
+    }
+
+    fn improper_section(&mut self, c: &Cursor<'_>) {
+        let message = "a conditional section starts or ends in a parameter entity, but is not in it as a whole";
+        self.violation(c, "Proper Conditional Section/PE Nesting", message.to_owned());
+    }
+
+    /// VC: Proper Group/PE Nesting, for the text from `start`.
+    fn check_groups(&mut self, c: &Cursor<'_>, m: &Markup, start: usize) {
+        if m.text.starts_with("<!ELEMENT") && !is_balanced(m.text.get(start..).unwrap_or_default()) {
+            let message = "a group starts or ends in a parameter entity, but is not in it as a whole";
+            self.violation(c, "Proper Group/PE Nesting", message.to_owned());
+        }
+    }
+
+    /// The end of a declaration, after its `>`.
+    fn end_expanded(&mut self, c: &Cursor<'_>, m: &mut Markup, entity: usize) -> Result<()> {
+        if m.start != entity {
+            self.check_groups(c, m, m.reference);
+            let message = "a declaration starts or ends in a parameter entity, but is not in it as a whole";
+            self.violation(c, "Proper Declaration/PE Nesting", message.to_owned());
+        }
+        m.state = State::Between;
+        // Otherwise it depends on an unread entity.
+        if let Some(place) = m.place.take().filter(|_| m.complete) {
+            let origin = match &place.base {
+                Some(uri) => Origin::Expanded(Rc::clone(uri)),
+                None => Origin::Internal,
+            };
+            let saved = std::mem::replace(&mut self.place, place);
+            let mut expanded = Cursor::new(&m.text, origin);
+            self.declaration(&mut expanded)?;
+            self.place = saved;
+            expanded.skip_ws();
+            if !expanded.at_end() {
+                return Err(self.error(&expanded, "unexpected text in a declaration"));
+            }
         }
         Ok(())
     }
@@ -653,28 +694,67 @@ fn is_balanced(text: &str) -> bool {
     open == 0
 }
 
-/// The text of a declaration after the replacement of parameter entities.
-struct ExpandedDeclaration {
+/// What is open in declarations with references to parameter entities.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum State {
+    /// Nothing but `INCLUDE` sections.
+    #[default]
+    Between,
+    Declaration,
+    /// A conditional section before its `[`.
+    Section,
+    /// `IGNORE` sections, with their number.
+    Ignored(usize),
+}
+
+/// The state while reading declarations, across the parameter entities that
+/// are referred to within markup. Each such entity has a number; that of the
+/// text with the first reference is 0.
+#[derive(Default)]
+struct Markup {
+    state: State,
+    /// Where the open markup starts.
+    start: usize,
+    place: Option<Place>,
+    /// Its text after the replacement of parameter entities.
     text: String,
     /// The quote of the literal that the text ends in.
     quote: Option<char>,
     /// Whether all references were replaced.
     complete: bool,
-    /// Whether the end of the declaration was copied.
-    ended: bool,
+    /// Where the last entity starts in the text.
+    reference: usize,
+    /// The `INCLUDE` sections that are open, with where they start.
+    sections: Vec<usize>,
+    /// How many entities, declarations and sections there were.
+    entities: usize,
+    begun: usize,
 }
 
-/// Whether the declaration at the cursor contains a `%` that starts a
-/// reference.
-fn has_parameter_references(c: &Cursor<'_>) -> bool {
+impl Markup {
+    fn begin(&mut self, state: State, entity: usize, place: &Place) {
+        self.state = state;
+        self.start = entity;
+        self.place = Some(place.clone());
+        self.text.clear();
+        self.quote = None;
+        self.complete = true;
+        self.reference = 0;
+        self.begun += 1;
+    }
+}
+
+/// Whether the declaration at the cursor ends in this text and has no
+/// references to parameter entities.
+fn is_whole_declaration(c: &Cursor<'_>) -> bool {
     let mut quote = None;
     let mut characters = c.rest().chars().peekable();
     while let Some(ch) = characters.next() {
         match ch {
-            '%' if characters.peek().copied().is_some_and(is_name_start_char) => return true,
+            '%' if characters.peek().copied().is_some_and(is_name_start_char) => return false,
             '"' | '\'' if quote.is_none() => quote = Some(ch),
             _ if quote == Some(ch) => quote = None,
-            '>' if quote.is_none() => return false,
+            '>' if quote.is_none() => return true,
             _ => {}
         }
     }

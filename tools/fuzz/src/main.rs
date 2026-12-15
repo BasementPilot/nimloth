@@ -54,6 +54,7 @@ const XML_SEEDS: &[&str] = &[
 const DTD_SEEDS: &[&str] = &[
     "<?xml encoding='utf-8'?><!ENTITY % n 'a'><!ENTITY % t 'CDATA'><!ATTLIST %n; y %t; 'd' z (p|q) 'p'><!ENTITY e 'x%n;'>",
     "<!ENTITY % i 'INCLUDE'><![%i;[<!ENTITY e '<b/>'><![IGNORE[<!ENTITY f ''><![ ]]>]]>]]><!ENTITY f '&e;&e;'>",
+    "<!ENTITY % b 'CDATA'><!ENTITY % m 'ANY> <![INCLUDE[ <!ATTLIST a x'><!ELEMENT a %m; %b; ''>]]><!ENTITY % p 'ANY> <![IGNORE[ <![ '><!ELEMENT b %p; ]]>]]><!ENTITY e ''>",
     "<!ENTITY % m SYSTEM 'm'>%m;<!ENTITY e SYSTEM 'e'><!ENTITY % p '&#37;m;'>%p;<!ELEMENT a (%m;|b)*>",
     "<b xml:base='x'>t&f;</b><?p d?>&f;",
 ];
