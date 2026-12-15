@@ -37,7 +37,9 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Static context (namespaces, default element ns, variables), XPST0008/0017/0081
 - [x] Constant folding that preserves dynamic errors
 - [x] `xs:error`, `xs:NOTATION` in sequence types; casts to `xs:numeric`/`xs:error`
-- [ ] Static type inference
+- [x] Static type inference (types for every subexpression, shown by `--explain`)
+- [x] Static reporting of necessarily-failing type errors (§2.3.1); the optional
+      Static Typing Feature (pessimistic static typing) is intentionally not implemented
 
 ## Milestone 4 — Complete atomic type system
 - [x] Arbitrary-precision integers (i128 fast path, big-integer fallback)

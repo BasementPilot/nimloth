@@ -7,7 +7,9 @@
 
 mod explain;
 mod fold;
+mod infer;
 pub(crate) mod ir;
+pub(crate) mod types;
 
 use pegnix_xdm::{AtomicType, AtomicValue, Error, QName, Result, Sequence, namespaces};
 
@@ -31,7 +33,8 @@ pub(crate) struct Compiled {
 pub(crate) fn compile(expr: &Expr, context: &StaticContext) -> Result<Compiled> {
     let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
     let mut compiler = Compiler { context, scopes: Vec::new(), slots: 0, externals: Vec::new(), depth: 0, guard };
-    let ir = compiler.compile(expr)?;
+    let mut ir = compiler.compile(expr)?;
+    infer::annotate(&mut ir, compiler.slots, context.max_stack_bytes())?;
     Ok(Compiled { ir, externals: compiler.externals, slots: compiler.slots })
 }
 
@@ -125,7 +128,7 @@ impl Compiler<'_> {
         let b = boxed(self.compile(rhs)?);
         Ok(match &expr.kind {
             ExprKind::Filter { .. } => IrKind::Filter { base: a, predicate: b },
-            ExprKind::Path { .. } => descendant_shortcut(a, b),
+            ExprKind::Path { .. } => IrKind::Path { lhs: a, rhs: b },
             _ => IrKind::SimpleMap { lhs: a, rhs: b },
         })
     }
@@ -244,70 +247,4 @@ impl Compiler<'_> {
             None => Err(Error::new("XPST0017", format!("unknown function {}", name.eqname()))),
         }
     }
-}
-
-/// Rewrites `E/descendant-or-self::node()/child::T[P]` (the expansion of
-/// `E//T[P]`) to `E/descendant::T[P]`. This is only equivalent when no
-/// predicate can depend on the context position or size: with `[1]`,
-/// positions are relative to each parent's children (`//book[1]` is not
-/// `/descendant::book[1]`).
-fn descendant_shortcut(lhs: Box<Ir>, rhs: Box<Ir>) -> IrKind {
-    use pegnix_xdm::node::Axis;
-    use pegnix_xdm::types::KindTest;
-
-    let child_step = matches!(&rhs.kind, IrKind::Step { axis: Axis::Child, predicates, .. }
-        if predicates.iter().all(is_position_independent_boolean));
-    let inner_is_dos = matches!(&lhs.kind, IrKind::Path { rhs: inner, .. }
-        if matches!(&inner.kind, IrKind::Step { axis: Axis::DescendantOrSelf, test: crate::ast::NodeTest::Kind(KindTest::AnyNode), predicates } if predicates.is_empty()));
-    if !(child_step && inner_is_dos) {
-        return IrKind::Path { lhs, rhs };
-    }
-    let (lhs_span, rhs_span) = (lhs.span, rhs.span);
-    match (lhs.kind, rhs.kind) {
-        (IrKind::Path { lhs: outer, .. }, IrKind::Step { test, predicates, .. }) => {
-            let step = Ir::new(IrKind::Step { axis: Axis::Descendant, test, predicates }, rhs_span);
-            IrKind::Path { lhs: outer, rhs: Box::new(step) }
-        }
-        (l, r) => IrKind::Path { lhs: Box::new(Ir::new(l, lhs_span)), rhs: Box::new(Ir::new(r, rhs_span)) },
-    }
-}
-
-/// Whether a predicate always yields a boolean and never reads the context
-/// position or size, so that filtering does not depend on position.
-fn is_position_independent_boolean(predicate: &Ir) -> bool {
-    let boolean_result = match &predicate.kind {
-        IrKind::GeneralCompare(..)
-        | IrKind::ValueCompare(..)
-        | IrKind::NodeCompare(..)
-        | IrKind::And(..)
-        | IrKind::Or(..)
-        | IrKind::InstanceOf { .. }
-        | IrKind::Castable { .. } => true,
-        IrKind::Call { function, .. } => {
-            function.name().namespace() == Some(namespaces::FN)
-                && matches!(
-                    function.name().local_name(),
-                    "not" | "boolean" | "exists" | "empty" | "contains" | "starts-with" | "ends-with"
-                )
-        }
-        _ => false,
-    };
-    boolean_result && !reads_position(predicate)
-}
-
-/// Whether the expression calls a function that reads the focus position
-/// or size (conservatively anywhere in the subtree).
-fn reads_position(ir: &Ir) -> bool {
-    let mut pending = vec![ir];
-    while let Some(node) = pending.pop() {
-        if let IrKind::Call { function, .. } = &node.kind {
-            if function.name().namespace() == Some(namespaces::FN)
-                && matches!(function.name().local_name(), "position" | "last")
-            {
-                return true;
-            }
-        }
-        pending.extend(node.children());
-    }
-    false
 }

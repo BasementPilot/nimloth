@@ -62,6 +62,11 @@ fn descendant_rewrite_preserves_positional_semantics() {
     check("//author[exists(../title)][2]/string()", "Bo");
     check("//*[@id][contains(@id, 'b')][1]", "b1 b3");
     check("count(//title[. instance of element()])", "3");
+    check("//book[@Q{urn:extra}rating]", "b3");
+    check("//book[author][2]", "b2");
+    check("//book[title][1]", "b1 b3");
+    check("//book[string(@price)]", "b1 b2 b3");
+    check("//author[../@id = 'b2'][last()]/string()", "Bo");
 }
 
 #[test]

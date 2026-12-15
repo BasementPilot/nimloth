@@ -4,6 +4,13 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (milestone 3 completion)
+- Static type inference for every subexpression; `--explain` shows the types.
+- Compile-time reporting of necessarily failing type errors (XPTY0004,
+  XPTY0019, XPTY0020), checked by running the real operation on sample values.
+- The `//T[P]` → `descendant::T[P]` rewrite now applies to every predicate
+  whose static type can never be numeric (e.g. `//book[@price]`).
+
 ### Added (milestone 4)
 - Arbitrary-precision `xs:integer` and `xs:decimal` (exact `+ - *`).
 - All date/time types (dateTime, dateTimeStamp, date, time, gYearMonth, gYear,

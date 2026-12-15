@@ -81,7 +81,7 @@ fn label(ir: &Ir) -> String {
 }
 
 fn write_node(ir: &Ir, depth: usize, out: &mut String) {
-    let _ = writeln!(out, "{}{}", "  ".repeat(depth), label(ir));
+    let _ = writeln!(out, "{}{}  :: {}", "  ".repeat(depth), label(ir), ir.ty);
     for child in ir.children() {
         write_node(child, depth + 1, out);
     }

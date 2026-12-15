@@ -9,3 +9,4 @@
 | [0005](0005-numeric-representation.md) | Interim numeric representation (i128) |
 | [0006](0006-unsupported-features-error.md) | Explicit PGNX0002 for unsupported features |
 | [0007](0007-measured-stack-budget.md) | Measured stack budget for recursive phases |
+| [0008](0008-static-type-errors-by-sampling.md) | Static type errors by sampling the runtime |

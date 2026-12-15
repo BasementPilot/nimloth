@@ -1,0 +1,480 @@
+//! Static type inference, static type errors and type-driven rewrites.
+//!
+//! The pass annotates every IR node with a [`StaticType`], tracking the
+//! static type of the focus (through paths, simple maps and predicates) and
+//! of local variables.
+//!
+//! **Static type errors.** XPath 3.1 §2.3.1 allows an implementation that
+//! does not support the Static Typing Feature to report a type error during
+//! static analysis when an expression, if evaluated, would *necessarily*
+//! raise it. Pegnix does so only when the operand types are known exactly:
+//! it applies the real runtime operation (arithmetic, comparison, cast,
+//! function argument conversion) to representative sample values of those
+//! types and reports `XPTY0004` only if that fails with `XPTY0004`. This
+//! keeps static and dynamic behaviour consistent by construction.
+
+use pegnix_functions::convert_argument;
+use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, cast, negate, value_compare};
+use pegnix_xdm::node::Axis;
+use pegnix_xdm::stack::StackGuard;
+use pegnix_xdm::types::{KindTest, Occurrence};
+use pegnix_xdm::{AtomicType, Error, NodeKind, Result, namespaces};
+
+use super::ir::{Ir, IrKind};
+use super::types::{ItemKind, Max, StaticType, concrete_atomic, sample, sample_sequence};
+use crate::ast::{CastTarget, NodeTest};
+
+/// Annotates `ir` with static types, raising static type errors and
+/// applying type-driven rewrites.
+pub(crate) fn annotate(ir: &mut Ir, slots: usize, stack_budget: usize) -> Result<()> {
+    let mut inference = Inference { variables: vec![StaticType::any(); slots], guard: StackGuard::new(stack_budget) };
+    inference.visit(ir, None)
+}
+
+struct Inference {
+    variables: Vec<StaticType>,
+    guard: StackGuard,
+}
+
+fn type_error(message: impl Into<String>, ir: &Ir) -> Error {
+    Error::new("XPTY0004", message).with_span(ir.span)
+}
+
+/// Whether the value certainly contains at least one item and no nodes.
+fn certainly_atomic(ty: &StaticType) -> bool {
+    ty.min_one && matches!(ty.item, ItemKind::Atomic(_) | ItemKind::Numeric | ItemKind::AnyAtomic)
+}
+
+fn is_atomic_kind(kind: &ItemKind) -> bool {
+    matches!(kind, ItemKind::Atomic(_) | ItemKind::Numeric | ItemKind::AnyAtomic)
+}
+
+/// The static type of the nodes selected by an axis step (before predicates).
+fn step_type(axis: Axis, test: &NodeTest) -> StaticType {
+    let kind = match test {
+        NodeTest::Kind(k) => match k {
+            KindTest::AnyNode => ItemKind::AnyNode,
+            KindTest::Document(_) => ItemKind::Node(NodeKind::Document),
+            KindTest::Element(_) => ItemKind::Node(NodeKind::Element),
+            KindTest::Attribute(_) => ItemKind::Node(NodeKind::Attribute),
+            KindTest::Text => ItemKind::Node(NodeKind::Text),
+            KindTest::Comment => ItemKind::Node(NodeKind::Comment),
+            KindTest::ProcessingInstruction(_) => ItemKind::Node(NodeKind::ProcessingInstruction),
+            KindTest::NamespaceNode => ItemKind::Node(NodeKind::Namespace),
+        },
+        _ => ItemKind::Node(axis.principal_node_kind()),
+    };
+    match axis {
+        Axis::SelfAxis | Axis::Parent => StaticType::optional(kind),
+        _ => StaticType::many(kind),
+    }
+}
+
+/// Whether the expression calls a function that reads the focus position
+/// or size (conservatively anywhere in the subtree).
+pub(crate) fn reads_position(ir: &Ir) -> bool {
+    let mut pending = vec![ir];
+    while let Some(node) = pending.pop() {
+        if let IrKind::Call { function, .. } = &node.kind {
+            if function.name().namespace() == Some(namespaces::FN)
+                && matches!(function.name().local_name(), "position" | "last")
+            {
+                return true;
+            }
+        }
+        pending.extend(node.children());
+    }
+    false
+}
+
+/// A predicate whose value can never be numeric and that never reads the
+/// position or size selects the same items regardless of position.
+fn position_independent(predicate: &Ir) -> bool {
+    predicate.ty.never_numeric() && !reads_position(predicate)
+}
+
+impl Inference {
+    fn visit(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<()> {
+        if self.guard.exhausted() {
+            return Err(Error::limit("expression too deeply nested for static analysis").with_span(ir.span));
+        }
+        let ty = self.infer(ir, focus)?;
+        ir.ty = ty;
+        Ok(())
+    }
+
+    fn infer(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<StaticType> {
+        let span_ir = Ir::new(IrKind::ContextItem, ir.span);
+        Ok(match &mut ir.kind {
+            IrKind::Const(value) => StaticType::of_value(value),
+            IrKind::LocalVar { slot, .. } => self.variables.get(*slot).cloned().unwrap_or_else(StaticType::any),
+            IrKind::ExternalVar { .. } => StaticType::any(),
+            IrKind::ContextItem => StaticType::one(focus.cloned().unwrap_or(ItemKind::Any)),
+            IrKind::Root => {
+                if focus.is_some_and(is_atomic_kind) {
+                    return Err(Error::new("XPTY0020", "the context item for '/' is never a node").with_span(ir.span));
+                }
+                StaticType::one(ItemKind::Node(NodeKind::Document))
+            }
+            IrKind::Sequence(items) => {
+                let mut ty = StaticType::empty();
+                for item in items.iter_mut() {
+                    self.visit(item, focus)?;
+                    ty = ty.concat(&item.ty);
+                }
+                ty
+            }
+            IrKind::Call { function, args } => {
+                for arg in args.iter_mut() {
+                    self.visit(arg, focus)?;
+                }
+                let signature = function.signature();
+                for (i, arg) in args.iter().enumerate() {
+                    if let Some(param) = signature.param_type(i) {
+                        check_argument(arg, param, &signature.name, i)?;
+                    }
+                }
+                StaticType::of_sequence_type(&signature.return_type)
+            }
+            IrKind::Filter { base, predicate } => {
+                self.visit(base, focus)?;
+                let item = base.ty.item.clone();
+                self.visit(predicate, Some(&item))?;
+                base.ty.or_empty()
+            }
+            IrKind::Step { axis, test, predicates } => {
+                if focus.is_some_and(is_atomic_kind) {
+                    return Err(Error::new("XPTY0020", "the context item for an axis step is never a node")
+                        .with_span(span_ir.span));
+                }
+                let ty = step_type(*axis, test);
+                for predicate in predicates.iter_mut() {
+                    self.visit(predicate, Some(&ty.item))?;
+                }
+                if predicates.is_empty() { ty } else { ty.or_empty() }
+            }
+            IrKind::Path { lhs, rhs } => {
+                self.visit(lhs, focus)?;
+                if certainly_atomic(&lhs.ty) {
+                    return Err(
+                        Error::new("XPTY0019", "the left-hand side of '/' never contains nodes").with_span(lhs.span)
+                    );
+                }
+                let item = lhs.ty.item.clone();
+                self.visit(rhs, Some(&item))?;
+                let ty = lhs.ty.repeat(&rhs.ty);
+                rewrite_descendant(lhs, rhs);
+                ty
+            }
+            IrKind::SimpleMap { lhs, rhs } => {
+                self.visit(lhs, focus)?;
+                let item = lhs.ty.item.clone();
+                self.visit(rhs, Some(&item))?;
+                lhs.ty.repeat(&rhs.ty)
+            }
+            IrKind::Or(a, b) | IrKind::And(a, b) => {
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                StaticType::boolean()
+            }
+            IrKind::GeneralCompare(op, a, b) => {
+                let op = *op;
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                check_comparison(op, a, b, &span_ir)?;
+                StaticType::boolean()
+            }
+            IrKind::ValueCompare(op, a, b) => {
+                let op = *op;
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                check_comparison(op, a, b, &span_ir)?;
+                let ty = StaticType::boolean();
+                if a.ty.min_one && b.ty.min_one { ty } else { ty.or_empty() }
+            }
+            IrKind::NodeCompare(_, a, b) => {
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                for operand in [&**a, &**b] {
+                    if certainly_atomic(&operand.ty) {
+                        return Err(type_error("node comparison operands must be nodes", operand));
+                    }
+                }
+                StaticType::optional(ItemKind::Atomic(AtomicType::Boolean))
+            }
+            IrKind::Concat(a, b) => {
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                StaticType::atomic(AtomicType::String)
+            }
+            IrKind::Range(a, b) => {
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                for operand in [&**a, &**b] {
+                    if let Some(t) = concrete_atomic(&operand.ty) {
+                        if operand.ty.min_one && !t.is_integer() {
+                            return Err(type_error(
+                                format!("range operands must be xs:integer, not xs:{}", t.local_name()),
+                                operand,
+                            ));
+                        }
+                    }
+                }
+                StaticType::many(ItemKind::Atomic(AtomicType::Integer))
+            }
+            IrKind::Arithmetic(op, a, b) => {
+                let op = *op;
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                arithmetic_type(op, a, b, &span_ir)?
+            }
+            IrKind::Set(_, a, b) => {
+                self.visit(a, focus)?;
+                self.visit(b, focus)?;
+                for operand in [&**a, &**b] {
+                    if certainly_atomic(&operand.ty) {
+                        return Err(type_error("the operands of union, intersect and except must be nodes", operand));
+                    }
+                }
+                StaticType::many(super::types::join(&a.ty.item, &b.ty.item))
+            }
+            IrKind::Unary { negate: minus, operand } => {
+                let minus = *minus;
+                self.visit(operand, focus)?;
+                let atomized = operand.ty.atomized();
+                let item = match concrete_atomic(&atomized).and_then(sample) {
+                    Some(v) => {
+                        let result = if minus {
+                            negate(&v)
+                        } else if v.is_numeric() {
+                            Ok(v)
+                        } else {
+                            Err(Error::new("XPTY0004", "unary plus requires a numeric operand"))
+                        };
+                        match result {
+                            Ok(r) => ItemKind::Atomic(r.atomic_type()),
+                            Err(e) if e.is("XPTY0004") => {
+                                return Err(type_error(
+                                    format!(
+                                        "unary {} is not defined for {atomized}",
+                                        if minus { "minus" } else { "plus" }
+                                    ),
+                                    operand,
+                                )
+                                .with_cause(e));
+                            }
+                            Err(_) => ItemKind::Numeric,
+                        }
+                    }
+                    None => ItemKind::Numeric,
+                };
+                StaticType { item, min_one: atomized.min_one, max: Max::One }
+            }
+            IrKind::If { condition, then_branch, else_branch } => {
+                self.visit(condition, focus)?;
+                self.visit(then_branch, focus)?;
+                self.visit(else_branch, focus)?;
+                then_branch.ty.union(&else_branch.ty)
+            }
+            IrKind::For { slot, input, body } => {
+                let slot = *slot;
+                self.visit(input, focus)?;
+                self.set_variable(slot, StaticType::one(input.ty.item.clone()));
+                self.visit(body, focus)?;
+                input.ty.repeat(&body.ty)
+            }
+            IrKind::Let { slot, value, body } => {
+                let slot = *slot;
+                self.visit(value, focus)?;
+                self.set_variable(slot, value.ty.clone());
+                self.visit(body, focus)?;
+                body.ty.clone()
+            }
+            IrKind::Quantified { slot, input, body, .. } => {
+                let slot = *slot;
+                self.visit(input, focus)?;
+                self.set_variable(slot, StaticType::one(input.ty.item.clone()));
+                self.visit(body, focus)?;
+                StaticType::boolean()
+            }
+            IrKind::InstanceOf { expr, .. } => {
+                self.visit(expr, focus)?;
+                StaticType::boolean()
+            }
+            IrKind::TreatAs { expr, ty } => {
+                self.visit(expr, focus)?;
+                StaticType::of_sequence_type(ty)
+            }
+            IrKind::Cast { expr, target, optional } => {
+                let (target, optional) = (*target, *optional);
+                self.visit(expr, focus)?;
+                check_cast(expr, target, optional)?;
+                let item = match target {
+                    CastTarget::Atomic(t) => ItemKind::Atomic(t),
+                    CastTarget::Numeric => ItemKind::Numeric,
+                    CastTarget::Error => ItemKind::Nothing,
+                    CastTarget::List(t) => return Ok(StaticType::many(ItemKind::Atomic(t))),
+                };
+                if optional && !expr.ty.min_one { StaticType::optional(item) } else { StaticType::one(item) }
+            }
+            IrKind::Castable { expr, .. } => {
+                self.visit(expr, focus)?;
+                StaticType::boolean()
+            }
+        })
+    }
+
+    fn set_variable(&mut self, slot: usize, ty: StaticType) {
+        if slot >= self.variables.len() {
+            self.variables.resize(slot + 1, StaticType::any());
+        }
+        self.variables[slot] = ty;
+    }
+}
+
+/// Function conversion rules applied to a sample of the argument's exact
+/// type: if conversion fails with XPTY0004, every value of that type fails.
+fn check_argument(
+    arg: &Ir,
+    param: &pegnix_xdm::types::SequenceType,
+    name: &pegnix_xdm::QName,
+    index: usize,
+) -> Result<()> {
+    let required = matches!(param.occurrence, Occurrence::One | Occurrence::OneOrMore) && param.item.is_some();
+    let fail = |detail: String| {
+        Err(Error::new("XPTY0004", format!("argument {} of {name}: {detail}", index + 1)).with_span(arg.span))
+    };
+    if required && arg.ty.max == Max::Zero {
+        return fail(format!("expected {param}, got an empty sequence"));
+    }
+    if !arg.ty.min_one {
+        return Ok(());
+    }
+    let expects_nodes = matches!(param.item, Some(pegnix_xdm::types::ItemType::Kind(_)));
+    if expects_nodes && is_atomic_kind(&arg.ty.item) {
+        return fail(format!("expected {param}, got {}", arg.ty));
+    }
+    if let Some(sample) = concrete_atomic(&arg.ty).and_then(sample_sequence) {
+        if let Err(e) = convert_argument(sample, param) {
+            if e.is("XPTY0004") {
+                return fail(format!("expected {param}, got {}", arg.ty));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Comparisons between values of exactly known, incomparable types.
+fn check_comparison(op: ComparisonOp, a: &Ir, b: &Ir, at: &Ir) -> Result<()> {
+    if !(a.ty.min_one && b.ty.min_one) {
+        return Ok(());
+    }
+    let (Some(x), Some(y)) = (concrete_atomic(&a.ty.atomized()), concrete_atomic(&b.ty.atomized())) else {
+        return Ok(());
+    };
+    let (Some(sx), Some(sy)) = (sample(x), sample(y)) else {
+        return Ok(());
+    };
+    match value_compare(&sx, &sy, op, 0) {
+        Err(e) if e.is("XPTY0004") => Err(type_error(
+            format!("values of type xs:{} and xs:{} cannot be compared with {op:?}", x.local_name(), y.local_name()),
+            at,
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The result type of an arithmetic expression, or a static type error
+/// when the operand types can never be combined.
+fn arithmetic_type(op: ArithmeticOp, a: &Ir, b: &Ir, at: &Ir) -> Result<StaticType> {
+    let (ta, tb) = (a.ty.atomized(), b.ty.atomized());
+    if ta.max == Max::Zero || tb.max == Max::Zero {
+        return Ok(StaticType::empty());
+    }
+    let min_one = ta.min_one && tb.min_one;
+    let item = match (concrete_atomic(&ta).and_then(sample), concrete_atomic(&tb).and_then(sample)) {
+        (Some(x), Some(y)) => match arithmetic(op, &x, &y, 0) {
+            Ok(r) => ItemKind::Atomic(r.atomic_type()),
+            Err(e) if e.is("XPTY0004") && min_one => {
+                return Err(type_error(
+                    format!(
+                        "operator '{}' is not defined for xs:{} and xs:{}",
+                        op.symbol(),
+                        x.atomic_type().local_name(),
+                        y.atomic_type().local_name()
+                    ),
+                    at,
+                ));
+            }
+            Err(_) => ItemKind::AnyAtomic,
+        },
+        _ if matches!(ta.item, ItemKind::Numeric | ItemKind::Atomic(_))
+            && matches!(tb.item, ItemKind::Numeric | ItemKind::Atomic(_)) =>
+        {
+            let numeric =
+                |k: &ItemKind| matches!(k, ItemKind::Numeric) || matches!(k, ItemKind::Atomic(t) if t.is_numeric());
+            if numeric(&ta.item) && numeric(&tb.item) { ItemKind::Numeric } else { ItemKind::AnyAtomic }
+        }
+        _ => ItemKind::AnyAtomic,
+    };
+    Ok(StaticType { item, min_one, max: Max::One })
+}
+
+/// Casts that necessarily fail: a statically empty operand without `?`,
+/// or an exactly known type that is never castable to the target.
+fn check_cast(expr: &Ir, target: CastTarget, optional: bool) -> Result<()> {
+    if !optional && expr.ty.max == Max::Zero {
+        return Err(type_error("cannot cast an empty sequence (use '?' to allow it)", expr));
+    }
+    let CastTarget::Atomic(target) = target else {
+        return Ok(());
+    };
+    if !expr.ty.min_one {
+        return Ok(());
+    }
+    let atomized = expr.ty.atomized();
+    let Some(source) = concrete_atomic(&atomized) else {
+        return Ok(());
+    };
+    // Casting a string to xs:QName depends on the value and namespaces.
+    if target == AtomicType::QName {
+        return Ok(());
+    }
+    if let Some(v) = sample(source) {
+        if let Err(e) = cast(&v, target) {
+            if e.is("XPTY0004") {
+                return Err(type_error(
+                    format!(
+                        "a value of type xs:{} can never be cast to xs:{}",
+                        source.local_name(),
+                        target.local_name()
+                    ),
+                    expr,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rewrites `E/descendant-or-self::node()/child::T[P]` (the expansion of
+/// `E//T[P]`) to `E/descendant::T[P]` when no predicate depends on position.
+/// With a positional predicate such as `[1]` positions are relative to each
+/// parent's children, so `//book[1]` is not `/descendant::book[1]`.
+fn rewrite_descendant(lhs: &mut Box<Ir>, rhs: &mut Box<Ir>) {
+    let child_step = matches!(&rhs.kind, IrKind::Step { axis: Axis::Child, predicates, .. }
+        if predicates.iter().all(position_independent));
+    let inner_is_descendant_or_self = matches!(&lhs.kind, IrKind::Path { rhs: inner, .. }
+        if matches!(&inner.kind, IrKind::Step { axis: Axis::DescendantOrSelf, test: NodeTest::Kind(KindTest::AnyNode), predicates } if predicates.is_empty()));
+    if !(child_step && inner_is_descendant_or_self) {
+        return;
+    }
+    let placeholder = Ir::new(IrKind::ContextItem, lhs.span);
+    let IrKind::Path { lhs: outer, .. } = std::mem::replace(&mut lhs.kind, placeholder.kind) else {
+        return;
+    };
+    *lhs = outer;
+    if let IrKind::Step { axis, .. } = &mut rhs.kind {
+        *axis = Axis::Descendant;
+    }
+}

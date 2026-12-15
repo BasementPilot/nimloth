@@ -13,6 +13,7 @@ use pegnix_xdm::node::Axis;
 use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{Sequence, Span};
 
+use super::types::StaticType;
 use crate::ast::{CastTarget, NodeTest};
 
 /// A compiled expression node.
@@ -20,6 +21,8 @@ use crate::ast::{CastTarget, NodeTest};
 pub(crate) struct Ir {
     pub kind: IrKind,
     pub span: Span,
+    /// The inferred static type (filled in by the inference pass).
+    pub ty: StaticType,
 }
 
 /// Node comparison operators.
@@ -73,7 +76,7 @@ pub(crate) enum IrKind {
 
 impl Ir {
     pub fn new(kind: IrKind, span: Span) -> Self {
-        Self { kind, span }
+        Self { kind, span, ty: StaticType::any() }
     }
 
     /// The direct children, used by generic passes (folding, explain).

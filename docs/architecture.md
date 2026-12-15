@@ -56,10 +56,13 @@ behind a checked API so it can become arbitrary precision without API change.
    external variables to indices, function calls to `Arc<FunctionDefinition>`,
    `xs:T(...)` to casts, XPST0008/XPST0017 checks, unimplemented spec
    functions to PGNX0002, constant folding (`compile/fold.rs`) that keeps the
-   subexpression if folding raises an error, and the `E//T[P]` →
-   `E/descendant::T[P]` rewrite when no predicate depends on position.
-4. `CompiledExpression` — immutable, `Send + Sync`, reusable.
-5. `eval::Evaluator` — explicit `Focus` parameter, slot vector for locals,
+   subexpression if folding raises an error.
+4. `compile::infer` — static type inference (focus and variable types),
+   static reporting of necessarily failing type errors (sample values run
+   through the real operators), and the `E//T[P]` → `E/descendant::T[P]`
+   rewrite for predicates whose type can never be numeric.
+5. `CompiledExpression` — immutable, `Send + Sync`, reusable.
+6. `eval::Evaluator` — explicit `Focus` parameter, slot vector for locals,
    depth and size limits; functions receive a `FunctionContext` view.
 
 Axis steps collect nodes in axis order, apply predicates (so reverse-axis

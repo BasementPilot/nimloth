@@ -67,6 +67,18 @@ as pass or fail.
 | Namespaces in XML | Namespace constraints | Done | xml tests | — |
 | Serialization | XML output | Basic | xml tests | No parameters, no other methods |
 
+## Static analysis
+
+Pegnix does not implement the optional Static Typing Feature (QT3 tests that
+depend on `staticTyping` are not applicable). It does infer a static type for
+every subexpression and, as permitted by XPath 3.1 §2.3.1, reports a type
+error (`XPTY0004`, `XPTY0019`, `XPTY0020`) during static analysis when an
+expression, if evaluated, would *necessarily* raise it — even when that
+subexpression might not be evaluated (for example in one branch of an `if`).
+The check applies the runtime operation to sample values of the exactly
+known operand types, so it never reports an error the runtime would not.
+Dynamic errors (such as division by zero) are never raised statically.
+
 ## Implementation-defined and implementation-dependent choices
 
 - `xs:integer`: arbitrary precision up to 2^20 bits (about 315,000 decimal
