@@ -166,6 +166,7 @@ fn limits_are_not_swallowed() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs threads")]
 fn cancellation() {
     let endless = "count(for $a in 1 to 1000000000, $b in 1 to 1000000000 return ())";
     let expression = XPath::compile(endless).unwrap();
@@ -388,6 +389,7 @@ fn documents_parsed_by_functions_count() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a temporary directory")]
 fn files_read_by_functions_count() {
     let directory = std::env::temp_dir().join(format!("pegnix-steps-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -503,6 +505,7 @@ fn one_budget_for_everything() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs threads")]
 fn compiling_can_be_cancelled_from_another_thread() {
     let token = CancellationToken::new();
     let timer = token.clone();

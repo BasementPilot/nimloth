@@ -325,6 +325,24 @@ fn locations_are_not_followed_unasked() {
 }
 
 #[test]
+fn locations_with_dots_are_the_same() {
+    let main =
+        format!("<xs:schema {XS}><xs:include schemaLocation='b.xsd'/><xs:element name='a' type='t'/></xs:schema>");
+    let other = format!(
+        "<xs:schema {XS}><xs:include schemaLocation='./main.xsd'/><xs:simpleType name='t'><xs:restriction base='xs:int'/></xs:simpleType></xs:schema>"
+    );
+    for start in ["http://x/", "file:///x/"] {
+        let (main, other) = (main.clone(), other.clone());
+        let given = at(&format!("{start}c/../main.xsd"), &main);
+        let schema = Schema::builder().schema(&given).resolver(move |uri| {
+            let text = if uri.ends_with("/main.xsd") { &main } else { &other };
+            Some(Ok(at(uri, text)))
+        });
+        ok(&schema.build().unwrap(), "<a>1</a>");
+    }
+}
+
+#[test]
 fn repeated_locations_are_read_once() {
     let count = std::rc::Rc::new(std::cell::Cell::new(0));
     let calls = std::rc::Rc::clone(&count);

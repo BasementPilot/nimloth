@@ -354,6 +354,8 @@ fn run_all(options: &Options) -> Result<(Vec<TestResult>, Vec<String>), String> 
             let _ = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, work);
         }
     });
+    // What is left if no thread could start.
+    work();
     let (mut results, errors) = collected.into_inner().map_err(|_| "a worker failed".to_owned())?;
     results.sort_by(|a, b| (&a.set, &a.name).cmp(&(&b.set, &b.name)));
     Ok((results, errors))

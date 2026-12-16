@@ -9,9 +9,11 @@ use pegnix_xdm::{Error, Item, Result, Sequence, WorkBudget};
 pub struct EvaluationLimits {
     /// Maximum nesting depth of expression evaluation.
     pub max_depth: usize,
-    /// Maximum number of items in a materialized sequence.
+    /// Maximum number of items in a materialized sequence: 50,000,000 by
+    /// default, 10,000,000 where addresses have 32 bits.
     pub max_sequence_length: usize,
-    /// Maximum length (in bytes) of a constructed string.
+    /// Maximum length (in bytes) of a constructed string: 1 GiB by default,
+    /// 256 MiB where addresses have 32 bits.
     pub max_string_length: usize,
     /// Maximum stack growth (in bytes) allowed for evaluating one
     /// expression; deeper recursion raises `err:XPDY0130`.
@@ -21,12 +23,16 @@ pub struct EvaluationLimits {
     pub max_steps: u64,
 }
 
+/// Whether addresses have 32 bits. A buffer must be shorter than 2 GiB then,
+/// also when it doubles to grow, or the program would end.
+const SMALL_MEMORY: bool = usize::BITS <= 32;
+
 impl Default for EvaluationLimits {
     fn default() -> Self {
         Self {
             max_depth: 512,
-            max_sequence_length: 50_000_000,
-            max_string_length: 1 << 30,
+            max_sequence_length: if SMALL_MEMORY { 10_000_000 } else { 50_000_000 },
+            max_string_length: if SMALL_MEMORY { 1 << 28 } else { 1 << 30 },
             max_stack_bytes: pegnix_xdm::stack::DEFAULT_STACK_BUDGET,
             max_steps: u64::MAX,
         }

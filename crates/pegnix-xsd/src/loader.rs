@@ -435,24 +435,24 @@ impl<'a> Loader<'a> {
     /// several locations lead to the same file, so one that only differs
     /// in case and has the same content counts as the same.
     fn identity(&mut self, document: &Document) -> Result<Option<String>> {
-        let Some(uri) = document.document_uri() else { return Ok(None) };
+        let Some(uri) = location(document) else { return Ok(None) };
         if !uri.starts_with("file:") {
-            return Ok(Some(uri.to_owned()));
+            return Ok(Some(uri));
         }
         let known = self.files.entry(uri.to_ascii_lowercase()).or_default();
         let same = |d: &&Document| {
-            d.document_uri() == Some(uri)
+            location(d).as_ref() == Some(&uri)
                 || (d.node_count() == document.node_count()
                     && serialize_node(&d.root()) == serialize_node(&document.root()))
         };
-        if known.iter().any(|d| d.document_uri() != Some(uri)) {
+        if known.iter().any(|d| location(d).as_ref() != Some(&uri)) {
             self.budget.spend_items(known.len().saturating_mul(document.node_count()))?;
         }
-        if let Some(uri) = known.iter().find(same).and_then(Document::document_uri) {
-            return Ok(Some(uri.to_owned()));
+        if let Some(uri) = known.iter().find(same).and_then(location) {
+            return Ok(Some(uri));
         }
         known.push(document.clone());
-        Ok(Some(uri.to_owned()))
+        Ok(Some(uri))
     }
 
     fn define(
@@ -703,6 +703,13 @@ fn located(element: &Node) -> Result<Vec<(Option<String>, String)>> {
     Ok(out)
 }
 
+/// The URI of a document without `.` and `..`: `a/../b.xsd`, which a host can
+/// name, and `b.xsd`, which another document refers to, are the same.
+fn location(document: &Document) -> Option<String> {
+    let uri = document.document_uri()?;
+    Some(uri::resolve(uri, uri).unwrap_or_else(|| uri.to_owned()))
+}
+
 /// Whether two nodes are the same definition: the same node, or the same
 /// place in two copies of the same document (a document that is included
 /// along different paths, or rebuilt by conditional inclusion).
@@ -710,6 +717,6 @@ fn same_definition(a: &Node, b: &Node) -> bool {
     a == b
         || (a.identity().1 == b.identity().1
             && a.document().document_uri().is_some()
-            && a.document().document_uri() == b.document().document_uri()
+            && location(a.document()) == location(b.document())
             && a.document().node_count() == b.document().node_count())
 }

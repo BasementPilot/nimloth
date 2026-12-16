@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use pegnix::xslt::{Stylesheet, Transformation};
 use pegnix::{Document, ErrorCategory, EvaluationLimits, Node, Resources};
 
-use crate::{CURRENT, Rng, mutate, watch};
+use crate::{CURRENT, Rng, mutate, start_watch};
 
 /// Declarations that the stylesheets are made of.
 const DECLARATIONS: &[&str] = &[
@@ -194,7 +194,7 @@ impl Setting {
 }
 
 pub fn run(iterations: usize, seed: u64) -> usize {
-    std::thread::spawn(watch);
+    start_watch();
     std::panic::set_hook(Box::new(|_| {}));
     let Some(setting) = setting() else {
         println!("cannot set up the check of stylesheets");

@@ -198,6 +198,7 @@ fn namespace_nodes_and_nodes_without_parent() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs threads")]
 fn contexts_can_be_shared() {
     // One expression in several threads.
     let expression = Arc::new(XPath::compile("sum(1 to 100)").unwrap());

@@ -431,6 +431,7 @@ fn limits() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs paths of the host")]
 fn files() {
     let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("entities");
     let inner = directory.join("inner space");

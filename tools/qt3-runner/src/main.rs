@@ -506,8 +506,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let worker = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(move || run(options));
-    match worker.map(|h| h.join()) {
+    let result = if cfg!(target_family = "wasm") {
+        // There are no threads (see tools/wasm/README.md).
+        Ok(Ok(run(options)))
+    } else {
+        let worker = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(move || run(options));
+        worker.map(|h| h.join())
+    };
+    match result {
         Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
         Ok(Ok(Err(e))) => {
             eprintln!("qt3-runner: {e}");

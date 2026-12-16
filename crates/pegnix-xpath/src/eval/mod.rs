@@ -251,7 +251,10 @@ impl<'a> Evaluator<'a> {
     /// Counts a level of nesting, which the caller takes back.
     fn enter(&mut self, ir: &Ir) -> Result<()> {
         if self.depth >= self.env.limits.max_depth || self.guard.exhausted() {
-            let message = format!("evaluation depth exceeds {}", self.env.limits.max_depth);
+            let message = match self.guard.exhausted() {
+                true => "the evaluation is nested too deeply for its stack".to_owned(),
+                false => format!("evaluation depth exceeds {}", self.env.limits.max_depth),
+            };
             return Err(Error::dynamic_limit(message).with_span(ir.span));
         }
         self.depth += 1;

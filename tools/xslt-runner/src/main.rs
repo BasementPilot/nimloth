@@ -446,21 +446,23 @@ fn run(options: &Options) -> Result<(), String> {
         .collect();
     let next = AtomicUsize::new(0);
     let reports: Mutex<Vec<(usize, Result<Report, String>)>> = Mutex::new(Vec::new());
+    let work = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(file) = files.get(index) else { break };
+            let report = run_test_set(file, options);
+            if let Ok(mut reports) = reports.lock() {
+                reports.push((index, report));
+            }
+        }
+    };
     std::thread::scope(|scope| {
         for _ in 0..options.threads.max(1) {
-            let worker = std::thread::Builder::new().stack_size(64 << 20);
-            let _ = worker.spawn_scoped(scope, || {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(file) = files.get(index) else { break };
-                    let report = run_test_set(file, options);
-                    if let Ok(mut reports) = reports.lock() {
-                        reports.push((index, report));
-                    }
-                }
-            });
+            let _ = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, work);
         }
     });
+    // What is left if no thread could start.
+    work();
     let mut reports = reports.into_inner().map_err(|e| e.to_string())?;
     reports.sort_by_key(|(index, _)| *index);
     let mut grand = Totals::default();

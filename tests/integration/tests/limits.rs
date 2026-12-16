@@ -36,6 +36,7 @@ fn moderate_chains_still_work() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs threads")]
 fn stack_budget_can_be_raised() {
     let deep = format!("{}1{}", "(".repeat(150), ")".repeat(150));
     let result = std::thread::Builder::new()

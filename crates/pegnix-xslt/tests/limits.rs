@@ -27,6 +27,7 @@ fn endless_recursion() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a large stack")]
 fn deep_recursion_works() {
     gives(
         "<xsl:template match='/' name='t'><xsl:param name='n' select='20000'/><xsl:if test='$n gt 0'><xsl:call-template name='t'><xsl:with-param name='n' select='$n - 1'/></xsl:call-template></xsl:if><xsl:if test='$n = 0'>end</xsl:if></xsl:template>",
@@ -71,6 +72,7 @@ fn cancelling() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs a large stack")]
 fn deep_stylesheets_and_sources() {
     let deep = |n: usize| {
         format!("<xsl:template match='/'>{}{}</xsl:template>", "<xsl:if test='1'>".repeat(n), "</xsl:if>".repeat(n))
@@ -93,6 +95,7 @@ fn deep_stylesheets_and_sources() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs threads")]
 fn many_threads_share_a_stylesheet() {
     let sheet = compile("<xsl:template match='/'>{sum(//n)}</xsl:template>").unwrap();
     let source = document("in.xml", "<r><n>1</n><n>2</n></r>");

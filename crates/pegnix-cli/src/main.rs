@@ -100,14 +100,25 @@ fn run(arguments: Vec<String>) -> Status {
     }
 }
 
+/// Whether the platform can start threads: WebAssembly cannot.
+pub(crate) const HAS_THREADS: bool = !cfg!(target_family = "wasm");
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // Evaluate on a thread with a generous stack: deeply nested expressions
     // recurse in the compiler and evaluator.
-    let worker = std::thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(move || run(arguments));
-    let status = match worker.map(|h| h.join()) {
-        Ok(Ok(status)) => status,
-        _ => Status::ExpressionError,
+    let status = if HAS_THREADS {
+        let worker = std::thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(move || run(arguments));
+        match worker.map(|h| h.join()) {
+            Ok(Ok(status)) => status,
+            Ok(Err(_)) => Status::ExpressionError,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "pegnix: cannot start a thread: {e}");
+                Status::ExpressionError
+            }
+        }
+    } else {
+        run(arguments)
     };
     ExitCode::from(status as u8)
 }

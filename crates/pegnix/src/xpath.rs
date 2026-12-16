@@ -330,7 +330,7 @@ impl Evaluation<'_> {
     /// Lets `token` cancel the evaluation from another thread, which then
     /// fails with `pgnx:PGNX0008`.
     ///
-    /// ```
+    /// ```ignore-wasm32
     /// use pegnix::{CancellationToken, XPath};
     /// use std::time::Duration;
     ///

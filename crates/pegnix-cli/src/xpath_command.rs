@@ -50,7 +50,7 @@ EXIT STATUS:
 
 /// Stack budget for compilation and evaluation: a quarter of the worker
 /// thread's stack.
-const STACK_BUDGET: usize = 64 * 1024 * 1024;
+const STACK_BUDGET: usize = if crate::HAS_THREADS { 64 * 1024 * 1024 } else { 512 * 1024 };
 
 const SPECS: &[Spec] = &[
     Spec { name: "--namespace", aliases: &["-n"], takes_value: true },

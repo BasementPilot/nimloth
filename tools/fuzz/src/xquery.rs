@@ -9,7 +9,7 @@ use pegnix::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
 use pegnix::xslt::TransformFunction;
 use pegnix::{Document, Error, ErrorCategory, EvaluationLimits, Node, Resources};
 
-use crate::{CURRENT, Rng, mutate, watch};
+use crate::{CURRENT, Rng, mutate, start_watch};
 
 /// Declarations that the prologs are made of. Together they are valid.
 const DECLARATIONS: &[&str] = &[
@@ -224,7 +224,7 @@ impl Setting {
 }
 
 pub fn run(iterations: usize, seed: u64) -> usize {
-    std::thread::spawn(watch);
+    start_watch();
     std::panic::set_hook(Box::new(|_| {}));
     let Some(setting) = setting() else {
         println!("cannot set up the check of queries");
@@ -332,7 +332,7 @@ const OPERATIONS: &[&str] = &[
     "typeswitch ($d//*) case element(f)* return 1 default return 3",
     "try { $d//zz, error() } catch * { $err:code }",
     "try { error(xs:QName('local:e'), $s, $n) } catch * { $err:value }",
-    "local:deep(500)",
+    "local:deep(50)",
     "local:copy($d/*/*[1])",
     "local:typed($n)",
     "validate lax { $d }",

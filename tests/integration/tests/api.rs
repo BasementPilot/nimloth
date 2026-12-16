@@ -16,6 +16,7 @@ fn compiled_expressions_and_documents_are_thread_safe() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs threads")]
 fn one_expression_many_threads() {
     let expression = Arc::new(XPath::compile("sum(//n)").unwrap());
     let handles: Vec<_> = (1..=8)

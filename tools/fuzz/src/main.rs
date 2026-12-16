@@ -417,7 +417,7 @@ fn main() {
     let mut args = first.filter(|_| only.is_none()).into_iter().chain(args);
     let iterations: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(200_000);
     let seed: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0x5EED_1234_ABCD);
-    let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(move || match only.as_deref() {
+    let work = move || match only.as_deref() {
         Some("schema") => schema::run(iterations, seed),
         Some("xslt") => xslt::run(iterations, seed),
         Some(_) => xquery::run(iterations, seed),
@@ -425,8 +425,13 @@ fn main() {
             let part = iterations / 10;
             run(iterations, seed) + schema::run(part, seed) + xslt::run(part, seed) + xquery::run(part, seed)
         }
-    });
-    match worker.map(|h| h.join()) {
+    };
+    let result = if HAS_THREADS {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(work).map(|h| h.join())
+    } else {
+        Ok(Ok(work()))
+    };
+    match result {
         Ok(Ok(0)) => println!("no problems found"),
         Ok(Ok(n)) => {
             println!("{n} problem(s) found");
@@ -438,6 +443,9 @@ fn main() {
         }
     }
 }
+
+/// Whether programs can start threads: not as WebAssembly (tools/wasm/README.md).
+const HAS_THREADS: bool = !cfg!(target_family = "wasm");
 
 /// Expressions such as `for $x in 1 to 10000000000000000000 return ()` need a
 /// limit of steps to end.
@@ -478,6 +486,13 @@ fn check_budget(work: impl Fn(&WorkBudget) -> Result<String, Error>, position: u
 /// The input that is being worked on, and since when.
 static CURRENT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 
+/// Watches the inputs, if there are threads.
+fn start_watch() {
+    if HAS_THREADS {
+        std::thread::spawn(watch);
+    }
+}
+
 /// Ends the program with a report if an input takes far too long.
 fn watch() {
     loop {
@@ -493,7 +508,7 @@ fn watch() {
 }
 
 fn run(iterations: usize, seed: u64) -> usize {
-    std::thread::spawn(watch);
+    start_watch();
     std::panic::set_hook(Box::new(|_| {}));
     let mut rng = Rng(seed);
     let mut problems = 0;

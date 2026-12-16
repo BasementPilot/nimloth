@@ -167,6 +167,7 @@ fn node_functions() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs paths of the host")]
 fn base_and_document_uris() {
     let doc = fixture("books.xml");
     let uri = eval(&doc, "document-uri(/)").unwrap();
