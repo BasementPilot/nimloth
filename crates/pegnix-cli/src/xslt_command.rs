@@ -57,6 +57,9 @@ OPTIONS:
                                  is written as it is, so that the result may not
                                  be well-formed. Without this option the
                                  attribute is ignored, with a warning
+        --check-streamability    Fail if something is not streamable that the
+                                 stylesheet declares to be (XTSE3430). Documents
+                                 are read into memory in any case
         --assertions             Check xsl:assert, which is ignored otherwise
         --max-steps N            Give up if reading a document, compiling or
                                  transforming takes more than N steps (by
@@ -91,6 +94,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--unescaped", aliases: &[], takes_value: false },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--xml-version", aliases: &[], takes_value: true },
+    Spec { name: "--check-streamability", aliases: &[], takes_value: false },
     Spec { name: "--assertions", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
@@ -228,7 +232,8 @@ fn transform(
     let mut builder = Stylesheet::builder()
         .max_steps(max_steps)
         .xml_version(version)
-        .allow_unescaped_output(given.has("--unescaped"));
+        .allow_unescaped_output(given.has("--unescaped"))
+        .check_streamability(given.has("--check-streamability"));
     let mut transformer = TransformFunction::new();
     let modules = ParseOptions { line_numbers: true, xinclude: false, ..parsing.clone() };
     for path in given.all("--package") {

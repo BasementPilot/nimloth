@@ -75,6 +75,7 @@ pub struct StylesheetBuilder {
     base_uri: Option<String>,
     xml_version: XmlVersion,
     unescaped_output: bool,
+    check_streamability: bool,
     pub(crate) lowest_packages: bool,
 }
 
@@ -155,6 +156,37 @@ impl StylesheetBuilder {
     #[must_use]
     pub fn allow_unescaped_output(mut self, allow: bool) -> Self {
         self.unescaped_output = allow;
+        self
+    }
+
+    /// Whether template rules, functions, accumulators and other constructs
+    /// that are declared to be streamable must follow the rules for it in
+    /// section 19 of XSLT 3.0. If they do not, compiling fails with the error
+    /// `XTSE3430`. The default is `false`.
+    ///
+    /// This is for stylesheets that other processors are to run. Documents
+    /// are always read into memory here, so that the result is the same for
+    /// constructs that are not streamable.
+    ///
+    /// ```
+    /// use pegnix_xslt::Stylesheet;
+    ///
+    /// let module = pegnix_xml::parse_str(
+    ///     "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'
+    ///          expand-text='yes'>
+    ///        <xsl:mode streamable='yes'/>
+    ///        <xsl:template match='/'>{sum(//price)} {max(//price)}</xsl:template>
+    ///      </xsl:stylesheet>",
+    ///     &Default::default(),
+    /// )?;
+    /// assert!(Stylesheet::builder().compile(&module.root()).is_ok());
+    /// let result = Stylesheet::builder().check_streamability(true).compile(&module.root());
+    /// assert!(result.is_err_and(|e| e.is("XTSE3430")));
+    /// # Ok::<(), pegnix_xdm::Error>(())
+    /// ```
+    #[must_use]
+    pub fn check_streamability(mut self, check: bool) -> Self {
+        self.check_streamability = check;
         self
     }
 
@@ -267,6 +299,7 @@ impl StylesheetBuilder {
             base: self.base_uri.as_deref(),
             xml_version: self.xml_version,
             unescaped_output: self.unescaped_output,
+            check_streamability: self.check_streamability,
             lowest_packages: self.lowest_packages,
             guard: StackGuard::new(stack),
             warnings: Vec::new(),

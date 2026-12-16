@@ -21,7 +21,6 @@ fn feature(value: &str, streaming: bool) -> Option<bool> {
         | "XML_1.1"
         | "XPath_3.1"
         | "XSD_1.1"
-        | "streaming-fallback"
         | "xsl-stylesheet-processing-instruction" => true,
         "streaming" => streaming,
         "xquery_invocation" => false,
@@ -124,6 +123,8 @@ pub struct Choices {
     pub xml_11: bool,
     /// `xsl:assert` is checked.
     pub assertions: bool,
+    /// Constructs need not be streamable that are declared to be.
+    pub streaming_fallback: bool,
 }
 
 /// Whether the host has the choice about a dependency.
@@ -131,7 +132,10 @@ fn is_choice(dependency: &Node) -> bool {
     let value = attr(dependency, "value").unwrap_or_default();
     match local_name(dependency).as_str() {
         // Documents can always be XML 1.1, so tests without it do not apply.
-        "feature" => value == "disabling_output_escaping" || value == "XML_1.1" && is_wanted(dependency),
+        "feature" => {
+            matches!(value.as_str(), "disabling_output_escaping" | "streaming-fallback")
+                || value == "XML_1.1" && is_wanted(dependency)
+        }
         "package_version_resolution" => matches!(value.as_str(), "highest_version" | "lowest_version"),
         "default_html_version" => matches!(value.as_str(), "4" | "5"),
         "enable_assertions" => true,
@@ -151,6 +155,7 @@ impl Choices {
             match attr(&dependency, "value").as_deref() {
                 Some("disabling_output_escaping") => self.unescaped_output = wanted,
                 Some("XML_1.1") => self.xml_11 = true,
+                Some("streaming-fallback") => self.streaming_fallback = wanted,
                 Some(value @ ("highest_version" | "lowest_version")) => {
                     self.lowest_packages = (value == "lowest_version") == wanted;
                 }

@@ -513,6 +513,7 @@ impl Session {
         }
         builder = builder
             .allow_unescaped_output(options.flag("unescapedOutput")?.unwrap_or(false))
+            .check_streamability(options.flag("checkStreamability")?.unwrap_or(false))
             .prefer_lowest_package_versions(options.flag("lowestPackageVersions")?.unwrap_or(false));
         for package in options.list("packages")? {
             builder = builder.package(self.node(package, "packages", &others)?);

@@ -628,6 +628,36 @@ pub(crate) struct Function {
     pub cache: bool,
     /// `None` for `maybe`.
     pub new_each_time: Option<bool>,
+    pub streamability: Streamability,
+}
+
+/// The streamability category of a function (§19.8.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Streamability {
+    #[default]
+    Unclassified,
+    Absorbing,
+    Inspection,
+    Filter,
+    ShallowDescent,
+    DeepDescent,
+    Ascent,
+}
+
+impl Streamability {
+    /// Reads the attribute `streamability`. Categories in a namespace that
+    /// are not known are the same as none.
+    pub fn parse(name: Option<&str>) -> Self {
+        match name.unwrap_or_default().trim() {
+            "absorbing" => Self::Absorbing,
+            "inspection" => Self::Inspection,
+            "filter" => Self::Filter,
+            "shallow-descent" => Self::ShallowDescent,
+            "deep-descent" => Self::DeepDescent,
+            "ascent" => Self::Ascent,
+            _ => Self::Unclassified,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

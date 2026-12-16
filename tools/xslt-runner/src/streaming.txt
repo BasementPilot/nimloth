@@ -1,7 +1,6 @@
 # Failures of tests for the streaming feature with a known reason, when they
-# are run in memory (--streaming), in the format of deviations.txt. Tests that
-# expect XTSE3430 are not listed: Pegnix does not check whether a stylesheet is
-# streamable, and the runner says so.
+# are run in memory (--streaming), in the format of deviations.txt. With this
+# option, the runner also has the rules for streamable constructs checked.
 
 = The expected result has other whitespace than the stylesheet produces; the suite was recorded with a comparison that ignores it.
 stream-210
@@ -60,3 +59,6 @@ si-copy-of-117
 = XPath 3.1 [ERR XQDY0137]: the code for duplicate keys in a map constructor. XTDE3365 is that of xsl:map, and of map constructors for processors with XPath 3.0.
 si-fork-814
 sx-MapExpr-007
+
+= XSLT 3.0 §19.8.4.19: xsl:sort is permitted in a group that is a child of xsl:fork. The description of the test asks whether this should be an error.
+si-fork-953

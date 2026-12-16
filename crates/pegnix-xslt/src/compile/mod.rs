@@ -7,6 +7,7 @@ mod declarations;
 mod instructions;
 pub(crate) mod packages;
 mod pattern;
+mod stream;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -50,6 +51,9 @@ pub(crate) struct Shared<'a> {
     pub xml_version: XmlVersion,
     /// Whether `disable-output-escaping` has an effect.
     pub unescaped_output: bool,
+    /// Whether it is an error if something is not streamable that is
+    /// declared to be.
+    pub check_streamability: bool,
     /// Whether the lowest version of a package is chosen.
     pub lowest_packages: bool,
     pub warnings: Vec<String>,

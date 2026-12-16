@@ -188,6 +188,11 @@ fn choices_of_the_host() {
     );
     files.gives("xslt --unescaped --html-version 4.01 --language fr-CA raw.xsl in.xml", "<html><fr-CA</html>");
     assert_eq!(files.run("xslt --language ? raw.xsl in.xml").0, 2);
+    let twice = "<xsl:mode streamable='yes'/><xsl:template match='/'>{count(//a), count(//b)}</xsl:template>";
+    std::fs::write(files.0.join("twice.xsl"), sheet(twice)).unwrap();
+    assert_eq!(files.run("xslt twice.xsl in.xml").0, 0);
+    let (status, _, errors) = files.run("xslt --check-streamability twice.xsl in.xml");
+    assert_eq!((status, errors.contains("XTSE3430")), (1, true), "{errors}");
     assert_eq!(files.run("xquery --language de -q default-language()").1, "de");
     assert_eq!(files.run("xpath --language de default-language()").1.trim(), "de");
 }

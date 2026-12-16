@@ -115,6 +115,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] `xsl:evaluate`, `xsl:try`, result documents, all output methods
 - [x] `fn:transform`; facade (`pegnix::xslt`), `pegnix xslt`
 - [x] W3C XSLT 3.0 test suite (`tools/xslt-runner`), all failures explained; fuzzer
+- [x] Check of streamability on request (ADR 0030)
 - [ ] Streaming (optional feature; such stylesheets run in memory)
 
 ## Milestone 11 — XQuery 3.1

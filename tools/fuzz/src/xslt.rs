@@ -39,6 +39,10 @@ const DECLARATIONS: &[&str] = &[
     "<xsl:include href='urn:s'/>",
     "<xsl:import href='urn:s'/>",
     "<xsl:use-package name='urn:p' package-version='1.*'><xsl:accept component='*' names='*' visibility='private'/><xsl:override><xsl:function name='f:o'><xsl:sequence select='xsl:original()'/></xsl:function></xsl:override></xsl:use-package>",
+    "<xsl:mode name='s' streamable='yes' on-no-match='shallow-copy'/><xsl:template match='*[@n]' mode='s'><xsl:param name='p' select='@n'/><xsl:copy><xsl:apply-templates select='b' mode='#current'/></xsl:copy></xsl:template>",
+    "<xsl:template match='b' mode='s'><xsl:for-each-group select='*' group-adjacent='name()'><k>{current-group()/@n}</k></xsl:for-each-group><xsl:fork><xsl:sequence select='count(.//c)'/><xsl:sequence select='string(d)'/></xsl:fork></xsl:template>",
+    "<xsl:template match='j'><xsl:source-document href='urn:s' streamable='yes'><xsl:for-each select='*/*[@name]'>{f:s(.), head(*/@select), sum(current()/@n)}</xsl:for-each><xsl:iterate select='//x'><xsl:break select='1'/></xsl:iterate></xsl:source-document></xsl:template>",
+    "<xsl:function name='f:s' streamability='absorbing'><xsl:param name='a' as='node()*'/><xsl:sequence select='count($a//*[@*] | $a/self::*)'/></xsl:function><xsl:function name='f:t' streamability='shallow-descent'><xsl:param name='a' as='node()'/><xsl:sequence select='$a/*[position() lt 3]'/></xsl:function>",
     "<xsl:template match='b[2]'><u><xsl:text disable-output-escaping='yes'>&lt;x></xsl:text><xsl:try><xsl:value-of select='., \"&amp;\"' disable-output-escaping='yes'/><xsl:catch/></xsl:try>y</u></xsl:template>",
 ];
 
@@ -140,9 +144,9 @@ fn limits(max_steps: u64) -> EvaluationLimits {
 type Compiled = Result<Stylesheet, pegnix::Error>;
 
 impl Setting {
-    fn compile(&self, sheet: &Node, steps: u64) -> Compiled {
+    fn compile(&self, sheet: &Node, steps: u64, check_streamability: bool) -> Compiled {
         let builder = Stylesheet::builder().package(self.package.clone()).resources(Arc::clone(&self.resources));
-        let builder = builder.allow_unescaped_output(true);
+        let builder = builder.allow_unescaped_output(true).check_streamability(check_streamability);
         builder.max_steps(steps).compile(sheet)
     }
 
@@ -163,8 +167,15 @@ impl Setting {
         let Ok(sheet) = Document::parse(text) else { return Ok(false) };
         let sheet = sheet.root();
         let is_limit = |e: &pegnix::Error| e.category() == ErrorCategory::Limit;
-        let compiled = self.compile(&sheet, 1_000_000);
-        match (&compiled, self.compile(&sheet, position % 2_000)) {
+        let compiled = self.compile(&sheet, 1_000_000, false);
+        // Checking adds one error, and nothing else.
+        match (&compiled, self.compile(&sheet, 2_000_000, true)) {
+            (Ok(_), Err(e)) if e.is("XTSE3430") => {}
+            (Ok(_), Ok(_)) => {}
+            (Err(a), Err(b)) if is_limit(a) || a.to_string() == b.to_string() => {}
+            (a, b) => return Err(format!("{b:?} with the check of streamability instead of {a:?}")),
+        }
+        match (&compiled, self.compile(&sheet, position % 2_000, false)) {
             (_, Err(e)) if is_limit(&e) => {}
             (Ok(_), Ok(_)) => {}
             (Err(a), Err(b)) if a.to_string() == b.to_string() => {}
@@ -209,7 +220,7 @@ pub fn run(iterations: usize, seed: u64) -> usize {
         // As they are, all of them can be compiled with what they refer to.
         let others = DECLARATIONS.iter().enumerate().filter(|(j, _)| *j != i && ![24, 25].contains(j)).map(|(_, d)| *d);
         let sheet = Document::parse(&module(&format!("{declaration}{}", others.collect::<String>())));
-        let outcome = sheet.and_then(|s| setting.compile(&s.root(), u64::MAX));
+        let outcome = sheet.and_then(|s| setting.compile(&s.root(), u64::MAX, false));
         // Its variable is also in another one.
         if let (Err(e), false) = (outcome, i == 24) {
             println!("INVALID {e}: {declaration}");
@@ -332,7 +343,7 @@ pub fn expensive(steps: u64, allowed: Duration) -> usize {
     for operation in OPERATIONS {
         let function = format!("<xsl:function name='f:op'><xsl:param name='i'/>{operation}</xsl:function>");
         let compiled = Document::parse(&module(&format!("{HELPERS}{function}")))
-            .and_then(|sheet| setting.compile(&sheet.root(), u64::MAX));
+            .and_then(|sheet| setting.compile(&sheet.root(), u64::MAX, false));
         let compiled = match compiled {
             Ok(compiled) => compiled,
             Err(e) => {

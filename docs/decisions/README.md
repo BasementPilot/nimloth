@@ -31,3 +31,4 @@
 | [0027](0027-xinclude.md) | XInclude as a second step after parsing |
 | [0028](0028-sequences-and-arrays-share-memory.md) | Parts of sequences and versions of arrays share memory |
 | [0029](0029-indexes-for-comparisons.md) | Indexes for comparisons and steps |
+| [0030](0030-streamability-on-request.md) | Streamability is checked on request |

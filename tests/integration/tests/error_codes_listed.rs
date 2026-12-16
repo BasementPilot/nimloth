@@ -83,7 +83,6 @@ const NOT_RAISED: &[(&str, &str)] = &[
     ("XTDE3260", "replaced by FOJS0005 with XPath 3.1"),
     ("XTSE1650", "for processors that are not schema-aware"),
     ("XTSE1660", "for processors that are not schema-aware"),
-    ("XTSE3430", "optional for processors without the streaming feature (XSLT 3.0 §19)"),
     ("XTSE3540", "for processors without higher-order functions"),
 ];
 

@@ -109,7 +109,7 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
-| Streaming in XSLT | Stylesheets that ask for it work, but documents are held in memory; streamability is not checked | Yes, XSLT §27.5 | L1, L2 |
+| Streaming in XSLT | Stylesheets that ask for it work, but documents are held in memory. Whether a stylesheet is streamable is checked on request (`StylesheetBuilder::check_streamability`, ADR 0030) | Yes, XSLT §27.5 | L2 |
 | `disable-output-escaping` | Ignored unless the host allows it (`StylesheetBuilder::allow_unescaped_output`) | Yes, XSLT §26.2 | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | L3 |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
@@ -241,13 +241,13 @@ off.
 
 Pegnix does not stream, so the 2,900 tests for that feature do not count above. With
 `cargo run --release -p xslt-runner -- --streaming` they run with their documents in
-memory, as a check of everything else in them (2026-12-16):
+memory and with the check of streamability (`XTSE3430`), as a check of everything
+else in them (2026-12-16):
 
 | Status | Tests |
 |---|---|
-| Passed | 2,712 |
-| Expect `XTSE3430`, as the stylesheet is not streamable, which Pegnix does not check | 152 |
-| Failed for another known reason (`tools/xslt-runner/src/streaming.txt`) | 36 |
+| Passed | 2,863 |
+| Failed for a known reason (`tools/xslt-runner/src/streaming.txt`) | 37 |
 | Failed without a known reason | 0 |
 
 | Spec section | Feature | Status | Notes |

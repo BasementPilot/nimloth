@@ -135,7 +135,7 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   knows `SchemaType` and the `SchemaComponents` trait (`pegnix-xdm/src/schema.rs`)
 - XSLT: `crates/pegnix-xslt/src/` (ADR 0022): `loader.rs` (modules, static
   expressions), `syntax.rs` (which elements and attributes there are), `compile/`
-  (declarations, instructions, patterns, packages) to `ir.rs`, `run/` (execution),
+  (declarations, instructions, patterns, packages; `stream/`: streamability, ADR 0030) to `ir.rs`, `run/` (execution),
   `output.rs` (result documents), `transform.rs` (API), `function.rs`
   (`fn:transform`), `home.rs` (function items that leave a transformation)
 - XQuery (ADR 0023): the expressions are in `crates/pegnix-xpath/src/` (`ast/query.rs`,

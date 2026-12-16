@@ -4,6 +4,17 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (check of streamability)
+
+- `StylesheetBuilder::check_streamability`, `--check-streamability` and `checkStreamability`: the
+  error `XTSE3430` for what a stylesheet declares to be streamable and is not by the rules of XSLT 3.0
+  §19 (ADR 0030). The check is off by default, as documents are read into memory in any case.
+
+### Fixed (overriding components of packages)
+
+- `XTSE3070` if an overriding function has another `streamability` than the original, or if an attribute
+  set that is not streamable overrides a streamable one.
+
 ### Added (schemas written for XSD 1.0, white space)
 - `SchemaBuilder::allow_undeclared` with `Schema::warnings`, `--allow-undeclared` and
   `allowUndeclared`: restrictions can declare what the base type allows only through a strict

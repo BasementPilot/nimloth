@@ -19,7 +19,7 @@ pub(super) const TEMPLATE: u8 = 0;
 pub(super) const VARIABLE: u8 = 1;
 pub(super) const FUNCTION: u8 = 2;
 pub(super) const ATTRIBUTE_SET: u8 = 3;
-const MODE: u8 = 4;
+pub(super) const MODE: u8 = 4;
 
 fn kind_of(name: &str) -> Option<u8> {
     Some(match name {
@@ -40,15 +40,22 @@ pub(super) struct Used {
 
 /// A component of `xsl:override`.
 pub(super) struct Override {
-    elem: Rc<Elem>,
+    pub elem: Rc<Elem>,
     /// The kind of component; `MODE` for template rules.
-    kind: u8,
+    pub kind: u8,
     /// The symbol of the component, and that of what it was before.
     symbol: usize,
     original: usize,
     is_abstract: bool,
     /// The modes of a template rule.
-    modes: Vec<usize>,
+    pub modes: Vec<usize>,
+}
+
+impl Override {
+    /// What `xsl:original` stands for in it.
+    pub fn original(&self) -> Original {
+        Original { kind: self.kind, symbol: self.original, is_abstract: self.is_abstract }
+    }
 }
 
 /// A component of a package, as `xsl:expose` and `xsl:accept` see it.
@@ -546,7 +553,7 @@ impl Compiler<'_, '_> {
         for o in overrides {
             let elem = &o.elem;
             if o.kind != MODE {
-                self.original = Some(Original { kind: o.kind, symbol: o.original, is_abstract: o.is_abstract });
+                self.original = Some(o.original());
                 self.build_library()?;
             }
             self.in_override = true;
@@ -624,6 +631,9 @@ impl Compiler<'_, '_> {
                 if new.new_each_time != old.new_each_time {
                     return Err("'new-each-time' differs".to_owned());
                 }
+                if new.streamability != old.streamability {
+                    return Err("'streamability' differs".to_owned());
+                }
                 if !same(&new.ty, &old.ty) || !params.into_iter().all(|(a, b)| same(&Some(a.clone()), &Some(b.clone())))
                 {
                     return Err("the types differ from those of the original function".to_owned());
@@ -656,6 +666,12 @@ impl Compiler<'_, '_> {
                     if !old.params.iter().any(|p| p.name == param.name) {
                         return Err(format!("the new parameter ${} is required", param.name.lexical()));
                     }
+                }
+            }
+            ATTRIBUTE_SET => {
+                let Some((new, old)) = pair(&program.set_symbols, &program.sets, o) else { return Ok(()) };
+                if old.streamable && !new.streamable {
+                    return Err("the original attribute set is declared to be streamable".to_owned());
                 }
             }
             _ => {}

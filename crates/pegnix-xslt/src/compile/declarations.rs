@@ -10,7 +10,9 @@ use pegnix_xdm::{Document, Error, NodeKind, QName, Result, namespaces, uri};
 use pegnix_xsd::Schema;
 
 use super::check::check;
+use super::packages::Override;
 use super::pattern::{alternatives, element_name, share, typed};
+use super::stream::Analysis;
 use super::{Compiler, Declaration, Unit, Winner, declare, winners};
 use crate::ir::*;
 use crate::loader::{Module, Top, is_limit, read_document};
@@ -81,7 +83,52 @@ impl Compiler<'_, '_> {
         self.keys(&declarations)?;
         self.accumulators(&declarations)?;
         self.compile_overrides(&overrides)?;
-        self.finish()
+        self.finish()?;
+        if self.shared.check_streamability {
+            self.streamability(&declarations, &bodies, &overrides)?;
+        }
+        Ok(())
+    }
+
+    /// Checks that everything is streamable that is declared to be (§19).
+    fn streamability(&mut self, declarations: &[Declaration], bodies: &Bodies, overrides: &[Override]) -> Result<()> {
+        use super::packages::{FUNCTION, MODE, TEMPLATE, VARIABLE};
+        let mut analysis = Analysis::new(self);
+        for (elem, symbol) in &bodies.variables {
+            analysis.note_global(elem, *symbol)?;
+        }
+        for (elem, _) in &bodies.variables {
+            analysis.declaration(elem)?;
+        }
+        for d in declarations {
+            match d.elem.xsl() {
+                Some("key") => analysis.declaration(&d.elem)?,
+                Some("accumulator") => analysis.accumulator(&d.elem)?,
+                _ => {}
+            }
+        }
+        for (elem, _) in &bodies.functions {
+            analysis.function(elem)?;
+        }
+        for (elems, _) in &bodies.sets {
+            analysis.attribute_set(elems)?;
+        }
+        for (d, _) in &bodies.templates {
+            analysis.template_rule(&d.elem, None)?;
+        }
+        for o in overrides {
+            let original = (o.kind != MODE).then(|| o.original());
+            analysis.in_override(original)?;
+            match o.kind {
+                MODE => analysis.template_rule(&o.elem, Some(&o.modes))?,
+                TEMPLATE => analysis.template_rule(&o.elem, None)?,
+                VARIABLE => analysis.declaration(&o.elem)?,
+                FUNCTION => analysis.function(&o.elem)?,
+                _ => analysis.attribute_set(std::slice::from_ref(&o.elem))?,
+            }
+            analysis.in_override(None)?;
+        }
+        Ok(())
     }
 
     /// The elements that are declarations of XSLT.
@@ -697,6 +744,7 @@ impl Compiler<'_, '_> {
             slots: 0,
             cache,
             new_each_time: elem.attr("new-each-time").map(str::trim).and_then(crate::syntax::boolean),
+            streamability: Streamability::parse(elem.attr("streamability")),
         };
         let index = self.shared.program.functions.len();
         self.shared.program.functions.push(function);
@@ -729,7 +777,7 @@ impl Compiler<'_, '_> {
     }
 
     /// Whether the component is abstract: then its body must be empty.
-    fn is_abstract(&self, elem: &Elem) -> Result<bool> {
+    pub(super) fn is_abstract(&self, elem: &Elem) -> Result<bool> {
         if visibility(elem)? != Some(Visibility::Abstract) {
             return Ok(false);
         }
@@ -859,7 +907,7 @@ impl Compiler<'_, '_> {
     }
 
     /// Whether the rule is for a mode that is declared to be streamable.
-    fn is_streamable_rule(&self, elem: &Elem) -> bool {
+    pub(super) fn is_streamable_rule(&self, elem: &Elem) -> bool {
         if elem.attr("match").is_none() {
             return false;
         }

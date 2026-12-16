@@ -41,9 +41,6 @@ const DEVIATIONS: &str = include_str!("deviations.txt");
 /// The same for tests that only run with `--streaming`.
 const STREAMING_DEVIATIONS: &str = include_str!("streaming.txt");
 
-/// Why tests fail that expect the error for stylesheets that are not streamable.
-const NOT_ANALYSED: &str = "Pegnix does not check whether a stylesheet is streamable (XTSE3430).";
-
 #[derive(Default, Clone, Copy)]
 struct Totals {
     pass: usize,
@@ -189,6 +186,7 @@ impl Runner<'_> {
             Stylesheet::builder().resources(Arc::new(environment.resources())).max_steps(200_000_000);
         builder = builder
             .allow_unescaped_output(choices.unescaped_output)
+            .check_streamability(self.options.streaming && !choices.streaming_fallback)
             .prefer_lowest_package_versions(choices.lowest_packages);
         if choices.xml_11 {
             builder = builder.xml_version(XmlVersion::V1_1);
@@ -386,14 +384,7 @@ impl Runner<'_> {
             println!("end {name} {}", start.elapsed().as_millis());
         }
         let report = &mut self.report;
-        let reason = match &verdict {
-            Verdict::Fail(message)
-                if self.options.streaming && message.starts_with("expected error XTSE3430, got ") =>
-            {
-                Some(NOT_ANALYSED)
-            }
-            _ => deviation(&name, self.options.streaming),
-        };
+        let reason = deviation(&name, self.options.streaming);
         match (verdict, reason) {
             (Verdict::Pass, Some(_)) => {
                 report.totals.fail += 1;
