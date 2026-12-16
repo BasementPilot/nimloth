@@ -20,6 +20,8 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   can have a fallback there.
 - XML Schema: errors for simple types that are defined by themselves name the rules for simple types,
   and the one for schemas that redefine each other says so.
+- XML Schema: a content model near the end of the step limit could be checked with fewer steps than it
+  needs. Now the limit is the error.
 
 ### Added (XInclude)
 - XInclude 1.1: documents can include others, parts of them and texts, from the resolver of the

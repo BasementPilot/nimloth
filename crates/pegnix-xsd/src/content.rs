@@ -314,15 +314,17 @@ impl Model {
                 let positions = match known.get(&next) {
                     Some(positions) => Arc::clone(positions),
                     None => {
-                        let available = left.min(*work);
-                        let mut rest = available;
+                        // Whether it fits must not depend on the work that is
+                        // left, or fewer steps could be enough for the same.
+                        let mut rest = left;
                         let Ok(positions) = closure(code, minimums, [(next, Vec::new())], &mut rest) else {
-                            // Too large to tabulate: computed on demand.
+                            // Too large to tabulate: computed on demand, which
+                            // takes at least the steps of this attempt.
                             follow.clear();
                             break;
                         };
-                        left -= available - rest;
-                        charge(work, available - rest)?;
+                        charge(work, left - rest)?;
+                        left = rest;
                         let positions = Arc::new(positions);
                         known.insert(next, Arc::clone(&positions));
                         positions

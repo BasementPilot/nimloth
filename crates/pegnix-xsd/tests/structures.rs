@@ -387,6 +387,31 @@ fn invalid_restrictions() {
 
 /// XSD 1.0 permits restrictions that declare what the base type allows only
 /// through a strict wildcard. The host can accept them.
+/// Every step counts: with fewer than needed, the result is the limit.
+#[test]
+fn steps_of_ambiguous_models() {
+    let any = "<xs:any namespace='##targetNamespace' processContents='lax' minOccurs='0'/>";
+    for particles in [format!("<xs:element name='a' minOccurs='0'/>{any}{any}"), format!("<xs:element name='a'/>{any}")]
+    {
+        let text = format!(
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r'><xs:complexType><xs:sequence>{particles}</xs:sequence></xs:complexType></xs:element></xs:schema>"
+        );
+        let document = pegnix_xml::parse_str(&text, &pegnix_xml::ParseOptions::default()).unwrap();
+        let build = |steps: u64| {
+            let budget = pegnix_xdm::WorkBudget::new(steps);
+            let result = Schema::builder().schema(&document).build_within(&budget).map(drop);
+            (result.map_err(|e| (e.category(), e.to_string())), budget.spent())
+        };
+        let (expected, needed) = build(u64::MAX);
+        assert_eq!(build(needed).0, expected);
+        for steps in 0..needed {
+            let (result, _) = build(steps);
+            let limited = result.as_ref().is_err_and(|(c, _)| *c == pegnix_xdm::ErrorCategory::Limit);
+            assert!(limited, "{steps} of {needed} steps: {result:?}");
+        }
+    }
+}
+
 #[test]
 fn undeclared_restrictions() {
     let build = |body: &str, allow| Schema::builder().schema(&doc(&wrap(body))).allow_undeclared(allow).build();
