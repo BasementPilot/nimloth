@@ -60,6 +60,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pegnix-wasm"
+version = "0.1.0"
+dependencies = [
+ "pegnix",
+ "pegnix-xdm",
+]
+
+[[package]]
 name = "pegnix-xdm"
 version = "0.1.0"
 

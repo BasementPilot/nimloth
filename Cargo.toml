@@ -10,6 +10,7 @@ members = [
     "crates/pegnix-xslt",
     "crates/pegnix-xquery",
     "crates/pegnix-cli",
+    "crates/pegnix-wasm",
     "tests/integration",
     "tools/qt3-runner",
     "tools/xsd-runner",
@@ -53,3 +54,13 @@ dbg_macro = "deny"
 
 [profile.release]
 debug = 1
+
+# For crates/pegnix-wasm, which browsers download.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = 0

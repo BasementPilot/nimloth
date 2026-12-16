@@ -8,3 +8,5 @@
 /tests/conformance/xmlconf/
 # W3C XSLT 3.0 test suite checkout (fetched manually, never committed).
 /tests/conformance/xslt30-test/
+# Built by crates/pegnix-wasm/build.mjs.
+/crates/pegnix-wasm/js/pegnix.wasm
