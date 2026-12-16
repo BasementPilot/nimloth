@@ -63,6 +63,9 @@ every option; unknown ones are errors.
 Whole numbers become `xs:integer`, others `xs:double`. `Date` becomes `xs:dateTime`, and
 `Uint8Array` becomes `xs:base64Binary`. For any other type use `new Atomic("date", "2026-12-16")`.
 
+Strings that expressions make have the characters of XML 1.0. With the option
+`xmlVersion: "1.1"` they can also have control characters.
+
 A string as a *document* is XML; a string as `context` of an expression is a string.
 
 ### Files

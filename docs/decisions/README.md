@@ -27,3 +27,4 @@
 | [0023](0023-xquery-as-a-mode-of-the-xpath-engine.md) | XQuery as a mode of the XPath engine |
 | [0024](0024-persistent-maps.md) | Maps share their entries |
 | [0025](0025-webassembly-without-unsafe.md) | WebAssembly as a program that is called again and again |
+| [0026](0026-version-of-xml.md) | The host chooses the version of XML for expressions |

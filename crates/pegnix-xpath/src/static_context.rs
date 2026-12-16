@@ -7,7 +7,8 @@ use pegnix_functions::{DecimalFormat, FunctionLibrary};
 use pegnix_xdm::chars::is_ncname;
 use pegnix_xdm::types::ItemType;
 use pegnix_xdm::{
-    CancellationToken, Error, PegnixCode, QName, Result, SchemaComponents, SchemaType, WorkBudget, namespaces,
+    CancellationToken, Error, PegnixCode, QName, Result, SchemaComponents, SchemaType, WorkBudget, XmlVersion,
+    namespaces,
 };
 
 /// The static context used to compile an expression.
@@ -35,6 +36,7 @@ pub struct StaticContext {
     compatible: bool,
     settings: QuerySettings,
     module: Option<Arc<ModuleSource>>,
+    xml_version: XmlVersion,
 }
 
 /// What the prolog of an XQuery module can set (XQuery 3.1 §2.1.1).
@@ -106,6 +108,7 @@ impl Default for StaticContext {
             compatible: false,
             settings: QuerySettings::default(),
             module: None,
+            xml_version: XmlVersion::V1_0,
         }
     }
 }
@@ -154,6 +157,23 @@ impl StaticContext {
     /// default.
     pub fn set_compatible(&mut self, compatible: bool) {
         self.compatible = compatible;
+    }
+
+    /// Sets the version of XML that expressions follow, XML 1.0 by default.
+    /// With XML 1.1 strings can have the controls from U+0001 on: in
+    /// literals, in XQuery as character references, and as results of
+    /// functions such as `fn:codepoints-to-string`, `fn:parse-json` and
+    /// `fn:unparsed-text`. Queries then also end lines at U+0085 and U+2028,
+    /// and their constructors can undeclare prefixes (`xmlns:p=""`).
+    ///
+    /// Documents have a version of their own, and so does the output.
+    pub fn set_xml_version(&mut self, version: XmlVersion) {
+        self.xml_version = version;
+    }
+
+    /// The version of XML that expressions follow.
+    pub fn xml_version(&self) -> XmlVersion {
+        self.xml_version
     }
 
     /// The settings of XQuery.

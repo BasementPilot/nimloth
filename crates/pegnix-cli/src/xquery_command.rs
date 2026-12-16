@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use pegnix::xquery::{Execution, ModuleFunction, Query};
 use pegnix::xslt::TransformFunction;
-use pegnix::{AtomicValue, Error, EvaluationLimits, Item, PegnixCode, QName, Sequence};
+use pegnix::{AtomicValue, Error, EvaluationLimits, Item, PegnixCode, QName, Sequence, XmlVersion};
 
 use crate::Status;
 use crate::args::{Spec, parse};
 use crate::input::{load, load_schema, options, read, working_directory};
-use crate::xpath_command::{parse_steps, report, trace};
+use crate::xpath_command::{parse_steps, parse_version, report, trace};
 use crate::xslt_command::{Failure, Given, pair, write};
 
 pub(crate) const HELP: &str = "\
@@ -44,6 +44,9 @@ OPTIONS:
         --max-steps N            Give up if reading a document, compiling or
                                  running takes more than N steps (by default
                                  there is no limit)
+        --xml-version VERSION    Version of XML that the query follows: 1.0
+                                 (the default), or 1.1, where strings can have
+                                 control characters
         --explain                Print the compiled expressions
     -h, --help                   Print this help
 
@@ -63,6 +66,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
+    Spec { name: "--xml-version", aliases: &[], takes_value: true },
     Spec { name: "--explain", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
@@ -77,6 +81,7 @@ fn query(
         Some(text) => parse_steps(text).map_err(Failure::Usage)?,
         None => u64::MAX,
     };
+    let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
     let parsing = options(given.last("--entities"), max_steps)?;
     let mut variables: Vec<(QName, Sequence)> = Vec::new();
     for text in given.all("--var") {
@@ -90,7 +95,7 @@ fn query(
     resources.allow_file_access(true);
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
-    let mut builder = Query::builder().max_steps(max_steps);
+    let mut builder = Query::builder().max_steps(max_steps).xml_version(version);
     if let Some(directory) = working_directory() {
         builder = builder.base_uri(&directory);
     }
@@ -101,7 +106,7 @@ fn query(
             if let Some(uri) = &options.document_uri {
                 builder = builder.base_uri(uri);
             }
-            pegnix::xquery::decode(&bytes)?
+            pegnix::xquery::decode(&bytes, version)?
         }
         (None, None) => return Err(Failure::Usage("missing query".to_owned())),
     };
@@ -115,7 +120,7 @@ fn query(
             return Err(Failure::Usage(format!("--module expects URI=FILE, got '{text}'")));
         };
         let (bytes, options) = read(path, &parsing)?;
-        builder = builder.module(namespace, options.document_uri.as_deref(), &pegnix::xquery::decode(&bytes)?);
+        builder = builder.module(namespace, options.document_uri.as_deref(), &pegnix::xquery::decode(&bytes, version)?);
     }
     for path in given.all("--schema") {
         builder = builder.schema(&load(path, &parsing)?.root());

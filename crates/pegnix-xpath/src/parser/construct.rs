@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use pegnix_xdm::chars::{
-    collapse_whitespace, is_ncname_char, is_ncname_start_char, is_xml_char, is_xml_whitespace, trim_xml_whitespace,
+    collapse_whitespace, is_ncname_char, is_ncname_start_char, is_xml_whitespace, trim_xml_whitespace,
 };
-use pegnix_xdm::{Error, QName, Result, Span, namespaces};
+use pegnix_xdm::{Error, QName, Result, Span, XmlVersion, namespaces};
 
 use super::Parser;
 use super::names::NameKind;
@@ -151,7 +151,7 @@ impl Parser<'_> {
             };
             let content = &self.lexer.src[open.end..end];
             self.budget.spend_text(content.len())?;
-            if let Some(c) = content.chars().find(|c| !is_xml_char(*c)) {
+            if let Some(c) = content.chars().find(|c| !self.lexer.version.allows(*c)) {
                 let message = format!("the character U+{:04X} is not allowed", u32::from(c));
                 return Err(error("XPST0003", message, open.start, end));
             }
@@ -236,7 +236,7 @@ impl Parser<'_> {
             };
             let text = &rest[..end];
             self.budget.spend_text(text.len())?;
-            if let Some((i, c)) = text.char_indices().find(|(_, c)| !is_xml_char(*c)) {
+            if let Some((i, c)) = text.char_indices().find(|(_, c)| !self.lexer.version.allows(*c)) {
                 let message = format!("the character U+{:04X} is not allowed", u32::from(c));
                 return Err(error("XPST0003", message, at + i, at + i + c.len_utf8()));
             }
@@ -312,7 +312,7 @@ impl Parser<'_> {
     fn literal(&mut self, start: usize, end: usize) -> Result<Expr> {
         let text = &self.lexer.src[start..end];
         self.budget.spend_text(text.len())?;
-        if let Some((i, c)) = text.char_indices().find(|(_, c)| !is_xml_char(*c)) {
+        if let Some((i, c)) = text.char_indices().find(|(_, c)| !self.lexer.version.allows(*c)) {
             let message = format!("the character U+{:04X} is not allowed", u32::from(c));
             return Err(error("XPST0003", message, start + i, start + i + c.len_utf8()));
         }
@@ -463,7 +463,8 @@ impl Parser<'_> {
                 _ => None,
             };
             if let Some(prefix) = prefix {
-                let namespace = namespace_attribute(prefix, &parts).map_err(|e| e.with_span(Span::new(next, after)))?;
+                let namespace = namespace_attribute(prefix, &parts, self.lexer.version)
+                    .map_err(|e| e.with_span(Span::new(next, after)))?;
                 if tag.namespaces.iter().any(|(p, _)| *p == namespace.0) {
                     let message = "two attributes declare the same namespace prefix";
                     return Err(error("XQST0071", message, next, after));
@@ -528,7 +529,7 @@ impl Parser<'_> {
                     continue;
                 }
                 c if is_xml_whitespace(c) => text.push(' '),
-                c if is_xml_char(c) => text.push(c),
+                c if self.lexer.version.allows(c) => text.push(c),
                 c => return Err(error("XPST0003", "a character is not allowed in XML", at, at + c.len_utf8())),
             }
             self.budget.spend_text(1)?;
@@ -611,16 +612,17 @@ impl Parser<'_> {
     }
 }
 
-/// A namespace declaration attribute (§3.9.1.2).
-fn namespace_attribute(prefix: Option<Arc<str>>, parts: &[Part]) -> Result<Namespace> {
+/// A namespace declaration attribute (§3.9.1.2). In XML 1.1 it can also
+/// undeclare a prefix.
+fn namespace_attribute(prefix: Option<Arc<str>>, parts: &[Part], version: XmlVersion) -> Result<Namespace> {
     let uri = match parts {
         [] => String::new(),
         [Part::Text(text)] => collapse_whitespace(trim_xml_whitespace(text)),
         _ => return Err(Error::new("XQST0022", "a namespace declaration must not contain an expression")),
     };
     check_binding(prefix.as_deref(), &uri)?;
-    if prefix.is_some() && uri.is_empty() {
-        return Err(Error::new("XQST0085", "the namespace of a prefix must not be empty"));
+    if prefix.is_some() && uri.is_empty() && version == XmlVersion::V1_0 {
+        return Err(Error::new("XQST0085", "only XML 1.1 can undeclare a prefix"));
     }
     Ok((prefix, Arc::from(uri)))
 }

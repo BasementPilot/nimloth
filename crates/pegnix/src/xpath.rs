@@ -156,6 +156,26 @@ impl XPathBuilder {
         Ok(self)
     }
 
+    /// Sets the version of XML that the expression follows, XML 1.0 by
+    /// default. With XML 1.1 strings can have the controls from U+0001 on.
+    /// Documents have a version of their own, and so does the output.
+    ///
+    /// ```
+    /// use pegnix::{XPath, XmlVersion};
+    ///
+    /// let bell = "codepoints-to-string(7)";
+    /// assert!(XPath::compile(bell).and_then(|e| e.evaluate_without_context()).unwrap_err().is("FOCH0001"));
+    /// let expression = XPath::builder().xml_version(XmlVersion::V1_1).compile(bell)?;
+    /// let result = expression.evaluate_without_context()?;
+    /// assert_eq!(result.iter().next().unwrap().string_value()?, "\u{7}");
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    #[must_use]
+    pub fn xml_version(mut self, version: crate::XmlVersion) -> Self {
+        self.context.set_xml_version(version);
+        self
+    }
+
     /// Sets how many steps (see [`crate::WorkBudget`]) compiling the
     /// expression may take; `err:XPDY0130` beyond. There is no limit by
     /// default. [`EvaluationLimits`] has one for the evaluation.

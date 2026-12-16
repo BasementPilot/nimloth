@@ -7,7 +7,9 @@ use std::sync::Arc;
 use pegnix_functions::Resources;
 use pegnix_xdm::atomic::DateTime;
 use pegnix_xdm::stack::{PROGRAM_STACK, StackGuard, with_stack};
-use pegnix_xdm::{CancellationToken, Document, Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget};
+use pegnix_xdm::{
+    CancellationToken, Document, Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, XmlVersion,
+};
 use pegnix_xml::ParseOptions;
 use pegnix_xpath::{DynamicContext, EvaluationLimits, Focus, ProgramContext};
 
@@ -71,6 +73,7 @@ pub struct StylesheetBuilder {
     max_steps: Option<u64>,
     cancellation: Option<CancellationToken>,
     base_uri: Option<String>,
+    xml_version: XmlVersion,
 }
 
 impl StylesheetBuilder {
@@ -109,6 +112,21 @@ impl StylesheetBuilder {
     #[must_use]
     pub fn base_uri(mut self, uri: &str) -> Self {
         self.base_uri = Some(uri.to_owned());
+        self
+    }
+
+    /// Sets the version of XML that the stylesheet follows, XML 1.0 by default (see
+    /// [`pegnix_xpath::StaticContext::set_xml_version`]). Documents have a version of their
+    /// own, and so does the output.
+    #[must_use]
+    pub fn xml_version(mut self, version: XmlVersion) -> Self {
+        self.xml_version = version;
+        self
+    }
+
+    /// Follows XML 1.1 if an expression that does so needs the program.
+    pub(crate) fn called_with(mut self, version: XmlVersion) -> Self {
+        self.xml_version = self.xml_version.max(version);
         self
     }
 
@@ -160,8 +178,12 @@ impl StylesheetBuilder {
     }
 
     fn transformer(&self) -> TransformFunction {
-        let builder = Self::default();
-        TransformFunction::of(Self { packages: self.packages.clone(), schemas: self.schemas.clone(), ..builder })
+        TransformFunction::of(Self {
+            packages: self.packages.clone(),
+            schemas: self.schemas.clone(),
+            xml_version: self.xml_version,
+            ..Self::default()
+        })
     }
 
     /// The packages with their names and versions.
@@ -199,6 +221,7 @@ impl StylesheetBuilder {
             schemas: &self.schemas,
             budget,
             base: self.base_uri.as_deref(),
+            xml_version: self.xml_version,
             guard: StackGuard::new(stack),
             warnings: Vec::new(),
             open: Vec::new(),

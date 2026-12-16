@@ -33,6 +33,8 @@ pub struct Environment {
     pub schema: Option<Schema>,
     /// The schema documents, for queries that import them.
     pub schema_documents: Vec<Document>,
+    /// The version of XML that expressions follow.
+    pub xml_version: pegnix::XmlVersion,
     /// Set when the environment needs a feature Pegnix lacks.
     pub unsupported: Option<String>,
 }

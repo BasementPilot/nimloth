@@ -53,8 +53,8 @@ fn parse_all<T>(
     end: &str,
     parse: impl FnOnce(&mut Parser<'_>) -> Result<T>,
 ) -> Result<T> {
-    let mut lexer = Lexer::of_query(source);
-    lexer.tokens = tokenize(source, budget)?;
+    let mut lexer = Lexer::of_query(source, context.xml_version());
+    lexer.tokens = tokenize(source, context.xml_version(), budget)?;
     let mut parser = Parser::new(lexer, context, budget);
     let result = parse(&mut parser)?;
     if !matches!(parser.peek(), Tok::Eof) {

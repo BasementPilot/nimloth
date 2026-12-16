@@ -6,12 +6,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use pegnix::xslt::{Outcome, ResultTree, Results, Stylesheet, TransformFunction, Transformation};
-use pegnix::{AtomicValue, Error, EvaluationLimits, Item, ParseOptions, PegnixCode, QName, Result, Sequence, uri};
+use pegnix::{
+    AtomicValue, Error, EvaluationLimits, Item, ParseOptions, PegnixCode, QName, Result, Sequence, XmlVersion, uri,
+};
 
 use crate::Status;
 use crate::args::{Parsed, Spec, parse};
 use crate::input::{load, load_schema, options, working_directory};
-use crate::xpath_command::{parse_steps, report, trace};
+use crate::xpath_command::{parse_steps, parse_version, report, trace};
 
 pub(crate) const HELP: &str = "\
 Transform a document with an XSLT 3.0 stylesheet.
@@ -43,6 +45,9 @@ OPTIONS:
         --max-steps N            Give up if reading a document, compiling or
                                  transforming takes more than N steps (by
                                  default there is no limit)
+        --xml-version VERSION    Version of XML that the stylesheet follows: 1.0
+                                 (the default), or 1.1, where strings can have
+                                 control characters
     -h, --help                   Print this help
 
 Stylesheets may read files, never the network. Messages, warnings and the
@@ -62,6 +67,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
+    Spec { name: "--xml-version", aliases: &[], takes_value: true },
     Spec { name: "--no-assertions", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
@@ -176,6 +182,7 @@ fn transform(
         Some(text) => parse_steps(text).map_err(Failure::Usage)?,
         None => u64::MAX,
     };
+    let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
     let parsing = options(given.last("--entities"), max_steps)?;
     let mut parameters = Vec::new();
     for text in given.all("--param") {
@@ -188,7 +195,7 @@ fn transform(
     resources.allow_file_access(true);
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
-    let mut builder = Stylesheet::builder().max_steps(max_steps);
+    let mut builder = Stylesheet::builder().max_steps(max_steps).xml_version(version);
     let mut transformer = TransformFunction::new();
     let modules = ParseOptions { line_numbers: true, ..parsing.clone() };
     for path in given.all("--package") {

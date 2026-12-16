@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use pegnix::{AtomicType, AtomicValue, DateTime, Error, PegnixCode, QName, Result};
+use pegnix::{AtomicType, AtomicValue, DateTime, Error, PegnixCode, QName, Result, XmlVersion};
 use pegnix_xdm::atomic::cast_from_str;
 use pegnix_xdm::chars::is_ncname;
 
@@ -127,11 +127,17 @@ pub(crate) fn date_time(options: &Options<'_>) -> Result<Option<DateTime>> {
     }
 }
 
-/// The text of a query, which can also be given as bytes.
-pub(crate) fn source_text(options: &Options<'_>, key: &str) -> Result<Option<String>> {
+/// The version of XML that a program follows.
+pub(crate) fn xml_version(options: &Options<'_>) -> Result<XmlVersion> {
+    options.text("xmlVersion")?.map_or(Ok(XmlVersion::V1_0), str::parse)
+}
+
+/// The text of a query, which can also be given as bytes. It can have the
+/// characters of `version`.
+pub(crate) fn source_text(options: &Options<'_>, key: &str, version: XmlVersion) -> Result<Option<String>> {
     match options.value(key) {
         Some(Value::Text(text)) => Ok(Some(text.clone())),
-        Some(Value::Bytes(bytes)) => pegnix::xquery::decode(bytes).map(Some),
+        Some(Value::Bytes(bytes)) => pegnix::xquery::decode(bytes, version).map(Some),
         None => Ok(None),
         Some(_) => Err(wrong(&format!("the option '{key}' must be a string or bytes"))),
     }

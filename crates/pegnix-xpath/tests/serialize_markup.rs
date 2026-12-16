@@ -152,6 +152,10 @@ fn xml_to_json_structure() {
     let ns = "xmlns=\"http://www.w3.org/2005/xpath-functions\"";
     assert_error(&format!("xml-to-json(parse-xml('<array {ns}><null key=\"a\"/></array>'))"), "FOJS0006");
     assert_error(&format!("xml-to-json(parse-xml-fragment(' <null {ns}/>'))"), "FOJS0006");
+    // Two ways to escape a character that XML 1.0 does not have.
+    let same = |key: &str| format!("<null key=\"{key}\" escaped-key=\"true\"/>");
+    let keys = same(r"\b") + &same(r"\u0008");
+    assert_error(&format!("xml-to-json(parse-xml('<map {ns}>{keys}</map>'))"), "FOJS0006");
     assert_eval(&format!("xml-to-json(parse-xml('<null {ns} key=\"a\"/>'))"), "null");
 }
 

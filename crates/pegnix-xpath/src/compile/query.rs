@@ -363,6 +363,9 @@ impl Compiler<'_> {
             let mut part = (*self.stat).clone();
             for (prefix, uri) in namespaces {
                 match prefix {
+                    Some(prefix) if uri.is_empty() => {
+                        part.namespaces.remove(&**prefix);
+                    }
                     Some(prefix) => {
                         part.namespaces.insert(prefix.to_string(), uri.to_string());
                     }

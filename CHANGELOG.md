@@ -4,6 +4,21 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (XML 1.1)
+- The version of XML that expressions, queries and stylesheets follow can be chosen:
+  `xml_version` of the builders with `XmlVersion`, `--xml-version` on the command line,
+  `xmlVersion` in JavaScript. With XML 1.1 strings can have control characters, queries
+  also end lines at U+0085 and U+2028, and `xmlns:p=""` undeclares a prefix. XML 1.0 stays
+  the default.
+
+### Changed (API)
+- `pegnix::xquery::decode`, `pegnix_functions::decode_text` and
+  `pegnix_xpath::lexer::tokenize` need the version of XML.
+
+### Fixed
+- `xml-to-json` finds duplicate keys if they are the same only once their escapes for
+  control characters are read, such as `\b` and `\u0008`.
+
 ### Changed (conformance)
 - `xslt-runner -- --streaming` runs only the tests for streaming, with a report and known
   reasons of its own. `qt3-runner` runs those for DTDs and for years before year 1.

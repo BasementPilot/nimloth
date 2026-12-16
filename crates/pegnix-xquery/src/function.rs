@@ -109,6 +109,7 @@ impl ModuleLoader for ModuleFunction {
             .builder
             .clone()
             .resources(Arc::new(ctx.resources().cloned().unwrap_or_default()))
+            .called_with(ctx.xml_version())
             .max_steps(budget.remaining())
             .cancellation(budget.cancellation().cloned().unwrap_or_default());
         let (compiled, steps) = builder.library(uri, &hints, ctx.static_base_uri());

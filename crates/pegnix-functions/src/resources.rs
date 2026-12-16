@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
-use pegnix_xdm::{Document, Error, Item, Result, Sequence, WorkBudget};
+use pegnix_xdm::{Document, Error, Item, Result, Sequence, WorkBudget, XmlVersion};
 use pegnix_xml::{ParseOptions, ResourceResolver, decode_legacy, decode_utf32};
 
 use crate::builtins::resources::must_pass;
@@ -230,14 +230,14 @@ impl Resources {
 /// otherwise a byte order mark, then UTF-8. Supported encodings are UTF-8,
 /// UTF-16, UTF-32 and those of [`decode_legacy`]. Undecodable octets raise
 /// `FOUT1190`, or `FOUT1200` when the encoding had to be assumed;
-/// characters that XML does not permit raise `FOUT1190`.
+/// characters that `version` of XML does not permit raise `FOUT1190`.
 ///
 /// # Errors
 ///
 /// `FOUT1190` and `FOUT1200`.
-pub fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
+pub fn decode_text(bytes: &[u8], encoding: Option<&str>, version: XmlVersion) -> Result<String> {
     let text = decode_any(bytes, encoding)?;
-    if let Some(c) = text.chars().find(|c| !pegnix_xdm::chars::is_xml_char(*c)) {
+    if let Some(c) = text.chars().find(|c| !version.allows(*c)) {
         return Err(Error::new(
             "FOUT1190",
             format!("the resource contains the non-XML character U+{:04X}", u32::from(c)),
@@ -292,22 +292,26 @@ pub(crate) fn decode_any(bytes: &[u8], encoding: Option<&str>) -> Result<String>
 mod tests {
     use super::*;
 
+    fn text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
+        decode_text(bytes, encoding, XmlVersion::V1_0)
+    }
+
     #[test]
     fn decoding() {
-        assert_eq!(decode_text(b"\xEF\xBB\xBFabc", None).unwrap(), "abc");
-        assert_eq!(decode_text(b"\xFF\xFEa\x00", None).unwrap(), "a");
-        assert_eq!(decode_text(b"\xE9", Some("iso-8859-1")).unwrap(), "\u{e9}");
-        assert!(decode_text(b"\xE9", None).unwrap_err().is("FOUT1200"));
-        assert_eq!(decode_text(b"\x80", Some("windows-1252")).unwrap(), "\u{20AC}");
-        assert!(decode_text(b"\x81", Some("windows-1252")).unwrap_err().is("FOUT1190"));
-        assert_eq!(decode_text(b"\xFF\xFE\0\0a\0\0\0", Some("utf-32")).unwrap(), "a");
-        assert_eq!(decode_text(b"\0\0\0a", Some("utf-32")).unwrap(), "a");
-        assert_eq!(decode_text(b"\x93\xFA", Some("shift_jis")).unwrap(), "\u{65E5}");
-        assert!(decode_text(b"\x93", Some("shift_jis")).unwrap_err().is("FOUT1190"));
+        assert_eq!(text(b"\xEF\xBB\xBFabc", None).unwrap(), "abc");
+        assert_eq!(text(b"\xFF\xFEa\x00", None).unwrap(), "a");
+        assert_eq!(text(b"\xE9", Some("iso-8859-1")).unwrap(), "\u{e9}");
+        assert!(text(b"\xE9", None).unwrap_err().is("FOUT1200"));
+        assert_eq!(text(b"\x80", Some("windows-1252")).unwrap(), "\u{20AC}");
+        assert!(text(b"\x81", Some("windows-1252")).unwrap_err().is("FOUT1190"));
+        assert_eq!(text(b"\xFF\xFE\0\0a\0\0\0", Some("utf-32")).unwrap(), "a");
+        assert_eq!(text(b"\0\0\0a", Some("utf-32")).unwrap(), "a");
+        assert_eq!(text(b"\x93\xFA", Some("shift_jis")).unwrap(), "\u{65E5}");
+        assert!(text(b"\x93", Some("shift_jis")).unwrap_err().is("FOUT1190"));
         // An explicit encoding wins over a byte order mark.
-        assert!(decode_text(b"\xFF\xFEa\x00", Some("utf-8")).unwrap_err().is("FOUT1190"));
-        assert_eq!(decode_text(b"\xFF\xFEa\x00", Some("utf-16")).unwrap(), "a");
-        assert!(decode_text(b"a", Some("EBCDIC")).unwrap_err().is("FOUT1190"));
-        assert!(decode_text(b"\x01", None).unwrap_err().is("FOUT1190"));
+        assert!(text(b"\xFF\xFEa\x00", Some("utf-8")).unwrap_err().is("FOUT1190"));
+        assert_eq!(text(b"\xFF\xFEa\x00", Some("utf-16")).unwrap(), "a");
+        assert!(text(b"a", Some("EBCDIC")).unwrap_err().is("FOUT1190"));
+        assert!(text(b"\x01", None).unwrap_err().is("FOUT1190"));
     }
 }

@@ -70,6 +70,8 @@ pub(crate) struct StaticPart {
     pub settings: crate::static_context::QuerySettings,
     /// The XQuery module the expression is part of.
     pub module: Option<Arc<crate::static_context::ModuleSource>>,
+    /// Which characters strings can have.
+    pub xml_version: pegnix_xdm::XmlVersion,
 }
 
 impl std::fmt::Debug for StaticPart {
@@ -92,6 +94,7 @@ impl StaticPart {
             collations: context.collations().clone(),
             settings: *context.settings(),
             module: context.module().cloned(),
+            xml_version: context.xml_version(),
         }
     }
 }

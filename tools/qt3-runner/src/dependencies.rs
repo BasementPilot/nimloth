@@ -1,6 +1,6 @@
 //! Deciding whether a test applies to Pegnix, for XPath 3.1 or XQuery 3.1.
 
-use pegnix::Node;
+use pegnix::{Node, XmlVersion};
 
 use crate::catalog::{attr, children};
 
@@ -24,6 +24,17 @@ pub fn schema_awareness(node: &Node) -> Option<bool> {
         .last()
 }
 
+/// The version of XML that expressions follow in a test: 1.1 if it does not
+/// apply to 1.0.
+pub fn xml_version(node: &Node) -> XmlVersion {
+    let only_later = |value: String| value.split_whitespace().all(|v| v == "1.1");
+    let mut versions = children(node, "dependency")
+        .filter(|d| attr(d, "type").is_some_and(|t| t == "xml-version"))
+        .filter(|d| attr(d, "satisfied").is_none_or(|s| s != "false"))
+        .filter_map(|d| attr(&d, "value"));
+    if versions.any(only_later) { XmlVersion::V1_1 } else { XmlVersion::V1_0 }
+}
+
 /// Checks the dependencies of a test case or test set. `xquery` is whether
 /// the tests are run as queries.
 pub fn check(node: &Node, xquery: bool) -> Result<(), Reason> {
@@ -38,7 +49,7 @@ pub fn check(node: &Node, xquery: bool) -> Result<(), Reason> {
             "feature" if value == "namespace-axis" => !xquery,
             "feature" if SCHEMA_FEATURES.contains(&value.as_str()) => satisfied,
             "feature" => !UNSUPPORTED_FEATURES.contains(&value.as_str()),
-            "xml-version" => value.split_whitespace().any(|v| matches!(v, "1.0" | "1.0:5+")),
+            "xml-version" => value.split_whitespace().any(|v| matches!(v, "1.0" | "1.0:5+" | "1.1")),
             "xsd-version" => value == "1.1",
             "language" => matches!(value.as_str(), "de" | "en" | "es" | "fr" | "it"),
             "default-language" => value.starts_with("en"),

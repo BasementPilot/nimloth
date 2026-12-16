@@ -45,6 +45,10 @@ impl FunctionContext for CallContext<'_, '_> {
         self.eval.stat.base_uri.as_deref()
     }
 
+    fn xml_version(&self) -> pegnix_xdm::XmlVersion {
+        self.eval.stat.xml_version
+    }
+
     fn implicit_timezone(&self) -> i16 {
         self.eval.env.implicit_timezone
     }

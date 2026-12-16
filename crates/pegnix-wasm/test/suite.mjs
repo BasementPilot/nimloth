@@ -398,6 +398,25 @@ export const tests = {
     equal(pegnix.query(`import schema namespace s = "urn:s"; data(validate { <s:a>5</s:a> })`, { schemas }).value, [5]);
   },
 
+  "versions of XML"({ pegnix }) {
+    const later = { xmlVersion: "1.1" };
+    equal(pegnix.xpath("codepoints-to-string(7)", later), ["\u0007"]);
+    equal(pegnix.xpath("string-to-codepoints(parse-json('\"\\u0001\"'))", later), [1]);
+    fails("FOCH0001", () => pegnix.xpath("codepoints-to-string(7)", { xmlVersion: "1.0" }));
+    fails("FOCH0001", () => pegnix.xpath("codepoints-to-string(7)"));
+    fails("PGNX0005", () => pegnix.xpath("1", { xmlVersion: "1.2" }));
+    fails("PGNX0005", () => pegnix.xpath("1", { xmlVersion: 1.1 }));
+    const query = `declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";
+      declare option output:undeclare-prefixes "yes"; <a xmlns:p="u"><b xmlns:p="">&#x7;</b></a>`;
+    equal(pegnix.query(query, later).text, `<a xmlns:p="u"><b xmlns:p="">&#x7;</b></a>`);
+    equal(pegnix.query(new TextEncoder().encode("string-to-codepoints('\u0007\u0085')"), later).value, [7, 10]);
+    fails("XQST0085", () => pegnix.query(query));
+    const sheet = `<o xsl:version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+      <xsl:value-of select="string-to-codepoints(codepoints-to-string(7))"/></o>`;
+    equal(pegnix.transform(sheet, "<a/>", later).text.includes("<o>7</o>"), true);
+    fails("FOCH0001", () => pegnix.transform(sheet, "<a/>"));
+  },
+
   "functions that run other programs"({ pegnix }) {
     const sheet = XSL(`<xsl:template match="/"><o/></xsl:template>`);
     const xslt = "transform(map { 'stylesheet-text': $s, 'source-node': . })?output ! name(*)";

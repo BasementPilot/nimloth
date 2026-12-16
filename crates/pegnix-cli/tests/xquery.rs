@@ -130,3 +130,30 @@ fn messages_and_errors() {
     }
     assert!(files.run("help xquery").1.contains("--module"));
 }
+
+#[test]
+fn versions_of_xml() {
+    let files = Files::new("xquery-versions");
+    std::fs::write(files.0.join("later.xq"), b"<a>\x07{ string-to-codepoints('\xC2\x85') }</a>").unwrap();
+    files.gives("xquery --xml-version 1.1 later.xq", "<a>&#x7;10</a>");
+    files.gives("xquery --xml-version 1.0 encoded.xq", "228");
+    for (status, arguments, message) in [
+        (1, "xquery later.xq", "FOUT1190"),
+        (2, "xquery --xml-version 1.2 later.xq", "1.0 or 1.1"),
+        (2, "xpath --xml-version x 1", "1.0 or 1.1"),
+        (2, "xslt --xml-version 2 a.xsl", "1.0 or 1.1"),
+        (1, "xpath codepoints-to-string(7)", "FOCH0001"),
+    ] {
+        let (found, _, error) = files.run(arguments);
+        assert!(found == status && error.contains(message), "{arguments}: {found} {error}");
+    }
+    assert_eq!(files.run("xpath --xml-version 1.1 codepoints-to-string(7)").1.trim_end(), "\u{7}");
+    let (status, out, _) =
+        files.run("xpath --xml-version 1.1 --encoding US-ASCII parse-xml('<?xml\nversion=\"1.1\"?><a>&#x7;</a>')");
+    assert_eq!((status, out.trim_end()), (0, "<?xml version=\"1.1\" encoding=\"US-ASCII\"?><a>&#x7;</a>"));
+    let sheet = "<o xsl:version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>\
+        <xsl:value-of select='string-to-codepoints(codepoints-to-string(7))'/></o>";
+    std::fs::write(files.0.join("later.xsl"), sheet).unwrap();
+    assert!(files.run("xslt --xml-version 1.1 later.xsl in.xml").1.contains("<o>7</o>"));
+    assert!(files.run("xslt later.xsl in.xml").2.contains("FOCH0001"));
+}

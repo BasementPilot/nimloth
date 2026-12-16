@@ -5,8 +5,8 @@
 //! from context whether it is an operator, a keyword or a name test.
 //! Comments `(: ... :)` nest and are treated as whitespace.
 
-use pegnix_xdm::chars::{is_ncname_char, is_ncname_start_char, is_xml_char, is_xml_whitespace};
-use pegnix_xdm::{Error, Result, Span, WorkBudget};
+use pegnix_xdm::chars::{is_ncname_char, is_ncname_start_char, is_xml_whitespace};
+use pegnix_xdm::{Error, Result, Span, WorkBudget, XmlVersion};
 
 /// A punctuation symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,9 +141,9 @@ pub struct Token {
 }
 
 /// Tokenizes an XPath expression.
-/// Takes steps from `budget`.
-pub fn tokenize(source: &str, budget: &WorkBudget) -> Result<Vec<Token>> {
-    let mut lexer = Lexer { src: source, pos: 0, tokens: Vec::new(), query: false, failure: None };
+/// Takes steps from `budget`. Literals have the characters of `version`.
+pub fn tokenize(source: &str, version: XmlVersion, budget: &WorkBudget) -> Result<Vec<Token>> {
+    let mut lexer = Lexer { query: false, ..Lexer::of_query(source, version) };
     while !matches!(lexer.tokens.last(), Some(Token { tok: Tok::Eof, .. })) {
         lexer.next(budget)?;
     }
@@ -159,6 +159,8 @@ pub(crate) struct Lexer<'a> {
     pub tokens: Vec<Token>,
     /// Whether this is XQuery.
     query: bool,
+    /// Which characters there are.
+    pub version: XmlVersion,
     /// Why the last token is invalid.
     pub failure: Option<Error>,
 }
@@ -169,8 +171,8 @@ fn syntax(message: impl Into<String>, start: usize, end: usize) -> Error {
 
 impl<'a> Lexer<'a> {
     /// A lexer for XQuery.
-    pub fn of_query(src: &'a str) -> Self {
-        Self { src, pos: 0, tokens: Vec::new(), query: true, failure: None }
+    pub fn of_query(src: &'a str, version: XmlVersion) -> Self {
+        Self { src, pos: 0, tokens: Vec::new(), query: true, version, failure: None }
     }
 
     /// Adds tokens until there are `count`, or until one after which the
@@ -356,7 +358,7 @@ impl Lexer<'_> {
                 }
                 Some('&') if self.query => value.push(self.reference()?),
                 Some(c) => {
-                    if !is_xml_char(c) {
+                    if !self.version.allows(c) {
                         return Err(syntax("invalid character in string literal", self.pos, self.pos + c.len_utf8()));
                     }
                     value.push(c);
@@ -392,7 +394,7 @@ impl Lexer<'_> {
         if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
             return Err(invalid(end));
         }
-        let c = u32::from_str_radix(digits, radix).ok().and_then(char::from_u32).filter(|c| is_xml_char(*c));
+        let c = u32::from_str_radix(digits, radix).ok().and_then(char::from_u32).filter(|c| self.version.allows(*c));
         c.ok_or_else(|| {
             let message = format!("the character reference &{name}; is not an XML character");
             Error::new("XQST0090", message).with_span(Span::new(start, end))
@@ -542,7 +544,7 @@ mod tests {
     use super::*;
 
     fn lex(source: &str) -> Result<Vec<Token>> {
-        tokenize(source, &WorkBudget::unlimited())
+        tokenize(source, XmlVersion::V1_0, &WorkBudget::unlimited())
     }
 
     fn toks(s: &str) -> Vec<Tok> {

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use pegnix::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
 use pegnix::xslt::TransformFunction;
-use pegnix::{Document, Error, ErrorCategory, EvaluationLimits, Node, Resources};
+use pegnix::{Document, Error, ErrorCategory, EvaluationLimits, Node, Resources, XmlVersion};
 
 use crate::{CURRENT, Rng, mutate, start_watch};
 
@@ -53,6 +53,7 @@ const BODIES: &[&str] = &[
     "fold-left(1 to 5, (), function($a, $b) { <n>{$a}</n> })",
     "(for $x in //b return $x)[last()], (//b, <q/>) ! name(), some $x in //* satisfies $x/@n = 2",
     "copy-of(.)",
+    "<a xmlns:p='urn:p'>{'&#1;&#x85;', parse-json('\"\\u0007\"')}<b xmlns:p=''>{codepoints-to-string((7, 8232))}<p:c xmlns:p='v'/></b></a>/b/*",
     "(/a, /*) ! serialize(., map { 'method': 'adaptive' })",
 ];
 
@@ -121,6 +122,10 @@ const FRAGMENTS: &[&str] = &[
     "\"",
     "&amp;",
     "&#x",
+    "&#x1;",
+    " xmlns:p=''",
+    "\u{85}",
+    "\r",
     ";",
     ",",
     "(",
@@ -187,7 +192,8 @@ impl Setting {
 
     /// Whether the query could be run and checked.
     fn check(&self, text: &str, position: u64) -> Result<bool, String> {
-        let compile = |steps| self.builder.clone().max_steps(steps).compile(text);
+        let version = if position % 2 == 1 { XmlVersion::V1_1 } else { XmlVersion::V1_0 };
+        let compile = |steps| self.builder.clone().xml_version(version).max_steps(steps).compile(text);
         let compiled = compile(1_000_000);
         match (&compiled, compile(position % 2_000)) {
             (_, Err(e)) if is_limit(&e) => {}
@@ -234,7 +240,8 @@ pub fn run(iterations: usize, seed: u64) -> usize {
     let (mut problems, mut checked) = (0, 0);
     for body in BODIES {
         // As they are, all of them can be compiled and run.
-        let query = setting.builder.clone().compile(&format!("{HEADER}{} {body}", DECLARATIONS.join(" ")));
+        let text = format!("{HEADER}{} {body}", DECLARATIONS.join(" "));
+        let query = setting.builder.clone().xml_version(XmlVersion::V1_1).compile(&text);
         match query.and_then(|q| setting.run(&q, u64::MAX)) {
             Err(e) if *body != "copy-of(.)" => {
                 println!("INVALID {e}: {body}");

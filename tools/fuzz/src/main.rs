@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use pegnix::{
     Document, Error, ErrorCategory, Evaluation, EvaluationLimits, ParseOptions, ResourceResolver, Sequence, WorkBudget,
-    XPath, serialize_adaptive,
+    XPath, XmlVersion, serialize_adaptive,
 };
 
 /// xorshift64* pseudo-random generator.
@@ -539,6 +539,9 @@ fn run(iterations: usize, seed: u64) -> usize {
             *current = Some((start, input.clone()));
         }
         let capped = Cell::new(false);
+        // Half of them follow XML 1.1.
+        let version = if input.len() % 2 == 1 { XmlVersion::V1_1 } else { XmlVersion::V1_0 };
+        let expression = || XPath::builder().xml_version(version);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             if kind == "xml" {
                 check_validation(&input, &options);
@@ -558,9 +561,9 @@ fn run(iterations: usize, seed: u64) -> usize {
             } else if kind == "entity" {
                 parse_with_entity(&input, &options);
                 Ok(())
-            } else if let Ok(expr) = XPath::compile(&input) {
+            } else if let Ok(expr) = expression().compile(&input) {
                 let position = rng.next();
-                check_budget(|budget| XPath::builder().compile_within(&input, budget).map(|e| e.explain()), position)?;
+                check_budget(|budget| expression().compile_within(&input, budget).map(|e| e.explain()), position)?;
                 // What depends on the time or on chance differs between two
                 // runs.
                 if !input.contains("current-") && !input.contains("random-number") {

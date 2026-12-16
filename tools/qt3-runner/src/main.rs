@@ -110,6 +110,7 @@ struct Module {
 /// A query builder with the modules of a test.
 fn with_modules(modules: &[Module], env: &Environment) -> QueryBuilder {
     let mut builder = modules.iter().fold(Query::builder(), |b, m| b.module(&m.namespace, Some(&m.location), &m.text));
+    builder = builder.xml_version(env.xml_version);
     if let Some(schema) = &env.schema {
         builder = builder.scope(schema.as_xsd());
     }
@@ -121,7 +122,7 @@ fn limits() -> EvaluationLimits {
 }
 
 fn run_expression(expression: &str, env: &Environment, modules: &[Module]) -> Outcome {
-    let mut builder = XPath::builder();
+    let mut builder = XPath::builder().xml_version(env.xml_version);
     for (prefix, uri) in env.namespaces.iter().chain(&env.variable_namespaces) {
         builder = builder.namespace(prefix, uri)?;
     }
@@ -314,6 +315,7 @@ impl Runner {
         if env.static_base_uri.is_none() {
             env.static_base_uri.clone_from(&self.current_base);
         }
+        env.xml_version = dependencies::xml_version(test_case);
         match dependencies::schema_awareness(test_case).or(set_awareness) {
             Some(true) if env.schema.is_none() => env.schema.clone_from(&self.empty_schema),
             Some(false) => env.schema = None,

@@ -27,6 +27,48 @@ pub fn is_xml11_restricted_char(c: char) -> bool {
         | '\u{7F}'..='\u{84}' | '\u{86}'..='\u{9F}')
 }
 
+/// A version of XML. It says which characters there are, and for what is
+/// text in XML or XQuery also how lines end and whether prefixes can be
+/// undeclared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum XmlVersion {
+    /// XML 1.0, where most controls are no characters.
+    #[default]
+    V1_0,
+    /// XML 1.1, where all characters but U+0000, U+FFFE and U+FFFF are there.
+    V1_1,
+}
+
+impl XmlVersion {
+    /// The production `Char`.
+    pub fn allows(self, c: char) -> bool {
+        match self {
+            Self::V1_0 => is_xml_char(c),
+            Self::V1_1 => is_xml11_char(c),
+        }
+    }
+}
+
+impl std::str::FromStr for XmlVersion {
+    type Err = crate::Error;
+
+    /// `1.0` or `1.1`.
+    ///
+    /// # Errors
+    ///
+    /// `pgnx:PGNX0005` for everything else.
+    fn from_str(text: &str) -> crate::Result<Self> {
+        match text {
+            "1.0" => Ok(Self::V1_0),
+            "1.1" => Ok(Self::V1_1),
+            _ => Err(crate::Error::pegnix(
+                crate::PegnixCode::InvalidArgument,
+                format!("there is no XML version '{text}', only 1.0 and 1.1"),
+            )),
+        }
+    }
+}
+
 /// XML 1.0 production \[3\] `S` (a single whitespace character).
 pub fn is_xml_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')

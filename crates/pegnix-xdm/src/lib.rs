@@ -34,6 +34,7 @@ pub mod uri;
 
 pub use atomic::{AtomicType, AtomicValue, Decimal, Integer};
 pub use budget::{CancellationToken, WorkBudget};
+pub use chars::XmlVersion;
 pub use error::{Error, ErrorCategory, Location, Origin, PegnixCode, Result, Span};
 pub use function::{FunctionItem, XdmArray, drop_items, same_key};
 pub use item::Item;

@@ -2,8 +2,8 @@
 
 use pegnix_functions::{Resources, complete_output, read_output_parameters};
 use pegnix_xdm::node::construct::{Tree, XQUERY};
-use pegnix_xdm::{Error, ErrorCategory, Node, NodeKind, QName, Result, Span, WorkBudget, namespaces, uri};
-use pegnix_xml::{OutputParams, ParseOptions};
+use pegnix_xdm::{Error, ErrorCategory, Node, NodeKind, QName, Result, Span, WorkBudget, XmlVersion, namespaces, uri};
+use pegnix_xml::{Method, OutputParams, ParseOptions};
 use pegnix_xpath::StaticContext;
 
 /// The names of the parameters that options can set (Serialization 3.1 §3).
@@ -76,6 +76,15 @@ pub(crate) fn output_params(
         read_output_parameters(&element, &mut params)
             .map_err(|e| if e.is("SESU0011") { e } else { Error::new("SEPM0016", e.message().to_owned()) })
             .map_err(|e| e.with_span(*span))?;
+    }
+    // What a query can make, its output should have as well.
+    // For HTML the parameter is the version of HTML.
+    if params.version.is_none() && context.xml_version() == XmlVersion::V1_1 && params.method != Method::Html {
+        params.version = Some("1.1".to_owned());
+        // Such a document type declaration needs an XML declaration.
+        if params.doctype_system.as_ref().is_some_and(|uri| !uri.is_empty()) && !omits {
+            params.omit_xml_declaration = false;
+        }
     }
     // `standalone` is a part of the XML declaration.
     if params.standalone.is_some() && !omits {

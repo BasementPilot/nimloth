@@ -83,6 +83,10 @@ pub trait FunctionContext {
     fn default_collation(&self) -> &str;
     /// The static base URI.
     fn static_base_uri(&self) -> Option<&str>;
+    /// The version of XML whose characters strings can have.
+    fn xml_version(&self) -> pegnix_xdm::XmlVersion {
+        pegnix_xdm::XmlVersion::V1_0
+    }
     /// The implicit timezone, in minutes east of UTC.
     fn implicit_timezone(&self) -> i16;
     /// The current date and time, stable during one evaluation.

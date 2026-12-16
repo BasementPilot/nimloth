@@ -1,6 +1,7 @@
 //! Encoding detection and input preparation (XML 1.0 §4.3.3, Appendix F,
 //! §2.11 line-end handling).
 
+pub(crate) use pegnix_xdm::XmlVersion as Version;
 use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace, is_xml11_char, is_xml11_restricted_char};
 use pegnix_xdm::{Error, Location, PegnixCode, Result};
 
@@ -94,13 +95,6 @@ fn encoding_attribute(bytes: &[u8]) -> Option<&str> {
     let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
     let value = &after[1..];
     value.find(quote).map(|close| &value[..close])
-}
-
-/// A version of XML.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Version {
-    V1_0,
-    V1_1,
 }
 
 /// The XML or text declaration at the start of a text, without its end.

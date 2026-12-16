@@ -168,7 +168,7 @@ pub(super) fn parse_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Resul
     let mut stack: Vec<Frame> = Vec::new();
     let mut result: Option<Sequence> = None;
     let mut skipper = Skipper::default();
-    json::parse(&text, options.liberal, &mut |event| {
+    json::parse(&text, options.liberal, ctx.xml_version(), &mut |event| {
         if skipper.skip(&event) {
             return Ok(());
         }
@@ -245,7 +245,7 @@ fn fn_json_to_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
     let mut keys: Vec<Option<HashSet<String>>> = Vec::new();
     let mut pending_key: Option<(String, bool)> = None;
     let mut skipper = Skipper::default();
-    json::parse(&text, options.liberal, &mut |event| {
+    json::parse(&text, options.liberal, ctx.xml_version(), &mut |event| {
         if skipper.skip(&event) {
             return Ok(());
         }
@@ -355,7 +355,8 @@ fn json_string(text: &str, escaped: bool, out: &mut String) -> Result<()> {
 fn unescape_key(text: &str) -> String {
     let mut units = Vec::new();
     let quoted = format!("\"{text}\"");
-    let _ = json::parse(&quoted, false, &mut |e| {
+    // All that JSON can have, so that keys are the same however they are escaped.
+    let _ = json::parse(&quoted, false, pegnix_xdm::XmlVersion::V1_1, &mut |e| {
         if let Event::String(s) = e {
             units = s;
         }

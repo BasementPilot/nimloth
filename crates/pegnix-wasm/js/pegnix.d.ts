@@ -222,6 +222,13 @@ export interface CompileOptions {
   resources?: Resources | ResourceOptions;
   /** A limit for untrusted input: `XPDY0130` beyond. */
   maxSteps?: number;
+  /**
+   * The version of XML that the program follows, "1.0" by default. With "1.1"
+   * strings can have the controls from U+0001 on, and constructors of XQuery
+   * can undeclare prefixes. Documents have a version of their own, and so does
+   * the output.
+   */
+  xmlVersion?: "1.0" | "1.1";
 }
 
 export interface XPathOptions extends Omit<CompileOptions, "resources"> {

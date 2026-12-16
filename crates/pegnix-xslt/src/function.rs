@@ -329,6 +329,7 @@ impl TransformFunction {
             .builder
             .clone()
             .resources(Arc::clone(&resources))
+            .called_with(ctx.xml_version())
             .max_steps(budget.remaining())
             .cancellation(budget.cancellation().cloned().unwrap_or_default());
         let base = module.base_uri().or(base);

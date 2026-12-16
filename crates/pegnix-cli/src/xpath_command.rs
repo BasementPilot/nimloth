@@ -3,8 +3,8 @@
 use std::io::Write;
 
 use pegnix::{
-    AtomicValue, ErrorCategory, Item, NodeKind, OutputParams, Sequence, XPath, serialize_adaptive, serialize_node,
-    serialize_sequence,
+    AtomicValue, ErrorCategory, Item, NodeKind, OutputParams, Sequence, XPath, XmlVersion, serialize_adaptive,
+    serialize_node, serialize_sequence,
 };
 
 use crate::Status;
@@ -31,6 +31,9 @@ OPTIONS:
         --max-steps N            Give up if reading a document or schema,
                                  compiling or evaluating takes more than N
                                  steps (by default there is no limit)
+        --xml-version VERSION    Version of XML that the expression follows: 1.0
+                                 (the default), or 1.1, where strings can have
+                                 control characters
         --encoding NAME          Encoding of the output: UTF-8 (the default),
                                  UTF-16, UTF-16LE, UTF-16BE, UTF-32,
                                  ISO-8859-1 or US-ASCII. In nodes, characters
@@ -58,11 +61,17 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
+    Spec { name: "--xml-version", aliases: &[], takes_value: true },
     Spec { name: "--encoding", aliases: &[], takes_value: true },
     Spec { name: "--bom", aliases: &[], takes_value: false },
     Spec { name: "--explain", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
+
+/// The value of `--xml-version`.
+pub(crate) fn parse_version(value: &str) -> Result<XmlVersion, String> {
+    value.parse().map_err(|_| format!("--xml-version expects 1.0 or 1.1, got '{value}'"))
+}
 
 /// The value of `--max-steps`.
 pub(crate) fn parse_steps(value: &str) -> Result<u64, String> {
@@ -130,6 +139,17 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         }
     }
     builder = builder.max_steps(max_steps);
+    for (_, value) in parsed.options.iter().filter(|(name, _)| name == "--xml-version") {
+        match parse_version(value) {
+            Ok(version) => {
+                builder = builder.xml_version(version);
+                if let (XmlVersion::V1_1, Some(params)) = (version, &mut output) {
+                    params.version = Some("1.1".to_owned());
+                }
+            }
+            Err(message) => return usage_error(stderr, &message),
+        }
+    }
     let parsing = match options(entities, max_steps) {
         Ok(p) => p,
         Err(e) => return report(stderr, &e),

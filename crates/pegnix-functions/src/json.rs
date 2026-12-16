@@ -7,15 +7,15 @@
 //! single quotes and keys without quotes.
 
 use pegnix_xdm::chars::is_xml_char;
-use pegnix_xdm::{Error, Result};
+use pegnix_xdm::{Error, Result, XmlVersion};
 
 /// One character of a JSON string.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Unit {
     /// A character, and whether it was written as an escape sequence.
     Char(char, bool),
-    /// An escape sequence for a code point that is not a valid XML
-    /// character (including unpaired surrogates): the code point and the
+    /// An escape sequence for a code point that is not a character in the
+    /// version of XML (including unpaired surrogates): the code point and the
     /// escape sequence as written.
     Invalid(u32, String),
 }
@@ -70,6 +70,7 @@ struct Parser<'a> {
     chars: Vec<char>,
     pos: usize,
     liberal: bool,
+    version: XmlVersion,
     sink: &'a mut dyn FnMut(Event) -> Result<()>,
 }
 
@@ -182,7 +183,7 @@ impl Parser<'_> {
                         }
                         other => return Err(syntax(format!("invalid escape '\\{other}' in a JSON string"))),
                     };
-                    if is_xml_char(ch) {
+                    if self.version.allows(ch) {
                         out.push(Unit::Char(ch, true));
                     } else {
                         let written: String = self.chars[escape_start..self.pos].iter().collect();
@@ -353,10 +354,16 @@ fn is_name_start(c: char) -> bool {
 }
 
 /// Parses `text`, sending events to `sink`; `liberal` allows extensions.
-pub(crate) fn parse(text: &str, liberal: bool, sink: &mut dyn FnMut(Event) -> Result<()>) -> Result<()> {
+/// `version` says which characters strings can have.
+pub(crate) fn parse(
+    text: &str,
+    liberal: bool,
+    version: XmlVersion,
+    sink: &mut dyn FnMut(Event) -> Result<()>,
+) -> Result<()> {
     // A leading byte order mark is ignored.
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let mut parser = Parser { chars: text.chars().collect(), pos: 0, liberal, sink };
+    let mut parser = Parser { chars: text.chars().collect(), pos: 0, liberal, version, sink };
     parser.document().map_err(|e| {
         // Syntax errors say where in the JSON text they are.
         if e.is("FOJS0001") { syntax(format!("{} (JSON character {})", e.message(), parser.pos + 1)) } else { e }
@@ -369,7 +376,7 @@ mod tests {
 
     fn events(text: &str) -> Result<Vec<String>> {
         let mut out = Vec::new();
-        parse(text, false, &mut |e| {
+        parse(text, false, XmlVersion::V1_0, &mut |e| {
             out.push(format!("{e:?}"));
             Ok(())
         })?;
@@ -394,7 +401,7 @@ mod tests {
     #[test]
     fn surrogates() {
         let mut units = Vec::new();
-        parse("\"\\uD83D\\uDE00\\uD800x\"", false, &mut |e| {
+        parse("\"\\uD83D\\uDE00\\uD800x\"", false, XmlVersion::V1_0, &mut |e| {
             if let Event::String(s) = e {
                 units = s;
             }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_xdm::chars::{is_ncname, is_xml_whitespace, trim_xml_whitespace};
-use pegnix_xdm::{Error, Node, NodeKind, Origin, QName, Result, namespaces};
+use pegnix_xdm::{Error, Node, NodeKind, Origin, QName, Result, XmlVersion, namespaces};
 use pegnix_xpath::PreparedContext;
 
 /// The XSLT namespace.
@@ -24,6 +24,8 @@ pub(crate) struct Scope {
     /// Namespaces by prefix, `""` for the default namespace.
     pub namespaces: HashMap<String, String>,
     pub base: Option<String>,
+    /// The version of XML that expressions follow.
+    pub xml_version: XmlVersion,
     /// The effective version, in hundredths.
     pub version: u32,
     pub xpath_namespace: Option<String>,
@@ -41,10 +43,11 @@ pub(crate) struct Scope {
 
 impl Scope {
     /// The scope around the outermost element of a module.
-    pub fn outermost(base: Option<String>) -> Self {
+    pub fn outermost(base: Option<String>, xml_version: XmlVersion) -> Self {
         Self {
             namespaces: HashMap::new(),
             base,
+            xml_version,
             version: 300,
             xpath_namespace: None,
             collation: None,
@@ -61,6 +64,7 @@ impl Scope {
         Self {
             namespaces: self.namespaces.clone(),
             base: self.base.clone(),
+            xml_version: self.xml_version,
             version: self.version,
             xpath_namespace: self.xpath_namespace.clone(),
             collation: self.collation.clone(),

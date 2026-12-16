@@ -10,17 +10,17 @@ Run on 2026-12-16 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | XPath | XQuery |
 |---|---|---|
-| Passed | 22,365 | 31,367 |
+| Passed | 22,380 | 31,400 |
 | Failed | 0 | 0 |
 | Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 0 | 0 |
-| Not applicable (other language, optional features, other spec versions) | 9,456 | 454 |
+| Not applicable (other language, optional features, other spec versions) | 9,441 | 421 |
 | **Total in catalog** | **31,821** | **31,821** |
 
 Pass rate over applicable tests (pass + fail + unsupported): 100.0 % for both.
 
-Of the 454 tests that do not apply to XQuery, most are for earlier versions of XQuery or
-for XPath, 75 for the Static Typing Feature, and 70 for XSD 1.0 or XML 1.1 as the only
-version. Others require that a feature is absent which Pegnix has. The report of the
+Of the 421 tests that do not apply to XQuery, most are for earlier versions of XQuery or
+for XPath, 75 for the Static Typing Feature, and 37 for XSD 1.0 as the only version. The
+33 tests that only apply to XML 1.1 run with that version as an option (ADR 0026). Others require that a feature is absent which Pegnix has. The report of the
 runner lists all reasons.
 
 The runner lets documents load external entities and DTDs from the suite's
@@ -310,6 +310,9 @@ Implementation-defined choices (appendix D):
   function tests.
 - The context item is what the host gives; without one it is absent.
 - Results are written without an XML declaration unless the query asks for one.
+- The host chooses XML 1.0, the default, or XML 1.1 (ADR 0026). With XML 1.1 lines also end
+  at U+0085 and U+2028, `xmlns:p=""` undeclares a prefix instead of raising `XQST0085`, and
+  the result is written as XML 1.1 unless the query says otherwise.
 - Limits: a stack of 256 MiB, depth and steps as in XPath (`Execution::limits`).
 
 ## W3C XML test suite
@@ -343,8 +346,8 @@ the same versions as above:
 
 | Suite | Passed | Native | Why not the same |
 |---|---|---|---|
-| QT3, XPath 3.1 | 22,365 | 22,365 | |
-| QT3, XQuery 3.1 | 31,362 | 31,367 | 5 tests recurse deeper than the stack allows |
+| QT3, XPath 3.1 | 22,380 | 22,380 | |
+| QT3, XQuery 3.1 | 31,395 | 31,400 | 5 tests recurse deeper than the stack allows |
 | XML Schema 1.1 | 41,378 | 41,378 | |
 | XML 1.0 and 1.1 | 2,221 | 2,221 | |
 | XSLT 3.0 | 8,821 | 8,826 | 5 tests recurse deeper than the stack allows |
@@ -458,9 +461,11 @@ Dynamic errors (such as division by zero) are never raised statically.
 - A document that declares version 1.1 follows the rules of XML 1.1 and
   Namespaces in XML 1.1; any other version counts as 1.0. An XML 1.0 document
   cannot refer to an entity that declares version 1.1 (`pgnx:PGNX0003`).
-- Strings made by functions (`codepoints-to-string`, `json-to-xml` and so on)
-  and string literals can have the characters of XML 1.0. Controls only get into
-  values through XML 1.1 documents, and writing them as XML 1.0 raises SERE0006.
+- Literals and the strings that functions make (`codepoints-to-string`, `json-to-xml`,
+  `unparsed-text` and so on) have the characters of XML 1.0, or those of XML 1.1 if the
+  host chooses it (`xml_version` of the builders, ADR 0026). Documents follow the version
+  that they declare. Writing controls as XML 1.0 raises SERE0006.
+- The text of an XPath expression is used as it is; its line ends are not normalized.
 - Documents and text resources can be in UTF-8, UTF-16, UTF-32, US-ASCII, all parts
   of ISO 8859, windows-874 and 1250 to 1258, KOI8-R, KOI8-U, TIS-620 and the code
   pages 437, 850, 852 and 866, and in Shift_JIS, EUC-JP, ISO-2022-JP, EUC-KR,

@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use pegnix_functions::{FunctionDefinition, FunctionLibrary, FunctionSignature, Resources};
 use pegnix_xdm::stack::StackGuard;
 use pegnix_xdm::types::SequenceType;
-use pegnix_xdm::{Error, ErrorCategory, Node, QName, Result, SchemaComponents, Sequence, WorkBudget, namespaces};
+use pegnix_xdm::{
+    Error, ErrorCategory, Node, QName, Result, SchemaComponents, Sequence, WorkBudget, XmlVersion, namespaces,
+};
 use pegnix_xpath::{CompiledExpression, PreparedContext};
 
 pub(crate) use check::check_attributes;
@@ -45,6 +47,7 @@ pub(crate) struct Shared<'a> {
     pub guard: StackGuard,
     /// The base URI of a stylesheet without one.
     pub base: Option<&'a str>,
+    pub xml_version: XmlVersion,
     pub warnings: Vec<String>,
     /// The packages that are being compiled, by name.
     pub open: Vec<String>,
@@ -214,7 +217,15 @@ pub(crate) fn compile(shared: &mut Shared<'_>, element: &Node) -> Result<usize> 
         let library = crate::functions::static_library()?;
         // Only for the main package.
         let base = shared.base.take().map(str::to_owned);
-        let mut loader = Loader::new(shared.resources, shared.parameters, library, shared.budget, shared.guard, base);
+        let mut loader = Loader::new(
+            shared.resources,
+            shared.parameters,
+            library,
+            shared.budget,
+            shared.guard,
+            base,
+            shared.xml_version,
+        );
         let module = loader.load(element)?;
         (module, loader.static_variables())
     };

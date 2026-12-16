@@ -3,7 +3,7 @@
 //! String positions and lengths are measured in Unicode codepoints, not
 //! bytes. Whitespace means XML whitespace (#x20, #x9, #xD, #xA).
 
-use pegnix_xdm::chars::{collapse_whitespace, is_xml_char};
+use pegnix_xdm::chars::collapse_whitespace;
 use pegnix_xdm::{AtomicValue, Error, Item, Result, Sequence};
 
 use super::Registrar;
@@ -108,13 +108,14 @@ fn fn_translate(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
 }
 
 fn fn_codepoints_to_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
+    let version = ctx.xml_version();
     let mut out = String::new();
     for item in a[0].iter() {
         let cp = match item.as_atomic() {
             Some(AtomicValue::Integer(i, _)) => i.to_i128().unwrap_or(-1),
             _ => -1,
         };
-        let c = u32::try_from(cp).ok().and_then(char::from_u32).filter(|c| is_xml_char(*c));
+        let c = u32::try_from(cp).ok().and_then(char::from_u32).filter(|c| version.allows(*c));
         match c {
             Some(c) => out.push(c),
             None => return Err(Error::new("FOCH0001", format!("{cp} is not a valid XML character"))),

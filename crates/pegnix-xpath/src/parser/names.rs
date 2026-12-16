@@ -55,15 +55,16 @@ impl Parser<'_> {
     }
 
     pub(super) fn resolve_prefix(&self, prefix: &str, span: Span) -> Result<String> {
+        let undeclared =
+            || Error::new("XPST0081", format!("namespace prefix '{prefix}' is not declared")).with_span(span);
         if let Some((_, uri)) = self.declared.iter().rev().find(|(p, _)| p.as_deref() == Some(prefix)) {
-            return Ok(uri.to_string());
+            // In XML 1.1 an empty name undeclares the prefix.
+            return if uri.is_empty() { Err(undeclared()) } else { Ok(uri.to_string()) };
         }
         if self.lenient > 0 && self.context.resolve_prefix(prefix).is_none() {
             return Ok("urn:pegnix:declared-later".to_owned());
         }
-        self.context.resolve_prefix(prefix).map(str::to_owned).ok_or_else(|| {
-            Error::new("XPST0081", format!("namespace prefix '{prefix}' is not declared")).with_span(span)
-        })
+        self.context.resolve_prefix(prefix).map(str::to_owned).ok_or_else(undeclared)
     }
 
     /// Consumes and resolves an EQName.

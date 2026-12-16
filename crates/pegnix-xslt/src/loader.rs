@@ -9,7 +9,9 @@ use std::sync::Arc;
 use pegnix_functions::{FunctionLibrary, Resources, convert_argument};
 use pegnix_xdm::chars::{is_xml_whitespace, trim_xml_whitespace};
 use pegnix_xdm::stack::StackGuard;
-use pegnix_xdm::{Error, Node, NodeKind, QName, Result, SchemaComponents, Sequence, WorkBudget, namespaces, uri};
+use pegnix_xdm::{
+    Error, Node, NodeKind, QName, Result, SchemaComponents, Sequence, WorkBudget, XmlVersion, namespaces, uri,
+};
 use pegnix_xml::ParseOptions;
 use pegnix_xpath::{DynamicContext, EvaluationLimits, PreparedContext, StaticContext, compile_within};
 
@@ -54,6 +56,7 @@ pub(crate) struct Loader<'a> {
     next_import: usize,
     /// The base URI for modules that have none.
     base: Option<String>,
+    xml_version: XmlVersion,
 }
 
 impl<'a> Loader<'a> {
@@ -64,6 +67,7 @@ impl<'a> Loader<'a> {
         budget: &'a WorkBudget,
         guard: StackGuard,
         base: Option<String>,
+        xml_version: XmlVersion,
     ) -> Self {
         Self {
             resources,
@@ -77,6 +81,7 @@ impl<'a> Loader<'a> {
             imports: Vec::new(),
             next_import: 0,
             base,
+            xml_version,
         }
     }
 
@@ -95,7 +100,7 @@ impl<'a> Loader<'a> {
 
     /// Reads the module whose outermost element is `element`.
     fn module(&mut self, element: &Node) -> Result<Module> {
-        let scope = Rc::new(Scope::outermost(element.base_uri().or_else(|| self.base.clone())));
+        let scope = Rc::new(Scope::outermost(element.base_uri().or_else(|| self.base.clone()), self.xml_version));
         let Some(name) = element.name().filter(|n| n.namespace() == Some(XSL)) else {
             return self.simplified(element, &scope);
         };
@@ -104,7 +109,7 @@ impl<'a> Loader<'a> {
         }
         let Some((shell, preserve)) = self.shell(element, &scope, false)? else {
             // Nothing is left, so that there are no declarations.
-            let scope = Rc::new(Scope::outermost(element.base_uri().or_else(|| self.base.clone())));
+            let scope = Rc::new(Scope::outermost(element.base_uri().or_else(|| self.base.clone()), self.xml_version));
             let root =
                 synthetic("stylesheet", vec![(QName::local("version"), "3.0".to_owned())], Vec::new(), &scope, element);
             return Ok(Module { root: Rc::new(root), top: Vec::new() });
@@ -563,6 +568,7 @@ pub(crate) fn static_context(scope: &Scope, library: &Arc<FunctionLibrary>) -> R
         context.set_default_collation(collation)?;
     }
     context.set_functions(Arc::clone(library));
+    context.set_xml_version(scope.xml_version);
     context.set_compatible(scope.is_backwards());
     Ok(context)
 }

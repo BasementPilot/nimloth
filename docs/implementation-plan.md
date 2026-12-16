@@ -5,7 +5,7 @@ Actionable next steps, in order. Update as work lands.
 ## Next task (start here)
 
 Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
-decision of the maintainer. Groups A to G are done; the queue goes on with H.
+decision of the maintainer. Groups A to H are done; the queue goes on with I.
 
 ## Plan for the known limitations
 
@@ -70,7 +70,7 @@ language should look at the words, as the CLDR has mistakes.
 
 Measured on 2026-12-16 by running tests that the runners leave out as not applicable.
 Numbers of tests are from that experiment; its changes to the runners are not in the
-repository. Sizes: S, M, L, XL. Order: H to K, then a decision about L.
+repository. Sizes: S, M, L, XL. Order: I to K, then a decision about L.
 
 ### G. Run what is left out without need
 
@@ -81,13 +81,8 @@ weekly workflow) and G3 (36 failures there; all are explained in
 
 ### H. XML 1.1 in values and queries
 
-Documents can be XML 1.1, but strings, constructors and the text of queries follow XML 1.0.
-All of this is permitted, and one option closes it: the host chooses the version.
-
-| | Item | Found | Size |
-|---|---|---|---|
-| H1 | Option for the XML version in the static context: characters in `codepoints-to-string`, JSON, literals and character references | About 15 tests that fail in both languages or only in XQuery | M |
-| H2 | XQuery: line endings of XML 1.1 (`&#x85;`, `&#x2028;`) and `xmlns:p=""` in constructors, with `undeclare-prefixes` in the output | 7 tests (`line-ending-Q004` to `Q006`, `XQST0085b`, `c`, `K2-Serialization-20`, `21`) | M |
+All done: H1 and H2 (the host chooses the version of XML for expressions, ADR 0026). The 33
+QT3 tests that need XML 1.1 pass: 15 for XPath, all for XQuery.
 
 ### I. Small gaps
 

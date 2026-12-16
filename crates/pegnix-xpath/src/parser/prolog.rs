@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pegnix_functions::DecimalFormat;
 use pegnix_xdm::chars::collapse_whitespace;
-use pegnix_xdm::{Error, QName, Result, SchemaComponents, Span, WorkBudget, namespaces, uri};
+use pegnix_xdm::{Error, QName, Result, SchemaComponents, Span, WorkBudget, XmlVersion, namespaces, uri};
 
 use super::construct::{QUERY_NAMESPACE, RESERVED_NAMESPACES, check_binding};
 use super::expr::RESERVED_FUNCTION_NAMES;
@@ -31,7 +31,7 @@ pub fn parse_module(
     schemas: SchemaLoader<'_>,
     budget: &WorkBudget,
 ) -> Result<Module> {
-    let mut parser = Parser::new(Lexer::of_query(source), context, budget);
+    let mut parser = Parser::new(Lexer::of_query(source, context.xml_version()), context, budget);
     parser.query = true;
     parser.lexer.fill(LOOKAHEAD, budget);
     match parser.module(schemas) {
@@ -688,11 +688,22 @@ impl Parser<'_> {
     }
 }
 
-/// Line ends as XQuery sees them (§A.2.3).
-pub fn normalize_line_ends(source: &str) -> std::borrow::Cow<'_, str> {
-    if source.contains('\r') {
-        Cow::Owned(source.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(source)
+/// Line ends as XQuery sees them: in XML 1.0 those of §A.2.3.1, in XML 1.1
+/// also U+0085, U+2028 and `\r` before U+0085 (§A.2.3.2).
+pub fn normalize_line_ends(source: &str, version: XmlVersion) -> Cow<'_, str> {
+    let later = version == XmlVersion::V1_1;
+    let is_end = |c: char| c == '\r' || later && matches!(c, '\u{85}' | '\u{2028}');
+    if !source.contains(is_end) {
+        return Cow::Borrowed(source);
     }
+    let mut out = String::with_capacity(source.len());
+    let mut characters = source.chars().peekable();
+    while let Some(c) = characters.next() {
+        if c == '\r' {
+            // The next character belongs to the same line end.
+            let _ = characters.next_if(|c| *c == '\n' || later && *c == '\u{85}');
+        }
+        out.push(if is_end(c) { '\n' } else { c });
+    }
+    Cow::Owned(out)
 }

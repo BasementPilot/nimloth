@@ -11,7 +11,7 @@ use pegnix_functions::{
     FunctionContext, FunctionDefinition, FunctionLibrary, FunctionSignature, Resources, decode_text,
 };
 use pegnix_xdm::types::SequenceType;
-use pegnix_xdm::{Document, Error, QName, Result, Sequence, Span, WorkBudget, uri};
+use pegnix_xdm::{Document, Error, QName, Result, Sequence, Span, WorkBudget, XmlVersion, uri};
 use pegnix_xml::OutputParams;
 use pegnix_xpath::ast::Expr;
 use pegnix_xpath::ast::query::{Import, Module};
@@ -86,7 +86,8 @@ impl Compiler<'_> {
     /// Compiles a query with the modules that it imports.
     pub fn query(mut self, text: &str) -> Result<Program> {
         let location = self.context.base_uri().map(Arc::from);
-        let source = ModuleSource { text: Arc::from(normalize_line_ends(text)), uri: location };
+        let source =
+            ModuleSource { text: Arc::from(normalize_line_ends(text, self.context.xml_version())), uri: location };
         let unit = self.parse(source)?;
         if let Some((_, namespace)) = &unit.module.library {
             let message = format!("the module '{namespace}' is a library, not a query");
@@ -182,6 +183,7 @@ impl Compiler<'_> {
             return Ok(*index);
         }
         self.budget.spend(1)?;
+        let version = self.context.xml_version();
         let source = match &place {
             Place::Registered(index) => {
                 let module = &self.modules[*index];
@@ -192,13 +194,16 @@ impl Compiler<'_> {
                     }
                     _ => location.to_owned(),
                 });
-                ModuleSource { text: Arc::from(normalize_line_ends(&module.text)), uri: uri.map(Arc::from) }
+                ModuleSource { text: Arc::from(normalize_line_ends(&module.text, version)), uri: uri.map(Arc::from) }
             }
             Place::Uri(uri) => {
                 let unreadable = |message: String| Error::new("XQST0059", format!("cannot read '{uri}': {message}"));
                 let bytes = self.resources.bytes(uri).ok_or_else(|| unreadable("there is no such module".into()))?;
-                let text = decode(&bytes.map_err(unreadable)?).map_err(|e| unreadable(e.message().into()))?;
-                ModuleSource { text: Arc::from(normalize_line_ends(&text)), uri: Some(Arc::from(uri.as_str())) }
+                let text = decode(&bytes.map_err(unreadable)?, version).map_err(|e| unreadable(e.message().into()))?;
+                ModuleSource {
+                    text: Arc::from(normalize_line_ends(&text, version)),
+                    uri: Some(Arc::from(uri.as_str())),
+                }
             }
         };
         let unit = self.parse(source)?;
@@ -403,13 +408,14 @@ fn definition(function: &pegnix_xpath::ast::query::FunctionDeclaration, index: u
 }
 
 /// The text of a module that is in a file. Without a byte order mark it is in
-/// UTF-8, or in the encoding that its version declaration names.
+/// UTF-8, or in the encoding that its version declaration names. It can have
+/// the characters of `version` of XML.
 ///
 /// # Errors
 ///
 /// `FOUT1190` and `FOUT1200` if the text is not in that encoding.
-pub fn decode(bytes: &[u8]) -> Result<String> {
-    decode_text(bytes, None).or_else(|error| {
+pub fn decode(bytes: &[u8], version: XmlVersion) -> Result<String> {
+    decode_text(bytes, None, version).or_else(|error| {
         let start: String = bytes.iter().take(200).map(|b| char::from(*b)).collect();
         let named = start.split_once("encoding").and_then(|(_, rest)| {
             let rest = rest.trim_start();
@@ -417,7 +423,7 @@ pub fn decode(bytes: &[u8]) -> Result<String> {
             rest[1..].split_once(quote).map(|(name, _)| name.to_owned())
         });
         match named {
-            Some(name) => decode_text(bytes, Some(&name)),
+            Some(name) => decode_text(bytes, Some(&name), version),
             None => Err(error),
         }
     })

@@ -114,7 +114,7 @@ pub use pegnix_xdm::{
     AtomicType, AtomicValue, Decimal, Error, ErrorCategory, Integer, Item, Location, Node, NodeKind, PegnixCode, QName,
     Result, Sequence, Span,
 };
-pub use pegnix_xdm::{CancellationToken, WorkBudget};
+pub use pegnix_xdm::{CancellationToken, WorkBudget, XmlVersion};
 pub use pegnix_xdm::{FunctionItem, XdmArray, XdmMap};
 pub use pegnix_xml::{
     DtdViolation, FileResolver, Method, OutputParams, ParseOptions, ResourceResolver, serialize_adaptive,

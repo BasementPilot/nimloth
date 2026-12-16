@@ -91,7 +91,7 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
 
 /// The decoded text of a resource (F&O 3.1 §14.8.1).
 fn text_resource(ctx: &dyn FunctionContext, href: &str, encoding: Option<&str>) -> Result<String> {
-    decode_text(&text_bytes(ctx, href)?, encoding)
+    decode_text(&text_bytes(ctx, href)?, encoding, ctx.xml_version())
 }
 
 fn text_bytes(ctx: &dyn FunctionContext, href: &str) -> Result<Vec<u8>> {

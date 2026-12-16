@@ -13,7 +13,7 @@ use pegnix_xdm::stack::{DEFAULT_STACK_BUDGET, on_this_stack};
 
 use crate::convert::{Exporter, item, sequence};
 use crate::report::Report;
-use crate::request::{Options, date_time, list, name, number, source_text, utf8, whole, wrong};
+use crate::request::{Options, date_time, list, name, number, source_text, utf8, whole, wrong, xml_version};
 use crate::wire::Value;
 
 /// The stack of a request. The memory of a WebAssembly module has enough for
@@ -429,7 +429,7 @@ impl Session {
 
     fn expression(&mut self, options: Options<'_>) -> Result<Value> {
         let text = options.text("text")?.ok_or_else(|| wrong("there is no expression"))?;
-        let mut builder = XPath::builder().stack_budget(self.stack);
+        let mut builder = XPath::builder().stack_budget(self.stack).xml_version(xml_version(&options)?);
         for (prefix, uri) in options.texts("namespaces")? {
             builder = match prefix {
                 "" => builder.default_element_namespace(uri),
@@ -489,7 +489,7 @@ impl Session {
         };
         let uri = options.text("uri")?;
         let parsing = ParseOptions { document_uri: uri.map(str::to_owned), ..others.clone() };
-        let mut builder = Stylesheet::builder().resources(resources);
+        let mut builder = Stylesheet::builder().resources(resources).xml_version(xml_version(&options)?);
         if let Some(uri) = uri {
             builder = builder.base_uri(uri);
         }
@@ -602,7 +602,8 @@ impl Session {
     fn query(&mut self, options: Options<'_>) -> Result<Value> {
         let resources = self.given_resources(&options)?;
         let parsing = ParseOptions { resolver: resources.parse_options().resolver, ..ParseOptions::default() };
-        let mut builder = Query::builder().resources(resources);
+        let version = xml_version(&options)?;
+        let mut builder = Query::builder().resources(resources).xml_version(version);
         let namespaces = options.texts("namespaces")?;
         for (prefix, uri) in &namespaces {
             builder = match *prefix {
@@ -624,7 +625,7 @@ impl Session {
         }
         for module in options.list("modules")? {
             let module = Options::new(module)?;
-            let text = source_text(&module, "text")?.ok_or_else(|| wrong("a module has no text"))?;
+            let text = source_text(&module, "text", version)?.ok_or_else(|| wrong("a module has no text"))?;
             let namespace = module.text("namespace")?.ok_or_else(|| wrong("a module has no namespace"))?;
             builder = builder.module(namespace, module.text("uri")?, &text);
             module.finish()?;
@@ -638,7 +639,7 @@ impl Session {
         if let Some(steps) = options.count("maxSteps")? {
             builder = builder.max_steps(steps);
         }
-        let text = source_text(&options, "text")?.ok_or_else(|| wrong("there is no query"))?;
+        let text = source_text(&options, "text", version)?.ok_or_else(|| wrong("there is no query"))?;
         options.finish()?;
         let query = builder.compile(&text)?;
         Ok(self.store(Object::Query(query, variables)))

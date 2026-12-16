@@ -6,7 +6,7 @@ use std::sync::Arc;
 use pegnix_functions::{DecimalFormat, Resources};
 use pegnix_xdm::atomic::DateTime;
 use pegnix_xdm::stack::{PROGRAM_STACK, StackGuard, with_stack};
-use pegnix_xdm::{CancellationToken, Document, Item, Node, QName, Result, Sequence, WorkBudget};
+use pegnix_xdm::{CancellationToken, Document, Item, Node, QName, Result, Sequence, WorkBudget, XmlVersion};
 use pegnix_xml::{OutputParams, serialize_sequence, serialize_to_bytes};
 use pegnix_xpath::{DynamicContext, EvaluationLimits, ProgramContext, StaticContext};
 
@@ -226,6 +226,21 @@ impl QueryBuilder {
     #[must_use]
     pub fn base_uri(mut self, uri: &str) -> Self {
         self.context.set_base_uri(Some(uri));
+        self
+    }
+
+    /// Sets the version of XML that the query follows, XML 1.0 by default (see
+    /// [`StaticContext::set_xml_version`]). Documents have a version of their
+    /// own, and so does the output.
+    #[must_use]
+    pub fn xml_version(mut self, version: XmlVersion) -> Self {
+        self.context.set_xml_version(version);
+        self
+    }
+
+    /// Follows XML 1.1 if an expression that does so needs the program.
+    pub(crate) fn called_with(mut self, version: XmlVersion) -> Self {
+        self.context.set_xml_version(self.context.xml_version().max(version));
         self
     }
 
