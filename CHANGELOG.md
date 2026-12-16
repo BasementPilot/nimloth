@@ -4,6 +4,27 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (XQuery)
+- XQuery 3.1: `pegnix::xquery` with `Query` and `Execution`, and the command
+  `pegnix xquery`. All of the language with modules, schema awareness, windows,
+  grouping and serialization options; only the Static Typing Feature is missing.
+- `fn:load-xquery-module`, if the host sets `Resources::set_module_loader`. The
+  command line tool does.
+- `qt3-runner -- --xquery` for the XQuery part of the QT3 suite, and queries in the
+  fuzzer.
+
+### Changed (maps)
+- `map:put` and `map:remove` share the entries with the old map instead of copying
+  them, so building large maps step by step no longer takes quadratic time.
+
+### Fixed (found with XQuery)
+- Infinity and integers beyond the range of `xs:double` are different keys in maps.
+- `cast as` and `castable as` with a name that is no simple type in scope raise
+  `XQST0052` instead of `XPST0051`.
+- The method `html` does not escape what `script` and `style` contain in descendants,
+  knows more boolean attributes, and ignores the case in `suppress-indentation`.
+- Steps of validations within stylesheets count in full.
+
 ### Added (XSLT)
 - XSLT 3.0: `pegnix::xslt` with `Stylesheet` and `Transformation`, and the command
   `pegnix xslt`. All of the language including packages, schema awareness,

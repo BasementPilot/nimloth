@@ -11,9 +11,9 @@ pegnix-xdm  ◄── pegnix-xml
                       ▲
                   pegnix-xsd
                       ▲
-                  pegnix-xslt
+            pegnix-xslt, pegnix-xquery
                       ▲
-pegnix (facade: xdm + xml + functions + xpath + xsd + xslt)
+pegnix (facade: xdm + xml + functions + xpath + xsd + xslt + xquery)
     ▲
 pegnix-cli, tools/qt3-runner, tools/bench, tests/integration
 ```
@@ -25,9 +25,10 @@ No cycles. Lower crates never depend on language crates.
 | `pegnix-xdm` | `Error`/`Span`/codes, `QName`, atomic types and operations, node arena, `Item`, `Sequence`, `SequenceType` | XML syntax, XPath syntax |
 | `pegnix-xml` | Decoding, well-formedness, namespaces, DTDs (incl. validation), `Sink` events, serialization (all string methods) | XPath |
 | `pegnix-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, `Resources`, collations, regex engine, Unicode tables, JSON parser, picture formatting, built-ins | Any expression syntax |
-| `pegnix-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator | File I/O |
+| `pegnix-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator, also for the expressions of XQuery | File I/O, modules |
 | `pegnix-xsd` | Schema documents, components, content models, validation | File I/O (asks a resolver) |
 | `pegnix-xslt` | Stylesheets, packages, patterns, transformations, `fn:transform` | File I/O (reads through `Resources`, returns results as values) |
+| `pegnix-xquery` | Modules, variables and functions of queries, schema imports, `fn:load-xquery-module` | File I/O (reads through `Resources`) |
 | `pegnix` | Ergonomic API, file access for schemas | — |
 
 ## Data model
@@ -48,7 +49,8 @@ Consequences:
 **Function items, maps and arrays** are `Item` variants. `FunctionItem` is
 a trait defined in XDM (name, arity, signature, downcasting) and implemented
 by the language crates: closures hold compiled IR plus captured values.
-Maps keep insertion order with a hash index consistent with `op:same-key`.
+Maps keep insertion order, find keys through a hash trie consistent with `op:same-key`,
+and share their entries with the maps they were made from (ADR 0024).
 Nested values are torn down iteratively (`drop_items`), so depth is limited
 only by memory.
 
@@ -131,6 +133,23 @@ one:
 Expressions run in the XPath evaluator with a `Host`, through which the functions of
 XSLT (`current-group()`, `key()`, functions of the stylesheet) reach the `Runtime`.
 Compiling and running happen on a thread with a stack of 256 MiB.
+
+## XQuery
+
+The expressions of XQuery are part of the pipeline above (ADR 0023): the parser in its
+XQuery mode reads a whole module, with tokens on demand, and FLWOR expressions,
+constructors and the rest have nodes in the tree and the IR of their own. A FLWOR
+expression is a chain of clauses through which each tuple goes; `order by` and
+`group by` collect them.
+
+`pegnix-xquery` compiles modules to one program:
+
+1. `compile` finds the imported modules, also in cycles, gives numbers to
+   their functions and variables, imports schemas, checks what is visible where, and
+   compiles the bodies.
+2. `run` has the `Runtime`, the `Host` of the evaluator: it calls functions by number
+   and computes variables and the context item when they are first needed.
+3. `options` makes the serialization parameters from the prolog.
 
 ## Stack safety
 

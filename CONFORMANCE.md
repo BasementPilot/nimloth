@@ -3,20 +3,25 @@
 Pegnix does **not** claim conformance with any specification. This file records
 what is implemented, how it is tested, and the measured results.
 
-## QT3 results (XPath 3.1 applicable tests)
+## QT3 results (XPath 3.1 and XQuery 3.1)
 
-Run on 2026-12-15 against a shallow clone of `w3c/qt3tests` (master) with
-`cargo run --release -p qt3-runner`:
+Run on 2026-12-16 against a shallow clone of `w3c/qt3tests` (master) with
+`cargo run --release -p qt3-runner`, and for XQuery with `-- --xquery`:
 
-| Status | Tests |
-|---|---|
-| Passed | 22,281 |
-| Failed | 0 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 0 |
-| Not applicable (XQuery-only, optional features, other spec versions) | 9,540 |
-| **Total in catalog** | **31,821** |
+| Status | XPath | XQuery |
+|---|---|---|
+| Passed | 22,336 | 31,333 |
+| Failed | 0 | 0 |
+| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 0 | 0 |
+| Not applicable (other language, optional features, other spec versions) | 9,485 | 488 |
+| **Total in catalog** | **31,821** | **31,821** |
 
-Pass rate over applicable tests (pass + fail + unsupported): 100.0% (22,281 of 22,281).
+Pass rate over applicable tests (pass + fail + unsupported): 100.0 % for both.
+
+Of the 488 tests that do not apply to XQuery, most are for earlier versions of XQuery or
+for XPath, 75 for the Static Typing Feature, and 70 for XSD 1.0 or XML 1.1 as the only
+version. Others require that a feature is absent which Pegnix has. The report of the
+runner lists all reasons.
 
 The runner lets documents load external entities and DTDs from the suite's
 directory.
@@ -89,7 +94,7 @@ Notes say how something works. What is missing is in "Known limitations" below.
 | F&O §4.6, §4.7 | `format-integer`, `format-number`, decimal formats | Done | formatting | Words and ordinals in the same languages as dates |
 | F&O §17.5 | `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json` | Done | json | `liberal` also accepts comments, a comma after the last member, strings in single quotes and keys without quotes; `validate=true` needs a schema in the static context (FOJS0004 otherwise) |
 | F&O §16.3 | `transform` | Done | transform_function | When the host sets a transformer (`Resources::set_transformer`); `FOXT0004` otherwise. The command line tool does |
-| F&O §16.3 | `load-xquery-module` | Not available | misc_functions | Raises `FOQM0006` (no XQuery processor) |
+| F&O §16.3 | `load-xquery-module` | Done | xquery (integration), QT3 | When the host sets a module loader (`Resources::set_module_loader`); `FOQM0006` otherwise. The command line tool does |
 | Serialization 3.1 | `xml`, `xhtml`, `html`, `text`, `json`, `adaptive` methods; indent, character maps, CDATA sections, doctype, XML declaration, encodings UTF-8/16, ISO-8859-1, US-ASCII | Done | serialize | Bytes with `byte-order-mark` from `serialize_to_bytes`; `fn:serialize` gives a string |
 
 ## Known limitations
@@ -105,7 +110,6 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
 | Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | E |
-| `fn:load-xquery-module` | `FOQM0006` | Yes, optional | E |
 | Streaming in XSLT | Stylesheets that ask for it work, but documents are held in memory; streamability is not checked | Yes, XSLT §27.5 | E |
 | `disable-output-escaping` | Ignored | Yes, XSLT §26.2 | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | E |
@@ -249,6 +253,52 @@ Implementation-defined choices (appendix F):
   depth and steps as in XPath (`Transformation::limits`), and 16 nested
   `fn:transform`.
 
+## XQuery 3.1
+
+The language is implemented except for the Static Typing Feature. The results of
+the QT3 suite are above. The optional features are Schema Aware, Typed Data,
+Module, Serialization and Higher-Order Functions.
+
+| Spec section | Feature | Status | Notes |
+|---|---|---|---|
+| §3 | All expressions of XPath 3.1 | Done | As in the matrix above |
+| §3.9 | Direct and computed constructors for all kinds of nodes | Done | Including namespace fixup, `copy-namespaces`, `construction`, `boundary-space` |
+| §3.10 | String constructors | Done | — |
+| §3.12 | FLWOR: `for`, `let`, `window`, `where`, `count`, `group by`, `order by`, `return` | Done | Collations as in XPath |
+| §3.13 | `ordered`, `unordered` | Done | `unordered` keeps the order |
+| §3.15, §3.18 | `switch`, `typeswitch` | Done | — |
+| §3.17 | `try`/`catch` with the variables of the error | Done | Limits cannot be caught |
+| §3.21 | Validation | Done | `strict`, `lax`, `type` |
+| §3.22 | Extension expressions | Done | No pragmas of its own |
+| §4 | Version, library modules, all declarations of the prolog, annotations | Done | `%private` and `%public`; other annotations in reserved namespaces are errors, the rest is ignored |
+| §4.11 | `import schema` | Done | Documents come from the host |
+| §4.12 | `import module` | Done | Modules can import each other |
+| §2.2.4 | Serialization, options `output:*`, `parameter-document` | Done | All methods of Serialization 3.1 |
+
+Implementation-defined choices (appendix D):
+
+- Queries are XQuery 3.1 whatever version they declare: 1.0, 3.0 or 3.1. Others
+  raise `XQST0031`. The encoding of a query file comes from its byte order mark,
+  then its declaration, and is UTF-8 otherwise.
+- The prefixes `xml`, `xs`, `xsi`, `fn`, `local`, `math`, `map`, `array` and `err` are
+  declared. Hosts can change the static context (`QueryBuilder::context`).
+- The construction mode is `preserve` if the query has a schema in scope, and
+  `strip` otherwise. `empty least` is the default order, and the default policy for
+  boundary space is `strip`.
+- A module is found by its location or its namespace among the registered
+  modules, then by its location in the resources that the host allows. If there is none,
+  the error is `XQST0059`.
+- Variables are computed when they are first used. Their errors cannot be caught.
+- External variables take values of their declared type. Untyped atomic values are
+  converted to it.
+- External functions come from the function library that the host gives.
+  Without one the error is `XPST0017`.
+- `$err:additional` is empty. Other annotations have no effect, also as assertions in
+  function tests.
+- The context item is what the host gives; without one it is absent.
+- Results are written without an XML declaration unless the query asks for one.
+- Limits: a stack of 256 MiB, depth and steps as in XPath (`Execution::limits`).
+
 ## W3C XML test suite
 
 The suite of 2013-09-23 (`xmlts20130923.zip`) with
@@ -276,7 +326,7 @@ test refers to an undeclared entity.
 ## Static analysis
 
 Pegnix does not implement the optional Static Typing Feature (QT3 tests that
-depend on `staticTyping` are not applicable). It does infer a static type for
+depend on `staticTyping` are not applicable), neither for XPath nor for XQuery. It does infer a static type for
 every subexpression and, as permitted by XPath 3.1 §2.3.1, reports a type
 error (`XPTY0004`, `XPTY0019`, `XPTY0020`) during static analysis when an
 expression, if evaluated, would *necessarily* raise it — even when that

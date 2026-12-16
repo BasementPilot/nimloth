@@ -2,12 +2,12 @@
 
 What Pegnix does with untrusted input, which limits apply and what stays the
 responsibility of the host. Reviewed for milestone 8 and, for XML
-Schema and XSLT, milestones 9 and 10 on 2026-12-15.
+Schema, XSLT and XQuery, milestones 9 to 11 on 2026-12-16.
 
 ## Threat model
 
-The XML documents, the XPath expressions, the schemas and the stylesheets may
-come from an attacker.
+The XML documents, the XPath expressions, the queries, the schemas and the
+stylesheets may come from an attacker.
 Pegnix must then neither crash, nor overflow the stack, nor run or allocate
 without bound, nor reach files, the network or the environment unless the
 host allowed it. The total time is bounded only if the host sets a step limit
@@ -28,7 +28,8 @@ All crates forbid `unsafe` and have no third-party dependencies.
 | `fn:transform` | `FOXT0004` | `Resources::set_transformer` |
 | Modules, schemas and packages of stylesheets | nothing can be read | `StylesheetBuilder::resources`, `package`, `schema` |
 | Writing result documents | never: results are values | the host; `pegnix xslt --output` |
-| `fn:load-xquery-module` | not available | – |
+| `fn:load-xquery-module` | `FOQM0006` | `Resources::set_module_loader` |
+| Modules, schemas and parameter documents of queries | nothing can be read | `QueryBuilder::resources`, `module`, `schema` |
 
 File access is all or nothing: it covers every file the process can read, not
 a directory. Do not enable it for untrusted expressions; register documents
@@ -76,6 +77,7 @@ results keep the stylesheet and its resources.
 | Counter states while validating | 20,000 beyond the size of the model | `PGNX0001` |
 | Width modifiers in date pictures | 1,000,000 | `XPDY0130` |
 | Stack of compiling and executing stylesheets | 256 MiB on a thread of their own, measured (`Transformation::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
+| Stack of compiling and running queries | 256 MiB on a thread of their own, measured (`Execution::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
 | `fn:transform` within `fn:transform` | 16 | `PGNX0001` |
 | Serialized output, indented JSON | string length limit, checked while writing | `XPDY0130` |
 
@@ -90,7 +92,8 @@ elements, regular expressions with nested quantifiers and back-references,
 schema groups that refer to each other repeatedly, nested occurrence bounds,
 large choices, unions of unions, chains of substitution groups, and keys. For XSLT:
 all instructions that loop, sort, group, merge, number or copy, `key()`,
-accumulators and patterns (`tools/fuzz/src/xslt.rs`).
+accumulators and patterns (`tools/fuzz/src/xslt.rs`). For XQuery: constructors, all clauses
+of FLWOR expressions, recursion and validation (`tools/fuzz/src/xquery.rs`).
 
 Assertions and type alternatives in a schema are XPath expressions: they
 cannot reach files or other documents, but they can take time like any other
@@ -111,6 +114,7 @@ work on input from others, and neither is active by default:
   build, usually far less. Steps do not depend on the machine (ADR 0014).
   For XSLT: `StylesheetBuilder::max_steps` and `Transformation::limits`; steps of
   `fn:transform` count for the caller.
+  For XQuery: `QueryBuilder::max_steps` and `Execution::limits`.
 - Cancellation from another thread: all of them take a `CancellationToken`
   as `cancellation`. It raises `pgnx:PGNX0008`.
 
@@ -147,4 +151,5 @@ timeouts, and results that a step limit changes; with `-- steps` it looks for
 operations that take more time than steps;
 `tests/integration/tests/steps.rs` covers the step limit and cancellation; `tests/integration/tests/limits.rs` covers the limits above on
 threads with 2 MiB of stack; `crates/pegnix-xsd/tests/hostile.rs` covers
-schemas, and `crates/pegnix-xslt/tests/limits.rs` stylesheets.
+schemas, `crates/pegnix-xslt/tests/limits.rs` stylesheets and
+`crates/pegnix-xquery/tests/limits.rs` queries.

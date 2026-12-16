@@ -62,8 +62,8 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Stack-safe handling of arbitrarily nested values
 
 ## Milestone 6 — Functions and operators
-- [x] Every F&O 3.1 function is implemented (`load-xquery-module`
-      reports the missing XQuery processor)
+- [x] Every F&O 3.1 function is implemented (`transform` and
+      `load-xquery-module` when the host sets a processor)
 - [x] Native W3C regular expressions (matches/replace/tokenize/analyze-string)
 - [x] Unicode 18.0 tables, normalization (NFC/NFD/NFKC/NFKD), collation keys
 - [x] UCA collation URIs with the default Unicode table; default and declared collations
@@ -116,5 +116,15 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] W3C XSLT 3.0 test suite (`tools/xslt-runner`), all failures explained; fuzzer
 - [ ] Streaming (optional feature; such stylesheets run in memory)
 
+## Milestone 11 — XQuery 3.1
+- [x] Expressions of XQuery in the XPath engine (ADR 0023): FLWOR with windows and
+      grouping, constructors, `switch`, `typeswitch`, `try`, `validate`, string constructors
+- [x] Modules, imports that form cycles, prologs, variables, annotations, options
+- [x] Schema Aware, Module, Serialization and Higher-Order Function Features
+- [x] `fn:load-xquery-module`; facade (`pegnix::xquery`), `pegnix xquery`
+- [x] Persistent maps (ADR 0024)
+- [x] QT3 suite for XQuery (`qt3-runner -- --xquery`), no failures; fuzzer
+- [ ] Static Typing (optional feature)
+
 ## Future
-XQuery 3.1 · WebAssembly · `pegnix xquery`
+WebAssembly

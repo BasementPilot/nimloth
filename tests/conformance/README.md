@@ -4,15 +4,17 @@ The W3C test suites are not committed (size and licensing). Fetch them manually.
 On GitHub, the workflow `conformance.yml` does that for fixed versions, weekly
 or on demand.
 
-## QT3 (XPath 3.1)
+## QT3 (XPath 3.1 and XQuery 3.1)
 
 ```
 git clone --depth 1 https://github.com/w3c/qt3tests.git tests/conformance/qt3tests
 cargo run --release -p qt3-runner                       # all test sets
 cargo run --release -p qt3-runner -- --filter fn-sub    # sets whose name starts with fn-sub
+cargo run --release -p qt3-runner -- --xquery           # the same tests as queries
 ```
 
-The report is written to `tests/conformance/reports/qt3-report.txt` (gitignored):
+The report is written to `tests/conformance/reports/qt3-report.txt` (gitignored),
+for XQuery to `qt3-xquery-report.txt`:
 totals, per-test-set counts, unsupported reasons and every failure with its
 expression.
 

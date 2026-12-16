@@ -43,6 +43,9 @@ jobs:
       - run: cargo build --release --locked -p qt3-runner -p xsd-runner -p xml-runner -p xslt-runner
       - name: XPath 3.1 (QT3)
         run: cargo run --release --locked -p qt3-runner
+      - name: XQuery 3.1 (QT3)
+        if: success() || failure()
+        run: cargo run --release --locked -p qt3-runner -- --xquery
       - name: XML Schema 1.1
         if: success() || failure()
         run: cargo run --release --locked -p xsd-runner

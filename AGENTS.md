@@ -7,10 +7,9 @@ conversation. Keep it accurate.
 
 Build Pegnix: a production-grade, standards-compliant XML platform in pure Rust.
 Current focus: **XPath 3.1** with its foundations (XDM, XML parsing, F&O),
-**XML Schema 1.1** and **XSLT 3.0**.
-Future (do not implement prematurely): XQuery 3.1, WASM.
-Reserved crate names: `pegnix-xquery`, `pegnix-wasm`
-(do not create placeholder crates).
+**XML Schema 1.1**, **XSLT 3.0** and **XQuery 3.1**.
+Future (do not implement prematurely): WASM.
+Reserved crate name: `pegnix-wasm` (do not create a placeholder crate).
 
 ## Non-negotiable rules
 
@@ -44,6 +43,7 @@ Reserved crate names: `pegnix-xquery`, `pegnix-wasm`
 - XSD 1.1 Structures: https://www.w3.org/TR/xmlschema11-1/
 - XSD 1.1 Datatypes: https://www.w3.org/TR/xmlschema11-2/
 - XSLT 3.0: https://www.w3.org/TR/xslt-30/
+- XQuery 3.1: https://www.w3.org/TR/xquery-31/
 - QT3 tests: https://github.com/w3c/qt3tests
 - XSD tests: https://github.com/w3c/xsdtests
 - XML tests: https://www.w3.org/XML/Test/
@@ -52,7 +52,7 @@ Reserved crate names: `pegnix-xquery`, `pegnix-wasm`
 ## Architecture in one paragraph
 
 `pegnix-xdm` (no deps) ← `pegnix-xml`, `pegnix-functions` ← `pegnix-xpath` ←
-`pegnix-xsd` ← `pegnix-xslt` ← `pegnix` (facade) ← `pegnix-cli`, tools. XDM is language-neutral. Functions get
+`pegnix-xsd` ← `pegnix-xslt`, `pegnix-xquery` ← `pegnix` (facade) ← `pegnix-cli`, tools. XDM is language-neutral. Functions get
 the dynamic context through the `FunctionContext` trait. XPath pipeline:
 lexer → parser (names resolved against the static context) → AST → compiler
 (variables → slots, functions → registry, constant folding) → IR →
@@ -67,14 +67,15 @@ After each meaningful increment:
 3. `cargo test --workspace` (includes doctests)
 4. `cargo doc --workspace --no-deps`
 5. Dependency check (rule 1)
-6. Run QT3 when behaviour changed: `cargo run --release -p qt3-runner`
+6. Run QT3 when behaviour changed: `cargo run --release -p qt3-runner`,
+   for XQuery with `-- --xquery`
    (after schema changes `cargo run --release -p xsd-runner`, which must
    report no failure without a known reason; the same for changes of the XML
    parser and `cargo run --release -p xml-runner`, and for everything that
    stylesheets use `cargo run --release -p xslt-runner`)
    and the fuzzer after parser/evaluator changes:
    `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
-   after schema changes also `-- schema 60000 <seed>`, after XSLT changes `-- xslt 100000 <seed>`, after new functions or
+   after schema changes also `-- schema 60000 <seed>`, after XSLT changes `-- xslt 100000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after new functions or
    operators add them to `tools/fuzz/src/steps.rs` and run `-- steps`
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
    `.github/workflows/` runs steps 1 to 5 and the fuzzer for every push, and the
@@ -130,5 +131,12 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   (declarations, instructions, patterns, packages) to `ir.rs`, `run/` (execution),
   `output.rs` (result documents), `transform.rs` (API), `function.rs`
   (`fn:transform`), `home.rs` (function items that leave a transformation)
+- XQuery (ADR 0023): the expressions are in `crates/pegnix-xpath/src/` (`ast/query.rs`,
+  `parser/{prolog,flwor,construct}.rs`, `compile/query.rs`, `eval/{query,construct}.rs`);
+  modules and the API in `crates/pegnix-xquery/src/`: `query.rs` (API), `compile.rs`
+  (modules, imports), `run.rs` (variables, functions), `options.rs` (serialization),
+  `schemas.rs`, `function.rs` (`fn:load-xquery-module`), `home.rs`
+- Maps: `crates/pegnix-xdm/src/map.rs` (ADR 0024); construction of trees for XSLT and
+  XQuery: `crates/pegnix-xdm/src/node/construct.rs`
 - Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`

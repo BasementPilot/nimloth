@@ -49,4 +49,4 @@ accumulators. The specification knows optional features, among them streaming.
   and only beside the principal result.
 - `xsl:evaluate` can be turned off by the host; it is on by default, as expressions
   cannot do more than the stylesheet.
-- XQuery can use the same interfaces for its own state.
+- XQuery uses the same interfaces for its modules (ADR 0023).

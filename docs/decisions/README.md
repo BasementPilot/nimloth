@@ -24,3 +24,5 @@
 | [0020](0020-validation-against-dtds.md) | Validation against DTDs while parsing |
 | [0021](0021-first-items-without-the-rest.md) | First items without the rest, but no lazy sequences |
 | [0022](0022-xslt-as-a-tree-of-instructions.md) | XSLT as a tree of instructions around the XPath engine |
+| [0023](0023-xquery-as-a-mode-of-the-xpath-engine.md) | XQuery as a mode of the XPath engine |
+| [0024](0024-persistent-maps.md) | Maps share their entries |
