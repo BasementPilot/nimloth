@@ -528,7 +528,10 @@ impl Evaluator<'_> {
     #[inline(never)]
     fn map_constructor(&mut self, entries: &[(Ir, Ir)], focus: Option<&Focus>) -> Result<Sequence> {
         let mut map = pegnix_xdm::XdmMap::new();
+        // The entries may need the same content of a streamed document.
+        let mut branches = self.env.documents.branches(entries.len())?;
         for (k, v) in entries {
+            branches.next(&mut self.watch())?;
             let key = self.eval(k, focus)?;
             let key = self.single_key(&key)?;
             let value = self.eval(v, focus)?;

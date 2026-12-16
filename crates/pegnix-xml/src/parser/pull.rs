@@ -3,9 +3,12 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::sync::Arc;
 
 use pegnix_xdm::chars::is_xml_whitespace;
-use pegnix_xdm::{Error, Location, NodeEvent, NodeSource, QName, Result, StartEvent, UnparsedEntity, WorkBudget};
+use pegnix_xdm::{
+    Error, Location, NodeEvent, NodeSource, QName, Result, Resume, StartEvent, UnparsedEntity, WorkBudget,
+};
 
 use super::cursor::{Cursor, Origin};
 use super::{Parser, State};
@@ -26,6 +29,9 @@ enum Phase {
     Done,
 }
 
+/// Starts reading a document again, after so many bytes of it.
+pub type Reopen = dyn Fn(u64) -> std::io::Result<Box<dyn Read + Send>> + Send + Sync;
+
 /// Reads an XML document from its start to its end, for
 /// [`StreamedDocument`](pegnix_xdm::StreamedDocument). The result is what
 /// [`parse_document`](crate::parse_document) builds, but documents can be
@@ -45,6 +51,7 @@ pub struct DocumentReader {
     state: State,
     events: Events,
     phase: Phase,
+    reopen: Option<Arc<Reopen>>,
 }
 
 impl DocumentReader {
@@ -67,8 +74,33 @@ impl DocumentReader {
             state: State::new(options),
             events: Events::default(),
             phase: Phase::Prolog,
+            reopen: None,
             options: options.clone(),
         })
+    }
+
+    /// Sets how to read the same document again from another place. Then parts
+    /// that are needed several times do not have to be in memory.
+    #[must_use]
+    pub fn reopening(mut self, reopen: Arc<Reopen>) -> Self {
+        self.reopen = Some(reopen);
+        self
+    }
+
+    /// The same reader with another input.
+    fn with_input(&self, input: Box<dyn Read + Send>) -> Self {
+        Self {
+            options: self.options.clone(),
+            budget: self.options.budget(),
+            feed: self.feed.resumed(input),
+            window: self.window.clone(),
+            position: self.position,
+            start: self.start,
+            state: self.state.clone(),
+            events: self.events.clone(),
+            phase: self.phase,
+            reopen: self.reopen.clone(),
+        }
     }
 
     /// Reads more text after what was parsed.
@@ -161,6 +193,27 @@ impl NodeSource for DocumentReader {
 
     fn spent(&self) -> u64 {
         self.budget.spent()
+    }
+
+    fn checkpoint(&self) -> Option<Box<dyn Resume>> {
+        if self.feed.is_whole() || self.reopen.is_none() {
+            return None;
+        }
+        Some(Box::new(Checkpoint(self.with_input(Box::new(std::io::empty())))))
+    }
+}
+
+/// A reader without its input.
+struct Checkpoint(DocumentReader);
+
+impl Resume for Checkpoint {
+    fn resume(&self) -> Result<Box<dyn NodeSource>> {
+        let Some(reopen) = &self.0.reopen else {
+            return Err(Error::unsupported("the document can only be read once"));
+        };
+        let input = reopen(self.0.feed.taken())
+            .map_err(|e| Error::new("FODC0002", format!("the document cannot be read again: {e}")))?;
+        Ok(Box::new(self.0.with_input(input)))
     }
 }
 
@@ -286,7 +339,7 @@ fn ends_tag(tag: &str) -> bool {
 }
 
 /// Keeps events until somebody wants them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Events {
     ready: VecDeque<NodeEvent>,
     text: String,

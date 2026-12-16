@@ -201,6 +201,8 @@ pub(crate) struct Runtime {
     streams: RefCell<Vec<Rc<stream::Stream>>>,
     /// Where results are written.
     pub destination: Option<Destination>,
+    /// See `Transformation::remembered_part_size`.
+    pub remembered: usize,
     /// How many `xsl:try` are being executed.
     pub attempts: Cell<usize>,
     /// How many there were.
@@ -260,6 +262,8 @@ pub(crate) struct Setup {
     pub build_trees: Option<bool>,
     /// The version of HTML if the stylesheet does not say it.
     pub html_version: Option<String>,
+    /// How much of a streamed document is kept for a second pass.
+    pub remembered: usize,
     pub destination: Option<Destination>,
     pub output_change: Option<OutputChange>,
     pub transformer: Arc<crate::function::TransformFunction>,
@@ -299,6 +303,7 @@ impl Runtime {
             streams: RefCell::default(),
             streamed: Cell::default(),
             destination: setup.destination,
+            remembered: setup.remembered,
             attempts: Cell::default(),
             home: HomeCell::new(),
         })

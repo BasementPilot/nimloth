@@ -57,6 +57,8 @@ pub(crate) struct Shared<'a> {
     /// Whether the lowest version of a package is chosen.
     pub lowest_packages: bool,
     pub warnings: Vec<String>,
+    /// What was compiled so far that asks for the size of the focus.
+    pub size: SizeUse,
     /// The packages that are being compiled, by name.
     pub open: Vec<String>,
     /// The next import precedence.
@@ -409,7 +411,7 @@ impl Compiler<'_, '_> {
                         })
                     })
                     .collect::<Result<_>>()?;
-                self.shared.program.uses_size |= compiled.reads_size();
+                self.shared.size.here |= compiled.reads_size();
                 Ok(Xp::Expression(Arc::new(compiled), variables, self.index))
             }
             Err(e) if self.is_deferred(elem, &e) => {

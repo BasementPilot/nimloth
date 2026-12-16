@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pegnix_functions::Interner;
+use pegnix_functions::{Interner, ResourceReader};
 use pegnix_xdm::node::WeakDocument;
 use pegnix_xdm::{Error, Item, Node, NodeKind, Result, Sequence, StreamedDocument};
 use pegnix_xml::{DocumentReader, ParseOptions};
@@ -17,7 +17,7 @@ use super::accumulate::{Shared, Values};
 use super::group::{Group, collation_of, within_group};
 use super::tree::Out;
 use super::{Cx, Frame, Runtime, is_fatal};
-use crate::ir::{Content, ForEachGroup, GroupBy, Xp};
+use crate::ir::{Content, ForEachGroup, GroupBy, SizeUse, Xp};
 use crate::space::Stripping;
 
 /// How many places are remembered before those that nobody needs are removed.
@@ -82,7 +82,7 @@ impl Runtime {
         }
         let Some(input) = self.xpath.resources.reader(uri) else { return Ok(None) };
         self.read.borrow_mut().insert(uri.to_owned());
-        let input = input.map_err(|e| Error::new("FODC0002", e))?;
+        let ResourceReader { input, again } = input.map_err(|e| Error::new("FODC0002", e))?;
         let options = ParseOptions {
             document_uri: Some(uri.to_owned()),
             line_numbers: true,
@@ -90,7 +90,11 @@ impl Runtime {
             cancellation: self.budget().cancellation().cloned(),
             ..options
         };
-        let reader = Box::new(DocumentReader::new(input, &options)?);
+        let mut reader = DocumentReader::new(input, &options)?;
+        if let Some(again) = again {
+            reader = reader.reopening(again);
+        }
+        let reader = Box::new(reader);
         let strips = self.program.packages.get(package).is_some_and(|p| !p.spaces.is_empty());
         let source: Box<dyn pegnix_xdm::NodeSource> =
             if strips { Box::new(Stripping::new(reader, Arc::clone(&self.program), package)) } else { reader };
@@ -98,6 +102,7 @@ impl Runtime {
         if !accumulators.is_empty() {
             document.watch_all();
         }
+        document.remember(self.remembered);
         Ok(Some(Rc::new(Stream {
             document,
             charged: Cell::new(0),
@@ -118,7 +123,7 @@ impl Runtime {
         let before = self.streams.borrow().len();
         self.streams.borrow_mut().extend(streams.iter().cloned());
         self.streamed.set(self.streamed.get() + streams.len());
-        let result = self.xpath.documents.with_stream(|| {
+        let result = self.xpath.documents.with_streams(streams.iter().map(|s| s.document.handle()), || {
             for stream in streams.iter().filter(|s| !s.accumulators.is_empty()) {
                 Rc::clone(self).watch(stream.document.root(), false)?;
             }
@@ -189,11 +194,17 @@ impl Runtime {
         self.xpath.documents.may_read()
     }
 
+    /// Whether something may ask for the size of a focus.
+    pub(super) fn needs_size(&self, size: SizeUse) -> bool {
+        size.here || size.in_calls && self.program.uses_size
+    }
+
     /// Visits the items of an expression. Streamed nodes come one by one, as
     /// they are read; the size of the focus is not known then. Returns whether
-    /// `visit` ended it.
+    /// `visit` ended it. With `sized`, the size matters, and items that are not
+    /// nodes of the document wait until it is known.
     #[inline(never)]
-    pub fn each(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &mut Frame, visit: Visit<'_>) -> Result<bool> {
+    pub fn each(self: &Rc<Self>, xp: &Xp, sized: bool, cx: &Cx, frame: &mut Frame, visit: Visit<'_>) -> Result<bool> {
         let expression = match xp {
             Xp::Expression(expression, variables, package) if self.may_read() && expression.constant().is_none() => {
                 (expression, variables, *package)
@@ -219,7 +230,7 @@ impl Runtime {
             &|index| self.variable(variables, index, &own),
             &mut |item, passing| {
                 let is_streamed = item.as_node().is_some_and(Node::is_streamed);
-                if !(is_streamed && passing) && self.program.uses_size {
+                if !(is_streamed && passing) && sized {
                     self.xpath.limits.check_sequence_length(waiting.len() + 1)?;
                     waiting.push(item);
                     return Ok(false);
@@ -291,7 +302,7 @@ impl Runtime {
             count += 1;
             self.exec(&i.body, &within_group(&group, count, count, &outer), frame, out).map(|_| ())
         };
-        self.each(&i.select, cx, frame, &mut |item, position, size, frame| {
+        self.each(&i.select, false, cx, frame, &mut |item, position, size, frame| {
             let mut key = None;
             let (starts, ends) = match &i.by {
                 GroupBy::StartingWith(pattern) => (self.matches(pattern, &item, frame)?, false),
@@ -341,7 +352,16 @@ impl Runtime {
     pub(super) fn watched(self: &Rc<Self>, node: &Node, left: bool) -> Result<()> {
         let Some(stream) = self.stream_of(node) else { return Ok(()) };
         let number = node.document().id();
+        if let Some(node) = stream.document.take_rewound() {
+            self.restore(&stream, &node);
+        }
         if !left {
+            // Somebody has the node from when it was read before.
+            let known = stream.places.borrow().get(&number).filter(|(node, _)| is_alive(node)).cloned();
+            if let Some((_, place)) = known {
+                return (0..place.before.len())
+                    .try_for_each(|index| self.moment(&stream, &place, index, node, false).map(|_| ()));
+            }
             let moments = || stream.accumulators.iter().map(|_| Moment::new()).collect();
             let accumulators = Rc::clone(&stream.accumulators);
             let place = Rc::new(Place {
@@ -365,6 +385,9 @@ impl Runtime {
             self.moment(&stream, &place, index, node, true)?;
         }
         let mut places = stream.places.borrow_mut();
+        if places.get(&number).is_some_and(|(node, _)| is_alive(node)) {
+            return Ok(());
+        }
         if !node.is_shared() {
             places.remove(&number);
             return Ok(());
@@ -375,6 +398,15 @@ impl Runtime {
             stream.prune_at.set((2 * places.len()).max(MIN_PRUNED));
         }
         Ok(())
+    }
+
+    /// Goes back to the values before the content of a node.
+    fn restore(&self, stream: &Stream, node: &Node) {
+        let place = stream.places.borrow().get(&node.document().id()).map(|(_, place)| Rc::clone(place));
+        let Some(place) = place else { return };
+        for (value, before) in stream.running.borrow_mut().iter_mut().zip(&place.before) {
+            *value = before.get().cloned();
+        }
     }
 
     /// The value of an accumulator before or after the node of a place. For the
@@ -392,7 +424,12 @@ impl Runtime {
             return Err(does_not_apply());
         };
         if let Some(value) = moment.get() {
-            return value.clone();
+            // The content was read again since.
+            if let Some(running) = stream.running.borrow_mut().get_mut(index) {
+                *running = Some(value.clone());
+            }
+            // Errors only count if somebody wants the value.
+            return Ok(value.clone().unwrap_or_default());
         }
         let running = stream.running.borrow().get(index).cloned().flatten();
         let program = Arc::clone(&self.program);
@@ -520,7 +557,7 @@ impl Runtime {
         match content {
             Content::Select(xp) if self.may_read() => {
                 let mut text = super::exec::Simple::default();
-                self.each(xp, cx, frame, &mut |item, _, _, _| {
+                self.each(xp, false, cx, frame, &mut |item, _, _, _| {
                     self.add_simple(&mut text, &item, separator).map(|()| false)
                 })?;
                 self.settle()?;
@@ -553,6 +590,11 @@ fn each_of(value: &Sequence, before: usize, frame: &mut Frame, visit: Visit<'_>)
         }
     }
     Ok(false)
+}
+
+/// Whether somebody has a node that was passed.
+fn is_alive(node: &Option<WeakDocument>) -> bool {
+    node.as_ref().is_some_and(WeakDocument::is_alive)
 }
 
 fn circular() -> Error {

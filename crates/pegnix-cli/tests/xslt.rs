@@ -216,6 +216,11 @@ fn streaming() {
     assert_eq!(content("new/out.xml"), "<r x=\"y\"/>");
     assert_eq!(files.run("xslt --stream -o new/main.xml parts.xsl in.xml"), (0, String::new(), String::new()));
     assert_eq!((content("new/main.xml").as_str(), content("new/parts/1.xml").as_str()), ("<s/>", "<p>1</p>"));
+    // Several parts of the stylesheet need all of the document.
+    let fork = "<xsl:template match='/'><xsl:fork><xsl:sequence select='count(r/n)'/><xsl:sequence select='sum(r/n)'/></xsl:fork></xsl:template>";
+    write("fork.xsl", &sheet(&format!("{mode}{fork}")));
+    let (status, output, errors) = files.bytes("xslt --stream fork.xsl -", "<r><n>1</n><n>6</n></r>");
+    assert_eq!((status, String::from_utf8(output).unwrap().as_str(), errors.as_str()), (0, "2 7", ""));
     // Other results need a directory, and cannot leave it.
     let (status, _, errors) = files.run("xslt --stream parts.xsl in.xml");
     assert!(status != 0 && errors.contains("--output"), "{errors}");

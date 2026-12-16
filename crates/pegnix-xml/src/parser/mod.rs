@@ -21,7 +21,7 @@ use crate::decode::{self, Version};
 use crate::options::ParseOptions;
 use crate::sink::Sink;
 use cursor::{Cursor, Origin};
-pub use pull::DocumentReader;
+pub use pull::{DocumentReader, Reopen};
 pub use validity::DtdViolation;
 use validity::Validity;
 
@@ -86,7 +86,7 @@ pub(crate) struct Place {
 }
 
 /// `AttType` (§3.3.1).
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum AttributeKind {
     Cdata,
     Id,
@@ -113,6 +113,7 @@ impl AttributeKind {
 }
 
 /// `DefaultDecl` (§3.3.2).
+#[derive(Clone)]
 pub(crate) enum Presence {
     Required,
     Implied,
@@ -130,6 +131,7 @@ impl Presence {
 }
 
 /// The binding declaration of an attribute.
+#[derive(Clone)]
 pub(crate) struct AttributeDeclaration {
     name: String,
     kind: AttributeKind,
@@ -150,6 +152,7 @@ pub(crate) struct Parser<'a> {
 }
 
 /// What the parser knows between two items of the text.
+#[derive(Clone)]
 pub(crate) struct State {
     /// The size of what was parsed and is not in memory any more.
     parsed: usize,
@@ -192,7 +195,7 @@ pub(crate) struct State {
     /// A position in the main document and its line.
     line: (usize, u32),
     /// What is checked besides well-formedness, if anything.
-    validity: Option<Validity>,
+    validity: Option<Box<Validity>>,
     /// Whether the declared elements contain only elements, if white space in
     /// them is left out.
     element_content: HashMap<String, bool>,
@@ -212,7 +215,8 @@ pub(crate) fn parse(
     budget: &WorkBudget,
     max_violations: Option<usize>,
 ) -> Result<Vec<DtdViolation>> {
-    let mut state = State { version, validity: max_violations.map(Validity::new), ..State::new(options) };
+    let mut state =
+        State { version, validity: max_violations.map(|n| Box::new(Validity::new(n))), ..State::new(options) };
     let main_start = Location { line: 1, column: 1 };
     let mut parser = Parser { options, sink, budget, main_text: text, main_start, s: &mut state };
     let mut c = Cursor::new(text, Origin::Main);

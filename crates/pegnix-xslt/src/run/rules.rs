@@ -67,7 +67,7 @@ impl Runtime {
         let Some(select) = &i.select else {
             return self.apply_to_children(context_node(cx)?, mode, &passed, &inner, out);
         };
-        self.each(select, cx, frame, &mut |item, position, size, _| {
+        self.each(select, self.program.uses_size, cx, frame, &mut |item, position, size, _| {
             self.apply_to(Focus { item, position, size }, mode, &passed, &inner, out).map(|()| false)
         })?;
         Ok(())

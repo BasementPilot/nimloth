@@ -120,6 +120,14 @@ pub(crate) fn next_document_id() -> u64 {
     NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// How many nodes a document can have that is read piece by piece.
+pub(crate) const STREAMED_NODES: u64 = 1 << 36;
+
+/// The first of the identities for the parts of a streamed document.
+pub(crate) fn next_streamed_id() -> u64 {
+    NEXT_DOCUMENT_ID.fetch_add(STREAMED_NODES, Ordering::Relaxed)
+}
+
 /// An immutable tree of nodes. Cloning is cheap (reference counted).
 #[derive(Clone)]
 pub struct Document {

@@ -46,7 +46,7 @@ pub use output::{
     Method, Normalization, OutputParams, PartWriter, indent_json, serialize_sequence, serialize_sequence_within,
     serialize_to_bytes,
 };
-pub use parser::{DocumentReader, DtdViolation};
+pub use parser::{DocumentReader, DtdViolation, Reopen};
 pub use resolver::{FileResolver, ResourceResolver};
 pub use serialize::{serialize_adaptive, serialize_node};
 pub use sink::{Attribute, Sink};

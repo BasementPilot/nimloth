@@ -406,17 +406,19 @@ impl Compiler<'_, '_> {
                 if unit.overriding {
                     return Err(elem.error("XTSE3460", "is not permitted in xsl:override"));
                 }
+                self.shared.size.in_calls = true;
                 Ok(Instr::ApplyImports(Box::new((self.with_params(elem, unit)?, unit.streamable))))
             }
-            "next-match" => Ok(Instr::NextMatch(Box::new((self.with_params(elem, unit)?, unit.streamable)))),
+            "next-match" => {
+                self.shared.size.in_calls = true;
+                Ok(Instr::NextMatch(Box::new((self.with_params(elem, unit)?, unit.streamable))))
+            }
             "call-template" => self.call_template(elem, unit),
             "for-each" => {
                 let sort = self.sorts(elem, unit)?;
-                let each = ForEach {
-                    select: self.required(elem, unit, "select")?,
-                    body: self.constructor(elem, unit, sort.len())?,
-                    sort,
-                };
+                let select = self.required(elem, unit, "select")?;
+                let (body, size) = self.focused(|c| c.constructor(elem, unit, sort.len()))?;
+                let each = ForEach { select, body, size, sort };
                 Ok(Instr::ForEach(Box::new(each)))
             }
             "for-each-group" => self.for_each_group(elem, unit),
@@ -557,6 +559,15 @@ impl Compiler<'_, '_> {
         Ok(Instr::Choose(branches))
     }
 
+    /// Compiles what has a focus of its own, and returns who may ask for its
+    /// size.
+    fn focused<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Result<(T, SizeUse)> {
+        let outer = std::mem::take(&mut self.shared.size);
+        let result = compile(self);
+        let size = std::mem::replace(&mut self.shared.size, outer);
+        Ok((result?, size))
+    }
+
     fn call_template(&mut self, elem: &Elem, unit: &mut Unit) -> Result<Instr> {
         let name = elem.qname(elem.required("name")?)?;
         let params = self.with_params(elem, unit)?;
@@ -565,6 +576,7 @@ impl Compiler<'_, '_> {
         } else {
             self.package.templates.get(&name).filter(|(_, v)| *v != Visibility::Hidden).map(|(s, _)| *s)
         };
+        self.shared.size.in_calls = true;
         let symbol =
             symbol.ok_or_else(|| elem.error("XTSE0650", format!("there is no template '{}'", name.lexical())))?;
         self.calls.push(Call {
@@ -587,13 +599,17 @@ impl Compiler<'_, '_> {
             return Err(elem.error("XTSE1090", "'collation' and 'composite' are only permitted with keys"));
         }
         let source = elem.required(kind)?;
-        let by = match *kind {
-            "group-by" => GroupBy::Key(self.expression(elem, unit, source)?),
-            "group-adjacent" => GroupBy::Adjacent(self.expression(elem, unit, source)?),
-            "group-starting-with" => GroupBy::StartingWith(self.pattern(elem, unit, source)?),
-            _ => GroupBy::EndingWith(self.pattern(elem, unit, source)?),
-        };
-        let sort = self.sorts(elem, unit)?;
+        let ((by, sort, body), size) = self.focused(|c| {
+            let by = match *kind {
+                "group-by" => GroupBy::Key(c.expression(elem, unit, source)?),
+                "group-adjacent" => GroupBy::Adjacent(c.expression(elem, unit, source)?),
+                "group-starting-with" => GroupBy::StartingWith(c.pattern(elem, unit, source)?),
+                _ => GroupBy::EndingWith(c.pattern(elem, unit, source)?),
+            };
+            let sort = c.sorts(elem, unit)?;
+            let body = c.constructor(elem, unit, sort.len())?;
+            Ok((by, sort, body))
+        })?;
         Ok(Instr::ForEachGroup(Box::new(ForEachGroup {
             select: self.required(elem, unit, "select")?,
             by,
@@ -601,7 +617,8 @@ impl Compiler<'_, '_> {
             collation: self.optional_avt(elem, unit, "collation")?,
             default_collation: elem.scope.collation.clone(),
             base: self.base(elem),
-            body: self.constructor(elem, unit, sort.len())?,
+            body,
+            size,
             sort,
         })))
     }
@@ -630,11 +647,11 @@ impl Compiler<'_, '_> {
         }
         let outer = unit.iterate.replace(params.iter().map(|p| p.name.clone()).collect());
         unit.tail = true;
-        let body = self.constructor(elem, unit, skip)?;
+        let (body, size) = self.focused(|c| c.constructor(elem, unit, skip))?;
         unit.tail = false;
         unit.iterate = outer;
         unit.locals.truncate(locals);
-        Ok(Instr::Iterate(Box::new(Iterate { select, params, body, completion })))
+        Ok(Instr::Iterate(Box::new(Iterate { select, params, body, completion, size })))
     }
 
     fn number(&mut self, elem: &Elem, unit: &mut Unit) -> Result<Instr> {
@@ -840,7 +857,7 @@ impl Compiler<'_, '_> {
                 return Err(child.error("XTSE0010", "is not permitted after xsl:merge-action"));
             }
             if child.is("merge-action") {
-                action = Some(self.constructor(child, unit, 0)?);
+                action = Some(self.focused(|c| c.constructor(child, unit, 0))?);
                 continue;
             }
             let name: Option<Arc<str>> = child.attr("name").map(|n| Arc::from(n.trim()));
@@ -886,10 +903,10 @@ impl Compiler<'_, '_> {
                 base: self.base(child),
             });
         }
-        let Some(action) = action.filter(|_| !sources.is_empty()) else {
+        let Some((action, size)) = action.filter(|_| !sources.is_empty()) else {
             return Err(elem.error("XTSE0010", "there must be xsl:merge-source and xsl:merge-action"));
         };
-        Ok(Instr::Merge(Box::new(Merge { sources, action })))
+        Ok(Instr::Merge(Box::new(Merge { sources, action, size })))
     }
 
     /// The namespace and prefix that `uri` stands for (§11.1.4).

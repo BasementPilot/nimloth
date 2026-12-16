@@ -9,11 +9,11 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pegnix_xdm::uri::file_uri_to_path;
 use pegnix_xdm::{Document, Error, Item, Result, Sequence, WorkBudget, XmlVersion};
-use pegnix_xml::{ParseOptions, ResourceResolver};
+use pegnix_xml::{ParseOptions, Reopen, ResourceResolver};
 
 use crate::builtins::resources::must_pass;
 use crate::context::FunctionContext;
@@ -25,7 +25,7 @@ pub struct Resources {
     texts: HashMap<String, Vec<u8>>,
     collections: HashMap<Option<String>, Vec<Item>>,
     uri_collections: HashMap<Option<String>, Vec<String>>,
-    readers: HashMap<String, Arc<Opener>>,
+    readers: HashMap<String, Reader>,
     file_access: bool,
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
@@ -38,8 +38,35 @@ pub struct Resources {
     module_loader: Option<Arc<dyn ModuleLoader>>,
 }
 
-/// Starts reading something from its beginning.
-pub type Opener = dyn Fn() -> std::io::Result<Box<dyn Read + Send>> + Send + Sync;
+type Input = Box<dyn Read + Send>;
+
+/// Something that is only read when it is needed.
+#[derive(Clone)]
+enum Reader {
+    /// Each time from the start.
+    Often(Arc<dyn Fn() -> std::io::Result<Input> + Send + Sync>),
+    Once(Arc<Mutex<Option<Input>>>),
+}
+
+impl Reader {
+    fn open(&self) -> std::io::Result<Input> {
+        match self {
+            Reader::Often(open) => open(),
+            Reader::Once(input) => {
+                let input = input.lock().unwrap_or_else(PoisonError::into_inner).take();
+                input.ok_or_else(|| std::io::Error::other("it can only be read once"))
+            }
+        }
+    }
+}
+
+/// A resource to be read piece by piece.
+pub struct ResourceReader {
+    /// All of it, from the start.
+    pub input: Box<dyn Read + Send>,
+    /// Reads it again from any place, if that is possible.
+    pub again: Option<Arc<Reopen>>,
+}
 
 /// An XQuery processor for `fn:load-xquery-module`.
 pub trait ModuleLoader: Send + Sync {
@@ -61,6 +88,32 @@ pub trait Transformer: Send + Sync {
     ///
     /// `FOXT0001` to `FOXT0006`, and the errors of the stylesheet.
     fn transform(&self, context: &mut dyn FunctionContext, options: &Sequence) -> Result<Sequence>;
+}
+
+fn started(again: Arc<Reopen>, uri: &str) -> std::result::Result<ResourceReader, String> {
+    let input = again(0).map_err(|e| format!("cannot read {uri}: {e}"))?;
+    Ok(ResourceReader { input, again: Some(again) })
+}
+
+/// Reads a file that does not change in the meantime.
+fn read_file(path: &str) -> std::io::Result<ResourceReader> {
+    let input = std::fs::File::open(path)?;
+    let state = |file: &std::fs::File| file.metadata().map(|m| (m.is_file(), m.len(), m.modified().ok()));
+    let before = state(&input)?;
+    // Pipes and devices cannot be read again.
+    if !before.0 {
+        return Ok(ResourceReader { input: Box::new(input), again: None });
+    }
+    let path = path.to_owned();
+    let again = move |from| {
+        let mut input = std::fs::File::open(&path)?;
+        if state(&input)? != before {
+            return Err(std::io::Error::other("the file was changed"));
+        }
+        std::io::Seek::seek(&mut input, std::io::SeekFrom::Start(from))?;
+        Ok(Box::new(input) as Input)
+    };
+    Ok(ResourceReader { input: Box::new(input), again: Some(Arc::new(again)) })
 }
 
 impl std::fmt::Debug for Resources {
@@ -140,7 +193,14 @@ impl Resources {
         uri: &str,
         open: impl Fn() -> std::io::Result<Box<dyn Read + Send>> + Send + Sync + 'static,
     ) {
-        self.readers.insert(uri.to_owned(), Arc::new(open));
+        self.readers.insert(uri.to_owned(), Reader::Often(Arc::new(open)));
+    }
+
+    /// The same for something that can be read once only, such as standard input.
+    /// Reading it a second time is an error. Where several parts of a stylesheet need the
+    /// same content of it, that stays in memory.
+    pub fn add_reader_once(&mut self, uri: &str, input: impl Read + Send + 'static) {
+        self.readers.insert(uri.to_owned(), Reader::Once(Arc::new(Mutex::new(Some(Box::new(input))))));
     }
 
     /// Defines a collection (`None` for the default collection).
@@ -244,7 +304,7 @@ impl Resources {
         }
         if let Some(open) = self.readers.get(uri) {
             let mut bytes = Vec::new();
-            let read = open().and_then(|mut input| input.read_to_end(&mut bytes));
+            let read = open.open().and_then(|mut input| input.read_to_end(&mut bytes));
             return Some(read.map(|_| bytes).map_err(|e| format!("cannot read {uri}: {e}")));
         }
         if self.file_access {
@@ -257,19 +317,38 @@ impl Resources {
 
     /// The same resources as for [`Self::bytes`], to be read piece by piece.
     /// `None` also for a registered document.
-    pub fn reader(&self, uri: &str) -> Option<std::result::Result<Box<dyn Read + Send>, String>> {
+    pub fn reader(&self, uri: &str) -> Option<std::result::Result<ResourceReader, String>> {
         if self.document(uri).is_some() {
             return None;
         }
         if let Some(bytes) = self.texts.get(uri) {
-            return Some(Ok(Box::new(std::io::Cursor::new(bytes.clone()))));
+            let bytes: Arc<[u8]> = Arc::from(bytes.as_slice());
+            let again = move |from| {
+                let mut input = std::io::Cursor::new(Arc::clone(&bytes));
+                input.set_position(from);
+                Ok(Box::new(input) as Input)
+            };
+            return Some(started(Arc::new(again), uri));
         }
         if let Some(open) = self.readers.get(uri) {
-            return Some(open().map_err(|e| format!("cannot read {uri}: {e}")));
+            return Some(match open {
+                Reader::Once(_) => {
+                    let input = open.open().map_err(|e| format!("cannot read {uri}: {e}"));
+                    input.map(|input| ResourceReader { input, again: None })
+                }
+                Reader::Often(open) => {
+                    let open = Arc::clone(open);
+                    let again = move |from| {
+                        let mut input = open()?;
+                        std::io::copy(&mut (&mut input).take(from), &mut std::io::sink())?;
+                        Ok(input)
+                    };
+                    started(Arc::new(again), uri)
+                }
+            });
         }
         let path = if self.file_access { file_uri_to_path(uri)? } else { return None };
-        let file = std::fs::File::open(&path).map_err(|e| format!("cannot read {path}: {e}"));
-        Some(file.map(|f| Box::new(f) as Box<dyn Read + Send>))
+        Some(read_file(&path).map_err(|e| format!("cannot read {path}: {e}")))
     }
 
     /// A collection: a registered one or, with file access, a directory
@@ -364,6 +443,51 @@ mod tests {
 
     fn text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
         decode_text(bytes, encoding, XmlVersion::V1_0)
+    }
+
+    fn rest(reader: &ResourceReader, from: u64) -> std::io::Result<String> {
+        let mut out = String::new();
+        let again = reader.again.as_ref().ok_or_else(|| std::io::Error::other("only once"))?;
+        again(from)?.read_to_string(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn reading_again() {
+        let mut resources = Resources::new();
+        resources.add_text("urn:text", b"abcdef".to_vec());
+        resources.add_reader("urn:reader", || Ok(Box::new(&b"abcdef"[..])));
+        resources.add_reader_once("urn:once", &b"abcdef"[..]);
+        for uri in ["urn:text", "urn:reader"] {
+            let mut reader = resources.reader(uri).unwrap().unwrap_or_else(|e| panic!("{e}"));
+            let mut all = String::new();
+            reader.input.read_to_string(&mut all).unwrap();
+            let parts = [0, 4, 6, 9, 2].map(|from| rest(&reader, from).unwrap());
+            assert_eq!((all.as_str(), parts), ("abcdef", ["abcdef", "ef", "", "", "cdef"].map(str::to_owned)));
+        }
+        let mut reader = resources.reader("urn:once").unwrap().unwrap_or_else(|e| panic!("{e}"));
+        assert!(reader.again.is_none());
+        let mut all = String::new();
+        reader.input.read_to_string(&mut all).unwrap();
+        assert_eq!(all, "abcdef");
+        assert!(resources.reader("urn:once").unwrap().err().unwrap().contains("once"));
+        assert!(resources.bytes("urn:once").unwrap().is_err());
+        assert!(resources.reader("urn:none").is_none());
+    }
+
+    #[test]
+    fn files_that_change() {
+        let path = std::env::temp_dir().join(format!("pegnix-again-{}.txt", std::process::id()));
+        let name = path.display().to_string();
+        std::fs::write(&path, "abcdef").unwrap();
+        let reader = read_file(&name).unwrap();
+        assert_eq!(rest(&reader, 3).unwrap(), "def");
+        std::fs::write(&path, "abcdefg").unwrap();
+        let error = rest(&reader, 3).unwrap_err();
+        drop(reader);
+        std::fs::remove_file(&path).unwrap();
+        assert!(error.to_string().contains("changed"), "{error}");
+        assert!(read_file(&name).is_err());
     }
 
     #[test]

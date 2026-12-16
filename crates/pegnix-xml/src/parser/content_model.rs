@@ -6,6 +6,7 @@ use std::sync::Arc;
 use pegnix_xdm::{Result, WorkBudget};
 
 /// The content that an element type declaration allows.
+#[derive(Clone)]
 pub(crate) enum Content {
     Empty,
     Any,
@@ -22,7 +23,7 @@ pub(crate) struct Fragment {
     end: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct State {
     /// States that are reached without an element.
     free: Vec<u32>,
@@ -106,6 +107,7 @@ impl ModelBuilder {
 }
 
 /// A set of states of the automaton.
+#[derive(Clone)]
 struct Set {
     states: Arc<[u32]>,
     next: HashMap<String, Position>,
@@ -122,6 +124,7 @@ pub(crate) enum Position {
     Other(Arc<[u32]>),
 }
 
+#[derive(Clone)]
 pub(crate) struct Model {
     states: Vec<State>,
     whole: Fragment,

@@ -117,7 +117,8 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] W3C XSLT 3.0 test suite (`tools/xslt-runner`), all failures explained; fuzzer
 - [x] Check of streamability on request (ADR 0030)
 - [x] Streaming: documents and results larger than the memory (ADR 0031)
-- [ ] `xsl:fork` and maps without their content in memory, which the streaming feature needs
+- [x] Streaming of `xsl:fork` and maps without their content in memory
+- [ ] Validation of documents while they are streamed, which the streaming feature needs
 
 ## Milestone 11 — XQuery 3.1
 - [x] Expressions of XQuery in the XPath engine (ADR 0023): FLWOR with windows and
@@ -127,7 +128,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] `fn:load-xquery-module`; facade (`pegnix::xquery`), `pegnix xquery`
 - [x] Persistent maps (ADR 0024)
 - [x] QT3 suite for XQuery (`qt3-runner -- --xquery`), no failures; fuzzer
-- [ ] Static Typing (optional feature)
+- Not planned: Static Typing (optional feature, decided on 2026-12-16)
 
 ## Milestone 12 — WebAssembly
 - [x] The crates without threads and with 32-bit addresses

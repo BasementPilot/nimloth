@@ -6,7 +6,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use pegnix_xdm::node::Axis;
-use pegnix_xdm::{Error, Node, StreamedDocument};
+use pegnix_xdm::{Error, Node, NodeSource, StreamedDocument};
 use pegnix_xml::{DocumentReader, ParseOptions, ResourceResolver, parse_document, serialize_node};
 
 /// Gives a few bytes at a time.
@@ -97,7 +97,59 @@ fn pieces(bytes: &[u8], size: usize, at_once: bool) -> Outcome {
     outcome(read())
 }
 
+/// What a source still has, and how it ends.
+fn rest(source: &mut dyn NodeSource) -> Vec<String> {
+    let mut out = Vec::new();
+    loop {
+        match source.next_event() {
+            Ok(Some(event)) => out.push(format!("{event:?}")),
+            Ok(None) => return out,
+            Err(e) => {
+                out.push(format!("{e:?}"));
+                return out;
+            }
+        }
+    }
+}
+
+/// From every place of the document, reading it again gives the same.
+fn check_resuming(bytes: &[u8], size: usize) {
+    let shared: Arc<[u8]> = Arc::from(bytes);
+    let again = move |from| Ok(Box::new(Slow(shared.to_vec(), from as usize, size)) as Box<dyn Read + Send>);
+    let Ok(input) = again(0) else { return };
+    let Ok(reader) = DocumentReader::new(input, &options()) else { return };
+    let mut reader = reader.reopening(Arc::new(again));
+    let mut places = Vec::new();
+    let mut events = Vec::new();
+    let step = 1 + bytes.len() / 60;
+    loop {
+        if events.len() % step == 0 {
+            places.extend(reader.checkpoint().map(|place| (events.len(), place)));
+        }
+        match reader.next_event() {
+            Ok(Some(event)) => events.push(format!("{event:?}")),
+            Ok(None) => break,
+            Err(e) => {
+                events.push(format!("{e:?}"));
+                break;
+            }
+        }
+    }
+    for (number, place) in &places {
+        // More than once.
+        for _ in 0..2 {
+            let mut resumed = place.resume().unwrap();
+            assert_eq!(rest(&mut *resumed), events[*number..], "{number}");
+        }
+    }
+}
+
 fn check(bytes: &[u8]) {
+    for size in [1, 1000] {
+        if size == 1000 || bytes.len() < 10_000 {
+            check_resuming(bytes, size);
+        }
+    }
     let expected = whole(bytes);
     let label = String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).into_owned();
     for size in [1, 7, 1000, 1 << 20] {
@@ -247,4 +299,19 @@ fn errors_of_the_input() {
     };
     assert_eq!(error.code().lexical(), "err:FODC0002");
     assert!(error.message().contains("the line is dead"));
+}
+
+#[test]
+fn reading_again() {
+    // Not without a way to open it, and not if all of it is in memory anyway.
+    let reader = DocumentReader::new(Box::new(Slow(b"<a/>".to_vec(), 0, 9)), &options()).unwrap();
+    assert!(reader.checkpoint().is_none());
+    let encoded = b"<?xml version='1.0' encoding='Shift_JIS'?><a/>".to_vec();
+    let reader = DocumentReader::new(Box::new(Slow(encoded, 0, 9)), &options()).unwrap();
+    let reader = reader.reopening(Arc::new(|_| Err(std::io::Error::other("gone"))));
+    assert!(reader.checkpoint().is_none());
+    let reader = DocumentReader::new(Box::new(Slow(b"<a/>".to_vec(), 0, 9)), &options()).unwrap();
+    let reader = reader.reopening(Arc::new(|_| Err(std::io::Error::other("gone"))));
+    let error = reader.checkpoint().unwrap().resume().err().unwrap();
+    assert!(error.is("FODC0002") && error.message().contains("gone"), "{error}");
 }

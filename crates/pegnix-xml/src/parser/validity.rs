@@ -38,6 +38,7 @@ impl fmt::Display for DtdViolation {
     }
 }
 
+#[derive(Clone)]
 struct ElementDeclaration {
     name: String,
     content: Content,
@@ -46,6 +47,7 @@ struct ElementDeclaration {
 }
 
 /// The content of an open element so far.
+#[derive(Clone)]
 struct Open {
     /// Index of the declaration, if there is one.
     declaration: Option<usize>,
@@ -55,6 +57,7 @@ struct Open {
 }
 
 /// A name that something must have, which may come later.
+#[derive(Clone)]
 struct Reference {
     name: String,
     constraint: &'static str,
@@ -64,6 +67,7 @@ struct Reference {
     uri: Option<Arc<str>>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Validity {
     max_violations: usize,
     violations: Vec<DtdViolation>,

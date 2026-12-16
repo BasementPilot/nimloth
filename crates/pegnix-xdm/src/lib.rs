@@ -42,8 +42,8 @@ pub use function::{FunctionItem, drop_items, same_key};
 pub use item::Item;
 pub use map::XdmMap;
 pub use node::{
-    AttributeType, Document, DocumentBuilder, LoneNode, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, StartEvent,
-    StreamedDocument, UnparsedEntity,
+    AttributeType, Document, DocumentBuilder, LoneNode, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, Resume,
+    StartEvent, StreamHandle, StreamedDocument, UnparsedEntity,
 };
 pub use qname::QName;
 pub use schema::{SchemaComponents, SchemaType};

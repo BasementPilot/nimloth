@@ -47,6 +47,6 @@ pub use library::{
     FunctionDefinition, FunctionLibrary, HostCall, HostClosure, HostFunction, NativeClosure, NativeFunction,
 };
 pub use regex::SchemaPattern;
-pub use resources::{ModuleLoader, Resources, Transformer, decode_text};
+pub use resources::{ModuleLoader, ResourceReader, Resources, Transformer, decode_text};
 pub use signature::{FunctionSignature, parse_sequence_type};
 pub use unicode::{UNICODE_VERSION, is_alphanumeric};

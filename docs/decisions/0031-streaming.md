@@ -22,7 +22,7 @@ yet. Two things can be done with it:
 - Any other access, such as `children()` or the string value, reads the content into memory first. Code
   that knows nothing about streaming gets the right result and only uses more memory.
 
-The content can be started once. A second start is the error `PGNX0002`, which sticks to the document
+The content can be started once, or once for each of several branches (see below). Another start is the error `PGNX0002`, which sticks to the document
 so that nothing computed from it counts. It is a safety net: no test and no
 stylesheet of the fuzzer gets there.
 
@@ -35,6 +35,19 @@ passed on one by one. Where other nodes are looked for inside of one that was se
 (`//section`), what is done with it finds its content in memory. `E[2]` ends the search after the second
 node, `head`, `exists` and `=` at the first item that decides. Predicates never read ahead of the content.
 `PathReader` is the same with control the other way round, to read several documents alternately.
+
+**Branches** (`pegnix-xdm/src/node/tape.rs`). Where `xsl:fork`, `xsl:map` or a map constructor may need the same
+content several times, the reader gets a mark, and goes back there if another branch asks for it. What is read after a mark
+is remembered. After 8 MiB (`Transformation::remembered_part_size`) the parser gives a checkpoint, which is its state and
+the number of bytes it took, and nothing more is remembered: for the next branch the input is opened again at that
+byte. So small content is not parsed twice, and large content is not in memory. Branches that do not need
+the content cost nothing. Accumulators go back as well. The parts of a document are numbered as the nodes of one
+tree, so that a node has the same identity each time. A file that was changed in the meantime is an error
+(`FODC0002`). Input that can be read once only, such as standard input, is remembered as a whole, and so are
+documents in encodings that are decoded as a whole.
+
+The alternative, running all branches alternately in one pass, needs a thread or a coroutine for each of
+them. XSLT leaves the technique open (§18.1, §19).
 
 **Instructions** (`pegnix-xslt/src/run/stream.rs`). `xsl:for-each`, `xsl:iterate`, `xsl:apply-templates`,
 `xsl:copy-of`, grouping by adjacent items and by patterns, and `xsl:merge` take items as they come. Accumulators
@@ -51,23 +64,24 @@ streamed with `Transformation::source_uri`; there is no global context item then
 
 ## What stays in memory
 
-- The content that several branches of `xsl:fork`, or several entries of a map constructor or `xsl:map`, go
-  through. Running them alternately needs a thread or a coroutine for each branch, and Pegnix has
-  neither without changing the evaluator or giving up WebAssembly without threads.
 - The ancestors of the current node with their attributes, one group of `xsl:for-each-group` or `xsl:merge`, and
   what copies and variables have.
-- All groups if the stylesheet uses `last()` anywhere.
+- The items of `group-by`, and all items of an instruction in which `last()` is used.
+- Documents that are validated.
+- What several branches need of input that can be read once only.
 - Results that have to be complete: other methods than `xml` and `text`, with indentation, a document
   type declaration, `standalone`, an item separator or validation, and everything within `xsl:try`.
 
-As §19.10 asks for streaming in every guaranteed-streamable construct, and the branches of `xsl:fork` are
-not, `system-property('xsl:supports-streaming')` stays `no`.
+§19.10 asks for streaming in every guaranteed-streamable construct, and `xsl:source-document` with `validation`
+is one. So `system-property('xsl:supports-streaming')` stays `no`.
 
 ## Consequences
 
 - A copy of a document without some elements takes 9 MB of memory for an input of 137 MB and for one of 697 MB. In
   memory, the first takes 1.1 GB. The time is 1.5 to 3.5 times that of the execution in
   memory, as nodes are created one by one.
+- `xsl:fork` with three branches that need all of a document of 249 MB takes 20 MB, and three passes of 10 seconds. `group-by`
+  and `last()` take what their items do.
 - Errors later in a document are not found if nothing more of it is needed, for example after `xsl:break`.
 - After an error, parts of the results may have been written.
 - `xslt-runner -- --streaming` streams the documents of the suite. Both runs of the suite also write every

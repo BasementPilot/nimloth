@@ -355,10 +355,6 @@ impl<'a> Evaluator<'a> {
     fn eval_inner(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
         use IrKind::*;
         match &ir.kind {
-            // The entries may need the same content.
-            MapConstructor(entries) if entries.len() > 1 && self.may_read() => {
-                self.without_reading(|ev| ev.eval_function_kind(ir, focus))
-            }
             FocusFunctionRef { .. }
             | InlineFunction { .. }
             | DynamicCall { .. }

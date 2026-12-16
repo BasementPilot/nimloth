@@ -120,6 +120,7 @@ impl Home {
             build_trees: None,
             html_version: None,
             destination: None,
+            remembered: crate::transform::REMEMBERED,
             output_change: None,
             transformer: Arc::clone(&self.transformer),
         });

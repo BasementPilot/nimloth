@@ -6,7 +6,7 @@ Actionable next steps, in order. Update as work lands.
 
 Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
 decision of the maintainer. Groups A to K are done, except for
-sending the reports of J3. What is left is group L, which needs a decision of the maintainer, too.
+sending the reports of J3. What is left is L4.
 
 ## Plan for the known limitations
 
@@ -123,8 +123,9 @@ All done:
 | | Item | Gain | Size |
 |---|---|---|---|
 | L1 | Done: streamability analysis (XSLT §19) on request, `XTSE3430` for what is not streamable (ADR 0030) | 151 of 152 tests; needed for L2 | L |
-| L2 | Done: documents are processed while they are read, and results written while they are made (ADR 0031). `xsl:fork` and maps keep content in memory, so the feature is not claimed | 9 MB for a document of 697 MB; 2,866 of the 2,900 streaming tests, the others explained | XL |
-| L3 | Static Typing Feature for XPath and XQuery | 46 and 75 tests; hardly used in practice | XL |
+| L2 | Done: documents are processed while they are read, and results written while they are made (ADR 0031). Branches of `xsl:fork` and entries of maps read large content again | 9 MB for a document of 697 MB, 20 MB with `xsl:fork`; 2,866 of the 2,900 streaming tests, the others explained | XL |
+| L3 | Not planned (decision of the maintainer, 2026-12-16): Static Typing Feature for XPath and XQuery | 46 and 75 tests; hardly used in practice | XL |
+| L4 | Open: validation of documents while they are streamed (`validation` and `type` of `xsl:source-document` and `xsl:merge-source`). They are read into memory now | The last thing that the streaming feature needs | L |
 
-Not planned: XSLT 2.0 as a version of its own (1,098 tests, replaced by 3.0), categories of
+Also not planned: XSLT 2.0 as a version of its own (1,098 tests, replaced by 3.0), categories of
 older Unicode versions (1,580), XSD 1.0 as a mode, EBCDIC, and languages without a reader.

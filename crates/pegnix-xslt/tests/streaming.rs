@@ -82,6 +82,26 @@ fn streams(declarations: &str, source: &str, expected: &str) {
     gives(&declarations, source, expected);
 }
 
+/// The same where several branches need the same content, whether that is
+/// remembered, read again, or a bit of both.
+#[track_caller]
+fn branches(declarations: &str, source: &str, expected: &str) {
+    let declarations =
+        if declarations.contains("<xsl:mode ") { declarations.to_owned() } else { format!("{MODE}{declarations}") };
+    streams(&declarations, source, expected);
+    let sheet = compile(&declarations).unwrap();
+    for size in [0, 500, 1500, 5000] {
+        let outcome = transformation(&sheet, readers(&[("in.xml", source)])).remembered_part_size(size).run();
+        assert_eq!(outcome.streamed_documents(), 1);
+        assert_eq!(principal(outcome).unwrap_or_else(|e| e.to_string()), expected, "{size} bytes\n{declarations}");
+    }
+    // Where it cannot be read again.
+    let mut resources = Resources::new();
+    resources.add_reader_once(&format!("{BASE}in.xml"), Cursor::new(source.as_bytes().to_vec()));
+    let outcome = transformation(&sheet, Arc::new(resources)).remembered_part_size(0).run();
+    assert_eq!(principal(outcome).unwrap_or_else(|e| e.to_string()), expected, "once\n{declarations}");
+}
+
 /// The same for the content of a template for the document node.
 #[track_caller]
 fn streams_content(content: &str, source: &str, expected: &str) {
@@ -212,6 +232,141 @@ fn instructions() {
         "12-3",
     );
     streams_content("<xsl:try>{s/b/p ! (. idiv 0)}<xsl:catch>caught</xsl:catch></xsl:try>", BOOKS, "caught");
+}
+
+#[test]
+fn several_branches() {
+    let run = |content: &str, expected: &str| {
+        branches(&format!("<xsl:template match='/'>{content}</xsl:template>"), BOOKS, expected)
+    };
+    run(
+        "<xsl:fork><xsl:sequence select='sum(s/b/p)'/><xsl:sequence select='s/b/t/string()'/></xsl:fork>",
+        "12 One Two Three!",
+    );
+    // Some do not need the content, or only the start of it.
+    run(
+        "<xsl:fork><xsl:sequence select='1'/><xsl:sequence select='head(s/b)/t/string()'/><xsl:sequence select='2'/>\
+         <xsl:sequence select='count(s/b)'/><xsl:sequence select='3'/></xsl:fork>",
+        "1 One 2 3 3",
+    );
+    // Within each other, at the same node and at others.
+    run(
+        "<xsl:fork><xsl:sequence><xsl:fork><xsl:sequence select='count(//t)'/><xsl:sequence select='count(//p)'/></xsl:fork></xsl:sequence>\
+         <xsl:sequence><xsl:for-each select='s/b'><xsl:fork><xsl:sequence select='string(p)'/><xsl:sequence select='string(t)'/>\
+         <xsl:sequence select='count(*)'/></xsl:fork></xsl:for-each></xsl:sequence><xsl:sequence select='count(s/*)'/></xsl:fork>",
+        "3 3 3 One 2 4 Two 2 5 Three! 2 3",
+    );
+    run(
+        "<xsl:variable name='m' select=\"map { 'p': sum(s/b/p), 't': map { 'a': s/b/t/string(), 'b': count(//i) } }\"/>{$m?p, $m?t?b, $m?t?a}",
+        "12 1 One Two Three!",
+    );
+    run(
+        "<xsl:variable name='m' as='map(*)'><xsl:map><xsl:map-entry key=\"'p'\" select='max(s/b/p/number())'/>\
+         <xsl:map-entry key=\"'t'\"><xsl:copy-of select='s/b[2]/t'/></xsl:map-entry></xsl:map></xsl:variable>{$m?p}<xsl:copy-of select='$m?t'/>",
+        "5<t>Two</t>",
+    );
+    run("<xsl:for-each select='s/b'>{map { 1: string(p), 2: string(t) }?*}.</xsl:for-each>", "3 One.4 Two.5 Three!.");
+    // The content comes after the branches as well.
+    branches(
+        "<xsl:mode streamable='yes' on-no-match='shallow-copy'/><xsl:template match='b'><xsl:fork><xsl:sequence><x>{t}</x></xsl:sequence>\
+         <xsl:sequence><y>{p}</y></xsl:sequence></xsl:fork></xsl:template>",
+        BOOKS,
+        "<s><x>One</x><y>3</y><x>Two</x><y>4</y><x>Three!</x><y>5</y></s>",
+    );
+    // A node is the same one each time.
+    run(
+        "<xsl:variable name='m' select=\"map { 1: //*/generate-id(), 2: //*/generate-id(), 3: count(//*) }\"/>\
+         {deep-equal($m(1), $m(2)), count(distinct-values($m(1))) = $m(3)}",
+        "true true",
+    );
+    run(
+        "<xsl:variable name='m' select=\"map { 1: //t/generate-id(), 2: outermost(//s)/copy-of()/1, 3: //b//t/generate-id() }\"/>{deep-equal($m(1), $m(3))}",
+        "true",
+    );
+    // Errors are found in every branch.
+    let sheet =
+        compile(&format!("{MODE}<xsl:template match='/'>{{map {{ 1: count(//a), 2: count(//b) }}?*}}</xsl:template>"))
+            .unwrap();
+    for size in [0, usize::MAX] {
+        let outcome = transformation(&sheet, readers(&[("in.xml", "<a><b/><b></a>")])).remembered_part_size(size).run();
+        assert_eq!(principal(outcome).unwrap_err().code().local_name(), "PGNX0003");
+    }
+}
+
+#[test]
+fn branches_and_accumulators() {
+    let declarations = "<xsl:mode streamable='yes' use-accumulators='#all' on-no-match='shallow-skip'/>\
+        <xsl:accumulator name='n' initial-value='0' streamable='yes'><xsl:accumulator-rule match='b' select='$value + 1'/></xsl:accumulator>\
+        <xsl:accumulator name='sum' initial-value='0' streamable='yes'><xsl:accumulator-rule match='p/text()' select='$value + xs:integer(.)'/>\
+        <xsl:accumulator-rule match='b' phase='end' select='$value * 10'/></xsl:accumulator>";
+    let run = |templates: &str, expected: &str| branches(&format!("{declarations}{templates}"), BOOKS, expected);
+    run(
+        "<xsl:template match='/'><xsl:fork><xsl:sequence select='head(s/b)/accumulator-before(\"n\")'/><xsl:sequence select='s/b/accumulator-before(\"sum\")'/>\
+         <xsl:sequence select='accumulator-after(\"sum\")'/></xsl:fork></xsl:template>",
+        "1 0 30 340 3450",
+    );
+    // The branches for each element, and what follows.
+    run(
+        "<xsl:template match='b'><xsl:fork><xsl:sequence select='accumulator-after(\"sum\")'/><xsl:sequence select='t/accumulator-before(\"n\")'/>\
+         <xsl:sequence select='p/copy-of()/accumulator-after(\"sum\")'/><xsl:sequence select='1'/></xsl:fork>;</xsl:template>",
+        "30 1 3 1;340 2 34 1;3450 3 345 1;",
+    );
+}
+
+#[test]
+fn branches_of_large_documents() {
+    // Neither the content nor the number of passes is too much.
+    let count = 60_000;
+    let item = "<e n='1'>some text of it</e>";
+    for (content, expected, passes) in [
+        (
+            "<xsl:fork><xsl:sequence select='count(l/e)'/><xsl:sequence select='sum(l/e/@n)'/><xsl:sequence select='5'/></xsl:fork>",
+            "60000 60000 5",
+            2,
+        ),
+        ("{map { 'a': 1, 'b': count(l/e), 'c': 2 }?b}", "60000", 1),
+    ] {
+        let sheet = compile(&format!("{MODE}<xsl:template match='/'>{content}</xsl:template>")).unwrap();
+        let (resources, total) = endless(item, Some(count));
+        let outcome = transformation(&sheet, resources).remembered_part_size(20_000).run();
+        assert_eq!(principal(outcome).unwrap(), expected);
+        let read = total.load(Ordering::Relaxed);
+        let all = item.len() * count;
+        assert!(read >= passes * all && read < passes * all + all / 2, "{read} of {all}");
+    }
+    // Work counts each time.
+    let sheet = compile(&format!("{MODE}<xsl:template match='/'>{{map {{ 1: count(l/e), 2: count(l/e), 3: count(l/e), 4: count(l/e) }}(1)}}</xsl:template>")).unwrap();
+    let steps = |size| transformation(&sheet, endless(item, Some(5000)).0).remembered_part_size(size).run().steps();
+    assert!(steps(0) > steps(usize::MAX) / 2 * 3, "{} {}", steps(0), steps(usize::MAX));
+}
+
+#[test]
+fn size_of_the_focus() {
+    // `last()` is right where it is used, and elsewhere items do not wait for it.
+    streams_content(
+        "<xsl:for-each select='s/b/copy-of()'>{position()}{last()}{t} </xsl:for-each>",
+        BOOKS,
+        "13One 23Two 33Three! ",
+    );
+    streams_content(
+        "<xsl:for-each select='s/b/copy-of()'><xsl:call-template name='t'/></xsl:for-each></xsl:template><xsl:template name='t'>{position() = last()} ",
+        BOOKS,
+        "false false true ",
+    );
+    streams_content(
+        "<xsl:for-each-group select='s/b/copy-of()' group-adjacent='@y'>{last()}{current-group()/t/text()}|</xsl:for-each-group>",
+        BOOKS,
+        "2OneTwo|2Three|",
+    );
+    let sheet = compile(&format!(
+        "{MODE}<xsl:template match='/'><xsl:iterate select='l/e/copy-of()'><xsl:if test='position() = 9'><xsl:break>\
+         <xsl:for-each select='1 to 3'>{{last()}}</xsl:for-each></xsl:break></xsl:if></xsl:iterate></xsl:template>"
+    ))
+    .unwrap();
+    let (resources, total) = endless("<e>text</e>", None);
+    let limits = EvaluationLimits { max_steps: 3_000_000, ..EvaluationLimits::default() };
+    assert_eq!(principal(transformation(&sheet, resources).limits(limits).run()).unwrap(), "333");
+    assert!(total.load(Ordering::Relaxed) < 1 << 20);
 }
 
 #[test]

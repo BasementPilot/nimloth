@@ -16,8 +16,8 @@ WebAssembly for JavaScript.
 > and passes 99.4 % of the applicable tests of the W3C XSD test suite; the
 > reason for every other result is documented. XSLT 3.0 is implemented and
 > passes 99.3 % of the applicable tests of the W3C XSLT suite; the others are
-> explained as well. Documents can be larger than the memory, with a few constructs
-> that still keep content. XQuery 3.1 is implemented with all optional features
+> explained as well. Documents can be larger than the memory, also where `xsl:fork` and
+> maps go through them several times. XQuery 3.1 is implemented with all optional features
 > except static typing, and every applicable QT3 test passes. Unsupported features fail
 > with the explicit error `pgnx:PGNX0002`. Pegnix does **not** claim
 > compliance with any of them. See [CONFORMANCE.md](CONFORMANCE.md).

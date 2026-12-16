@@ -28,6 +28,8 @@ enum Form {
 /// The text of a document that is read in pieces.
 pub(crate) struct Feed {
     input: Box<dyn Read + Send>,
+    /// How many bytes came from there.
+    taken: u64,
     form: Form,
     /// The encodings that the document may declare, if its first bytes say what
     /// it is.
@@ -49,6 +51,7 @@ impl Feed {
     pub fn new(input: Box<dyn Read + Send>) -> Result<Self> {
         let mut feed = Self {
             input,
+            taken: 0,
             form: Form::Utf8,
             names: &[],
             declared: String::new(),
@@ -111,8 +114,36 @@ impl Feed {
         let limit = amount as u64;
         let read = (&mut self.input).take(limit).read_to_end(&mut self.bytes);
         read.map_err(|e| Error::new("FODC0002", format!("the document cannot be read: {e}")))?;
+        self.taken += (self.bytes.len() + amount - wanted) as u64;
         self.ended = self.bytes.len() < wanted;
         Ok(())
+    }
+
+    /// The same with another input, which goes on where this one is.
+    pub fn resumed(&self, input: Box<dyn Read + Send>) -> Self {
+        Self {
+            input,
+            taken: self.taken,
+            form: self.form,
+            names: self.names,
+            declared: self.declared.clone(),
+            bytes: self.bytes.clone(),
+            decoded: self.decoded,
+            held: self.held.clone(),
+            version: self.version,
+            at: self.at,
+            ended: self.ended,
+        }
+    }
+
+    /// How many bytes of the input were read.
+    pub fn taken(&self) -> u64 {
+        self.taken
+    }
+
+    /// Whether the whole document is decoded at once.
+    pub fn is_whole(&self) -> bool {
+        self.form == Form::Other
     }
 
     /// The version of the document; only known after the first piece.

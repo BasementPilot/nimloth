@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use pegnix::xslt::{Outcome, Results, Stylesheet, TransformFunction, Transformation};
 use pegnix::{
@@ -289,11 +288,7 @@ fn transform(
         Some("-") => {
             // It has no name, and can be read only once.
             let uri = format!("{}-", working_directory().unwrap_or_default());
-            let used = AtomicBool::new(false);
-            resources.add_reader(&uri, move || match used.swap(true, Ordering::Relaxed) {
-                false => Ok(Box::new(std::io::stdin())),
-                true => Err(std::io::Error::other("standard input can only be read once")),
-            });
+            resources.add_reader_once(&uri, std::io::stdin());
             Some(uri)
         }
         Some(path) => {

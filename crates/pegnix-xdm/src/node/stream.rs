@@ -11,13 +11,18 @@
 //! string value, reads all of the content into memory, where it stays as long as
 //! the node does. The first way can be used once only; what asks for the content
 //! again afterwards gets an error, never a part of it.
+//!
+//! Where several branches need the same content, [`StreamHandle::mark`] says so,
+//! and the reader goes back for each of them (see `tape.rs`). Every node has the
+//! same identity each time: the parts are numbered as the nodes of one tree.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::axes::{Axis, AxisIter};
-use super::document::{Document, DocumentData, next_document_id};
+use super::document::{Document, DocumentData, STREAMED_NODES, next_streamed_id};
+use super::tape::{Place, Tapes};
 use super::{AttributeType, DocumentBuilder, Node, NodeKind, UnparsedEntity};
 use crate::error::{Error, Result};
 use crate::qname::QName;
@@ -79,6 +84,22 @@ pub trait NodeSource: Send {
     fn spent(&self) -> u64 {
         0
     }
+
+    /// The place after the last event, to read the rest again from there.
+    /// `None` if that is not possible.
+    fn checkpoint(&self) -> Option<Box<dyn Resume>> {
+        None
+    }
+}
+
+/// A place in a document that can be read again from there.
+pub trait Resume: Send {
+    /// Starts reading at the place. The steps are counted from 0.
+    ///
+    /// # Errors
+    ///
+    /// The document cannot be read any more, or it is another one now.
+    fn resume(&self) -> Result<Box<dyn NodeSource>>;
 }
 
 /// What a tree has that is a part of a document being read.
@@ -155,12 +176,39 @@ enum Progress {
 struct Open {
     node: Node,
     progress: Progress,
+    /// Where to go back to if somebody wants the content again, and whether
+    /// that is the last time.
+    again: Option<(Mark, bool)>,
+}
+
+impl Open {
+    fn new(node: Node, progress: Progress) -> Self {
+        Self { node, progress, again: None }
+    }
+}
+
+/// A place before the content of a node.
+#[derive(Clone, Copy)]
+struct Mark {
+    /// The identity of the mark.
+    id: u64,
+    place: Place,
+    /// How many nodes there are before it.
+    nodes: u64,
 }
 
 struct Inner {
-    source: Option<Box<dyn NodeSource>>,
+    tapes: Tapes,
+    /// How many nodes were read, and how many before the last event.
+    nodes: u64,
+    before: u64,
     open: Vec<Open>,
     error: Option<Error>,
+    /// The marks that somebody has, and the number of the next one.
+    marks: Vec<u64>,
+    next_mark: u64,
+    /// The node whose content is read again, until somebody asks.
+    rewound: Option<Node>,
 }
 
 /// Where a document is read from, with the nodes that are open.
@@ -172,6 +220,8 @@ pub(crate) struct Reader {
     watched: AtomicBool,
     /// How many elements and documents were read into memory.
     kept: AtomicU64,
+    /// The identity of the part with the document node. Those of others follow.
+    first: u64,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
 }
@@ -211,8 +261,9 @@ impl Reader {
         }
     }
 
-    /// The tree for a node that was read, without content.
-    fn part(self: &Arc<Self>, parent: &Node, event: NodeEvent) -> Result<Node> {
+    /// The tree for a node that was read, without content. `number` is the
+    /// number of nodes before it.
+    fn part(self: &Arc<Self>, parent: &Node, event: NodeEvent, number: u64) -> Result<Node> {
         let mut builder = DocumentBuilder::new();
         let open = matches!(event, NodeEvent::Start(_));
         add(&mut builder, event)?;
@@ -220,18 +271,12 @@ impl Reader {
             builder.end_element()?;
         }
         builder.parentless();
-        Ok(self.place(builder.finish_data()?, Some(parent.clone()), open, None).root_of_part())
+        Ok(self.place(builder.finish_data()?, Some(parent.clone()), open, self.first + number).root_of_part())
     }
 
     /// A tree as a part of the document.
-    fn place(
-        self: &Arc<Self>,
-        mut data: DocumentData,
-        above: Option<Node>,
-        open: bool,
-        number: Option<u64>,
-    ) -> Document {
-        data.id = number.unwrap_or_else(next_document_id);
+    fn place(self: &Arc<Self>, mut data: DocumentData, above: Option<Node>, open: bool, id: u64) -> Document {
+        data.id = id;
         data.document_uri.clone_from(&self.document_uri);
         data.base_uri.clone_from(&self.base_uri);
         let (rest, scope) = (OnceLock::new(), OnceLock::new());
@@ -259,13 +304,15 @@ impl Reader {
         });
         // Without content there is nothing that can fail.
         let data = data.unwrap_or_else(|_| DocumentBuilder::new().into_data());
-        self.place(data, above, false, Some(document.data.id))
+        self.place(data, above, false, document.data.id)
     }
 
-    fn read_rest(&self, inner: &mut Inner, top: &Node) -> Result<DocumentData> {
-        let again = || Error::unsupported("the content of a node of a streamed document was already read");
-        let open = inner.open.last_mut().filter(|o| o.node == *top && o.progress == Progress::Fresh);
-        open.ok_or_else(again)?.progress = Progress::Ended;
+    fn read_rest(self: &Arc<Self>, inner: &mut Inner, top: &Node) -> Result<DocumentData> {
+        self.enter_content(inner, top)?;
+        // It is the last one.
+        if let Some(open) = inner.open.last_mut() {
+            open.progress = Progress::Ended;
+        }
         self.kept.fetch_add(1, Ordering::Relaxed);
         let mut builder = DocumentBuilder::resume(&top.document().data);
         let is_element = top.kind() == NodeKind::Element;
@@ -290,22 +337,70 @@ impl Reader {
         builder.finish_data()
     }
 
-    /// The children of a node are wanted, which is possible once.
-    fn start(&self, node: &Node) -> Result<()> {
-        self.check()?;
-        let mut inner = self.lock();
-        match inner.open.iter_mut().rfind(|o| o.node == *node) {
-            Some(open) if open.progress == Progress::Fresh => {
+    /// The content of a node is wanted, which is possible once, or once for each
+    /// of several branches.
+    fn enter_content(self: &Arc<Self>, inner: &mut Inner, node: &Node) -> Result<()> {
+        let place = inner.open.iter().rposition(|o| o.node == *node);
+        if let Some((place, open)) = place.and_then(|i| Some((i, inner.open.get_mut(i)?))) {
+            if open.progress == Progress::Fresh {
                 open.progress = Progress::Reading;
-                Ok(())
+                return Ok(());
             }
-            _ => {
-                let error = Error::unsupported("the content of a node of a streamed document was already read");
-                inner.error.get_or_insert_with(|| error.clone());
-                self.failed.store(true, Ordering::Relaxed);
-                Err(error)
+            if open.again.is_some() {
+                self.rewind(inner, place)?;
+                return self.enter_content(inner, node);
             }
         }
+        Err(Error::unsupported("the content of a node of a streamed document was already read"))
+    }
+
+    /// Goes back to where the content of an open node starts.
+    fn rewind(self: &Arc<Self>, inner: &mut Inner, place: usize) -> Result<()> {
+        let Some((mark, last)) = inner.open.get_mut(place).and_then(|o| o.again.take()) else { return Ok(()) };
+        while inner.open.len() > place + 1 {
+            let unread = inner.open.last().filter(|o| o.progress == Progress::Fresh && o.node.holders() > 1);
+            if let Some(node) = unread.map(|o| o.node.clone()) {
+                self.complete(inner, &node)?;
+            }
+            inner.open.pop();
+        }
+        inner.tapes.rewind(mark.place);
+        inner.nodes = mark.nodes;
+        if last {
+            inner.release(mark);
+        }
+        if let Some(open) = inner.open.get_mut(place) {
+            open.progress = Progress::Fresh;
+            inner.rewound = Some(open.node.clone());
+        }
+        Ok(())
+    }
+
+    /// Marks the node whose content was not read, or will be read again.
+    fn mark(self: &Arc<Self>) -> Result<Option<(Node, Mark)>> {
+        self.check()?;
+        let mut inner = self.lock();
+        let inner = &mut *inner;
+        let is_fresh = inner.open.last().is_some_and(|o| o.progress == Progress::Fresh);
+        if !is_fresh {
+            let Some(place) = inner.open.iter().rposition(|o| o.again.is_some()) else { return Ok(None) };
+            self.rewind(inner, place)?;
+        }
+        let Some(node) = inner.open.last().map(|o| o.node.clone()) else { return Ok(None) };
+        let id = inner.next_mark;
+        inner.next_mark += 1;
+        inner.marks.push(id);
+        Ok(Some((node, Mark { id, place: inner.tapes.mark(), nodes: inner.nodes })))
+    }
+
+    /// The children of a node are wanted.
+    fn start(self: &Arc<Self>, node: &Node) -> Result<()> {
+        self.check()?;
+        let mut inner = self.lock();
+        self.enter_content(&mut inner, node).inspect_err(|error| {
+            inner.error.get_or_insert_with(|| error.clone());
+            self.failed.store(true, Ordering::Relaxed);
+        })
     }
 
     /// Goes to the next child of a node, or with `to_end` to its end.
@@ -351,12 +446,25 @@ impl Reader {
     /// The node for an event, which becomes the innermost one.
     fn enter(self: &Arc<Self>, inner: &mut Inner, parent: &Node, event: NodeEvent) -> Result<Node> {
         let is_element = matches!(event, NodeEvent::Start(_));
-        let node = self.part(parent, event)?;
+        let node = self.part(parent, event, inner.before)?;
         if is_element || self.watched.load(Ordering::Relaxed) {
             let progress = if is_element { Progress::Fresh } else { Progress::Ended };
-            inner.open.push(Open { node: node.clone(), progress });
+            inner.open.push(Open::new(node.clone(), progress));
         }
         Ok(node)
+    }
+
+    /// Reads the content of the innermost node into memory.
+    fn complete(self: &Arc<Self>, inner: &mut Inner, node: &Node) -> Result<()> {
+        let document = node.document();
+        let data = self.read_rest(inner, node)?;
+        let part = document.data.part.as_ref();
+        let above = part.and_then(|p| p.above.clone());
+        let rest = self.place(data, above, false, document.data.id);
+        if let Some(part) = part {
+            let _ = part.rest.set(rest);
+        }
+        Ok(())
     }
 
     /// Leaves the innermost node. `Some` is what has to be reported first.
@@ -366,14 +474,7 @@ impl Reader {
         if open.progress == Progress::Fresh && open.node.holders() > 1 {
             // Somebody will need it.
             let node = open.node.clone();
-            let document = node.document();
-            let data = self.read_rest(inner, &node)?;
-            let part = document.data.part.as_ref();
-            let above = part.and_then(|p| p.above.clone());
-            let rest = self.place(data, above, false, Some(document.data.id));
-            if let Some(part) = part {
-                let _ = part.rest.set(rest);
-            }
+            self.complete(inner, &node)?;
         } else if open.progress != Progress::Ended {
             if watched {
                 open.progress = Progress::Reading;
@@ -400,9 +501,23 @@ impl Reader {
 
 impl Inner {
     fn next_event(&mut self) -> Result<Option<NodeEvent>> {
-        match &mut self.source {
-            Some(source) => source.next_event(),
-            None => Err(Error::unsupported("the streamed document was closed")),
+        let event = self.tapes.next_event()?;
+        self.before = self.nodes;
+        self.nodes += match &event {
+            Some(NodeEvent::Start(start)) => 1 + start.attributes.len() as u64,
+            Some(NodeEvent::End) | None => 0,
+            Some(_) => 1,
+        };
+        if self.nodes >= STREAMED_NODES {
+            return Err(Error::dynamic_limit("the streamed document has too many nodes"));
+        }
+        Ok(event)
+    }
+
+    fn release(&mut self, mark: Mark) {
+        if let Some(place) = self.marks.iter().rposition(|id| *id == mark.id) {
+            self.marks.remove(place);
+            self.tapes.release(mark.place);
         }
     }
 
@@ -482,15 +597,26 @@ impl StreamedDocument {
         }
         let document_uri: Option<Arc<str>> = document_uri.map(Arc::from);
         let reader = Arc::new(Reader {
-            inner: Mutex::new(Inner { source: Some(source), open: Vec::new(), error: None }),
+            inner: Mutex::new(Inner {
+                tapes: Tapes::new(source),
+                // The document node.
+                nodes: 1,
+                before: 0,
+                open: Vec::new(),
+                error: None,
+                marks: Vec::new(),
+                next_mark: 0,
+                rewound: None,
+            }),
+            first: next_streamed_id(),
             failed: AtomicBool::new(false),
             watched: AtomicBool::new(false),
             kept: AtomicU64::new(0),
             base_uri: base_uri.map(Arc::from).or_else(|| document_uri.clone()),
             document_uri,
         });
-        let root = reader.place(builder.finish_data()?, None, true, None).root_of_part();
-        reader.lock().open.push(Open { node: root.clone(), progress: Progress::Fresh });
+        let root = reader.place(builder.finish_data()?, None, true, reader.first).root_of_part();
+        reader.lock().open.push(Open::new(root.clone(), Progress::Fresh));
         Ok(Self { reader, root })
     }
 
@@ -517,7 +643,28 @@ impl StreamedDocument {
 
     /// The steps that reading took so far.
     pub fn spent(&self) -> u64 {
-        self.reader.lock().source.as_ref().map_or(0, |s| s.spent())
+        self.reader.lock().tapes.spent()
+    }
+
+    /// How much of the document is remembered where several branches need the same
+    /// content, in bytes, before the source is read again for them.
+    pub fn remember(&self, bytes: usize) {
+        self.reader.lock().tapes.set_limit(bytes);
+    }
+
+    /// How often the source was read again.
+    pub fn resumed(&self) -> u64 {
+        self.reader.lock().tapes.resumed()
+    }
+
+    /// The node whose content is read again since the last call, if any.
+    pub fn take_rewound(&self) -> Option<Node> {
+        self.reader.lock().rewound.take()
+    }
+
+    /// The document for those who go through it several times.
+    pub fn handle(&self) -> StreamHandle {
+        StreamHandle(Arc::clone(&self.reader))
     }
 
     /// How many elements and documents were read into memory as a whole,
@@ -530,7 +677,8 @@ impl StreamedDocument {
 impl Drop for StreamedDocument {
     fn drop(&mut self) {
         let mut inner = self.reader.lock();
-        inner.source = None;
+        inner.tapes.close();
+        inner.rewound = None;
         // The innermost first, so that they do not drop each other.
         while let Some(open) = inner.open.pop() {
             drop(open);
@@ -541,6 +689,80 @@ impl Drop for StreamedDocument {
 impl fmt::Debug for StreamedDocument {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamedDocument").field("root", &self.root).field("kept", &self.kept()).finish()
+    }
+}
+
+/// A document that is being read, for those who need its content more than once.
+#[derive(Clone)]
+pub struct StreamHandle(Arc<Reader>);
+
+impl fmt::Debug for StreamHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StreamHandle")
+    }
+}
+
+impl StreamHandle {
+    /// Marks the node whose content comes next. `None` if it is already being
+    /// read: nobody can need all of it then.
+    ///
+    /// # Errors
+    ///
+    /// Those of the document.
+    pub fn mark(&self) -> Result<Option<Again>> {
+        let marked = self.0.mark().inspect_err(|error| self.0.fail(error.clone()))?;
+        Ok(marked.map(|(node, mark)| Again { reader: Arc::clone(&self.0), node, mark }))
+    }
+}
+
+/// A node whose content several branches can go through, one after the other.
+pub struct Again {
+    reader: Arc<Reader>,
+    node: Node,
+    mark: Mark,
+}
+
+impl Again {
+    /// Another branch starts, the last one or not. What the one before read can be
+    /// read again now. All nodes are still reported to `watch`.
+    ///
+    /// # Errors
+    ///
+    /// Those of the document, and those of `watch`.
+    pub fn next_branch(&self, last: bool, watch: &mut Watch<'_>) -> Result<()> {
+        let is_used = |inner: &Inner| {
+            let open = inner.open.iter().rfind(|o| o.node == self.node);
+            open.is_some_and(|o| o.progress != Progress::Fresh)
+        };
+        if self.reader.watched.load(Ordering::Relaxed) && is_used(&self.reader.lock()) {
+            self.node.read_to_end(watch)?;
+        }
+        let mut inner = self.reader.lock();
+        let used = is_used(&inner);
+        if let Some(open) = inner.open.iter_mut().rfind(|o| o.node == self.node && used) {
+            open.again = Some((self.mark, last));
+        } else if last {
+            inner.release(self.mark);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Again {
+    fn drop(&mut self) {
+        let mut inner = self.reader.lock();
+        if let Some(open) = inner.open.iter_mut().rfind(|o| o.node == self.node) {
+            if open.again.as_ref().is_some_and(|(mark, _)| mark.id == self.mark.id) {
+                open.again = None;
+            }
+        }
+        inner.release(self.mark);
+    }
+}
+
+impl fmt::Debug for Again {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Again").field("node", &self.node).finish()
     }
 }
 
@@ -564,6 +786,10 @@ impl NodeSource for Ahead {
 
     fn spent(&self) -> u64 {
         self.source.spent()
+    }
+
+    fn checkpoint(&self) -> Option<Box<dyn Resume>> {
+        if self.next.is_some() { None } else { self.source.checkpoint() }
     }
 }
 
@@ -617,6 +843,18 @@ impl Node {
     /// How many handles of nodes in the same tree there are.
     pub fn holders(&self) -> usize {
         Arc::strong_count(&self.document().data)
+    }
+
+    /// A number for the node among those of its document, which is the same
+    /// each time that a streamed document is read: an identity of the document, or
+    /// of this node, and a place in there.
+    pub fn lasting_identity(&self) -> (u64, u32) {
+        let (tree, place, _) = self.identity();
+        match &self.document().data.part {
+            // The node at the top of other parts has the place 1.
+            Some(part) => (tree + u64::from(place) - u64::from(part.above.is_some()), 0),
+            None => (tree, place),
+        }
     }
 
     /// Whether the content of this node is still to be read.

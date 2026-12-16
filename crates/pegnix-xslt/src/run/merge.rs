@@ -61,7 +61,7 @@ impl Runtime {
     pub(super) fn merge(self: &Rc<Self>, i: &Merge, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         let orders = self.merge_orders(i, cx, frame)?;
         let reads = i.sources.iter().any(reads_documents);
-        if reads && !self.program.uses_size && !self.program.not_streamable {
+        if reads && !self.needs_size(i.size) && !self.program.not_streamable {
             return self.merge_reading(i, &orders, cx, frame, out);
         }
         let groups = self.merge_groups(i, &orders, cx, frame)?;

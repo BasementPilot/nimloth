@@ -201,14 +201,7 @@ impl Runtime {
             Instr::Evaluate(i) => self.evaluate(i, cx, frame, out),
             Instr::SourceDocument(i) => self.source_document(i, cx, frame, out),
             Instr::Merge(i) => self.merge(i, cx, frame, out),
-            Instr::Map(body) => {
-                // The entries may need the same content.
-                let several = body.iter().filter(|i| !matches!(i, Instr::At(_))).count() > 1;
-                match several && self.may_read() {
-                    true => self.xpath.documents.without_reading(|| self.map(body, cx, frame, out)),
-                    false => self.map(body, cx, frame, out),
-                }
-            }
+            Instr::Map(body) => self.map(body, cx, frame, out),
             Instr::MapEntry(i) => self.map_entry(&i.0, &i.1, cx, frame, out),
             Instr::WherePopulated(body) => self.where_populated(body, cx, frame, out),
             Instr::Conditional(parts) => self.conditional(parts, cx, frame, out),
@@ -308,7 +301,7 @@ impl Runtime {
     /// Writes the items of an expression one by one.
     #[inline(never)]
     fn write_each(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        self.each(xp, cx, frame, &mut |item, _, _, _| {
+        self.each(xp, false, cx, frame, &mut |item, _, _, _| {
             self.budget().spend(1)?;
             out.item(&item, self.budget())?;
             self.settle().map(|()| false)
@@ -359,10 +352,22 @@ impl Runtime {
         self.simple_content(&i.content, separator.as_deref(), cx, frame)
     }
 
-    /// The branches may need the same content.
+    /// Instructions that may all need the same content of a streamed document.
     #[inline(never)]
     fn fork(self: &Rc<Self>, body: &[Instr], cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        self.xpath.documents.without_reading(|| self.exec(body, cx, frame, out).map(|_| ()))
+        let count = body.iter().filter(|i| !matches!(i, Instr::At(_))).count();
+        if count < 2 || !self.may_read() {
+            return self.exec(body, cx, frame, out).map(|_| ());
+        }
+        let mut branches = self.xpath.documents.branches(count)?;
+        // The place of an instruction is before it.
+        for branch in body.split_inclusive(|i| !matches!(i, Instr::At(_))) {
+            if branch.iter().any(|i| !matches!(i, Instr::At(_))) {
+                branches.next(&mut |node, left| self.watched(node, left))?;
+            }
+            self.exec(branch, cx, frame, out)?;
+        }
+        Ok(())
     }
 
     /// Constructs an element: in the tree that is being written, or on its
@@ -724,7 +729,7 @@ impl Runtime {
 
     #[inline(never)]
     fn copy_of(self: &Rc<Self>, i: &CopyOf, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        self.each(&i.select, cx, frame, &mut |item, _, _, _| {
+        self.each(&i.select, false, cx, frame, &mut |item, _, _, _| {
             self.budget().spend(1)?;
             self.copy_item(i, &item, out)?;
             if item.as_node().is_some_and(Node::is_streamed) {
@@ -780,7 +785,7 @@ impl Runtime {
     #[inline(never)]
     fn for_each_read(self: &Rc<Self>, i: &ForEach, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         let inner = cx.without_rule();
-        self.each(&i.select, cx, frame, &mut |item, position, size, frame| {
+        self.each(&i.select, self.needs_size(i.size), cx, frame, &mut |item, position, size, frame| {
             self.exec(&i.body, &inner.focused(item, position, size), frame, out).map(|_| false)
         })?;
         Ok(())
@@ -795,7 +800,7 @@ impl Runtime {
             }
         }
         let inner = cx.without_rule();
-        let ended = self.each(&i.select, cx, frame, &mut |item, position, size, frame| {
+        let ended = self.each(&i.select, self.needs_size(i.size), cx, frame, &mut |item, position, size, frame| {
             self.iteration(i, &inner.focused(item, position, size), frame, out)
         })?;
         if let (Some(completion), false) = (&i.completion, ended) {
@@ -1029,7 +1034,13 @@ impl Runtime {
 
     #[inline(never)]
     fn map(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        let value = self.body(body, cx, frame)?;
+        let value = if self.may_read() {
+            let mut own = Out::items();
+            self.fork(body, cx, frame, &mut own)?;
+            own.finish()?
+        } else {
+            self.body(body, cx, frame)?
+        };
         let mut map = XdmMap::new();
         for item in value.iter() {
             let Item::Map(entries) = item else {

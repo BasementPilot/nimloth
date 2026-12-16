@@ -5,8 +5,8 @@ use std::sync::Arc;
 use pegnix_xdm::chars::is_xml_whitespace;
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{
-    DocumentBuilder, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, QName, Result, UnparsedEntity, WorkBudget,
-    namespaces,
+    DocumentBuilder, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, QName, Result, Resume, UnparsedEntity,
+    WorkBudget, namespaces,
 };
 
 use crate::ir::{Program, SpaceRule};
@@ -210,6 +210,27 @@ impl NodeSource for Stripping {
 
     fn spent(&self) -> u64 {
         self.source.spent()
+    }
+
+    fn checkpoint(&self) -> Option<Box<dyn Resume>> {
+        let source = self.source.checkpoint()?;
+        let (program, package, open) = (Arc::clone(&self.program), self.package, self.open.clone());
+        Some(Box::new(StrippingLater { source, program, package, open }))
+    }
+}
+
+/// The same from a place in the document.
+struct StrippingLater {
+    source: Box<dyn Resume>,
+    program: Arc<Program>,
+    package: usize,
+    open: Vec<(bool, bool)>,
+}
+
+impl Resume for StrippingLater {
+    fn resume(&self) -> Result<Box<dyn NodeSource>> {
+        let (program, open) = (Arc::clone(&self.program), self.open.clone());
+        Ok(Box::new(Stripping { source: self.source.resume()?, program, package: self.package, open }))
     }
 }
 

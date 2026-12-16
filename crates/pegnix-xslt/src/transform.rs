@@ -24,6 +24,9 @@ use crate::run::{Cx, Dynamic, MessageRecord, Passed, Runtime, Setup};
 use crate::space::counterpart;
 use crate::tree::XSL;
 
+/// How much of a streamed document is kept for a second pass, in bytes.
+pub(crate) const REMEMBERED: usize = 8 << 20;
+
 /// A compiled stylesheet. Cloning is cheap.
 #[derive(Clone)]
 pub struct Stylesheet {
@@ -164,9 +167,9 @@ impl StylesheetBuilder {
     /// section 19 of XSLT 3.0. If they do not, compiling fails with the error
     /// `XTSE3430`. The default is `false`.
     ///
-    /// This is for stylesheets that other processors are to run. Documents
-    /// are always read into memory here, so that the result is the same for
-    /// constructs that are not streamable.
+    /// This is for stylesheets that other processors are to run, and to be sure that documents
+    /// are streamed. Without it, they are read into memory if something is not
+    /// streamable, and the result is the same.
     ///
     /// ```
     /// use pegnix_xslt::Stylesheet;
@@ -303,11 +306,13 @@ impl StylesheetBuilder {
             lowest_packages: self.lowest_packages,
             guard: StackGuard::new(stack),
             warnings: Vec::new(),
+            size: Default::default(),
             open: Vec::new(),
             precedence: 0,
             order: 0,
         };
         let main = crate::compile::compile(&mut shared, element)?;
+        shared.program.uses_size = shared.size.here;
         if let Some(package) = shared.program.packages.get(main) {
             check_executable(package)?;
         }
@@ -343,6 +348,7 @@ pub struct Transformation<'s> {
     source_uri: Option<String>,
     destination: Option<Arc<ResultOpener>>,
     part_size: usize,
+    remembered: usize,
     parameters: HashMap<QName, Sequence>,
     passed: Vec<(QName, Sequence)>,
     tunnel: HashMap<QName, Sequence>,
@@ -378,6 +384,7 @@ impl<'s> Transformation<'s> {
             source_uri: None,
             destination: None,
             part_size: 1024,
+            remembered: REMEMBERED,
             parameters: HashMap::new(),
             passed: Vec::new(),
             tunnel: HashMap::new(),
@@ -583,6 +590,16 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// How much of a streamed document is in memory, in bytes, where several branches of
+    /// `xsl:fork` or entries of a map need the same content; 8 MiB by default. If there is more, it is
+    /// read again for each of them from where it comes from. That is not possible for
+    /// [`Resources::add_reader_once`](pegnix_functions::Resources::add_reader_once) and for encodings like Shift_JIS.
+    #[must_use]
+    pub fn remembered_part_size(mut self, bytes: usize) -> Self {
+        self.remembered = bytes;
+        self
+    }
+
     /// Sets the URI of the principal result; the URIs of others are
     /// relative to it.
     #[must_use]
@@ -644,6 +661,7 @@ impl<'s> Transformation<'s> {
             html_version: self.html_version.clone(),
             output_change: self.output_change.clone(),
             destination: self.destination.clone().map(|open| Destination { open, size: self.part_size }),
+            remembered: self.remembered,
             transformer: Arc::clone(&self.stylesheet.transformer),
         });
         let result = self.execute(&rt);

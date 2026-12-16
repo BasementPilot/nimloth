@@ -115,6 +115,10 @@ const CALLS: &[&str] = &[
     "fold-left(@/@n, 0, function($a, $b) { $a || $b })",
     "deep-equal(@, 1)",
     "map { 'a': count(@), 'b': name() }?a",
+    "map { 'a': count(@), 'b': @/@n/string(), 'c': string(@[1]) } ! (?b, ?a, ?c)",
+    "map { 'a': head(@/name()), 'b': map { 'c': copy-of(@), 'd': count(@) } } ! (?b?c/name(), ?b?d, ?a)",
+    "map { 'a': @/generate-id(), 'b': @/generate-id() } ! (?a ! string() = ?b, deep-equal(?a, ?b))",
+    "map { 'a': accumulator-after('c'), 'b': @/accumulator-before('t'), 'c': accumulator-after('t') } ! (?a, ?b, ?c)",
     "array { @/@n/string() }?*",
     "index-of(@, 'x')",
     "unordered(@)/name()",
@@ -182,7 +186,20 @@ fn instruction(rng: &mut Rng, depth: usize) -> String {
         };
     }
     let inner = body(rng, depth - 1);
-    match rng.below(21) {
+    match rng.below(24) {
+        21 => format!(
+            "<xsl:fork><xsl:sequence>{inner}</xsl:sequence><xsl:sequence select='1'/><xsl:sequence>{}</xsl:sequence></xsl:fork>",
+            body(rng, depth - 1)
+        ),
+        22 => format!(
+            "<xsl:variable name='m' as='map(*)'><xsl:map><xsl:map-entry key='1'><z>{inner}</z></xsl:map-entry><xsl:map-entry key='2' \
+             select=\"{e}\"/><xsl:map-entry key='3' select=\"string-join(copy-of({p})/name())\"/></xsl:map></xsl:variable>\
+             <xsl:copy-of select='$m(3), $m(1), $m(2)'/>"
+        ),
+        23 => format!(
+            "<xsl:fork><xsl:for-each-group select=\"{p}\" group-by='name()'><g k='{{current-grouping-key()}}'>\
+             <xsl:copy-of select='current-group()'/></g></xsl:for-each-group><xsl:sequence>{inner}</xsl:sequence></xsl:fork>"
+        ),
         0..=3 => format!("<xsl:for-each select=\"{p}\">{inner}</xsl:for-each>"),
         4 => format!("<e n='{{position()}}'>{inner}</e>"),
         5 | 6 => "<xsl:apply-templates mode='s'/>".to_owned(),
@@ -284,7 +301,7 @@ impl Write for File {
 /// What was written, and how many documents were streamed.
 type Outcome = Result<(Vec<u8>, usize), pegnix::Error>;
 
-fn transform(stylesheet: &Stylesheet, resources: Resources, size: usize) -> Outcome {
+fn transform(stylesheet: &Stylesheet, resources: Resources, size: usize, remembered: usize) -> Outcome {
     let files = Files::default();
     let shared = Arc::clone(&files);
     let limits = EvaluationLimits { max_steps: 2_000_000, ..EvaluationLimits::default() };
@@ -294,6 +311,7 @@ fn transform(stylesheet: &Stylesheet, resources: Resources, size: usize) -> Outc
         .source_uri(URI)
         .write_results(move |uri| Ok(Box::new(File(Arc::clone(&shared), uri.map(str::to_owned)))))
         .result_part_size(size)
+        .remembered_part_size(remembered)
         .run();
     let streamed = outcome.streamed_documents();
     outcome.into_result()?;
@@ -302,7 +320,7 @@ fn transform(stylesheet: &Stylesheet, resources: Resources, size: usize) -> Outc
 }
 
 /// Whether the stylesheet is streamable, so that there was something to compare.
-fn check(sheet: &str, document: &str, size: usize) -> Result<bool, String> {
+fn check(sheet: &str, document: &str, size: usize, remembered: usize) -> Result<bool, String> {
     let module = Document::parse(sheet).map_err(|e| e.to_string())?;
     let Ok(compiled) = Stylesheet::builder().check_streamability(true).compile(&module.root()) else {
         return Ok(false);
@@ -314,8 +332,8 @@ fn check(sheet: &str, document: &str, size: usize) -> Result<bool, String> {
     let mut read = Resources::new();
     let bytes = document.as_bytes().to_vec();
     read.add_reader(URI, move || Ok(Box::new(Cursor::new(bytes.clone()))));
-    let expected = transform(&compiled, kept, usize::MAX);
-    let found = transform(&compiled, read, size);
+    let expected = transform(&compiled, kept, usize::MAX, usize::MAX);
+    let found = transform(&compiled, read, size, remembered);
     let is_limit = |outcome: &Outcome| outcome.as_ref().is_err_and(|e| e.category() == ErrorCategory::Limit);
     if is_limit(&expected) || is_limit(&found) {
         return Ok(false);
@@ -340,6 +358,11 @@ fn check(sheet: &str, document: &str, size: usize) -> Result<bool, String> {
     }
 }
 
+/// How much is remembered for a second pass: nothing, a little or all.
+fn pick_size(rng: &mut Rng) -> usize {
+    [0, 600, 2000, usize::MAX].get(rng.below(4)).copied().unwrap_or_default()
+}
+
 /// Returns the number of problems.
 pub fn run(iterations: usize, seed: u64) -> usize {
     start_watch();
@@ -350,10 +373,11 @@ pub fn run(iterations: usize, seed: u64) -> usize {
         let mut document = String::new();
         element(&mut rng, 4, &mut document);
         let size = 1 + rng.below(4);
+        let remembered = pick_size(&mut rng);
         if let Ok(mut current) = CURRENT.lock() {
             *current = Some((std::time::Instant::now(), format!("{sheet}\n{document}")));
         }
-        let message = match catch_unwind(AssertUnwindSafe(|| check(&sheet, &document, size))) {
+        let message = match catch_unwind(AssertUnwindSafe(|| check(&sheet, &document, size, remembered))) {
             Ok(Ok(is_streamable)) => {
                 compared += usize::from(is_streamable);
                 continue;
@@ -362,7 +386,7 @@ pub fn run(iterations: usize, seed: u64) -> usize {
             Err(_) => "PANIC".to_owned(),
         };
         problems += 1;
-        println!("STREAMING {message}\n{sheet}\n{document}\nparts of {size}");
+        println!("STREAMING {message}\n{sheet}\n{document}\nparts of {size}, {remembered} bytes remembered");
         if problems >= 20 {
             break;
         }

@@ -109,10 +109,10 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
-| Streaming in XSLT for everything that is guaranteed to be streamable | Documents are processed while they are read (ADR 0031), but content that several branches of `xsl:fork` or several entries of a map go through is held in memory, and so are all groups if the stylesheet uses `last()`. `system-property('xsl:supports-streaming')` is therefore `no`. Constructs that are declared to be streamable and are not run in memory, or are an error on request (`StylesheetBuilder::check_streamability`, ADR 0030) | Yes, XSLT §27.5 | E |
+| Streaming in XSLT for everything that is guaranteed to be streamable | Documents are processed while they are read (ADR 0031), also by several branches of `xsl:fork` and several entries of a map. With `validation` or `type`, streamed documents are held in memory, so `system-property('xsl:supports-streaming')` is `no`. The items of the groups of `group-by` are in memory as well, and those of instructions where `last()` is used. Constructs that are declared to be streamable and are not run in memory, or are an error on request (`StylesheetBuilder::check_streamability`, ADR 0030) | Yes, XSLT §27.5 | L4 |
 | Streaming in JavaScript | The WebAssembly module gets documents as a whole | Yes, XSLT §27.5 | E |
 | `disable-output-escaping` | Ignored unless the host allows it (`StylesheetBuilder::allow_unescaped_output`) | Yes, XSLT §26.2 | E |
-| Static Typing Feature | Only certain type errors are static | Yes, optional | L3 |
+| Static Typing Feature | Only certain type errors are static | Yes, optional | not planned |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
 
 Apart from the suites, `tests/integration/tests/error_codes_listed.rs` checks that every error code of

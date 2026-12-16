@@ -206,6 +206,16 @@ pub(crate) struct ForEach {
     pub select: Xp,
     pub sort: Vec<SortKey>,
     pub body: Body,
+    pub size: SizeUse,
+}
+
+/// Who may ask for the size of a focus (`fn:last`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SizeUse {
+    /// An expression.
+    pub here: bool,
+    /// A template that is called with the focus.
+    pub in_calls: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -226,6 +236,7 @@ pub(crate) struct ForEachGroup {
     pub base: Option<Arc<str>>,
     pub sort: Vec<SortKey>,
     pub body: Body,
+    pub size: SizeUse,
 }
 
 #[derive(Clone, Debug)]
@@ -234,6 +245,7 @@ pub(crate) struct Iterate {
     pub params: Vec<Param>,
     pub body: Body,
     pub completion: Option<Content>,
+    pub size: SizeUse,
 }
 
 #[derive(Clone, Debug)]
@@ -256,6 +268,7 @@ pub(crate) struct MergeSource {
 pub(crate) struct Merge {
     pub sources: Vec<MergeSource>,
     pub action: Body,
+    pub size: SizeUse,
 }
 
 #[derive(Clone, Debug)]
@@ -814,6 +827,7 @@ pub(crate) struct Program {
     pub streams: bool,
     /// Whether such a construct is not guaranteed to be.
     pub not_streamable: bool,
-    /// Whether an expression depends on the size of its focus.
+    /// Whether an expression depends on the size of a focus that an instruction
+    /// around it does not give.
     pub uses_size: bool,
 }

@@ -266,6 +266,10 @@ impl Runner<'_> {
             .limits(limits)
             .assertions(choices.assertions)
             .global_context_item(environment.item.clone());
+        if self.options.streaming {
+            // Documents are read again whenever that is possible.
+            transformation = transformation.remembered_part_size(0);
+        }
         if choices.html_4 {
             transformation = transformation.default_html_version("4.01");
         }

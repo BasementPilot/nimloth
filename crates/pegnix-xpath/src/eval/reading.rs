@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_functions::FunctionDefinition;
+use pegnix_xdm::node::{Again, StreamHandle};
 use pegnix_xdm::node::{Axis, Children};
 use pegnix_xdm::types::ItemType;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
@@ -32,32 +33,48 @@ const CHUNK: usize = 4096;
 /// Whether expressions read streamed documents.
 #[derive(Debug, Default)]
 pub(super) struct Reading {
-    /// How many documents are open.
-    open: Cell<usize>,
+    /// The documents that are open.
+    open: RefCell<Vec<StreamHandle>>,
     off: Cell<bool>,
 }
 
 impl Documents {
-    /// Runs a program with a streamed document.
-    pub fn with_stream<T>(&self, work: impl FnOnce() -> T) -> T {
-        let open = self.reading.open.get();
-        self.reading.open.set(open + 1);
+    /// Runs a program with streamed documents.
+    pub fn with_streams<T>(&self, streams: impl Iterator<Item = StreamHandle>, work: impl FnOnce() -> T) -> T {
+        let before = self.reading.open.borrow().len();
+        self.reading.open.borrow_mut().extend(streams);
         let off = self.reading.off.replace(false);
         let result = work();
-        self.reading.open.set(open);
+        self.reading.open.borrow_mut().truncate(before);
         self.reading.off.set(off);
         result
     }
 
     /// Whether there is a streamed document.
     pub fn is_streaming(&self) -> bool {
-        self.reading.open.get() > 0
+        !self.reading.open.borrow().is_empty()
     }
 
     /// Whether expressions may go through the content of streamed documents
     /// without keeping it.
     pub fn may_read(&self) -> bool {
-        self.reading.open.get() > 0 && !self.reading.off.get()
+        !self.reading.off.get() && self.is_streaming()
+    }
+
+    /// Prepares for several branches that may all need the same content, which
+    /// are evaluated one after the other.
+    ///
+    /// # Errors
+    ///
+    /// Those of the documents.
+    pub fn branches(&self, count: usize) -> Result<Branches> {
+        let mut marks = Vec::new();
+        if count > 1 && self.may_read() {
+            for stream in self.reading.open.borrow().iter() {
+                marks.extend(stream.mark()?);
+            }
+        }
+        Ok(Branches { marks, left: count, started: false })
     }
 
     /// Evaluates something that is not the only one to use the nodes that it
@@ -67,6 +84,31 @@ impl Documents {
         let result = work();
         self.reading.off.set(before);
         result
+    }
+}
+
+/// Several branches with the same content of streamed documents.
+#[derive(Debug)]
+pub struct Branches {
+    marks: Vec<Again>,
+    /// How many branches are to come.
+    left: usize,
+    started: bool,
+}
+
+impl Branches {
+    /// The next branch starts. `watch` is for nodes that the one before did not
+    /// get to (see [`Again::next_branch`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of the documents, and of `watch`.
+    pub fn next(&mut self, watch: &mut dyn FnMut(&Node, bool) -> Result<()>) -> Result<()> {
+        self.left = self.left.saturating_sub(1);
+        if !std::mem::replace(&mut self.started, true) {
+            return Ok(());
+        }
+        self.marks.iter().try_for_each(|mark| mark.next_branch(self.left == 0, watch))
     }
 }
 
@@ -356,7 +398,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Calls what the language wants to know about every node.
-    fn watch(&self) -> impl FnMut(&Node, bool) -> Result<()> + use<'a> {
+    pub(super) fn watch(&self) -> impl FnMut(&Node, bool) -> Result<()> + use<'a> {
         let host = self.env.host;
         move |node, left| host.map_or(Ok(()), |h| Rc::clone(h).watch(node, left))
     }

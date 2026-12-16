@@ -12,6 +12,10 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   `Outcome::streamed_documents` says whether it happened.
 - `Transformation::write_results` and `result_part_size`: results with the methods `xml` and `text` are
   written while they are constructed.
+- Branches of `xsl:fork` and entries of maps that need the same content of a streamed document read it
+  again if it is large, instead of keeping it in memory (`Transformation::remembered_part_size`). For input that
+  can be read once only there is `Resources::add_reader_once`.
+- `last()` only lets the instruction wait for all items where it is used, not every one in the stylesheet.
 - `pegnix xslt --stream` does both for a file or standard input.
 - `DocumentReader` and `StreamedDocument`: documents as nodes that are read when they are needed.
 - `pegnix-fuzz -- streaming` compares streamed transformations with those in memory.

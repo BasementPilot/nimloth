@@ -19,9 +19,10 @@ pub mod construct;
 mod document;
 mod handle;
 mod stream;
+mod tape;
 
 pub use axes::{Axis, AxisIter};
 pub use builder::{AttributeType, DocumentBuilder, LoneNode, NodeHandle, UnparsedEntity};
 pub use document::{Document, NodeKind, WeakDocument};
 pub use handle::Node;
-pub use stream::{Children, NodeEvent, NodeSource, StartEvent, StreamedDocument, Watch};
+pub use stream::{Again, Children, NodeEvent, NodeSource, Resume, StartEvent, StreamHandle, StreamedDocument, Watch};

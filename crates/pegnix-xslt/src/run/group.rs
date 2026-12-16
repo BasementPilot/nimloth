@@ -254,7 +254,7 @@ impl Runtime {
         out: &mut Out,
     ) -> Result<()> {
         let follows = !matches!(i.by, GroupBy::Key(_)) && i.sort.is_empty();
-        if follows && self.may_read() && !self.program.uses_size {
+        if follows && self.may_read() && !self.needs_size(i.size) {
             return self.streamed_groups(i, cx, frame, out);
         }
         let outer = cx.without_rule();
