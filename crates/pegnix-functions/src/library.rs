@@ -5,7 +5,8 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use pegnix_xdm::budget::sequence_cost;
-use pegnix_xdm::{Error, PegnixCode, QName, Result, Sequence};
+use pegnix_xdm::stack::StackGuard;
+use pegnix_xdm::{Error, Item, PegnixCode, QName, Result, Sequence, WorkBudget, XdmArray, XdmMap};
 
 use crate::context::FunctionContext;
 use crate::signature::FunctionSignature;
@@ -31,7 +32,6 @@ pub struct FunctionDefinition {
     implementation: Implementation,
     focus_dependent: bool,
     context_dependent: bool,
-    unavailable: bool,
     constant_time: bool,
     host: bool,
     looked_up: Option<Arc<FunctionDefinition>>,
@@ -81,27 +81,10 @@ impl FunctionDefinition {
             implementation,
             focus_dependent: false,
             context_dependent: false,
-            unavailable: false,
             constant_time: false,
             looked_up: None,
             never_found: false,
         }
-    }
-
-    /// Marks an optional function this processor cannot provide: every call
-    /// raises the implementation's error. The arguments are not converted,
-    /// so that error takes precedence over errors in them (XPath 3.1
-    /// §2.3.4 lets a processor choose which of several errors to raise).
-    #[must_use]
-    pub fn unavailable(mut self) -> Self {
-        self.unavailable = true;
-        self.context_dependent = true;
-        self
-    }
-
-    /// Whether calls always fail (see [`FunctionDefinition::unavailable`]).
-    pub fn is_unavailable(&self) -> bool {
-        self.unavailable
     }
 
     /// Marks the function as depending on the focus (context item,
@@ -273,6 +256,22 @@ impl HostClosure {
         Self { function: Some(function), call }
     }
 
+    /// Wraps the functions in a value that leaves the program it belongs to,
+    /// also those in maps and arrays. `call` gives what calls them; functions
+    /// that were wrapped before stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// Those of `call`, and exceeded limits.
+    pub fn export(
+        value: Sequence,
+        guard: &StackGuard,
+        budget: &WorkBudget,
+        call: &dyn Fn() -> Result<Arc<HostCall>>,
+    ) -> Result<Sequence> {
+        Ok(Export { guard, budget, call }.sequence(&value)?.unwrap_or(value))
+    }
+
     /// Calls the function.
     ///
     /// # Errors
@@ -289,6 +288,55 @@ impl HostClosure {
         match &self.function {
             Some(pegnix_xdm::Item::Function(function)) => Some(function.as_ref()),
             _ => None,
+        }
+    }
+}
+
+/// Wraps the functions of a value; the results are `None` if nothing changes.
+struct Export<'a> {
+    guard: &'a StackGuard,
+    budget: &'a WorkBudget,
+    call: &'a dyn Fn() -> Result<Arc<HostCall>>,
+}
+
+impl Export<'_> {
+    fn sequence(&self, value: &Sequence) -> Result<Option<Sequence>> {
+        if self.guard.exhausted() {
+            return Err(Error::dynamic_limit("a value is nested too deeply"));
+        }
+        self.budget.spend(value.len() as u64)?;
+        let mut out: Option<Vec<Item>> = None;
+        for (index, item) in value.iter().enumerate() {
+            if let Some(item) = self.item(item)? {
+                out.get_or_insert_with(|| value.as_slice().to_vec())[index] = item;
+            }
+        }
+        Ok(out.map(Sequence::from_vec))
+    }
+
+    fn item(&self, item: &Item) -> Result<Option<Item>> {
+        match item {
+            Item::Function(function) if function.as_any().is::<HostClosure>() => Ok(None),
+            Item::Function(_) => Ok(Some(Item::Function(Arc::new(HostClosure::new(item.clone(), (self.call)()?))))),
+            Item::Array(array) => {
+                let mut out: Option<Vec<Sequence>> = None;
+                for (index, member) in array.members().iter().enumerate() {
+                    if let Some(member) = self.sequence(member)? {
+                        out.get_or_insert_with(|| array.members().to_vec())[index] = member;
+                    }
+                }
+                Ok(out.map(|members| Item::Array(XdmArray::new(members))))
+            }
+            Item::Map(map) => {
+                let mut out: Option<XdmMap> = None;
+                for (key, value) in map.entries() {
+                    if let Some(value) = self.sequence(value)? {
+                        out.get_or_insert_with(|| map.clone()).insert(key.clone(), value);
+                    }
+                }
+                Ok(out.map(Item::Map))
+            }
+            _ => Ok(None),
         }
     }
 }

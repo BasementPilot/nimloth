@@ -183,8 +183,9 @@ fn convert_atomic(value: AtomicValue, target: AtomicType) -> Result<AtomicValue>
     let value = if promoted { value.into_plain() } else { value };
     match value {
         AtomicValue::UntypedAtomic(_) if target != AtomicType::AnyAtomic => {
-            if target == AtomicType::QName {
-                return Err(Error::new("XPTY0117", "an untyped value cannot be converted to xs:QName"));
+            if matches!(target, AtomicType::QName | AtomicType::Notation) {
+                let message = format!("an untyped value cannot be converted to xs:{}", target.local_name());
+                return Err(Error::new("XPTY0117", message));
             }
             cast(&value, target)
         }

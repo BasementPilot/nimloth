@@ -28,6 +28,18 @@ pub struct Resources {
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
     transformer: Option<Arc<dyn Transformer>>,
+    module_loader: Option<Arc<dyn ModuleLoader>>,
+}
+
+/// An XQuery processor for `fn:load-xquery-module`.
+pub trait ModuleLoader: Send + Sync {
+    /// Loads the library module with the namespace `uri`. `options` is a
+    /// map. The result is the map of its variables and functions.
+    ///
+    /// # Errors
+    ///
+    /// `FOQM0001` to `FOQM0006`, and the dynamic errors of the module.
+    fn load(&self, context: &mut dyn FunctionContext, uri: &str, options: &Sequence) -> Result<Sequence>;
 }
 
 /// An XSLT processor for `fn:transform`.
@@ -66,6 +78,17 @@ impl Resources {
     /// The processor behind `fn:transform`.
     pub fn transformer(&self) -> Option<Arc<dyn Transformer>> {
         self.transformer.clone()
+    }
+
+    /// Sets the processor behind `fn:load-xquery-module`. Without one the
+    /// function raises `FOQM0006`.
+    pub fn set_module_loader(&mut self, loader: Option<Arc<dyn ModuleLoader>>) {
+        self.module_loader = loader;
+    }
+
+    /// The processor behind `fn:load-xquery-module`.
+    pub fn module_loader(&self) -> Option<Arc<dyn ModuleLoader>> {
+        self.module_loader.clone()
     }
 
     /// Makes `document` available to `fn:doc` under the absolute `uri`.
@@ -208,7 +231,23 @@ impl Resources {
 /// UTF-16, UTF-32 and those of [`decode_legacy`]. Undecodable octets raise
 /// `FOUT1190`, or `FOUT1200` when the encoding had to be assumed;
 /// characters that XML does not permit raise `FOUT1190`.
-pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
+///
+/// # Errors
+///
+/// `FOUT1190` and `FOUT1200`.
+pub fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
+    let text = decode_any(bytes, encoding)?;
+    if let Some(c) = text.chars().find(|c| !pegnix_xdm::chars::is_xml_char(*c)) {
+        return Err(Error::new(
+            "FOUT1190",
+            format!("the resource contains the non-XML character U+{:04X}", u32::from(c)),
+        ));
+    }
+    Ok(text)
+}
+
+/// The same with all characters, as JSON can have more of them than XML.
+pub(crate) fn decode_any(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
     let code = if encoding.is_some() { "FOUT1190" } else { "FOUT1200" };
     let bad = |m: &str| Error::new(code, m.to_owned());
     let requested = encoding.map(|e| e.trim().to_ascii_uppercase());
@@ -246,12 +285,6 @@ pub(crate) fn decode_text(bytes: &[u8], encoding: Option<&str>) -> Result<String
             None => return Err(bad(&format!("unsupported encoding {other}"))),
         },
     };
-    if let Some(c) = text.chars().find(|c| !pegnix_xdm::chars::is_xml_char(*c)) {
-        return Err(Error::new(
-            "FOUT1190",
-            format!("the resource contains the non-XML character U+{:04X}", u32::from(c)),
-        ));
-    }
     Ok(text)
 }
 

@@ -60,8 +60,8 @@ pub struct NodeNameTest {
     pub type_name: Option<QName>,
     /// Whether `?` (nillable) was specified after the type name.
     pub nillable: bool,
-    /// The type, if it is a user-defined union: its members match as well.
-    pub union: Option<Arc<SchemaType>>,
+    /// The type, if it is user-defined. The members of a union match as well.
+    pub ty: Option<Arc<SchemaType>>,
 }
 
 /// A kind test (XPath 3.1 §2.5.5.3 and following).
@@ -186,8 +186,8 @@ fn is_xs(name: &QName, locals: &[&str]) -> bool {
 }
 
 fn annotation_matches(node: &Node, type_name: &QName, test: &NodeNameTest) -> bool {
-    node.type_annotation().is_some_and(|t| match &test.union {
-        Some(union) => t.derives_from(union),
+    node.type_annotation().is_some_and(|t| match &test.ty {
+        Some(ty) => t.derives_from(ty),
         None => t.derives_from_name(type_name),
     })
 }
@@ -302,7 +302,18 @@ pub fn item_subtype(a: &ItemType, b: &ItemType) -> bool {
                 && (x.nillable <= y.nillable || y.type_name.is_none())
                 && match (&x.type_name, &y.type_name) {
                     (_, None) => true,
-                    (Some(a), Some(b)) => a == b || builtin_subtype(a, b),
+                    (Some(a), Some(b)) => {
+                        a == b
+                            || match (&x.ty, &y.ty) {
+                                (Some(x), Some(y)) => x.derives_from(y),
+                                (Some(x), None) => x.derives_from_name(b),
+                                (None, Some(y)) => {
+                                    let builtin = SchemaType::builtin(a.local_name());
+                                    is_xs(a, &[a.local_name()]) && builtin.is_some_and(|t| t.derives_from(y))
+                                }
+                                (None, None) => builtin_subtype(a, b),
+                            }
+                    }
                     (None, Some(b)) => is_xs(b, &["anyType"]) && y.nillable,
                 }
         }

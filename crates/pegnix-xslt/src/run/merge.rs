@@ -39,7 +39,7 @@ impl Runtime {
             self.merge_source(index, source, &orders, cx, frame, &mut rows)?;
         }
         // Equal rows stay in the order of the sources.
-        self.sort_rows(&mut rows, &orders, "XTTE2230")?;
+        rows = self.sort_rows(rows, &orders, "XTTE2230")?;
         let mut groups: Vec<Vec<Row>> = Vec::new();
         for row in rows {
             match groups.last_mut() {
@@ -135,7 +135,7 @@ impl Runtime {
                 rows.push((values, Entry { source: index, item: item.clone(), key }));
             }
             if source.sort_before {
-                self.sort_rows(&mut rows, orders, "XTTE2230")?;
+                rows = self.sort_rows(rows, orders, "XTTE2230")?;
             } else {
                 self.check_order(&rows, orders)?;
             }

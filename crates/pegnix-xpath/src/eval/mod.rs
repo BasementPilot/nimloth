@@ -6,9 +6,11 @@
 
 mod call;
 mod compare;
+mod construct;
 pub(crate) mod function;
 mod ops;
 pub(crate) mod path;
+mod query;
 mod range;
 mod stream;
 
@@ -47,6 +49,7 @@ impl Focus {
 
 /// What evaluation needs of the static context of an expression. Functions
 /// keep that of the expression they come from.
+#[derive(Clone)]
 pub(crate) struct StaticPart {
     pub namespaces: HashMap<String, String>,
     pub default_element_namespace: Option<String>,
@@ -63,6 +66,10 @@ pub(crate) struct StaticPart {
     pub collation: Option<pegnix_functions::Collation>,
     /// Collation URIs declared by the host, mapped to supported ones.
     pub collations: HashMap<String, String>,
+    /// What the prolog of an XQuery module set.
+    pub settings: crate::static_context::QuerySettings,
+    /// The XQuery module the expression is part of.
+    pub module: Option<Arc<crate::static_context::ModuleSource>>,
 }
 
 impl std::fmt::Debug for StaticPart {
@@ -83,6 +90,8 @@ impl StaticPart {
             default_collation: context.default_collation().to_owned(),
             collation: context.default_collation_object(),
             collations: context.collations().clone(),
+            settings: *context.settings(),
+            module: context.module().cloned(),
         }
     }
 }
@@ -122,13 +131,50 @@ pub trait Host: 'static {
     /// # Errors
     ///
     /// Any error ends the call of the function.
-    fn prepare_document(&self, document: pegnix_xdm::Node) -> Result<pegnix_xdm::Node>;
+    fn prepare_document(&self, document: pegnix_xdm::Node) -> Result<pegnix_xdm::Node> {
+        Ok(document)
+    }
     /// The processor for `fn:transform`; `given` is that of the resources.
     fn transformer(
         &self,
         given: Option<Arc<dyn pegnix_functions::Transformer>>,
     ) -> Option<Arc<dyn pegnix_functions::Transformer>> {
         given
+    }
+    /// The processor for `fn:load-xquery-module`; `given` is that of the
+    /// resources.
+    fn module_loader(
+        &self,
+        given: Option<Arc<dyn pegnix_functions::ModuleLoader>>,
+    ) -> Option<Arc<dyn pegnix_functions::ModuleLoader>> {
+        given
+    }
+    /// A value whose functions can be called from outside of the program.
+    ///
+    /// # Errors
+    ///
+    /// Exceeded limits.
+    fn export(&self, value: Sequence) -> Result<Sequence> {
+        Ok(value)
+    }
+    /// Whether the program has failed for good, so that `try` does not catch
+    /// errors any more: a global variable has no value.
+    fn has_failed(&self) -> bool {
+        false
+    }
+    /// A validated copy of a document or element (XQuery 3.1 §3.21).
+    ///
+    /// # Errors
+    ///
+    /// Those of invalid nodes. Without support for it, `XQST0075`.
+    fn validate(
+        &self,
+        node: &pegnix_xdm::Node,
+        how: &crate::ast::query::ValidationMode,
+        schema: Option<&Arc<dyn pegnix_xdm::SchemaComponents>>,
+    ) -> Result<pegnix_xdm::Node> {
+        let _ = (node, how, schema);
+        Err(Error::new("XQST0075", "there is no validation"))
     }
     /// Clears what the language adds to the dynamic context for the call of a
     /// function item, and returns it for [`Host::end_call`].
@@ -286,6 +332,7 @@ impl<'a> Evaluator<'a> {
             | MapConstructor(_)
             | ArrayConstructor { .. }
             | Lookup { .. } => self.eval_function_kind(ir, focus),
+            Query(query) => self.query(query, focus),
             Const(value) => Ok((**value).clone()),
             LocalVar { slot, .. } => Ok(self.locals.get(*slot).cloned().unwrap_or_default()),
             ExternalVar { index, .. } => (self.env.externals)(*index),

@@ -95,6 +95,21 @@ impl FunctionContext for CallContext<'_, '_> {
         }
     }
 
+    fn module_loader(&self) -> Option<Arc<dyn pegnix_functions::ModuleLoader>> {
+        let own = self.eval.env.resources.and_then(pegnix_functions::Resources::module_loader);
+        match self.eval.env.host {
+            Some(host) => host.module_loader(own),
+            None => own,
+        }
+    }
+
+    fn export(&self, value: Sequence) -> Result<Sequence> {
+        match self.eval.env.host {
+            Some(host) => host.export(value),
+            None => Ok(value),
+        }
+    }
+
     fn host(&self) -> Option<std::rc::Rc<dyn std::any::Any>> {
         self.eval.env.host.map(|h| std::rc::Rc::clone(h).state())
     }
@@ -131,9 +146,6 @@ impl Evaluator<'_> {
         values: Vec<Sequence>,
         spans: &[pegnix_xdm::Span],
     ) -> Result<Vec<Sequence>> {
-        if function.is_unavailable() {
-            return Ok(values);
-        }
         let signature = function.signature();
         // Functions of the host language keep user-defined types.
         let strip = |ty| move |v| if function.is_of_host() { v } else { strip_annotations(v, ty) };

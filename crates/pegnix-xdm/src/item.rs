@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::atomic::AtomicValue;
 use crate::budget::{WorkBudget, atomic_cost};
 use crate::error::{Error, Result};
-use crate::function::{FunctionItem, XdmArray, XdmMap};
+use crate::function::{FunctionItem, XdmArray};
+use crate::map::XdmMap;
 use crate::node::Node;
 
 /// An XDM item.

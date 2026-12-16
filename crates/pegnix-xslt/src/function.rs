@@ -1,14 +1,13 @@
 //! `fn:transform` (F&O 3.1 §16.3.2): transformations that expressions start.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use pegnix_functions::{FunctionContext, Resources, Transformer, option_value, read_output_map};
 use pegnix_xdm::{
-    AtomicValue, Error, ErrorCategory, Item, Node, NodeKind, PegnixCode, QName, Result, Sequence, WorkBudget, XdmMap,
-    uri,
+    AtomicValue, Error, ErrorCategory, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, XdmMap, uri,
 };
 use pegnix_xml::ParseOptions;
-use pegnix_xpath::DynamicContext;
+use pegnix_xpath::{DynamicContext, Traces};
 
 use crate::compile::packages::newest_package;
 use crate::functions::property;
@@ -313,16 +312,13 @@ fn delivered(result: &ResultTree, delivery: Delivery) -> Result<Sequence> {
     }
 }
 
-/// Values and labels for the trace handler.
-type Trace = Vec<(Sequence, Option<String>)>;
-
 /// The results of a transformation by key; the first is the principal one.
 type Delivered = Vec<(AtomicValue, Sequence)>;
 
 impl TransformFunction {
     /// Compiles and runs the stylesheet. The messages are also there if it
     /// fails.
-    fn run(&self, options: &Options<'_>, traced: &Arc<Mutex<Trace>>) -> Result<Delivered> {
+    fn run(&self, options: &Options<'_>, traced: &Traces) -> Result<Delivered> {
         let ctx = options.ctx;
         let resources = Arc::new(ctx.resources().cloned().unwrap_or_default());
         let budget = ctx.budget();
@@ -346,9 +342,12 @@ impl TransformFunction {
         budget.spend(steps)?;
         let stylesheet = stylesheet?;
 
-        let run = Transformation::new(&stylesheet)
-            .context(self.context(options, resources, traced)?)
-            .assertions(options.flag("enable-assertions", false)?);
+        let mut context = DynamicContext::of_call(ctx, traced)?;
+        if !options.flag("enable-trace", true)? {
+            context.set_trace(None);
+        }
+        let run =
+            Transformation::new(&stylesheet).context(context).assertions(options.flag("enable-assertions", false)?);
         let mut run = started(options, run)?;
         let key = options.string("base-output-uri")?.map(|uri| options.resolve(&uri)).transpose()?;
         // Without a URI for the principal result, the others are in the
@@ -369,9 +368,10 @@ impl TransformFunction {
         }
         let messages = options.flag("enable-messages", true)?;
         let outcome = run.run();
-        if let (true, Ok(mut traced)) = (messages, traced.lock()) {
-            let content = outcome.messages().iter().map(|m| Sequence::one(Item::Node(m.content().clone())));
-            traced.extend(content.map(|c| (c, Some("xsl:message".to_owned()))));
+        if messages {
+            for message in outcome.messages() {
+                traced.push(Sequence::one(Item::Node(message.content().clone())), Some("xsl:message"));
+            }
         }
         budget.spend(outcome.steps())?;
         let results = outcome.into_result()?;
@@ -383,33 +383,6 @@ impl TransformFunction {
             out.push((result.uri().unwrap_or_default().to_owned(), delivered(result, delivery)?));
         }
         Ok(out.into_iter().map(|(key, value)| (AtomicValue::string(key), value)).collect())
-    }
-
-    /// The context of the call for the transformation.
-    fn context(
-        &self,
-        options: &Options<'_>,
-        resources: Arc<Resources>,
-        traced: &Arc<Mutex<Trace>>,
-    ) -> Result<DynamicContext> {
-        let ctx = options.ctx;
-        let mut context = DynamicContext::new();
-        let mut limits = ctx.limits().clone();
-        limits.max_steps = ctx.budget().remaining();
-        context.set_limits(limits);
-        context.set_cancellation(ctx.budget().cancellation().cloned());
-        context.set_resources(resources);
-        context.set_current_date_time(Some(ctx.current_date_time().clone()));
-        context.set_implicit_timezone(ctx.implicit_timezone())?;
-        if options.flag("enable-trace", true)? {
-            let traced = Arc::clone(traced);
-            context.set_trace(Some(Arc::new(move |value: &Sequence, label: Option<&str>| {
-                if let Ok(mut traced) = traced.lock() {
-                    traced.push((value.clone(), label.map(str::to_owned)));
-                }
-            })));
-        }
-        Ok(context)
     }
 }
 
@@ -423,12 +396,11 @@ fn with_standard_code(error: Error) -> Error {
 
 impl Transformer for TransformFunction {
     fn transform(&self, ctx: &mut dyn FunctionContext, options: &Sequence) -> Result<Sequence> {
-        let traced = Arc::default();
+        // The functions among the options leave the program that calls.
+        let options = &ctx.export(options.clone())?;
+        let traced = Traces::new();
         let results = self.run(&Options { map: options, ctx }, &traced);
-        let traced = traced.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
-        for (value, label) in traced {
-            ctx.trace(&value, label.as_deref());
-        }
+        traced.pass_on(ctx);
         let mut results = results.map_err(with_standard_code)?;
         let after = Options { map: options, ctx }.item("post-process", "function(xs:string, item()*) as item()*")?;
         if let Some(function) = after {
@@ -443,31 +415,4 @@ impl Transformer for TransformFunction {
         }
         Ok(Sequence::one(Item::Map(map)))
     }
-}
-
-thread_local! {
-    /// How many transformations are running inside each other.
-    #[allow(clippy::missing_const_for_thread_local, reason = "it is const")]
-    static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// More than these are not started, as each has a stack of its own.
-const MAX_DEPTH: usize = 16;
-
-/// The depth of a transformation that starts now.
-pub(crate) fn next_depth() -> Result<usize> {
-    match DEPTH.get() {
-        depth if depth >= MAX_DEPTH => {
-            Err(Error::pegnix(PegnixCode::LimitExceeded, "too many transformations start each other with fn:transform"))
-        }
-        depth => Ok(depth + 1),
-    }
-}
-
-/// Runs `work` at a depth.
-pub(crate) fn at_depth<T>(depth: usize, work: impl FnOnce() -> T) -> T {
-    let before = DEPTH.replace(depth);
-    let result = work();
-    DEPTH.set(before);
-    result
 }

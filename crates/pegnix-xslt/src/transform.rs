@@ -6,16 +6,14 @@ use std::sync::Arc;
 
 use pegnix_functions::Resources;
 use pegnix_xdm::atomic::DateTime;
-use pegnix_xdm::stack::StackGuard;
-use pegnix_xdm::{
-    CancellationToken, Document, Error, Item, Node, NodeKind, PegnixCode, QName, Result, Sequence, WorkBudget,
-};
+use pegnix_xdm::stack::{PROGRAM_STACK, StackGuard, with_stack};
+use pegnix_xdm::{CancellationToken, Document, Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget};
 use pegnix_xml::ParseOptions;
 use pegnix_xpath::{DynamicContext, EvaluationLimits, Focus, ProgramContext};
 
 use crate::compile::packages::check_executable;
 use crate::compile::{Available, Shared};
-use crate::function::{TransformFunction, at_depth, next_depth};
+use crate::function::TransformFunction;
 use crate::ir::{Program, Usage, Visibility};
 use crate::loader::document_element;
 use crate::output::{OutputChange, ResultTree};
@@ -23,38 +21,6 @@ use crate::run::tree::Out;
 use crate::run::{Cx, Dynamic, MessageRecord, Passed, Runtime, Setup};
 use crate::space::counterpart;
 use crate::tree::XSL;
-
-/// The stack for compiling and running stylesheets. Templates call each
-/// other deeply, for example once for every item of a list.
-const STACK: usize = 256 << 20;
-
-/// What stays free of it for the functions that do not check the stack.
-const RESERVE: usize = 8 << 20;
-
-/// Runs `work` with a stack of its own, or on the current one if no thread
-/// can be started. It gets the size of the stack it may use.
-pub(crate) fn with_stack<T: Send>(limit: usize, work: impl FnOnce(usize) -> T + Send) -> Result<T> {
-    let limit = limit.min(STACK - RESERVE);
-    let depth = next_depth()?;
-    let work = move |stack| at_depth(depth, || work(stack));
-    let failed = || Error::pegnix(PegnixCode::Resource, "the thread of the transformation failed");
-    let work = std::sync::Mutex::new(Some(work));
-    let take = || work.lock().ok().and_then(|mut work| work.take());
-    let result = std::thread::scope(|scope| {
-        let builder = std::thread::Builder::new().name("pegnix-xslt".to_owned()).stack_size(limit + RESERVE);
-        match builder.spawn_scoped(scope, || take().map(|work| work(limit))) {
-            Ok(thread) => thread.join().map_err(|_| failed()),
-            Err(_) => Ok(None),
-        }
-    })?;
-    match result {
-        Some(result) => Ok(result),
-        None => {
-            let work = take().ok_or_else(failed)?;
-            Ok(work(limit.min(pegnix_xdm::stack::DEFAULT_STACK_BUDGET)))
-        }
-    }
-}
 
 /// A compiled stylesheet. Cloning is cheap.
 #[derive(Clone)]
@@ -185,7 +151,7 @@ impl StylesheetBuilder {
         } else {
             document_element(stylesheet).ok_or_else(|| Error::new("XTSE0150", "there is no stylesheet"))?
         };
-        with_stack(STACK, move |stack| {
+        with_stack(PROGRAM_STACK, move |stack| {
             let budget =
                 WorkBudget::new(self.max_steps.unwrap_or(u64::MAX)).with_cancellation(self.cancellation.clone());
             let result = self.compile_here(&element, stack, &budget);
@@ -312,7 +278,7 @@ impl<'s> Transformation<'s> {
             output_change: None,
             evaluate_enabled: true,
             assertions: true,
-            max_stack_bytes: STACK - RESERVE,
+            max_stack_bytes: PROGRAM_STACK,
         }
     }
 

@@ -1,19 +1,28 @@
-//! Recursive-descent parser for the XPath 3.1 grammar (Appendix A.1).
+//! Recursive-descent parser for the XPath 3.1 grammar (Appendix A.1) and that
+//! of XQuery 3.1, which extends it.
 //!
 //! Every production is a method; operator precedence follows the grammar's
-//! nesting (XPath 3.1 §A.4). XQuery-only and XSLT-only syntax is rejected.
+//! nesting (XPath 3.1 §A.4). In XPath, the syntax of XQuery is rejected.
 
+mod construct;
 mod expr;
+mod flwor;
 mod names;
 mod path;
+mod prolog;
 mod types;
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use pegnix_xdm::types::{ItemType, SequenceType};
-use pegnix_xdm::{Error, Result, Span, WorkBudget};
+use pegnix_xdm::{Error, ErrorCategory, Result, Span, WorkBudget};
 
 use crate::ast::Expr;
-use crate::lexer::{Sym, Tok, Token, tokenize};
+use crate::ast::query::Namespace;
+use crate::lexer::{LOOKAHEAD, Lexer, Sym, Tok, Token, tokenize};
 use crate::static_context::StaticContext;
+pub use prolog::{SchemaLoader, normalize_line_ends, parse_module};
 
 /// Maximum syntactic nesting depth. Together with the measured stack budget
 /// (`StaticContext::set_max_stack_bytes`) it protects against stack
@@ -44,9 +53,9 @@ fn parse_all<T>(
     end: &str,
     parse: impl FnOnce(&mut Parser<'_>) -> Result<T>,
 ) -> Result<T> {
-    let tokens = tokenize(source, budget)?;
-    let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
-    let mut parser = Parser { tokens, pos: 0, context, depth: 0, guard, budget };
+    let mut lexer = Lexer::of_query(source);
+    lexer.tokens = tokenize(source, budget)?;
+    let mut parser = Parser::new(lexer, context, budget);
     let result = parse(&mut parser)?;
     if !matches!(parser.peek(), Tok::Eof) {
         return Err(parser.unexpected(end));
@@ -55,18 +64,48 @@ fn parse_all<T>(
 }
 
 pub(crate) struct Parser<'a> {
-    tokens: Vec<Token>,
+    lexer: Lexer<'a>,
     pos: usize,
-    context: &'a StaticContext,
+    /// The token before the current one.
+    last: Span,
+    context: Cow<'a, StaticContext>,
     depth: usize,
     guard: pegnix_xdm::stack::StackGuard,
     budget: &'a WorkBudget,
+    /// Whether this is XQuery, whose tokens are read when they are needed.
+    query: bool,
+    /// The namespace declaration attributes around the current place.
+    declared: Vec<Namespace>,
+    /// The declarations of the start tags that were read before their
+    /// enclosed expressions, by position.
+    tags: HashMap<usize, Vec<Namespace>>,
+    /// Whether prefixes may be unknown, because declarations can follow.
+    lenient: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(lexer: Lexer<'a>, context: &'a StaticContext, budget: &'a WorkBudget) -> Self {
+        Self {
+            lexer,
+            pos: 0,
+            last: Span::default(),
+            context: Cow::Borrowed(context),
+            depth: 0,
+            guard: pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes()),
+            budget,
+            query: false,
+            declared: Vec::new(),
+            tags: HashMap::new(),
+            lenient: 0,
+        }
+    }
 }
 
 impl Parser<'_> {
     fn token(&self, offset: usize) -> &Token {
-        let i = (self.pos + offset).min(self.tokens.len().saturating_sub(1));
-        &self.tokens[i]
+        static NOTHING: Token = Token { tok: Tok::Eof, span: Span::new(0, 0) };
+        let tokens = &self.lexer.tokens;
+        tokens.get((self.pos + offset).min(tokens.len().saturating_sub(1))).unwrap_or(&NOTHING)
     }
 
     fn peek(&self) -> &Tok {
@@ -83,13 +122,17 @@ impl Parser<'_> {
 
     /// The span of the most recently consumed token.
     fn last_span(&self) -> Span {
-        self.tokens.get(self.pos.wrapping_sub(1)).map_or(Span::default(), |t| t.span)
+        self.last
     }
 
     fn advance(&mut self) -> Token {
         let token = self.token(0).clone();
-        if self.pos < self.tokens.len() - 1 {
+        self.last = token.span;
+        if !matches!(token.tok, Tok::Eof | Tok::Invalid) {
             self.pos += 1;
+            if self.query {
+                self.lexer.fill(self.pos + LOOKAHEAD, self.budget);
+            }
         }
         token
     }
@@ -111,6 +154,13 @@ impl Parser<'_> {
         if self.at_sym(sym) { Ok(self.advance().span) } else { Err(self.unexpected(&format!("'{}'", sym.text()))) }
     }
 
+    /// Goes on with the tokens from a place in the source on.
+    fn resume(&mut self, at: usize) {
+        self.lexer.restart(at);
+        self.pos = 0;
+        self.lexer.fill(LOOKAHEAD, self.budget);
+    }
+
     fn at_keyword(&self, keyword: &str) -> bool {
         matches!(self.peek(), Tok::Name(n) if n == keyword)
     }
@@ -119,9 +169,22 @@ impl Parser<'_> {
         if self.at_keyword(keyword) { Ok(self.advance().span) } else { Err(self.unexpected(&format!("'{keyword}'"))) }
     }
 
+    /// The error to report if the parser found one: where the steps ran out
+    /// for reading tokens, what it has seen is not all there is.
+    fn first_error(&self, error: Error) -> Error {
+        match &self.lexer.failure {
+            Some(failure) if failure.category() == ErrorCategory::Limit => failure.clone(),
+            _ => error,
+        }
+    }
+
     #[inline(never)]
     fn unexpected(&self, expected: &str) -> Error {
+        if let (Tok::Invalid, Some(error)) = (self.peek(), &self.lexer.failure) {
+            return error.clone();
+        }
         let found = match self.peek() {
+            Tok::Invalid => "invalid characters".to_owned(),
             Tok::Eof => "end of expression".to_owned(),
             Tok::Integer(s) | Tok::Decimal(s) | Tok::Double(s) => format!("number {s}"),
             Tok::String(s) => format!("string literal \"{s}\""),

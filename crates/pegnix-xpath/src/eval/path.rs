@@ -487,7 +487,22 @@ impl Evaluator<'_> {
 
     /// `E1/E2` (§3.3.1.1).
     pub(super) fn path(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
-        let input = self.eval(lhs, focus)?;
+        self.path_to(lhs, rhs, focus, false)
+    }
+
+    /// The same for a path that another step follows: then it must not have
+    /// atomic values at all.
+    fn path_to(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>, followed: bool) -> Result<Sequence> {
+        let input = match &lhs.kind {
+            IrKind::Path { lhs: first, rhs: second } => {
+                self.enter(lhs)?;
+                let spent = self.spend(1);
+                let result = spent.and_then(|()| self.path_to(first, second, focus, true));
+                self.depth -= 1;
+                result.map_err(|e| e.with_span(lhs.span))?
+            }
+            _ => self.eval(lhs, focus)?,
+        };
         let size = input.len();
         let mut nodes = Vec::new();
         let mut atomics = Vec::new();
@@ -517,6 +532,9 @@ impl Evaluator<'_> {
         match (nodes.is_empty(), atomics.is_empty()) {
             (_, true) => Ok(Sequence::from_vec(document_order(nodes))),
             (true, false) => Ok(Sequence::from_vec(atomics)),
+            (false, false) if followed => {
+                Err(Error::new("XPTY0019", "the left-hand side of '/' must contain only nodes"))
+            }
             (false, false) => Err(Error::new("XPTY0018", "the result of a path step mixes nodes and atomic values")),
         }
     }

@@ -10,6 +10,7 @@ mod fold;
 mod functions;
 pub(crate) mod infer;
 pub(crate) mod ir;
+pub(crate) mod query;
 pub(crate) mod types;
 
 use std::sync::Arc;
@@ -48,7 +49,17 @@ pub(crate) fn compile(
 ) -> Result<Compiled> {
     let guard = pegnix_xdm::stack::StackGuard::new(context.max_stack_bytes());
     let frames = vec![Frame::default()];
-    let mut compiler = Compiler { context, stat, frames, externals: Vec::new(), depth: 0, guard, budget, scope };
+    let mut compiler = Compiler {
+        context,
+        stat: Arc::clone(stat),
+        declared: Vec::new(),
+        frames,
+        externals: Vec::new(),
+        depth: 0,
+        guard,
+        budget,
+        scope,
+    };
     let mut ir = compiler.compile(expr)?;
     let slots = compiler.frames.first().map_or(0, |f| f.next_slot);
     infer::annotate(&mut ir, slots, context, budget)?;
@@ -97,7 +108,10 @@ struct Frame {
 
 struct Compiler<'a> {
     context: &'a StaticContext,
-    stat: &'a Arc<StaticPart>,
+    /// The static context at the current place.
+    stat: Arc<StaticPart>,
+    /// The namespace declaration attributes around it.
+    declared: Vec<crate::ast::query::Namespace>,
     frames: Vec<Frame>,
     externals: Vec<QName>,
     depth: usize,
@@ -122,7 +136,7 @@ impl Compiler<'_> {
         self.budget.spend(1)?;
         let ir = self.compile_inner(expr).map_err(|e| e.with_span(expr.span));
         self.depth -= 1;
-        fold::fold(ir?, self.stat, self.budget)
+        fold::fold(ir?, &self.stat, self.budget)
     }
 
     fn frame(&mut self) -> &mut Frame {
@@ -201,6 +215,7 @@ impl Compiler<'_> {
             | ExprKind::SquareArray(_)
             | ExprKind::CurlyArray(_)
             | ExprKind::Lookup { .. } => self.function_expr(expr)?,
+            ExprKind::Query(query) => self.query(query)?,
             _ => self.other(expr)?,
         };
         Ok(Ir::new(kind, expr.span))

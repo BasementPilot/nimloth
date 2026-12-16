@@ -12,6 +12,7 @@
 
 mod axes;
 mod builder;
+pub mod construct;
 mod document;
 mod handle;
 

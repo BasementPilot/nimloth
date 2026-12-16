@@ -8,7 +8,7 @@ use pegnix_xdm::chars::{is_ncname, trim_xml_whitespace};
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Origin, QName, Result, Sequence, XdmMap, namespaces};
 
-use super::tree::{CopyMode, Out, Tree, copy_alone};
+use super::tree::{CopyMode, Out, Tree, XSLT, check_copy, copy_alone};
 use super::{Cx, Dynamic, Frame, MessageRecord, Runtime, is_fatal};
 use crate::ir::*;
 use crate::tree::expand;
@@ -272,7 +272,7 @@ impl Runtime {
             }
             return Ok(());
         }
-        let mut tree = Tree::new(base, false);
+        let mut tree = Tree::new(base, false, &XSLT);
         tree.start(name, inherit, preserve || !direct)?;
         let mut own = Out::Tree(Box::new(tree));
         content(&mut own)?;
@@ -552,12 +552,7 @@ impl Runtime {
         let is_tree = matches!(node.kind(), NodeKind::Document | NodeKind::Element);
         let validated = matches!(validate.how, Validation::Strict | Validation::Lax | Validation::Type(_));
         let mode = CopyMode { namespaces, inherit, strip: !matches!(validate.how, Validation::Preserve) };
-        if !mode.strip && !namespaces && super::validate::is_namespace_sensitive(node, self.budget())? {
-            return Err(Error::new("XTTE0950", "the node has names that need its namespaces"));
-        }
-        if !mode.strip && node.kind() == NodeKind::Attribute && super::validate::has_name_value(node) {
-            return Err(Error::new("XTTE0950", "the attribute has names that need the namespaces of its element"));
-        }
+        check_copy(node, &mode, &XSLT, self.budget())?;
         if validated && is_tree {
             let copy = copy_alone(node, &CopyMode { strip: true, ..mode }, base, self.budget())?;
             let copy = self.validate(&copy, validate)?;

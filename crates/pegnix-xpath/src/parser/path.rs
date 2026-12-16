@@ -117,18 +117,20 @@ impl Parser<'_> {
             | Tok::Decimal(_)
             | Tok::Double(_)
             | Tok::String(_) => true,
-            Tok::Sym(s) => matches!(
-                s,
-                Sym::Star
-                    | Sym::At
-                    | Sym::Dot
-                    | Sym::DotDot
-                    | Sym::Dollar
-                    | Sym::LParen
-                    | Sym::Question
-                    | Sym::LBracket
-            ),
-            Tok::Eof => false,
+            Tok::Sym(s) => {
+                matches!(
+                    s,
+                    Sym::Star
+                        | Sym::At
+                        | Sym::Dot
+                        | Sym::DotDot
+                        | Sym::Dollar
+                        | Sym::LParen
+                        | Sym::Question
+                        | Sym::LBracket
+                ) || self.query && matches!(s, Sym::Lt | Sym::Percent | Sym::StringStart)
+            }
+            Tok::Eof | Tok::Invalid => false,
         }
     }
 
@@ -148,6 +150,9 @@ impl Parser<'_> {
             Tok::Name(axis_name) if matches!(self.peek_at(1), Tok::Sym(Sym::ColonColon)) => {
                 let axis = axis_from_name(&axis_name)
                     .ok_or_else(|| Error::new("XPST0003", format!("unknown axis '{axis_name}'")).with_span(start))?;
+                if axis == Axis::Namespace && self.query {
+                    return Err(Error::new("XPST0003", "XQuery has no namespace axis").with_span(start));
+                }
                 self.advance();
                 self.advance();
                 let test = self.node_test(axis.principal_node_kind())?;
@@ -158,6 +163,9 @@ impl Parser<'_> {
                 self.finish_step(Axis::Child, test, start)
             }
             ref t if Self::is_eqname(t) => {
+                if self.query && self.at_constructor() {
+                    return self.postfix_expr();
+                }
                 let next = self.peek_at(1).clone();
                 let is_kind_test =
                     matches!(t, Tok::Name(n) if KIND_TEST_NAMES.contains(&n.as_str())) && next == Tok::Sym(Sym::LParen);
@@ -167,6 +175,9 @@ impl Parser<'_> {
                     let test = self.kind_test()?;
                     let axis = match &test {
                         KindTest::Attribute(_) | KindTest::SchemaAttribute(_) => Axis::Attribute,
+                        KindTest::NamespaceNode if self.query => {
+                            return Err(Error::new("XQST0134", "XQuery has no namespace axis").with_span(start));
+                        }
                         KindTest::NamespaceNode => Axis::Namespace,
                         _ => Axis::Child,
                     };
@@ -195,7 +206,7 @@ impl Parser<'_> {
     /// `NodeTest ::= KindTest | NameTest`; `principal` selects the default
     /// namespace rule for unprefixed names.
     #[inline(never)]
-    fn node_test(&mut self, principal: NodeKind) -> Result<NodeTest> {
+    pub(super) fn node_test(&mut self, principal: NodeKind) -> Result<NodeTest> {
         let span = self.span();
         match self.peek().clone() {
             Tok::Name(n)

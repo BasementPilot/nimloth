@@ -1,8 +1,8 @@
 //! A dependency-free runner for the W3C QT3 test suite
 //! (<https://github.com/w3c/qt3tests>), restricted to tests applicable to
-//! XPath 3.1.
+//! XPath 3.1 or, with `--xquery`, to XQuery 3.1.
 //!
-//! Usage: `qt3-runner [QT3_DIR] [--filter PREFIX] [--report FILE] [--verbose]`
+//! Usage: `qt3-runner [QT3_DIR] [--xquery] [--filter PREFIX] [--report FILE] [--verbose]`
 //!
 //! The suite is not bundled: clone it into `tests/conformance/qt3tests`
 //! (see `tests/conformance/README.md`). Every test receives exactly one of
@@ -22,7 +22,9 @@ use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use pegnix::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
 use pegnix::{Error, EvaluationLimits, Node, Sequence, XPath};
 
 use catalog::{attr, child, children};
@@ -64,14 +66,17 @@ struct Options {
     filter: Option<String>,
     report: PathBuf,
     verbose: bool,
+    /// Whether the tests for XQuery are run instead of those for XPath.
+    xquery: bool,
 }
 
 fn parse_args() -> Result<Options, String> {
     let mut options = Options {
         root: PathBuf::from("tests/conformance/qt3tests"),
         filter: None,
-        report: PathBuf::from("tests/conformance/reports/qt3-report.txt"),
+        report: PathBuf::new(),
         verbose: false,
+        xquery: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -79,18 +84,45 @@ fn parse_args() -> Result<Options, String> {
             "--filter" => options.filter = Some(args.next().ok_or("--filter needs a value")?),
             "--report" => options.report = PathBuf::from(args.next().ok_or("--report needs a value")?),
             "--verbose" => options.verbose = true,
+            "--xquery" => options.xquery = true,
             "--help" | "-h" => {
-                return Err("usage: qt3-runner [QT3_DIR] [--filter PREFIX] [--report FILE] [--verbose]".into());
+                return Err(
+                    "usage: qt3-runner [QT3_DIR] [--xquery] [--filter PREFIX] [--report FILE] [--verbose]".into()
+                );
             }
             other => options.root = PathBuf::from(other),
         }
     }
+    if options.report.as_os_str().is_empty() {
+        let name = if options.xquery { "qt3-xquery-report.txt" } else { "qt3-report.txt" };
+        options.report = Path::new("tests/conformance/reports").join(name);
+    }
     Ok(options)
 }
 
-fn run_expression(expression: &str, env: &Environment) -> Outcome {
+/// A library module of a test.
+struct Module {
+    namespace: String,
+    location: String,
+    text: String,
+}
+
+/// A query builder with the modules of a test.
+fn with_modules(modules: &[Module], env: &Environment) -> QueryBuilder {
+    let mut builder = modules.iter().fold(Query::builder(), |b, m| b.module(&m.namespace, Some(&m.location), &m.text));
+    if let Some(schema) = &env.schema {
+        builder = builder.scope(schema.as_xsd());
+    }
+    env.schema_documents.iter().fold(builder, |b, document| b.schema(&document.root()))
+}
+
+fn limits() -> EvaluationLimits {
+    EvaluationLimits { max_sequence_length: 2_000_000, max_string_length: 64 << 20, ..EvaluationLimits::default() }
+}
+
+fn run_expression(expression: &str, env: &Environment, modules: &[Module]) -> Outcome {
     let mut builder = XPath::builder();
-    for (prefix, uri) in &env.namespaces {
+    for (prefix, uri) in env.namespaces.iter().chain(&env.variable_namespaces) {
         builder = builder.namespace(prefix, uri)?;
     }
     for (name, _) in &env.variables {
@@ -116,12 +148,79 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
         builder = builder.schema(schema);
     }
     let compiled = builder.compile(expression)?;
-    let limits =
-        EvaluationLimits { max_sequence_length: 2_000_000, max_string_length: 64 << 20, ..EvaluationLimits::default() };
+    let mut resources = resources(env);
+    resources.set_module_loader(Some(Arc::new(ModuleFunction::of(with_modules(modules, env)))));
+    let mut evaluation = compiled.context().limits(limits()).resources(Arc::new(resources));
+    if let Some(item) = &env.context_item {
+        evaluation = evaluation.item(item.clone());
+    }
+    for (name, value) in &env.variables {
+        evaluation = evaluation.variable(name, value.clone())?;
+    }
+    evaluation.evaluate()
+}
+
+/// Runs a test as a query.
+fn run_query(text: &str, env: &Environment, modules: &[Module]) -> Outcome {
+    assertions::set_output(None);
+    let name = |name: &str| match name.split_once(':') {
+        Some((prefix, local)) => {
+            let uri = env
+                .namespaces
+                .iter()
+                .chain(&env.variable_namespaces)
+                .find(|(p, _)| p == prefix)
+                .map(|(_, uri)| uri.as_str());
+            pegnix::QName::with_prefix(Some(prefix), uri, local)
+        }
+        None => pegnix::QName::local(name),
+    };
+    let mut builder = with_modules(modules, env);
+    for (prefix, uri) in &env.namespaces {
+        builder = builder.namespace(prefix, uri)?;
+    }
+    for (variable, _) in &env.variables {
+        builder = builder.variable(name(variable));
+    }
+    if let Some(ns) = &env.default_element_namespace {
+        builder = builder.default_element_namespace(ns);
+    }
+    if let Some(uri) = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED") {
+        builder = builder.base_uri(uri);
+    }
+    for (uri, target) in &env.collations_declared {
+        builder = builder.collation(uri, target);
+    }
+    if let Some(uri) = &env.default_collation {
+        builder = builder.default_collation(uri)?;
+    }
+    for (format_name, format) in &env.decimal_formats {
+        let format_name = format_name.as_deref().map(|n| match n.strip_prefix("Q{").and_then(|n| n.split_once('}')) {
+            Some((uri, local)) => pegnix::QName::new(Some(uri), local),
+            None => name(n),
+        });
+        builder = builder.decimal_format(format_name, format.clone());
+    }
+    // As other processors do, queries write an XML declaration by default.
+    builder = builder.output(pegnix::OutputParams { omit_xml_declaration: false, ..Default::default() });
+    let resources = Arc::new(resources(env));
+    let query = builder.resources(Arc::clone(&resources)).compile(text)?;
+    let limits = EvaluationLimits { max_sequence_length: 12_000_000, ..limits() };
+    let mut run = Execution::new(&query).limits(limits).resources(resources).context_item(env.context_item.clone());
+    for (variable, value) in &env.variables {
+        run = run.variable(name(variable), value.clone());
+    }
+    let result = run.run()?;
+    assertions::set_output(Some(result.output_params().clone()));
+    Ok(result.into_value())
+}
+
+/// The documents and texts of an environment.
+fn resources(env: &Environment) -> pegnix::Resources {
     let mut resources = pegnix::Resources::new();
     resources.allow_file_access(true);
     resources.set_entity_resolver(entities::resolver());
-    resources.set_transformer(Some(std::sync::Arc::new(pegnix::xslt::TransformFunction::new())));
+    resources.set_transformer(Some(Arc::new(pegnix::xslt::TransformFunction::new())));
     let base = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED");
     let absolute = |uri: &str| -> String {
         if pegnix::uri::is_absolute(uri) {
@@ -139,14 +238,7 @@ fn run_expression(expression: &str, env: &Environment) -> Outcome {
     for (uri, items) in &env.collections {
         resources.add_collection(uri.as_deref().map(absolute).as_deref(), items.clone());
     }
-    let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources));
-    if let Some(item) = &env.context_item {
-        evaluation = evaluation.item(item.clone());
-    }
-    for (name, value) in &env.variables {
-        evaluation = evaluation.variable(name, value.clone())?;
-    }
-    evaluation.evaluate()
+    resources
 }
 
 /// The `file:` URI of a path.
@@ -173,7 +265,9 @@ struct Runner {
     cache: DocumentCache,
     failures: Vec<String>,
     unsupported: BTreeMap<String, usize>,
+    not_applicable: BTreeMap<String, usize>,
     verbose: bool,
+    xquery: bool,
     /// The URI of the test set file being run: the default static base URI.
     current_base: Option<String>,
     /// For tests that need a schema-aware processor but no declarations.
@@ -208,11 +302,12 @@ impl Runner {
     ) -> Totals {
         let mut totals = Totals::default();
         let name = attr(test_case, "name").unwrap_or_default();
-        if let Err(reason) = dependencies::check(test_case) {
+        if let Err(reason) = dependencies::check(test_case, self.xquery) {
             if self.verbose {
                 println!("n/a  {set}/{name}: {reason}");
             }
             totals.not_applicable += 1;
+            *self.not_applicable.entry(reason).or_default() += 1;
             return totals;
         }
         let mut env = self.environment(test_case, local, directory);
@@ -231,6 +326,17 @@ impl Runner {
             },
             None => String::new(),
         };
+        let modules: Vec<Module> = children(test_case, "module")
+            .filter_map(|m| {
+                let path = directory.join(attr(&m, "file")?);
+                Some(Module {
+                    namespace: attr(&m, "uri")?,
+                    location: attr(&m, "location").unwrap_or_else(|| file_uri(&path)),
+                    text: std::fs::read_to_string(&path).ok()?,
+                })
+            })
+            .collect();
+        let xquery = self.xquery;
         let verdict = if let Some(reason) = &env.unsupported {
             Verdict::Unsupported(reason.clone())
         } else {
@@ -238,7 +344,10 @@ impl Runner {
                 None => Verdict::Unsupported("test case has no result".into()),
                 Some(assertion) => {
                     let run = catch_unwind(AssertUnwindSafe(|| {
-                        let outcome = run_expression(&expression, &env);
+                        let outcome = match xquery {
+                            true => run_query(&expression, &env, &modules),
+                            false => run_expression(&expression, &env, &modules),
+                        };
                         assertions::set_directory(directory);
                         assertions::evaluate(&assertion, &outcome, &env.namespaces)
                     }));
@@ -267,8 +376,9 @@ impl Runner {
         let set = attr(&loaded.element, "name").unwrap_or_default();
         let mut totals = Totals::default();
         let cases: Vec<Node> = children(&loaded.element, "test-case").collect();
-        if dependencies::check(&loaded.element).is_err() {
+        if let Err(reason) = dependencies::check(&loaded.element, self.xquery) {
             totals.not_applicable += cases.len();
+            *self.not_applicable.entry(reason).or_default() += cases.len();
             return Ok((set, totals));
         }
         let awareness = dependencies::schema_awareness(&loaded.element);
@@ -298,7 +408,9 @@ fn run(options: Options) -> Result<(), String> {
         cache: DocumentCache::default(),
         failures: Vec::new(),
         unsupported: BTreeMap::new(),
+        not_applicable: BTreeMap::new(),
         verbose: options.verbose,
+        xquery: options.xquery,
         current_base: None,
         empty_schema: pegnix::Schema::parse("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'/>").ok(),
     };
@@ -331,7 +443,7 @@ fn run(options: Options) -> Result<(), String> {
     }
     let applicable = grand.pass + grand.fail + grand.unsupported;
     let summary = format!(
-        "QT3 (XPath 3.1) results\n\
+        "QT3 ({}) results\n\
          total tests:     {}\n\
          passed:          {}\n\
          failed:          {}\n\
@@ -339,6 +451,7 @@ fn run(options: Options) -> Result<(), String> {
          not applicable:  {}\n\
          pass rate (of applicable): {:.1}%\n\
          test sets that failed to load: {}\n",
+        if options.xquery { "XQuery 3.1" } else { "XPath 3.1" },
         grand.total(),
         grand.pass,
         grand.fail,
@@ -358,11 +471,13 @@ fn run(options: Options) -> Result<(), String> {
         report.push_str(l);
         report.push('\n');
     }
-    report.push_str("\nUnsupported reasons:\n");
-    let mut reasons: Vec<_> = runner.unsupported.iter().collect();
-    reasons.sort_by(|a, b| b.1.cmp(a.1));
-    for (reason, count) in reasons {
-        report.push_str(&format!("{count:>6}  {reason}\n"));
+    for (title, reasons) in [("Unsupported", &runner.unsupported), ("Not applicable", &runner.not_applicable)] {
+        report.push_str(&format!("\n{title} reasons:\n"));
+        let mut reasons: Vec<_> = reasons.iter().collect();
+        reasons.sort_by(|a, b| b.1.cmp(a.1));
+        for (reason, count) in reasons {
+            report.push_str(&format!("{count:>6}  {reason}\n"));
+        }
     }
     report.push_str("\nLoad errors:\n");
     for e in &load_errors {

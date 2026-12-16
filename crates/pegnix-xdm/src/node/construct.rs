@@ -1,0 +1,854 @@
+//! Constructing nodes from items, as the node constructors of XSLT 3.0
+//! (§5.7) and XQuery 3.1 (§3.9) do: namespaces are added where names need
+//! them, and copied nodes keep theirs. [`Rules`] has what differs.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use super::{Axis, LoneNode, NodeHandle};
+use crate::atomic::AtomicValue;
+use crate::{
+    AtomicType, Document, DocumentBuilder, Error, Item, Node, NodeKind, QName, Result, SchemaType, WorkBudget,
+    namespaces,
+};
+
+const XML: &str = namespaces::XML;
+
+/// Namespaces by prefix.
+pub type Bindings = BTreeMap<Option<Arc<str>>, Arc<str>>;
+
+/// What the languages do differently when they construct nodes.
+#[derive(Debug)]
+pub struct Rules {
+    /// The code for functions and maps in the content.
+    pub function: &'static str,
+    /// The code for attributes and namespaces after other content.
+    pub late: &'static str,
+    /// The code for attributes and namespaces in a document.
+    pub in_document: &'static str,
+    /// The code for several attributes with the same name, if not simply the
+    /// last one counts.
+    pub duplicate: Option<&'static str>,
+    /// The code for a default namespace in an element without namespace.
+    pub default_namespace: &'static str,
+    /// The code for different namespaces with the same prefix.
+    pub namespace_conflict: &'static str,
+    /// The code for attributes whose values need the namespaces of their
+    /// element, and for such elements that are copied without them.
+    pub names: &'static str,
+    /// Whether copies without types are no IDs or references either.
+    pub strip_ids: bool,
+}
+
+/// The rules of XSLT.
+pub static XSLT: Rules = Rules {
+    function: "XTDE0450",
+    late: "XTDE0410",
+    in_document: "XTDE0420",
+    duplicate: None,
+    default_namespace: "XTDE0440",
+    namespace_conflict: "XTDE0430",
+    names: "XTTE0950",
+    strip_ids: false,
+};
+
+/// The rules of XQuery.
+pub static XQUERY: Rules = Rules {
+    function: "XQTY0105",
+    late: "XQTY0024",
+    in_document: "XPTY0004",
+    duplicate: Some("XQDY0025"),
+    default_namespace: "XQDY0102",
+    namespace_conflict: "XQDY0102",
+    names: "XQTY0086",
+    strip_ids: true,
+};
+
+/// An element under construction whose start tag is not complete.
+struct Start {
+    name: QName,
+    namespaces: Bindings,
+    /// Those that it has unless it uses their prefixes otherwise.
+    offered: Vec<(Option<Arc<str>>, Arc<str>)>,
+    attributes: Vec<NewAttribute>,
+    /// Whether children have the namespaces of this element.
+    inherit: bool,
+    /// Whether what is copied into it loses its type.
+    strip: bool,
+    /// Whether the element has those of its parent.
+    inherits: Inherits,
+    /// Whether it is a constructor directly in that of its parent, which does
+    /// not give it the namespaces that only names brought along.
+    nested: bool,
+    ty: Option<Arc<SchemaType>>,
+    nilled: bool,
+    /// What the element is as a whole, if it is a copy.
+    id: Option<String>,
+    idrefs: bool,
+}
+
+/// The namespaces around a new element that it has as well.
+enum Inherits {
+    All,
+    Nothing,
+    /// Those of an element further out: elements copied without their
+    /// unused namespaces do not have those of their copied ancestors.
+    Outer(Rc<Bindings>),
+}
+
+struct NewAttribute {
+    name: QName,
+    value: String,
+    ty: Option<Arc<SchemaType>>,
+    /// Whether the original was an ID or held references.
+    id: bool,
+    idrefs: bool,
+}
+
+/// An open element.
+struct Open {
+    /// All its namespaces.
+    scope: Rc<Bindings>,
+    /// Those that its children have as well: without `inherit`, only the ones
+    /// that it has from further out.
+    passes: Rc<Bindings>,
+    /// Those that constructors directly in it have.
+    nested: Rc<Bindings>,
+    strip: bool,
+    node: NodeHandle,
+}
+
+/// A tree under construction.
+/// Text is merged, and names get the namespaces they need.
+pub struct Tree {
+    rules: &'static Rules,
+    builder: DocumentBuilder,
+    open: Vec<Open>,
+    start: Option<Start>,
+    /// Whether the last item was an atomic value.
+    atomic: bool,
+    /// Whether something other than atomic values was written, or any text.
+    written: bool,
+    /// Whether the root is a document node.
+    document: bool,
+    /// Whether what is copied into the document loses its type.
+    strip: bool,
+    /// How the nodes in items are copied.
+    mode: CopyMode,
+}
+
+impl Tree {
+    /// Starts a tree with a document node, or one whose root is the first
+    /// element.
+    pub fn new(base: Option<&str>, document: bool, rules: &'static Rules) -> Self {
+        let mut builder = DocumentBuilder::new();
+        if let Some(base) = base {
+            builder.set_base_uri(base);
+        }
+        if !document {
+            builder.parentless();
+        }
+        Self {
+            rules,
+            builder,
+            open: Vec::new(),
+            start: None,
+            atomic: false,
+            written: false,
+            document,
+            strip: false,
+            mode: CopyMode::default(),
+        }
+    }
+
+    pub fn finish(mut self) -> Result<Node> {
+        self.flush()?;
+        Ok(self.builder.finish()?.root())
+    }
+
+    /// Whether nothing was written yet.
+    pub fn is_empty(&self) -> bool {
+        !self.written
+    }
+
+    /// Writes an item as content (§5.7.1).
+    pub fn item(&mut self, item: &Item, budget: &WorkBudget) -> Result<()> {
+        match item {
+            Item::Atomic(value) => {
+                let text = value.string_value();
+                budget.spend_text(text.len())?;
+                if self.atomic {
+                    self.plain(" ")?;
+                }
+                if !text.is_empty() {
+                    self.plain(&text)?;
+                }
+                self.atomic = true;
+                Ok(())
+            }
+            Item::Node(node) => {
+                let mode = self.mode;
+                self.copy(node, &mode, budget)
+            }
+            Item::Array(array) => {
+                // Deeply nested arrays do not grow the stack.
+                let mut open: Vec<Item> = array.members().iter().rev().flat_map(|m| m.iter().rev().cloned()).collect();
+                while let Some(item) = open.pop() {
+                    budget.spend(1)?;
+                    match item {
+                        Item::Array(inner) => {
+                            open.extend(inner.members().iter().rev().flat_map(|m| m.iter().rev().cloned()));
+                        }
+                        other => self.item(&other, budget)?,
+                    }
+                }
+                Ok(())
+            }
+            Item::Map(_) | Item::Function(_) => {
+                Err(Error::new(self.rules.function, format!("{} cannot be part of a node", item.describe())))
+            }
+        }
+    }
+
+    /// Text that is not empty.
+    fn plain(&mut self, text: &str) -> Result<()> {
+        self.flush()?;
+        self.builder.text(text);
+        self.written = true;
+        Ok(())
+    }
+
+    pub fn text(&mut self, text: &str) -> Result<()> {
+        self.atomic = false;
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.plain(text)
+    }
+
+    pub fn comment(&mut self, text: &str) -> Result<()> {
+        self.atomic = false;
+        self.flush()?;
+        self.written = true;
+        self.builder.comment(text)
+    }
+
+    pub fn processing_instruction(&mut self, name: &str, data: &str) -> Result<()> {
+        self.atomic = false;
+        self.flush()?;
+        self.written = true;
+        self.builder.processing_instruction(name, data)
+    }
+
+    /// The error for an attribute or namespace that comes too late.
+    fn misplaced(&self, what: &str) -> Error {
+        if self.open.is_empty() && self.document {
+            return Error::new(self.rules.in_document, format!("{what} cannot be a child of a document node"));
+        }
+        Error::new(self.rules.late, format!("{what} follows other content of its element"))
+    }
+
+    pub fn attribute(
+        &mut self,
+        name: &QName,
+        value: &str,
+        ty: Option<Arc<SchemaType>>,
+        (id, idrefs): (bool, bool),
+    ) -> Result<()> {
+        self.atomic = false;
+        let Some(start) = &mut self.start else {
+            return Err(self.misplaced(&format!("the attribute '{}'", name.lexical())));
+        };
+        let is = |of: &SchemaType| ty.as_ref().is_some_and(|t| t.derives_from(of));
+        let id = id || is(&SchemaType::of_atomic(AtomicType::Id));
+        let idrefs = idrefs
+            || is(&SchemaType::of_atomic(AtomicType::IdRef))
+            || SchemaType::builtin("IDREFS").is_some_and(|t| is(&t));
+        let ty = if start.strip { None } else { ty };
+        let new = NewAttribute { name: name.clone(), value: value.to_owned(), ty, id, idrefs };
+        if let (Some(code), true) = (self.rules.duplicate, start.attributes.iter().any(|a| a.name == *name)) {
+            return Err(Error::new(code, format!("there are two attributes '{}'", name.lexical())));
+        }
+        match start.attributes.iter_mut().find(|a| a.name == *name) {
+            Some(existing) => *existing = new,
+            None => start.attributes.push(new),
+        }
+        Ok(())
+    }
+
+    pub fn namespace(&mut self, prefix: Option<&str>, uri: &str) -> Result<()> {
+        self.atomic = false;
+        let Some(start) = &mut self.start else {
+            return Err(self.misplaced("the namespace node"));
+        };
+        if prefix == Some("xml") {
+            return Ok(());
+        }
+        if prefix.is_none() && start.name.namespace().is_none() && !uri.is_empty() {
+            return Err(Error::new(
+                self.rules.default_namespace,
+                "an element in no namespace cannot have a default namespace",
+            ));
+        }
+        let prefix: Option<Arc<str>> = prefix.map(Arc::from);
+        if let Some(existing) = start.namespaces.get(&prefix) {
+            if **existing != *uri {
+                let prefix = prefix.as_deref().unwrap_or("the default namespace");
+                return Err(Error::new(
+                    self.rules.namespace_conflict,
+                    format!("there are two different namespaces for {prefix}"),
+                ));
+            }
+            return Ok(());
+        }
+        start.namespaces.insert(prefix, Arc::from(uri));
+        Ok(())
+    }
+
+    /// Opens an element. With `preserve` its type is `xs:anyType`, and what
+    /// is copied into it keeps its type.
+    pub fn start(&mut self, name: &QName, inherit: bool, preserve: bool) -> Result<()> {
+        let ty = preserve.then(SchemaType::any_type);
+        self.start_typed(name, (inherit, Inherits::All), ty, false)?;
+        if let Some(start) = &mut self.start {
+            start.strip = !preserve;
+        }
+        Ok(())
+    }
+
+    /// Gives the element that was just started namespaces that it has unless
+    /// it uses their prefixes otherwise.
+    pub fn offer_namespaces(&mut self, namespaces: &[(Option<Arc<str>>, Arc<str>)]) {
+        if let Some(start) = &mut self.start {
+            start.offered.extend(namespaces.iter().cloned());
+        }
+    }
+
+    /// Separates atomic values: the next one is not joined to the last one
+    /// with a space.
+    pub fn separate(&mut self) {
+        self.atomic = false;
+    }
+
+    /// Changes how the nodes in items are copied.
+    pub fn copy_with(&mut self, mode: CopyMode) {
+        self.mode = mode;
+    }
+
+    /// Lets what is copied into the document lose its type.
+    pub fn strip_types(&mut self) {
+        self.strip = true;
+    }
+
+    /// Notes that the element that was started last is made by a constructor
+    /// directly in that of its parent.
+    pub fn nested(&mut self) {
+        if let Some(start) = &mut self.start {
+            start.nested = true;
+        }
+    }
+
+    fn start_typed(
+        &mut self,
+        name: &QName,
+        (inherit, inherits): (bool, Inherits),
+        ty: Option<Arc<SchemaType>>,
+        nilled: bool,
+    ) -> Result<()> {
+        self.atomic = false;
+        self.flush()?;
+        self.written = true;
+        self.start = Some(Start {
+            name: name.clone(),
+            namespaces: Bindings::new(),
+            offered: Vec::new(),
+            attributes: Vec::new(),
+            inherit,
+            strip: false,
+            inherits,
+            nested: false,
+            ty,
+            nilled,
+            id: None,
+            idrefs: false,
+        });
+        Ok(())
+    }
+
+    pub fn end(&mut self) -> Result<()> {
+        self.atomic = false;
+        self.flush()?;
+        self.open.pop();
+        self.builder.end_element()
+    }
+
+    /// Completes the start tag: every name has a namespace node, and the
+    /// prefixes are unique (§5.7.3).
+    fn flush(&mut self) -> Result<()> {
+        let Some(mut start) = self.start.take() else { return Ok(()) };
+        let empty = Rc::new(Bindings::new());
+        let (outer, inherited) = match self.open.last() {
+            Some(open) => (Rc::clone(&open.scope), Rc::clone(if start.nested { &open.nested } else { &open.passes })),
+            None => (Rc::clone(&empty), Rc::clone(&empty)),
+        };
+        let inherited = match &start.inherits {
+            Inherits::All => inherited,
+            Inherits::Nothing => empty,
+            Inherits::Outer(scope) => Rc::clone(scope),
+        };
+        let mut given: Vec<Option<Arc<str>>> = start.namespaces.keys().cloned().collect();
+        let name = fix_name(&start.name, &mut start.namespaces, None);
+        for (prefix, uri) in std::mem::take(&mut start.offered) {
+            if start.namespaces.get(&prefix).is_none_or(|bound| *bound == uri) {
+                given.push(prefix.clone());
+            }
+            start.namespaces.entry(prefix).or_insert(uri);
+        }
+        let mut attributes = std::mem::take(&mut start.attributes);
+        for attribute in &mut attributes {
+            attribute.name = fix_attribute(&attribute.name, &mut start.namespaces, Some(&*inherited));
+        }
+        // What is not the same as around the element.
+        let mut declarations: Vec<(Option<Arc<str>>, Arc<str>)> = Vec::new();
+        for (prefix, uri) in &start.namespaces {
+            match outer.get(prefix) {
+                Some(existing) if existing == uri => {}
+                None if uri.is_empty() => {}
+                _ => declarations.push((prefix.clone(), Arc::clone(uri))),
+            }
+        }
+        if !Rc::ptr_eq(&outer, &inherited) {
+            for prefix in outer.keys().filter(|p| !start.namespaces.contains_key(*p)) {
+                let uri = inherited.get(prefix).cloned().unwrap_or_else(|| Arc::from(""));
+                if outer.get(prefix) != Some(&uri) {
+                    declarations.push((prefix.clone(), uri));
+                }
+            }
+            for (prefix, uri) in &*inherited {
+                if !outer.contains_key(prefix) && !start.namespaces.contains_key(prefix) {
+                    declarations.push((prefix.clone(), Arc::clone(uri)));
+                }
+            }
+        }
+        let scope = if declarations.is_empty() {
+            outer
+        } else {
+            let mut scope = (*outer).clone();
+            for (prefix, uri) in &declarations {
+                if uri.is_empty() {
+                    scope.remove(prefix);
+                } else {
+                    scope.insert(prefix.clone(), Arc::clone(uri));
+                }
+            }
+            Rc::new(scope)
+        };
+        let list: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), &**u)).collect();
+        self.builder.start_element(name, &list)?;
+        let element = self.builder.last_node();
+        if let Some(ty) = &start.ty {
+            self.builder.annotate(element, ty, start.nilled);
+        }
+        if let Some(id) = &start.id {
+            let owner = self.open.last().map_or(element, |o| o.node);
+            self.builder.mark_id(element, owner, crate::chars::trim_xml_whitespace(id));
+        }
+        if start.idrefs {
+            self.builder.mark_idrefs(element);
+        }
+        for NewAttribute { name, value, ty, id, idrefs } in attributes {
+            let is_xml_id = name.is(Some(namespaces::XML), "id");
+            self.builder.attribute(name, &value)?;
+            let node = self.builder.last_node();
+            if let Some(ty) = ty {
+                self.builder.annotate(node, &ty, false);
+            }
+            if id && !is_xml_id {
+                self.builder.mark_id(node, element, crate::chars::trim_xml_whitespace(&value));
+            }
+            if idrefs {
+                self.builder.mark_idrefs(node);
+            }
+        }
+        let passes = if start.inherit { Rc::clone(&scope) } else { Rc::clone(&inherited) };
+        let mut nested = Rc::clone(&passes);
+        if start.inherit {
+            for (prefix, uri) in &start.namespaces {
+                let around = inherited.get(prefix);
+                if around == Some(uri) || given.contains(prefix) {
+                    continue;
+                }
+                let nested = Rc::make_mut(&mut nested);
+                match around {
+                    Some(uri) => nested.insert(prefix.clone(), Arc::clone(uri)),
+                    None => nested.remove(prefix),
+                };
+            }
+        }
+        self.open.push(Open { scope, passes, nested, strip: start.strip, node: element });
+        Ok(())
+    }
+
+    /// Copies the unparsed entities of a document.
+    pub fn copy_entities(&mut self, document: &Node) {
+        let document = document.document();
+        for name in document.unparsed_entities() {
+            if let Some(entity) = document.unparsed_entity(name) {
+                self.builder.unparsed_entity(name, entity.clone());
+            }
+        }
+    }
+
+    /// Copies a node into the tree.
+    pub fn copy(&mut self, node: &Node, mode: &CopyMode, budget: &WorkBudget) -> Result<()> {
+        let strip = match (&self.start, self.open.last()) {
+            (Some(start), _) => start.strip,
+            (None, Some(open)) => open.strip,
+            (None, None) => self.strip,
+        };
+        let mode = &CopyMode { strip: mode.strip || strip, ..*mode };
+        let keep =
+            |node: &Node| if mode.strip { None } else { node.type_annotation().filter(|_| node.document().is_typed()) };
+        match node.kind() {
+            NodeKind::Document => {
+                // Its children take its place.
+                self.atomic = false;
+                for child in node.children() {
+                    self.copy(&child, mode, budget)?;
+                }
+                if self.open.is_empty() {
+                    self.copy_entities(node);
+                }
+                Ok(())
+            }
+            NodeKind::Text => {
+                let text = node.string_value();
+                budget.spend_text(text.len())?;
+                self.text(&text)
+            }
+            NodeKind::Comment => self.comment(&node.string_value()),
+            NodeKind::ProcessingInstruction => {
+                let name = node.name().map(|n| n.local_name().to_owned()).unwrap_or_default();
+                self.processing_instruction(&name, &node.string_value())
+            }
+            NodeKind::Attribute => {
+                let Some(name) = node.name() else { return Ok(()) };
+                let ids =
+                    if mode.strip && self.rules.strip_ids { (false, false) } else { (node.is_id(), node.is_idrefs()) };
+                self.attribute(name, &node.string_value(), keep(node), ids)
+            }
+            NodeKind::Namespace => self.namespace(node.name().map(QName::local_name), &node.string_value()),
+            NodeKind::Element => self.copy_element(node, mode, budget),
+        }
+    }
+
+    /// Copies an element with all its descendants, without recursion.
+    fn copy_element(&mut self, top: &Node, mode: &CopyMode, budget: &WorkBudget) -> Result<()> {
+        let mut open: Vec<Node> = Vec::new();
+        self.flush()?;
+        let outer = match self.open.last() {
+            Some(open) => Rc::clone(&open.passes),
+            None => Rc::default(),
+        };
+        let close = |tree: &mut Self, open: &mut Vec<Node>, parent: Option<&Node>| -> Result<()> {
+            while open.last().is_some_and(|last| Some(last) != parent) {
+                open.pop();
+                tree.end()?;
+            }
+            Ok(())
+        };
+        for node in top.axis_within(Axis::DescendantOrSelf, budget)? {
+            budget.spend(1)?;
+            let is_top = node == *top;
+            if !is_top {
+                close(self, &mut open, node.parent().as_ref())?;
+            }
+            if node.kind() != NodeKind::Element {
+                self.copy(&node, mode, budget)?;
+                continue;
+            }
+            self.copy_start(&node, (!is_top).then_some(&outer), mode, budget)?;
+            if let Some(start) = self.start.as_mut().filter(|_| !(mode.strip && self.rules.strip_ids)) {
+                start.id = node.is_id().then(|| node.string_value());
+                start.idrefs = node.is_idrefs();
+            }
+            open.push(node);
+        }
+        close(self, &mut open, None)
+    }
+
+    /// Opens a copy of an element without its children.
+    pub fn copy_shell(&mut self, node: &Node, budget: &WorkBudget) -> Result<()> {
+        self.copy_start(node, None, &CopyMode::default(), budget)
+    }
+
+    /// The start tag of a copied element with its attributes. `outer` are
+    /// the namespaces around the copy, if the parent is copied as well.
+    fn copy_start(
+        &mut self,
+        node: &Node,
+        outer: Option<&Rc<Bindings>>,
+        mode: &CopyMode,
+        budget: &WorkBudget,
+    ) -> Result<()> {
+        let is_top = outer.is_none();
+        let Some(name) = node.name() else { return Ok(()) };
+        let typed = !mode.strip && node.document().is_typed();
+        let ty = if typed { node.type_annotation() } else { None };
+        let inherits = match outer {
+            None => Inherits::All,
+            Some(_) if !mode.inherit => Inherits::Nothing,
+            Some(_) if mode.namespaces => Inherits::All,
+            Some(outer) => Inherits::Outer(Rc::clone(outer)),
+        };
+        self.start_typed(name, (mode.inherit, inherits), ty, typed && node.is_nilled())?;
+        if mode.namespaces {
+            if is_top {
+                for (prefix, uri) in node.in_scope_namespaces() {
+                    self.namespace(prefix.as_deref(), &uri)?;
+                }
+            } else if mode.inherit {
+                for (prefix, uri) in node.namespace_declarations() {
+                    if let Some(start) = &mut self.start {
+                        start.namespaces.insert(prefix.map(Arc::from), Arc::from(uri));
+                    }
+                }
+            } else {
+                for (prefix, uri) in node.in_scope_namespaces() {
+                    self.namespace(prefix.as_deref(), &uri)?;
+                }
+            }
+        }
+        for attribute in node.attributes() {
+            let Some(name) = attribute.name() else { continue };
+            let value = attribute.string_value();
+            budget.spend_text(value.len())?;
+            let ty = if typed { attribute.type_annotation() } else { None };
+            let ids = if mode.strip && self.rules.strip_ids {
+                (false, false)
+            } else {
+                (attribute.is_id(), attribute.is_idrefs())
+            };
+            self.attribute(name, &value, ty, ids)?;
+        }
+        Ok(())
+    }
+}
+
+/// How nodes are copied.
+#[derive(Clone, Copy, Debug)]
+pub struct CopyMode {
+    /// Whether copied elements keep the namespaces they do not use.
+    pub namespaces: bool,
+    pub inherit: bool,
+    /// Whether type annotations are removed.
+    pub strip: bool,
+}
+
+impl Default for CopyMode {
+    fn default() -> Self {
+        Self { namespaces: true, inherit: true, strip: false }
+    }
+}
+
+/// Whether the typed value of a node contains a QName or NOTATION.
+fn has_name_value(node: &Node) -> bool {
+    node.document().is_typed()
+        && node.type_annotation().is_some()
+        && node.typed_value().is_ok_and(|values| {
+            values.iter().any(|v| matches!(v.plain(), AtomicValue::QName(_) | AtomicValue::Notation(_)))
+        })
+}
+
+/// Whether a node or something in it has a QName or NOTATION as its value,
+/// so that its namespaces must be copied with it.
+fn is_namespace_sensitive(node: &Node, budget: &WorkBudget) -> Result<bool> {
+    if !node.document().is_typed() {
+        return Ok(false);
+    }
+    for node in node.axis_within(Axis::DescendantOrSelf, budget)? {
+        budget.spend(1)?;
+        if node.kind() == NodeKind::Element && (has_name_value(&node) || node.attributes().any(|a| has_name_value(&a)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Checks that a node that keeps its type also keeps the namespaces that its
+/// values need. An attribute never does.
+///
+/// # Errors
+///
+/// `XTTE0950` or `XQTY0086`.
+pub fn check_copy(node: &Node, mode: &CopyMode, rules: &Rules, budget: &WorkBudget) -> Result<()> {
+    if mode.strip {
+        return Ok(());
+    }
+    match node.kind() {
+        NodeKind::Attribute if has_name_value(node) => {
+            Err(Error::new(rules.names, "the attribute has names that need the namespaces of its element"))
+        }
+        NodeKind::Document | NodeKind::Element if !mode.namespaces && is_namespace_sensitive(node, budget)? => {
+            Err(Error::new(rules.names, "the node has names that need its namespaces"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Binds the prefix of an element name. If another namespace already has
+/// the prefix, the element gets a new one.
+fn fix_name(name: &QName, namespaces: &mut Bindings, around: Option<&Bindings>) -> QName {
+    let Some(uri) = name.namespace() else {
+        // No default namespace applies to the element.
+        namespaces.insert(None, Arc::from(""));
+        return QName::local(name.local_name());
+    };
+    if uri == XML {
+        return QName::with_prefix(Some("xml"), Some(uri), name.local_name());
+    }
+    let prefix: Option<Arc<str>> = name.prefix().map(Arc::from);
+    match namespaces.get(&prefix) {
+        None => {
+            namespaces.insert(prefix, Arc::from(uri));
+            name.clone()
+        }
+        Some(existing) if **existing == *uri => name.clone(),
+        Some(_) => {
+            let prefix = free_prefix(name.prefix(), uri, namespaces, around);
+            QName::with_prefix(Some(&prefix), Some(uri), name.local_name())
+        }
+    }
+}
+
+/// Binds the prefix of an attribute name.
+fn fix_attribute(name: &QName, namespaces: &mut Bindings, around: Option<&Bindings>) -> QName {
+    let Some(uri) = name.namespace() else { return name.clone() };
+    if uri == XML {
+        return QName::with_prefix(Some("xml"), Some(uri), name.local_name());
+    }
+    if let Some(prefix) = name.prefix() {
+        let key: Option<Arc<str>> = Some(Arc::from(prefix));
+        match namespaces.get(&key) {
+            None => {
+                namespaces.insert(key, Arc::from(uri));
+                return name.clone();
+            }
+            Some(existing) if **existing == *uri => return name.clone(),
+            Some(_) => {}
+        }
+    }
+    let prefix = free_prefix(name.prefix(), uri, namespaces, around);
+    QName::with_prefix(Some(&prefix), Some(uri), name.local_name())
+}
+
+/// A prefix for `uri`: one that is already bound to it or a new one.
+fn free_prefix(wanted: Option<&str>, uri: &str, namespaces: &mut Bindings, around: Option<&Bindings>) -> String {
+    let known =
+        |bindings: &Bindings| bindings.iter().find(|(p, u)| p.is_some() && ***u == *uri).and_then(|(p, _)| p.clone());
+    if let Some(prefix) = known(namespaces) {
+        return prefix.to_string();
+    }
+    if let Some(prefix) = around.and_then(known).filter(|p| !namespaces.contains_key(&Some(Arc::clone(p)))) {
+        return prefix.to_string();
+    }
+    let stem = wanted.unwrap_or("ns");
+    let mut i = 0usize;
+    loop {
+        let candidate = format!("{stem}{}{i}", if wanted.is_some() { "_" } else { "" });
+        let key: Option<Arc<str>> = Some(Arc::from(candidate.as_str()));
+        let taken = namespaces.contains_key(&key) || around.is_some_and(|a| a.contains_key(&key));
+        if !taken {
+            namespaces.insert(key, Arc::from(uri));
+            return candidate;
+        }
+        i += 1;
+    }
+}
+
+/// A document with a copy of an element.
+pub fn copy_to_document(element: &Node) -> Result<Document> {
+    let base = element.base_uri();
+    let mut tree = Tree::new(base.as_deref(), true, &XSLT);
+    tree.copy(element, &CopyMode::default(), &WorkBudget::unlimited())?;
+    Ok(tree.finish()?.document().clone())
+}
+
+/// A copy of a node that is the root of its own tree.
+///
+/// It keeps its base URI, but `xml:base` is relative to that of the
+/// instruction (§11.9.2).
+pub fn copy_alone(node: &Node, mode: &CopyMode, outer: Option<&str>, budget: &WorkBudget) -> Result<Node> {
+    let base = if node.attribute(Some(namespaces::XML), "base").is_some() {
+        outer.map(str::to_owned)
+    } else {
+        node.base_uri()
+    };
+    let value = || node.string_value_within(budget);
+    let lone = |lone: LoneNode<'_>| DocumentBuilder::lone(lone, base.as_deref());
+    match node.kind() {
+        NodeKind::Document | NodeKind::Element => {
+            let mut tree = Tree::new(base.as_deref(), node.kind() == NodeKind::Document, &XSLT);
+            tree.copy(node, mode, budget)?;
+            tree.finish()
+        }
+        NodeKind::Text => lone(LoneNode::Text(&value()?)),
+        NodeKind::Comment => lone(LoneNode::Comment(&value()?)),
+        NodeKind::ProcessingInstruction => {
+            lone(LoneNode::ProcessingInstruction(node.name().map(QName::local_name).unwrap_or_default(), &value()?))
+        }
+        NodeKind::Namespace => lone(LoneNode::Namespace(node.name().map(QName::local_name), &value()?)),
+        NodeKind::Attribute => {
+            let Some(name) = node.name() else { return Ok(node.clone()) };
+            let copy = lone(LoneNode::Attribute(name, &value()?))?;
+            match node.type_annotation().filter(|_| !mode.strip && node.document().is_typed()) {
+                Some(ty) => annotated_attribute(&copy, &ty),
+                None => Ok(copy),
+            }
+        }
+    }
+}
+
+/// A copy of a parentless attribute with a type.
+pub fn annotated_attribute(node: &Node, ty: &Arc<SchemaType>) -> Result<Node> {
+    let Some(name) = node.name() else { return Ok(node.clone()) };
+    DocumentBuilder::lone_typed(name, &node.string_value(), ty, node.base_uri().as_deref())
+}
+
+/// A copy of an element without child elements, with the type `ty`.
+pub fn annotated_element(node: &Node, ty: &Arc<SchemaType>) -> Result<Node> {
+    let Some(name) = node.name() else { return Ok(node.clone()) };
+    let mut builder = DocumentBuilder::new();
+    if let Some(base) = node.base_uri() {
+        builder.set_base_uri(&base);
+    }
+    builder.parentless();
+    let namespaces = node.in_scope_namespaces();
+    let namespaces: Vec<_> = namespaces
+        .iter()
+        .filter(|(prefix, _)| prefix.as_deref() != Some("xml"))
+        .map(|(prefix, uri)| (prefix.as_deref(), uri.as_str()))
+        .collect();
+    builder.start_element(name.clone(), &namespaces)?;
+    builder.annotate(builder.last_node(), ty, false);
+    for attribute in node.attributes() {
+        if let Some(name) = attribute.name() {
+            builder.attribute(name.clone(), &attribute.string_value())?;
+        }
+    }
+    for child in node.children() {
+        match child.kind() {
+            NodeKind::Text => builder.text(&child.string_value()),
+            NodeKind::Comment => builder.comment(&child.string_value())?,
+            NodeKind::ProcessingInstruction => {
+                let target = child.name().map(|n| n.local_name().to_owned()).unwrap_or_default();
+                builder.processing_instruction(&target, &child.string_value())?;
+            }
+            _ => {}
+        }
+    }
+    builder.end_element()?;
+    Ok(builder.finish()?.root())
+}

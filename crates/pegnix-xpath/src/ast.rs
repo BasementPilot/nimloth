@@ -1,7 +1,9 @@
 //! The abstract syntax tree produced by the parser.
 //!
-//! Names are already resolved to expanded QNames: XPath has no in-query
-//! namespace declarations, so the static context fully determines them.
+//! Names are already resolved to expanded QNames. What only XQuery has is in
+//! [`query`].
+
+pub mod query;
 
 use std::sync::Arc;
 
@@ -308,6 +310,8 @@ pub enum ExprKind {
         /// Whether `?` allows the empty sequence.
         optional: bool,
     },
+    /// An expression of XQuery.
+    Query(Box<query::QueryExpr>),
     /// `expr castable as type?`
     CastableAs {
         /// The operand.

@@ -120,9 +120,9 @@ fn casts_and_types() {
     assert_error("1 cast as xs:anyAtomicType", "XPST0080");
     assert_error("1 cast as xs:anySimpleType", "XPST0080");
     assert_error("1 cast as xs:NOTATION", "XPST0080");
-    assert_error("1 cast as xs:anyType", "XPST0051");
-    assert_error("1 cast as xs:untyped", "XPST0051");
-    assert_error("1 cast as xs:bogus", "XPST0051");
+    assert_error("1 cast as xs:anyType", "XQST0052");
+    assert_error("1 cast as xs:untyped", "XQST0052");
+    assert_error("1 cast as xs:bogus", "XQST0052");
     assert_error("xs:bogus(1)", "XPST0017");
     assert_error("xs:byte(300)", "FORG0001");
     assert_eval("xs:QName('xs:integer') eq xs:QName('xs:integer')", "true");

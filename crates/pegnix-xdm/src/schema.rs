@@ -341,7 +341,7 @@ impl SchemaType {
                         _ => Ok(vec![plain.annotate(self)]),
                     };
                 }
-                self.parse(&plain.string_value(), context)
+                self.parse(&canonical(&plain, *builtin), context)
             }
             Variety::Union(members) => {
                 // A value of a member type is already in the value space;
@@ -356,7 +356,7 @@ impl SchemaType {
                             Some(s) => {
                                 let mut holds = true;
                                 for v in &v {
-                                    holds = holds && s.check_value(v, context)?;
+                                    holds = holds && s.check_value(v, context)? && self.matches_text(v, context)?;
                                 }
                                 if holds {
                                     return Ok(v);
@@ -379,6 +379,43 @@ impl SchemaType {
                 Err(Error::new("XPST0080", format!("cannot cast to {}", self.describe())))
             }
         }
+    }
+}
+
+impl SchemaType {
+    /// Whether the canonical form of a value satisfies the facets of this
+    /// union type, such as patterns.
+    fn matches_text(self: &Arc<Self>, value: &AtomicValue, context: &ValueContext<'_>) -> Result<bool> {
+        let plain = value.plain();
+        if matches!(plain, AtomicValue::QName(_) | AtomicValue::Notation(_)) {
+            return Ok(true);
+        }
+        match self.parse(&canonical(plain, plain.atomic_type()), context) {
+            Err(e) if e.category() == ErrorCategory::Limit => Err(e),
+            parsed => Ok(parsed.is_ok()),
+        }
+    }
+}
+
+/// The canonical form against which patterns are tested when a value of the
+/// built-in type `ty` gets a type derived from it (F&O 3.1 §19.3.3; XML Schema
+/// Part 2, Second Edition). It differs from that of `fn:string` for numbers.
+fn canonical(value: &AtomicValue, ty: AtomicType) -> String {
+    let text = value.string_value();
+    match ty {
+        AtomicType::Decimal if !text.contains('.') => format!("{text}.0"),
+        AtomicType::Double | AtomicType::Float => {
+            let number = match value.plain() {
+                AtomicValue::Double(d) if d.is_finite() => format!("{d:E}"),
+                AtomicValue::Float(f) if f.is_finite() => format!("{f:E}"),
+                _ => return text,
+            };
+            match number.split_once('E') {
+                Some((digits, exponent)) if !digits.contains('.') => format!("{digits}.0E{exponent}"),
+                _ => number,
+            }
+        }
+        _ => text,
     }
 }
 

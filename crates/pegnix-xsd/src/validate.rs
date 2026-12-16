@@ -49,6 +49,8 @@ pub struct ValidationOptions {
     pub root_type: Option<QName>,
     /// Whether IDs must be unique and references to them have a target.
     pub check_ids: bool,
+    /// Whether attributes `xml:id` are IDs without a declaration as well.
+    pub xml_ids: bool,
     /// Validation stops after this many violations.
     pub max_violations: usize,
     /// Maximum number of steps (see [`WorkBudget`]), including those of
@@ -64,6 +66,7 @@ impl Default for ValidationOptions {
             root: RootMode::Strict,
             root_type: None,
             check_ids: true,
+            xml_ids: false,
             max_violations: 100,
             max_steps: u64::MAX,
             cancellation: None,
@@ -292,10 +295,20 @@ fn message_of(e: Error) -> Result<String> {
 
 pub(crate) fn validate(schema: &Components, document: &Document, options: &ValidationOptions) -> Result<Validation> {
     let budget = WorkBudget::new(options.max_steps).with_cancellation(options.cancellation.clone());
+    validate_within(schema, document, options, &budget)
+}
+
+/// Like [`validate`], with steps from `budget` instead of those in `options`.
+pub(crate) fn validate_within(
+    schema: &Components,
+    document: &Document,
+    options: &ValidationOptions,
+    budget: &WorkBudget,
+) -> Result<Validation> {
     let mut v = Validator {
         schema,
         options,
-        budget: &budget,
+        budget,
         document,
         builder: DocumentBuilder::new(),
         violations: Vec::new(),
@@ -333,7 +346,7 @@ pub(crate) fn validate(schema: &Components, document: &Document, options: &Valid
         typed: &typed,
         violations: &mut violations,
         options,
-        budget: &budget,
+        budget,
         damaged: damage.elements.iter().filter_map(|h| typed.node(*h)).collect(),
         unassessed: damage.unassessed,
         incomplete: HashSet::new(),
@@ -874,6 +887,9 @@ impl Validator<'_> {
                         self.report("cvc-complex-type.3.2.2", message, node);
                     }
                     self.builder.attribute(name.clone(), &text)?;
+                    if self.options.xml_ids && name.is(Some(pegnix_xdm::namespaces::XML), "id") {
+                        self.note_id(pegnix_xdm::chars::collapse_whitespace(&text), Some(owner), node);
+                    }
                     return Ok(false);
                 }
             }
@@ -902,6 +918,18 @@ impl Validator<'_> {
         Ok(inheritable)
     }
 
+    fn note_id(&mut self, id: String, owner: Option<NodeHandle>, node: &Node) {
+        let entry = self.ids.owners.entry(id).or_insert_with(|| (owner, false, node.clone()));
+        if owner.is_some() && entry.0 != owner {
+            if entry.0.is_none() {
+                entry.0 = owner;
+            } else if !entry.1 {
+                entry.1 = true;
+                entry.2 = node.clone();
+            }
+        }
+    }
+
     /// Notes ID, IDREF and ENTITY values.
     fn record_values(&mut self, values: &[AtomicValue], handle: NodeHandle, owner: Option<NodeHandle>, node: &Node) {
         let mut references = false;
@@ -912,15 +940,7 @@ impl Validator<'_> {
                 if values.len() == 1 {
                     self.builder.mark_id(handle, owner.unwrap_or(handle), &id);
                 }
-                let entry = self.ids.owners.entry(id).or_insert_with(|| (owner, false, node.clone()));
-                if owner.is_some() && entry.0 != owner {
-                    if entry.0.is_none() {
-                        entry.0 = owner;
-                    } else if !entry.1 {
-                        entry.1 = true;
-                        entry.2 = node.clone();
-                    }
-                }
+                self.note_id(id, owner, node);
             } else if ty.derives_from(AtomicType::IdRef) {
                 references = true;
                 self.ids.references.push((value.string_value(), node.clone()));

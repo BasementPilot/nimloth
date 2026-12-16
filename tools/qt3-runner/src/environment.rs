@@ -12,6 +12,8 @@ use crate::catalog::{attr, children};
 pub struct Environment {
     pub context_item: Option<Item>,
     pub variables: Vec<(String, Sequence)>,
+    /// The prefixes in their names that no other part of the environment binds.
+    pub variable_namespaces: Vec<(String, String)>,
     pub namespaces: Vec<(String, String)>,
     pub default_element_namespace: Option<String>,
     pub static_base_uri: Option<String>,
@@ -29,6 +31,8 @@ pub struct Environment {
     pub decimal_formats: Vec<(Option<String>, pegnix::DecimalFormat)>,
     /// The in-scope schema definitions.
     pub schema: Option<Schema>,
+    /// The schema documents, for queries that import them.
+    pub schema_documents: Vec<Document>,
     /// Set when the environment needs a feature Pegnix lacks.
     pub unsupported: Option<String>,
 }
@@ -107,6 +111,14 @@ fn validated(env: &Environment, source: &Node, document: Document) -> Result<Doc
 /// Builds an environment from an `<environment>` element.
 pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environment {
     let mut env = Environment::default();
+    for schema in children(node, "schema") {
+        let Some(file) = attr(&schema, "file") else { continue };
+        let path = directory.join(file);
+        // Malformed schemas are part of error tests.
+        if let Ok(document) = crate::entities::read_as(&path, &crate::file_uri(&path)) {
+            env.schema_documents.push(document);
+        }
+    }
     match load_schema(node, directory) {
         Ok(schema) => env.schema = schema,
         Err(reason) => {
@@ -193,7 +205,7 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
             }
         }
         for query in children(&collection, "query") {
-            let base = crate::file_uri(&directory.join("environment"));
+            let base = format!("{}/environment", crate::file_uri(directory));
             let mut resources = pegnix::Resources::new();
             resources.allow_file_access(true);
             resources.set_entity_resolver(crate::entities::resolver());
@@ -216,7 +228,16 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
             continue;
         };
         match evaluate_select(&select) {
-            Ok(v) => env.variables.push((name, v)),
+            Ok(v) => {
+                // A prefix is bound on the element itself.
+                if let Some(uri) = name.split_once(':').and_then(|(prefix, _)| param.lookup_namespace(Some(prefix))) {
+                    let prefix = name.split(':').next().unwrap_or_default();
+                    if env.namespaces.iter().all(|(p, _)| p != prefix) {
+                        env.variable_namespaces.push((prefix.to_owned(), uri));
+                    }
+                }
+                env.variables.push((name, v));
+            }
             Err(e) => {
                 env.unsupported = Some(e);
                 return env;

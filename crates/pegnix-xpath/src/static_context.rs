@@ -33,6 +33,44 @@ pub struct StaticContext {
     max_steps: u64,
     cancellation: Option<CancellationToken>,
     compatible: bool,
+    settings: QuerySettings,
+    module: Option<Arc<ModuleSource>>,
+}
+
+/// What the prolog of an XQuery module can set (XQuery 3.1 §2.1.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuerySettings {
+    /// Whether direct constructors keep whitespace between tags.
+    pub preserve_space: bool,
+    /// Whether copied nodes keep their types.
+    pub preserve_types: bool,
+    /// Whether copied elements keep the namespaces they do not use.
+    pub preserve_namespaces: bool,
+    /// Whether copied elements have the namespaces of their new parents.
+    pub inherit_namespaces: bool,
+    /// Whether the empty sequence comes last in `order by`.
+    pub empty_greatest: bool,
+}
+
+impl Default for QuerySettings {
+    fn default() -> Self {
+        Self {
+            preserve_space: false,
+            preserve_types: true,
+            preserve_namespaces: true,
+            inherit_namespaces: true,
+            empty_greatest: false,
+        }
+    }
+}
+
+/// The module that an expression is part of, for the places of errors.
+#[derive(Debug)]
+pub struct ModuleSource {
+    /// Its text.
+    pub text: Arc<str>,
+    /// Its URI.
+    pub uri: Option<Arc<str>>,
 }
 
 impl Default for StaticContext {
@@ -66,6 +104,8 @@ impl Default for StaticContext {
             max_steps: u64::MAX,
             cancellation: None,
             compatible: false,
+            settings: QuerySettings::default(),
+            module: None,
         }
     }
 }
@@ -114,6 +154,31 @@ impl StaticContext {
     /// default.
     pub fn set_compatible(&mut self, compatible: bool) {
         self.compatible = compatible;
+    }
+
+    /// The settings of XQuery.
+    pub fn settings(&self) -> &QuerySettings {
+        &self.settings
+    }
+
+    /// Changes the settings of XQuery.
+    pub fn set_settings(&mut self, settings: QuerySettings) {
+        self.settings = settings;
+    }
+
+    /// Sets the module that expressions are part of.
+    pub fn set_module(&mut self, module: Option<Arc<ModuleSource>>) {
+        self.module = module;
+    }
+
+    /// The module that expressions are part of.
+    pub fn module(&self) -> Option<&Arc<ModuleSource>> {
+        self.module.as_ref()
+    }
+
+    /// Removes a namespace, also one that is there from the start.
+    pub fn remove_namespace(&mut self, prefix: &str) {
+        self.namespaces.remove(prefix);
     }
 
     /// Whether the XPath 1.0 compatibility mode is on.
@@ -277,11 +342,23 @@ impl StaticContext {
         &self.default_collation
     }
 
+    /// The collation with a URI, which can be relative.
+    ///
+    /// # Errors
+    ///
+    /// `FOCH0002` for unknown collations.
+    pub fn collation(&self, uri: &str) -> Result<pegnix_functions::Collation> {
+        let absolute = match &self.base_uri {
+            Some(base) if !pegnix_xdm::uri::is_absolute(uri) => pegnix_xdm::uri::resolve(base, uri),
+            _ => None,
+        };
+        let uri = absolute.as_deref().unwrap_or(uri);
+        pegnix_functions::Collation::from_uri(self.collations.get(uri).map_or(uri, String::as_str))
+    }
+
     /// The default collation, if it is not the codepoint collation.
     pub(crate) fn default_collation_object(&self) -> Option<pegnix_functions::Collation> {
-        let target =
-            self.collations.get(&self.default_collation).map_or(self.default_collation.as_str(), String::as_str);
-        match pegnix_functions::Collation::from_uri(target) {
+        match self.collation(&self.default_collation) {
             Ok(pegnix_functions::Collation::Codepoint) | Err(_) => None,
             Ok(c) => Some(c),
         }

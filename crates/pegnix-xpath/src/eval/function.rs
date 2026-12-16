@@ -56,6 +56,8 @@ impl FunctionItem for BuiltinFunction {
 pub(crate) struct ConstructorFunction {
     pub name: QName,
     pub target: CastTarget,
+    /// The static context of the reference, for the prefixes of names.
+    pub stat: Arc<StaticPart>,
 }
 
 impl FunctionItem for ConstructorFunction {
@@ -88,6 +90,12 @@ fn schema_result(t: &Arc<SchemaType>) -> SequenceType {
         return SequenceType::new(ItemType::Schema(Arc::clone(t)), Occurrence::Optional);
     }
     match &t.variety {
+        // With facets it is no type for values, but the one that it restricts
+        // is.
+        Variety::Union(_) if t.restricted_union => match &t.base {
+            Some(base) => schema_result(base),
+            None => SequenceType::atomic(AtomicType::AnyAtomic, Occurrence::ZeroOrMore),
+        },
         Variety::List(item) if item.is_generalized_atomic() => {
             SequenceType::new(ItemType::Schema(Arc::clone(item)), Occurrence::ZeroOrMore)
         }
@@ -276,7 +284,10 @@ impl Evaluator<'_> {
         }
         if let Some(constructor) = any.downcast_ref::<ConstructorFunction>() {
             let value = self.convert(args.into_iter().next().unwrap_or_default(), &constructor.parameter_types()[0])?;
-            return self.cast(value, &constructor.target, true);
+            let stat = std::mem::replace(&mut self.stat, Arc::clone(&constructor.stat));
+            let result = self.cast(value, &constructor.target, true);
+            self.stat = stat;
+            return result;
         }
         if let Some(partial) = any.downcast_ref::<PartialFunction>() {
             let mut supplied = args.into_iter();
@@ -332,7 +343,15 @@ impl Evaluator<'_> {
         self.locals = saved;
         self.stat = stat;
         self.initial = initial;
-        self.convert(result?, &def.result)
+        let result = result.map_err(|e| closure.stat.locate(e))?;
+        self.convert(result, &def.result)
+    }
+
+    /// A function of the static context as an item, if there is one.
+    pub(crate) fn named_function(stat: &Arc<StaticPart>, name: &QName, arity: usize) -> Option<Item> {
+        let function = stat.functions.lookup(name, arity)?;
+        let origin = Some(Origin { stat: Arc::clone(stat), initial: None });
+        Some(Item::Function(Arc::new(BuiltinFunction { function, arity, focus: None, origin })))
     }
 
     /// `fn:function-lookup` (F&O §16.2.1): constructor functions and
@@ -345,9 +364,10 @@ impl Evaluator<'_> {
             (!self.stat.functions.contains_name(name)).then_some(CastTarget::Schema(t))
         };
         if let Some(target) = crate::compile::constructor_target(name).or_else(user_type) {
-            return Ok(
-                (arity == 1).then(|| Item::Function(Arc::new(ConstructorFunction { name: name.clone(), target })))
-            );
+            return Ok((arity == 1).then(|| {
+                let stat = Arc::clone(&self.stat);
+                Item::Function(Arc::new(ConstructorFunction { name: name.clone(), target, stat }))
+            }));
         }
         let Some(function) = self.stat.functions.lookup(name, arity) else {
             if !self.stat.functions.contains_name(name) && pegnix_functions::is_specified_function(name) {

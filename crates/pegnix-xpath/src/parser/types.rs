@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use pegnix_xdm::chars::{collapse_whitespace, is_ncname};
 use pegnix_xdm::types::{FunctionTest, ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};
-use pegnix_xdm::{AtomicType, Error, QName, Result, Span, namespaces};
+use pegnix_xdm::{AtomicType, Error, QName, Result, SchemaType, Span, namespaces};
 
 use super::Parser;
 use super::names::NameKind;
@@ -37,6 +37,13 @@ impl Parser<'_> {
     #[inline(never)]
     pub(super) fn item_type(&mut self) -> Result<ItemType> {
         let span = self.span();
+        if self.at_sym(Sym::Percent) {
+            // Assertions on annotations: none of them has a meaning here.
+            self.annotations()?;
+            if !self.at_keyword("function") {
+                return Err(self.unexpected("a function test"));
+            }
+        }
         if self.eat_sym(Sym::LParen) {
             let inner = self.item_type()?;
             self.expect_sym(Sym::RParen)?;
@@ -86,7 +93,11 @@ impl Parser<'_> {
                     Err(Error::new("XPST0051", message).with_span(span))
                 }
             }
-            _ => Ok(ItemType::Atomic(atomic_type(name, span)?)),
+            _ => match atomic_type(name, span) {
+                // The namespaces are not known yet.
+                Err(_) if self.lenient > 0 => Ok(ItemType::AnyItem),
+                ty => Ok(ItemType::Atomic(ty?)),
+            },
         }
     }
 
@@ -141,6 +152,9 @@ impl Parser<'_> {
     pub(super) fn single_type(&mut self) -> Result<(CastTarget, bool)> {
         let span = self.span();
         let name = self.eqname(NameKind::Element)?;
+        if self.at_sym(Sym::LParen) {
+            return Err(self.unexpected("the name of a simple type"));
+        }
         let abstract_type = name.namespace() == Some(namespaces::XS)
             && matches!(name.local_name(), "anyAtomicType" | "NOTATION" | "anySimpleType");
         if abstract_type {
@@ -154,11 +168,16 @@ impl Parser<'_> {
             CastTarget::List(item)
         } else if let Some(t) = self.context.schema_type(&name).filter(|_| name.namespace() != Some(namespaces::XS)) {
             if !t.is_simple() {
-                return Err(Error::new("XPST0051", format!("{name} is not a simple type")).with_span(span));
+                return Err(Error::new("XQST0052", format!("{name} is not a simple type")).with_span(span));
             }
             CastTarget::Schema(t)
+        } else if self.lenient > 0 {
+            CastTarget::Atomic(atomic_type(&name, span).unwrap_or(AtomicType::String))
         } else {
-            CastTarget::Atomic(atomic_type(&name, span)?)
+            let ty = atomic_type(&name, span).map_err(|e| {
+                if e.is("XPST0051") { Error::new("XQST0052", e.message().to_owned()).with_span(span) } else { e }
+            })?;
+            CastTarget::Atomic(ty)
         };
         let optional = self.eat_sym(Sym::Question);
         Ok((target, optional))
@@ -200,7 +219,7 @@ impl Parser<'_> {
                 } else {
                     schema.and_then(|s| s.attribute_declaration(&name)).map(KindTest::SchemaAttribute)
                 };
-                test.ok_or_else(|| {
+                test.or((self.lenient > 0).then_some(KindTest::AnyNode)).ok_or_else(|| {
                     let message = format!("{name} is not declared in the in-scope schema definitions");
                     Error::new("XPST0008", message).with_span(span)
                 })?
@@ -235,7 +254,7 @@ impl Parser<'_> {
     /// The contents of `element(...)` / `attribute(...)`.
     #[inline(never)]
     fn name_type_test(&mut self, name_kind: NameKind, allow_nillable: bool) -> Result<NodeNameTest> {
-        let mut test = NodeNameTest { name: None, type_name: None, union: None, nillable: false };
+        let mut test = NodeNameTest { name: None, type_name: None, ty: None, nillable: false };
         if self.at_sym(Sym::RParen) {
             return Ok(test);
         }
@@ -245,10 +264,11 @@ impl Parser<'_> {
         if self.eat_sym(Sym::Comma) {
             let span = self.span();
             let type_name = self.eqname(NameKind::Element)?;
-            let Some(ty) = self.context.schema_type(&type_name) else {
+            let found = self.context.schema_type(&type_name);
+            let Some(ty) = found.or_else(|| SchemaType::builtin("anyType").filter(|_| self.lenient > 0)) else {
                 return Err(Error::new("XPST0008", format!("unknown type {type_name}")).with_span(span));
             };
-            test.union = Some(ty).filter(|t| matches!(t.variety, pegnix_xdm::schema::Variety::Union(_)));
+            test.ty = (type_name.namespace() != Some(namespaces::XS)).then_some(ty);
             test.type_name = Some(type_name);
             if allow_nillable && self.eat_sym(Sym::Question) {
                 test.nillable = true;

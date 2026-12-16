@@ -26,7 +26,7 @@ pub mod static_context;
 
 pub use eval::{Documents, Focus, Host};
 pub use expression::{
-    CompiledExpression, DynamicContext, PreparedContext, ProgramContext, TraceHandler, compile, compile_within,
+    CompiledExpression, DynamicContext, PreparedContext, ProgramContext, TraceHandler, Traces, compile, compile_within,
 };
 pub use pegnix_functions::EvaluationLimits;
 pub use static_context::StaticContext;

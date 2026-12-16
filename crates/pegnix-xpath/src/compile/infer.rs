@@ -22,6 +22,7 @@ use pegnix_xdm::types::{KindTest, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, Error, NodeKind, Result, WorkBudget, namespaces};
 
 use super::ir::{Compatibility, Ir, IrKind};
+use super::query::QueryIr;
 use super::types::{ItemKind, Max, StaticType, concrete_atomic, sample, sample_sequence};
 use crate::ast::{CastTarget, NodeTest};
 use crate::static_context::StaticContext;
@@ -30,13 +31,16 @@ use crate::static_context::StaticContext;
 /// applying type-driven rewrites.
 pub(crate) fn annotate(ir: &mut Ir, slots: usize, context: &StaticContext, budget: &WorkBudget) -> Result<()> {
     let guard = StackGuard::new(context.max_stack_bytes());
-    let mut inference = Inference { variables: vec![StaticType::any(); slots], guard, budget };
+    let mut inference = Inference { variables: vec![StaticType::any(); slots], guard, budget, deferred: 0 };
     let focus = context.context_item_type().map(|t| StaticType::of_sequence_type(&SequenceType::one(t.clone())).item);
     inference.visit(ir, focus.as_ref())
 }
 
-struct Inference<'a> {
-    variables: Vec<StaticType>,
+pub(super) struct Inference<'a> {
+    pub(super) variables: Vec<StaticType>,
+    /// How many `try` expressions are around the current place. Errors in
+    /// them are raised by the evaluation, which catches them.
+    pub(super) deferred: usize,
     guard: StackGuard,
     budget: &'a WorkBudget,
 }
@@ -104,19 +108,25 @@ pub(crate) fn position_independent(predicate: &Ir) -> bool {
 }
 
 impl Inference<'_> {
-    fn visit(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<()> {
+    pub(super) fn visit(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<()> {
         if self.guard.exhausted() {
             return Err(Error::limit("expression too deeply nested for static analysis").with_span(ir.span));
         }
         self.budget.spend(1)?;
-        let ty = self.infer(ir, focus)?;
-        ir.ty = ty;
+        ir.ty = match self.infer(ir, focus) {
+            Err(e) if self.deferred > 0 && e.category() == pegnix_xdm::ErrorCategory::Type => {
+                ir.kind = IrKind::Query(Box::new(QueryIr::Raise(Box::new(e))));
+                StaticType::any()
+            }
+            ty => ty?,
+        };
         Ok(())
     }
 
     fn infer(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<StaticType> {
         let span_ir = Ir::new(IrKind::ContextItem, ir.span);
         Ok(match &mut ir.kind {
+            IrKind::Query(query) => self.query(query, focus)?,
             IrKind::FocusFunctionRef { .. } => StaticType::one(ItemKind::Function),
             IrKind::InlineFunction { def, captures } => {
                 for (capture, _) in captures.iter_mut() {
@@ -417,7 +427,7 @@ impl Inference<'_> {
         })
     }
 
-    fn set_variable(&mut self, slot: usize, ty: StaticType) {
+    pub(super) fn set_variable(&mut self, slot: usize, ty: StaticType) {
         if slot >= self.variables.len() {
             self.variables.resize(slot + 1, StaticType::any());
         }

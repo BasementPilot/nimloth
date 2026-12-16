@@ -45,6 +45,12 @@ impl Schema {
         SchemaBuilder { inner: pegnix_xsd::Schema::builder() }
     }
 
+    /// The schema for the crates below this one, such as for
+    /// [`xquery::QueryBuilder::scope`](crate::xquery::QueryBuilder::scope).
+    pub fn as_xsd(&self) -> &pegnix_xsd::Schema {
+        &self.inner
+    }
+
     /// Validates a document and returns the typed copy, with type
     /// annotations, default values and normalized whitespace.
     ///

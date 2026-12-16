@@ -54,14 +54,18 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("nilled", &["node()?"], "xs:boolean?", |_, a| Ok(nilled(opt_node(&a[0]))));
     r.add_focus("path", &[], "xs:string?", |ctx, _| path(ctx, Some(&node_of(context_item(ctx)?)?)));
     r.add("path", &["node()?"], "xs:string?", |ctx, a| path(ctx, opt_node(&a[0])));
-    // There is no XQuery processor behind this optional function (F&O 3.1
-    // §16.3.1).
+    // The host decides whether there is an XQuery processor (§16.3.1) and
+    // an XSLT processor (§16.3.2).
     for params in [&["xs:string"][..], &["xs:string", "map(*)"][..]] {
-        r.add_unavailable("load-xquery-module", params, "map(*)", |_, _| {
-            Err(Error::new("FOQM0006", "no XQuery processor is available"))
+        r.add_context("load-xquery-module", params, "map(*)", |ctx, a| {
+            let uri = string_arg(&a[0]);
+            let options = a.get(1).cloned().unwrap_or_else(|| Sequence::one(Item::Map(XdmMap::new())));
+            match ctx.module_loader() {
+                Some(loader) => loader.load(ctx, &uri, &options),
+                None => Err(Error::new("FOQM0006", "no XQuery processor is available")),
+            }
         });
     }
-    // The host decides whether there is an XSLT processor (§16.3.2).
     r.add_context("transform", &["map(*)"], "map(*)", |ctx, a| match ctx.transformer() {
         Some(transformer) => transformer.transform(ctx, &a[0]),
         None => Err(Error::new("FOXT0004", "fn:transform is not enabled")),
@@ -342,11 +346,12 @@ fn path(ctx: &dyn FunctionContext, node: Option<&Node>) -> Result<Sequence> {
             // A parentless element, text, comment or processing instruction.
             _ => None,
         };
-        if let Some(s) = segment {
-            segments.push(s);
-        }
         root = n.clone();
         current = n.parent();
+        // The root of the tree has no step of its own.
+        if let (Some(s), Some(_)) = (segment, &current) {
+            segments.push(s);
+        }
     }
     segments.reverse();
     let prefix =

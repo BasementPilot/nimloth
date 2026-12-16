@@ -5,7 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pegnix_functions::EvaluationLimits;
+use pegnix_functions::{EvaluationLimits, FunctionContext};
 use pegnix_xdm::atomic::DateTime;
 use pegnix_xdm::stack::StackGuard;
 use pegnix_xdm::types::SequenceType;
@@ -48,6 +48,25 @@ impl DynamicContext {
     /// The context item.
     pub fn context_item(&self) -> Option<&Item> {
         self.context_item.as_ref()
+    }
+
+    /// The context for a program that an expression starts: the limits, the
+    /// time and the resources are those of the expression. The values of
+    /// `fn:trace` go to `traces`.
+    ///
+    /// # Errors
+    ///
+    /// None for the contexts that Pegnix has.
+    pub fn of_call(context: &dyn FunctionContext, traces: &Traces) -> Result<Self> {
+        let budget = context.budget();
+        let mut new = Self::new();
+        new.set_limits(EvaluationLimits { max_steps: budget.remaining(), ..context.limits().clone() });
+        new.set_cancellation(budget.cancellation().cloned());
+        new.set_resources(Arc::new(context.resources().cloned().unwrap_or_default()));
+        new.set_current_date_time(Some(context.current_date_time().clone()));
+        new.set_implicit_timezone(context.implicit_timezone())?;
+        new.set_trace(Some(traces.handler()));
+        Ok(new)
     }
 
     /// Binds an external variable.
@@ -185,6 +204,11 @@ impl PreparedContext {
     ) -> Result<CompiledExpression> {
         let ast = parser::parse(source, &self.context, budget).map_err(|e| e.locate(source))?;
         self.compile_ast(&ast, source, budget, scope)
+    }
+
+    /// A function of the context as an item.
+    pub fn function_item(&self, name: &QName, arity: usize) -> Option<Item> {
+        Evaluator::named_function(&self.stat, name, arity)
     }
 
     /// Parses an expression without compiling it.
@@ -332,7 +356,10 @@ impl CompiledExpression {
         let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
         evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
-        evaluator.eval(&self.ir, focus).map_err(|e| e.locate(&self.source))
+        evaluator.eval(&self.ir, focus).map_err(|e| match &self.stat.module {
+            Some(_) => self.stat.locate(e),
+            None => e.locate(&self.source),
+        })
     }
 
     /// Whether, as a predicate, it selects items regardless of their
@@ -361,6 +388,41 @@ impl CompiledExpression {
     }
 }
 
+/// Values and labels of `fn:trace` in a program that runs on a thread of its
+/// own, for the handler of the expression that started it.
+#[derive(Clone, Default)]
+pub struct Traces(Arc<std::sync::Mutex<Vec<Trace>>>);
+
+type Trace = (Sequence, Option<String>);
+
+impl Traces {
+    /// No values.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a value.
+    pub fn push(&self, value: Sequence, label: Option<&str>) {
+        if let Ok(mut traces) = self.0.lock() {
+            traces.push((value, label.map(str::to_owned)));
+        }
+    }
+
+    /// A handler that adds the values.
+    pub fn handler(&self) -> Arc<TraceHandler> {
+        let traces = self.clone();
+        Arc::new(move |value: &Sequence, label: Option<&str>| traces.push(value.clone(), label))
+    }
+
+    /// Passes the values on.
+    pub fn pass_on(&self, context: &mut dyn FunctionContext) {
+        let traces = self.0.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
+        for (value, label) in traces {
+            context.trace(&value, label.as_deref());
+        }
+    }
+}
+
 /// What the expressions of one run of a program have in common.
 pub struct ProgramContext {
     /// Limits for each expression.
@@ -382,6 +444,28 @@ pub struct ProgramContext {
 }
 
 impl ProgramContext {
+    /// Calls a function item.
+    ///
+    /// # Errors
+    ///
+    /// Those of the function.
+    pub fn call(&self, host: &Rc<dyn Host>, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {
+        let env = Environment {
+            externals: &|_| Ok(Sequence::empty()),
+            limits: &self.limits,
+            budget: &self.budget,
+            implicit_timezone: self.implicit_timezone,
+            current_date_time: &self.now,
+            resources: Some(&self.resources),
+            trace: self.trace.as_deref(),
+            documents: &self.documents,
+            host: Some(host),
+        };
+        let mut evaluator = Evaluator::new(&env, Arc::new(StaticPart::new(&StaticContext::new())), 0);
+        evaluator.guard = self.guard;
+        evaluator.call_item(function, args)
+    }
+
     /// The common part of a dynamic context, for a run that starts now.
     ///
     /// # Errors

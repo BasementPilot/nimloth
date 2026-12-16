@@ -11,7 +11,7 @@ use pegnix_xdm::{
 };
 
 use crate::ir::{Program, Visibility};
-use crate::run::tree::{CopyMode, Tree, copy_alone};
+use crate::run::tree::{CopyMode, Tree, XSLT, check_copy, copy_alone};
 use crate::run::{Dynamic, Runtime, runtime};
 use crate::tree::{XSL, expand};
 
@@ -461,9 +461,7 @@ fn copy_of(ctx: Context<'_>, value: &[Item]) -> Result<Sequence> {
     let rt = runtime(ctx)?;
     let copy = |item: &Item| match item {
         Item::Node(node) => {
-            if node.kind() == NodeKind::Attribute && crate::run::validate::has_name_value(node) {
-                return Err(Error::new("XTTE0950", "the attribute has names that need the namespaces of its element"));
-            }
+            check_copy(node, &CopyMode::default(), &XSLT, ctx.budget())?;
             let copy = copy_alone(node, &CopyMode::default(), None, ctx.budget())?;
             rt.accumulators.borrow_mut().keep(node, &copy);
             Ok(Item::Node(copy))
@@ -497,7 +495,7 @@ fn snapshot(rt: &Rc<Runtime>, node: &Node, budget: &WorkBudget) -> Result<Node> 
         rt.accumulators.borrow_mut().keep(node, &copy);
         return Ok(copy);
     };
-    let mut tree = Tree::new(root.base_uri().as_deref(), root.kind() == NodeKind::Document);
+    let mut tree = Tree::new(root.base_uri().as_deref(), root.kind() == NodeKind::Document, &XSLT);
     if root.kind() == NodeKind::Document {
         tree.copy_entities(&root);
     }

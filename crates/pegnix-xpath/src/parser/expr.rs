@@ -65,7 +65,9 @@ impl Parser<'_> {
     pub(super) fn expr_single(&mut self) -> Result<Expr> {
         self.enter()?;
         let followed_by_var = matches!(self.peek_at(1), Tok::Sym(Sym::Dollar));
-        let result = if self.at_keyword("for") && followed_by_var {
+        let result = if self.query && self.at_query_expr() {
+            self.query_expr()
+        } else if self.at_keyword("for") && followed_by_var {
             self.for_expr()
         } else if self.at_keyword("let") && followed_by_var {
             self.let_expr()
@@ -80,7 +82,7 @@ impl Parser<'_> {
         result
     }
 
-    fn var_name(&mut self) -> Result<pegnix_xdm::QName> {
+    pub(super) fn var_name(&mut self) -> Result<pegnix_xdm::QName> {
         self.expect_sym(Sym::Dollar)?;
         self.eqname(NameKind::None)
     }
@@ -134,8 +136,10 @@ impl Parser<'_> {
         let mut bindings = Vec::new();
         loop {
             let var = Box::new(self.var_name()?);
+            let ty = self.type_declaration()?;
             self.expect_keyword("in")?;
-            bindings.push((var, self.expr_single()?));
+            let input = self.expr_single()?;
+            bindings.push((var, Self::checked(input, ty, true)));
             if !self.eat_sym(Sym::Comma) {
                 break;
             }
@@ -260,7 +264,7 @@ impl Parser<'_> {
             self.enter()?;
         }
         // SimpleMapExpr ::= PathExpr ("!" PathExpr)*
-        let mut expr = self.path_expr()?;
+        let mut expr = if self.query && self.at_value_expr() { self.value_expr()? } else { self.path_expr()? };
         let mut grown = signs.len();
         while self.eat_sym(Sym::Bang) {
             let rhs = self.path_expr()?;
@@ -509,6 +513,20 @@ impl Parser<'_> {
                 Ok(Expr::new(ExprKind::ContextItem, span))
             }
             Tok::Sym(Sym::Question) | Tok::Sym(Sym::LBracket) => self.lookup_or_array(span),
+            Tok::Sym(Sym::Lt) if self.query => self.direct_constructor(),
+            Tok::Sym(Sym::StringStart) if self.query => self.string_constructor(),
+            Tok::Sym(Sym::Percent) if self.query => {
+                let annotations = self.annotations()?;
+                if !self.at_keyword("function") {
+                    return Err(self.unexpected("'function'"));
+                }
+                if let Some((name, span)) = annotations.iter().find(|(name, _)| Self::is_visibility(name)) {
+                    let message = format!("an inline function cannot be %{}", name.local_name());
+                    return Err(Error::new("XQST0125", message).with_span(*span));
+                }
+                self.inline_function(span)
+            }
+            Tok::Name(_) if self.query && self.at_constructor() => self.computed_constructor(),
             ref t if Self::is_eqname(t) => self.name_primary(t.clone(), span),
             _ => Err(self.unexpected("an expression")),
         }
@@ -601,6 +619,26 @@ impl Parser<'_> {
     #[inline(never)]
     fn inline_function(&mut self, span: Span) -> Result<Expr> {
         self.advance();
+        let params = self.parameters()?;
+        let result = if self.eat_keyword_as() { Some(Box::new(self.sequence_type()?)) } else { None };
+        let body = self.enclosed_expr()?;
+        Ok(Expr::new(ExprKind::InlineFunction { params, result, body: boxed(body) }, span.to(self.last_span())))
+    }
+
+    /// `EnclosedExpr ::= "{" Expr? "}"`
+    pub(super) fn enclosed_expr(&mut self) -> Result<Expr> {
+        self.expect_sym(Sym::LBrace)?;
+        let body = if self.at_sym(Sym::RBrace) {
+            Expr::new(ExprKind::Sequence(Vec::new()), self.span())
+        } else {
+            self.expr()?
+        };
+        self.expect_sym(Sym::RBrace)?;
+        Ok(body)
+    }
+
+    /// `"(" ParamList? ")"`
+    pub(super) fn parameters(&mut self) -> Result<Vec<Param>> {
         self.expect_sym(Sym::LParen)?;
         let mut params = Vec::new();
         if !self.at_sym(Sym::RParen) {
@@ -620,18 +658,10 @@ impl Parser<'_> {
             }
         }
         self.expect_sym(Sym::RParen)?;
-        let result = if self.eat_keyword_as() { Some(Box::new(self.sequence_type()?)) } else { None };
-        self.expect_sym(Sym::LBrace)?;
-        let body = if self.at_sym(Sym::RBrace) {
-            Expr::new(ExprKind::Sequence(Vec::new()), self.span())
-        } else {
-            self.expr()?
-        };
-        self.expect_sym(Sym::RBrace)?;
-        Ok(Expr::new(ExprKind::InlineFunction { params, result, body: boxed(body) }, span.to(self.last_span())))
+        Ok(params)
     }
 
-    fn eat_keyword_as(&mut self) -> bool {
+    pub(super) fn eat_keyword_as(&mut self) -> bool {
         if self.at_keyword("as") {
             self.advance();
             true

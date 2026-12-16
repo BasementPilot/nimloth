@@ -236,7 +236,14 @@ pub(super) fn sort_members(
 /// A stable bottom-up merge sort with a fallible comparator. (The standard
 /// library sorts may panic when a comparator is not a total order, which
 /// cannot be ruled out for error-raising comparisons.)
-fn merge_sort<K, V>(items: Vec<(K, V)>, compare: &mut dyn FnMut(&K, &K) -> Result<Ordering>) -> Result<Vec<(K, V)>> {
+///
+/// # Errors
+///
+/// The first error of the comparator.
+pub fn merge_sort<K, V>(
+    items: Vec<(K, V)>,
+    compare: &mut dyn FnMut(&K, &K) -> Result<Ordering>,
+) -> Result<Vec<(K, V)>> {
     let mut runs: Vec<Vec<(K, V)>> = items.into_iter().map(|x| vec![x]).collect();
     while runs.len() > 1 {
         let mut merged = Vec::with_capacity(runs.len().div_ceil(2));

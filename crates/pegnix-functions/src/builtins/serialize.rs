@@ -159,7 +159,7 @@ fn yes_no(name: &str, value: &str) -> Result<bool> {
 }
 
 /// Resolves whitespace-separated (EQ)names against the element's
-/// in-scope namespaces (unprefixed names are in no namespace).
+/// in-scope namespaces. Unprefixed names are in the default namespace.
 fn element_qnames(node: &Node, value: &str) -> Result<Vec<QName>> {
     let mut out = Vec::new();
     for token in value.split_whitespace() {
@@ -172,7 +172,7 @@ fn element_qnames(node: &Node, value: &str) -> Result<Vec<QName>> {
                 .ok_or_else(|| element_error(format!("unbound prefix in {token}")))?;
             out.push(QName::with_prefix(Some(prefix), Some(&uri), local));
         } else {
-            out.push(QName::local(token));
+            out.push(QName::new(node.lookup_namespace(None).as_deref().filter(|uri| !uri.is_empty()), token));
         }
     }
     Ok(out)
@@ -247,6 +247,7 @@ pub(crate) fn from_element(root: &Node, p: &mut OutputParams, seen: &mut Seen) -
         match local.as_str() {
             "method" | "json-node-output-method" => {
                 let v = value.trim();
+                let v = v.strip_prefix("Q{}").unwrap_or(v);
                 let m = if v.contains(':') {
                     return Err(Error::new("SEPM0016", format!("unsupported output method {v}")));
                 } else {

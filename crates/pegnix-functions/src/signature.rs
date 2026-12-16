@@ -114,7 +114,7 @@ fn split_top_level(s: &str) -> Vec<&str> {
 }
 
 fn parse_item_type(base: &str) -> Option<ItemType> {
-    let any_name = NodeNameTest { name: None, type_name: None, union: None, nillable: false };
+    let any_name = NodeNameTest { name: None, type_name: None, ty: None, nillable: false };
     Some(match base {
         "item()" => ItemType::AnyItem,
         "node()" => ItemType::Kind(KindTest::AnyNode),

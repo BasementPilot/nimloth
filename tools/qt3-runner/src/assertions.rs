@@ -9,6 +9,27 @@ use pegnix::Node;
 /// The directory of the test set being run (for `assert-xml file=`).
 static DIRECTORY: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
+/// The serialization parameters of the query whose result is checked.
+static OUTPUT: std::sync::Mutex<Option<pegnix::OutputParams>> = std::sync::Mutex::new(None);
+
+/// Sets the serialization parameters; expressions have none.
+pub fn set_output(params: Option<pegnix::OutputParams>) {
+    if let Ok(mut p) = OUTPUT.lock() {
+        *p = params;
+    }
+}
+
+/// The serialized result of a query, or of an expression with the default
+/// parameters.
+fn serialized(result: &Sequence) -> Result<String, pegnix::Error> {
+    if let Some(params) = OUTPUT.lock().ok().and_then(|p| p.clone()) {
+        return pegnix::serialize_sequence(result.as_slice(), &params);
+    }
+    let compiled = XPath::builder().variable("result")?.compile("serialize($result)")?;
+    let value = compiled.context().variable("result", result.clone())?.evaluate()?;
+    value.first().map_or(Ok(String::new()), Item::string_value)
+}
+
 /// Sets the directory against which assertion files are resolved.
 pub fn set_directory(directory: &std::path::Path) {
     if let Ok(mut d) = DIRECTORY.lock() {
@@ -30,8 +51,12 @@ fn check(expression: &str, result: &Sequence, namespaces: &[(String, String)]) -
     let compiled = builder
         .and_then(|b| b.compile(expression))
         .map_err(|e| format!("cannot compile assertion '{expression}': {e}"))?;
-    let value = compiled
-        .context()
+    let mut context = compiled.context();
+    // Some assertions are paths from the result.
+    if let [item] = result.as_slice() {
+        context = context.item(item.clone());
+    }
+    let value = context
         .variable("result", result.clone())
         .and_then(|e| e.evaluate())
         .map_err(|e| format!("assertion '{expression}' raised {e}"))?;
@@ -43,11 +68,14 @@ fn check(expression: &str, result: &Sequence, namespaces: &[(String, String)]) -
 
 /// The nodes that the serialization of `node` parses to.
 fn untyped(node: &pegnix::Node) -> Vec<Item> {
-    let text = pegnix::serialize_node(node);
-    let text = text.split_once("?>").filter(|_| text.starts_with("<?xml ")).map_or(text.as_str(), |(_, rest)| rest);
-    let document = pegnix::Document::parse(&format!("<qt3-wrapper>{text}</qt3-wrapper>")).ok();
-    let wrapper = document.and_then(|d| d.root().children().next());
-    wrapper.map_or_else(|| vec![Item::Node(node.clone())], |w| w.children().map(Item::Node).collect())
+    parsed(&pegnix::serialize_node(node)).unwrap_or_else(|| vec![Item::Node(node.clone())])
+}
+
+/// The nodes that serialized XML parses to.
+fn parsed(text: &str) -> Option<Vec<Item>> {
+    let text = text.split_once("?>").filter(|_| text.starts_with("<?xml ")).map_or(text, |(_, rest)| rest);
+    let document = pegnix::Document::parse(&format!("<qt3-wrapper>{text}</qt3-wrapper>")).ok()?;
+    Some(document.root().children().next()?.children().map(Item::Node).collect())
 }
 
 fn describe(result: &Sequence) -> String {
@@ -126,6 +154,13 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome, namespaces: &[(String, Stri
             let result = match outcome {
                 Ok(r) => r,
                 Err(e) if e.code().local_name() == "PGNX0002" => return Verdict::Unsupported(e.to_string()),
+                // Options for the serialization can be read before.
+                Err(e) if name == "assert-serialization-error" => {
+                    let code = attr(assertion, "code").unwrap_or_default();
+                    return verdict(code == "*" || error_matches(e.code(), &code), || {
+                        format!("expected serialization error {code}, got {}", e.code().local_name())
+                    });
+                }
                 Err(e) => return Verdict::Fail(format!("unexpected error {e}")),
             };
             value_assertion(&name, assertion, &text, result, namespaces)
@@ -219,6 +254,14 @@ fn value_assertion(
                 return Verdict::Unsupported("empty assert-xml".into());
             };
             let expected: Sequence = wrapper.children().map(Item::Node).collect();
+            // Atomic values become text.
+            let result = &match result.iter().all(|i| matches!(i, Item::Node(_))) {
+                true => result.clone(),
+                false => match serialized(result).ok().and_then(|text| parsed(&text)) {
+                    Some(items) => Sequence::from_vec(items),
+                    None => return Verdict::Fail(format!("the result is no XML: {}", describe(result))),
+                },
+            };
             let ignore_ws = |s: &Sequence| -> Sequence {
                 s.iter()
                     .flat_map(|i| match i {
@@ -279,50 +322,41 @@ fn value_assertion(
                 Err(e) => Verdict::Fail(e.to_string()),
             }
         }
-        // Serialization assertions use fn:serialize with default parameters
-        // (XPath tests cannot declare output options).
         "serialization-matches" => {
             let flags = attr(assertion, "flags").unwrap_or_default();
             let compiled = XPath::builder()
-                .variable("result")
+                .variable("text")
                 .and_then(|b| b.variable("re"))
                 .and_then(|b| b.variable("flags"))
-                .and_then(|b| b.compile("matches(serialize($result), $re, $flags)"));
+                .and_then(|b| b.compile("matches($text, $re, $flags)"));
             let outcome = compiled.and_then(|c| {
                 c.context()
-                    .variable("result", result.clone())?
+                    .variable("text", serialized(result)?)?
                     .variable("re", text)?
                     .variable("flags", flags.as_str())?
                     .evaluate()
             });
             match outcome {
-                Ok(v) => verdict(matches!(v.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))]), fail),
+                Ok(v) => verdict(matches!(v.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))]), || {
+                    format!("{}; serialized {:?}", fail(), serialized(result).unwrap_or_default())
+                }),
                 Err(e) if e.code().local_name() == "PGNX0002" => Verdict::Unsupported(e.to_string()),
                 Err(e) => Verdict::Fail(format!("serialization-matches: {e}")),
             }
         }
-        "assert-serialization" | "assert-serialization-error" => {
-            let serialized = XPath::builder()
-                .variable("result")
-                .and_then(|b| b.compile("serialize($result)"))
-                .and_then(|c| c.context().variable("result", result.clone())?.evaluate());
-            match (name, serialized) {
-                ("assert-serialization", Ok(s)) => {
-                    let actual = s.first().map(|i| i.string_value().unwrap_or_default()).unwrap_or_default();
-                    verdict(actual == text, fail)
-                }
-                ("assert-serialization", Err(e)) => Verdict::Fail(format!("serialization failed: {e}")),
-                (_, Ok(_)) => {
-                    Verdict::Fail(format!("expected serialization error, got none; result {}", describe(result)))
-                }
-                (_, Err(e)) => {
-                    let code = attr(assertion, "code").unwrap_or_default();
-                    verdict(code == "*" || error_matches(e.code(), &code), || {
-                        format!("expected serialization error {code}, got {}", e.code().local_name())
-                    })
-                }
+        "assert-serialization" | "assert-serialization-error" => match (name, serialized(result)) {
+            ("assert-serialization", Ok(actual)) => {
+                verdict(actual == text, || format!("expected '{text}', got '{actual}'"))
             }
-        }
+            ("assert-serialization", Err(e)) => Verdict::Fail(format!("serialization failed: {e}")),
+            (_, Ok(_)) => Verdict::Fail(format!("expected serialization error, got none; result {}", describe(result))),
+            (_, Err(e)) => {
+                let code = attr(assertion, "code").unwrap_or_default();
+                verdict(code == "*" || error_matches(e.code(), &code), || {
+                    format!("expected serialization error {code}, got {}", e.code().local_name())
+                })
+            }
+        },
         other => Verdict::Unsupported(format!("unknown assertion {other}")),
     }
 }

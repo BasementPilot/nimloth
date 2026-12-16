@@ -24,7 +24,7 @@ use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{AtomicValue, Error, ErrorCategory, Item, Node, QName, Result, Sequence, WorkBudget};
 use pegnix_xpath::{Focus, Host, ProgramContext};
 
-use crate::home::{HomeCell, Nested};
+use crate::home::HomeCell;
 use crate::ir::*;
 use crate::loader::is_limit;
 use crate::output::OutputChange;
@@ -188,7 +188,11 @@ impl Host for Runtime {
 
     fn transformer(&self, given: Option<Arc<dyn Transformer>>) -> Option<Arc<dyn Transformer>> {
         let own = || Arc::clone(&self.transformer) as Arc<dyn Transformer>;
-        Some(Arc::new(Nested { inner: given.unwrap_or_else(own) }))
+        Some(given.unwrap_or_else(own))
+    }
+
+    fn export(&self, value: Sequence) -> Result<Sequence> {
+        Runtime::export(self, value)
     }
 
     fn begin_call(&self) -> Rc<dyn Any> {

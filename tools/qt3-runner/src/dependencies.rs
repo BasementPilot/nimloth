@@ -1,4 +1,4 @@
-//! Deciding whether a test applies to Pegnix's XPath 3.1 configuration.
+//! Deciding whether a test applies to Pegnix, for XPath 3.1 or XQuery 3.1.
 
 use pegnix::Node;
 
@@ -8,14 +8,8 @@ use crate::catalog::{attr, children};
 pub type Reason = String;
 
 /// Optional features Pegnix does not provide (QT3 feature names).
-const UNSUPPORTED_FEATURES: &[&str] = &[
-    "staticTyping",
-    "xpath-1.0-compatibility",
-    "fn-load-xquery-module",
-    "infoset-dtd",
-    "remote_http",
-    "olderSchemaVersion",
-];
+const UNSUPPORTED_FEATURES: &[&str] =
+    &["staticTyping", "xpath-1.0-compatibility", "infoset-dtd", "remote_http", "olderSchemaVersion"];
 
 /// Features Pegnix provides when an expression is compiled with a schema.
 /// Without one it behaves as a processor that is not schema-aware, so both
@@ -31,17 +25,21 @@ pub fn schema_awareness(node: &Node) -> Option<bool> {
         .last()
 }
 
-/// Checks the dependencies of a test case or test set.
-pub fn check(node: &Node) -> Result<(), Reason> {
+/// Checks the dependencies of a test case or test set. `xquery` is whether
+/// the tests are run as queries.
+pub fn check(node: &Node, xquery: bool) -> Result<(), Reason> {
     for dep in children(node, "dependency") {
         let kind = attr(&dep, "type").unwrap_or_default();
         let value = attr(&dep, "value").unwrap_or_default();
         let satisfied = attr(&dep, "satisfied").is_none_or(|s| s != "false");
         let supported = match kind.as_str() {
+            "spec" if xquery => value.split_whitespace().any(query_applies),
             "spec" => value.split_whitespace().any(spec_applies),
+            // XQuery has no namespace axis (§3.3.2.1).
+            "feature" if value == "namespace-axis" => !xquery,
             "feature" if SCHEMA_FEATURES.contains(&value.as_str()) => satisfied,
             "feature" => !UNSUPPORTED_FEATURES.contains(&value.as_str()),
-            "xml-version" => value.split_whitespace().any(|v| v.starts_with("1.0")),
+            "xml-version" => value.split_whitespace().any(|v| matches!(v, "1.0" | "1.0:5+")),
             "xsd-version" => value == "1.1",
             "language" => matches!(value.as_str(), "de" | "en" | "es" | "fr" | "it"),
             "default-language" => value.starts_with("en"),
@@ -62,6 +60,11 @@ pub fn check(node: &Node) -> Result<(), Reason> {
         }
     }
     Ok(())
+}
+
+/// Whether a `spec` token covers XQuery 3.1.
+fn query_applies(token: &str) -> bool {
+    matches!(token, "XQ31" | "XQ31+" | "XQ30+" | "XQ10+")
 }
 
 /// Whether a `spec` token covers XPath 3.1.

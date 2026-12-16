@@ -3,7 +3,7 @@
 
 use pegnix_xdm::chars::is_xml_char;
 use pegnix_xdm::node::Axis;
-use pegnix_xdm::{Error, Node, NodeKind, Result, WorkBudget};
+use pegnix_xdm::{Error, Node, NodeKind, Result, WorkBudget, namespaces};
 
 use crate::output::{OutputParams, node_markup};
 
@@ -249,13 +249,16 @@ fn write_adaptive_atomic(a: &pegnix_xdm::AtomicValue, params: Option<&OutputPara
         AtomicValue::Boolean(b) => out.push_str(if *b { "true()" } else { "false()" }),
         AtomicValue::Integer(..) | AtomicValue::Decimal(_) => out.push_str(&a.string_value()),
         AtomicValue::Double(d) if d.is_finite() => {
-            // Doubles always carry an exponent so they read back as doubles.
-            let s = a.string_value();
-            out.push_str(&s);
-            if !s.contains('E') {
-                out.push_str("e0");
+            // As fn:format-number with the picture "0.0##…e0".
+            let s = format!("{d:e}");
+            match s.split_once('e') {
+                Some((digits, exponent)) if !digits.contains('.') => {
+                    out.push_str(&format!("{digits}.0e{exponent}"));
+                }
+                _ => out.push_str(&s),
             }
         }
+        AtomicValue::Double(_) => out.push_str(&a.string_value()),
         AtomicValue::QName(q) => {
             out.push_str("Q{");
             out.push_str(q.namespace().unwrap_or(""));
@@ -263,7 +266,7 @@ fn write_adaptive_atomic(a: &pegnix_xdm::AtomicValue, params: Option<&OutputPara
             out.push_str(q.local_name());
         }
         other => {
-            let t: AtomicType = other.atomic_type();
+            let t: AtomicType = other.atomic_type().primitive();
             text(&format!("xs:{}(\"{}\")", t.local_name(), other.string_value()), out);
         }
     }
@@ -305,7 +308,21 @@ fn write_adaptive<'a>(
             }
         }
         Item::Function(f) => match f.name() {
-            Some(name) => out.push_str(&format!("{}#{}", name.eqname(), f.arity())),
+            Some(name) => {
+                // The conventional prefixes of §10.
+                let prefix = match name.namespace() {
+                    Some(namespaces::FN) => Some("fn"),
+                    Some(namespaces::MATH) => Some("math"),
+                    Some(namespaces::MAP) => Some("map"),
+                    Some(namespaces::ARRAY) => Some("array"),
+                    Some(namespaces::XS) => Some("xs"),
+                    _ => None,
+                };
+                match prefix {
+                    Some(prefix) => out.push_str(&format!("{prefix}:{}#{}", name.local_name(), f.arity())),
+                    None => out.push_str(&format!("{}#{}", name.eqname(), f.arity())),
+                }
+            }
             None => out.push_str(&format!("(anonymous-function)#{}", f.arity())),
         },
     }

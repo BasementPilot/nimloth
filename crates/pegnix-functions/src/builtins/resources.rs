@@ -9,7 +9,7 @@ use pegnix_xml::ParseOptions;
 use super::Registrar;
 use super::util::{opt_string, string_arg};
 use crate::context::FunctionContext;
-use crate::resources::decode_text;
+use crate::resources::{decode_any, decode_text};
 
 pub(super) fn register(r: &mut Registrar<'_>) {
     r.add_context("doc", &["xs:string?"], "document-node()?", |ctx, a| match opt_string(&a[0]) {
@@ -91,6 +91,10 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
 
 /// The decoded text of a resource (F&O 3.1 §14.8.1).
 fn text_resource(ctx: &dyn FunctionContext, href: &str, encoding: Option<&str>) -> Result<String> {
+    decode_text(&text_bytes(ctx, href)?, encoding)
+}
+
+fn text_bytes(ctx: &dyn FunctionContext, href: &str) -> Result<Vec<u8>> {
     if href.contains('#') {
         return Err(Error::new("FOUT1170", format!("'{href}' contains a fragment identifier")));
     }
@@ -102,7 +106,7 @@ fn text_resource(ctx: &dyn FunctionContext, href: &str, encoding: Option<&str>) 
         .ok_or_else(not_found)?
         .map_err(|e| Error::new("FOUT1170", e))?;
     ctx.budget().spend_text(bytes.len())?;
-    decode_text(&bytes, encoding)
+    Ok(bytes)
 }
 
 fn fn_unparsed_text(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
@@ -201,7 +205,8 @@ fn fn_json_doc(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
     let Some(href) = opt_string(&a[0]) else {
         return Ok(Sequence::empty());
     };
-    let text = text_resource(ctx, &href, None)?;
+    // The parser decides about characters that XML does not have.
+    let text = decode_any(&text_bytes(ctx, &href)?, None)?;
     let mut args = vec![Sequence::from(text.as_str())];
     if let Some(options) = a.get(1) {
         args.push(options.clone());

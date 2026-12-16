@@ -26,7 +26,7 @@ impl Parser<'_> {
         match tok {
             Tok::Name(local) => {
                 let ns = match kind {
-                    NameKind::Element => self.context.default_element_namespace(),
+                    NameKind::Element => self.default_element_namespace(),
                     NameKind::Function => self.context.default_function_namespace(),
                     NameKind::None => None,
                 };
@@ -46,7 +46,21 @@ impl Parser<'_> {
         }
     }
 
+    /// The default namespace for elements and types.
+    pub(super) fn default_element_namespace(&self) -> Option<&str> {
+        match self.declared.iter().rev().find(|(prefix, _)| prefix.is_none()) {
+            Some((_, uri)) => Some(&**uri).filter(|u| !u.is_empty()),
+            None => self.context.default_element_namespace(),
+        }
+    }
+
     pub(super) fn resolve_prefix(&self, prefix: &str, span: Span) -> Result<String> {
+        if let Some((_, uri)) = self.declared.iter().rev().find(|(p, _)| p.as_deref() == Some(prefix)) {
+            return Ok(uri.to_string());
+        }
+        if self.lenient > 0 && self.context.resolve_prefix(prefix).is_none() {
+            return Ok("urn:pegnix:declared-later".to_owned());
+        }
         self.context.resolve_prefix(prefix).map(str::to_owned).ok_or_else(|| {
             Error::new("XPST0081", format!("namespace prefix '{prefix}' is not declared")).with_span(span)
         })

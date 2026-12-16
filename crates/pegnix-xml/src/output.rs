@@ -512,7 +512,7 @@ fn is_document_entity(items: &[Item]) -> bool {
 
 /// The boolean attributes of HTML 4.01 and HTML5, which are minimized when
 /// the value equals the name (§7.2).
-const HTML_BOOLEAN: [&str; 27] = [
+const HTML_BOOLEAN: [&str; 30] = [
     "allowfullscreen",
     "async",
     "autofocus",
@@ -540,6 +540,9 @@ const HTML_BOOLEAN: [&str; 27] = [
     "readonly",
     "required",
     "reversed",
+    "scoped",
+    "seamless",
+    "selected",
 ];
 
 /// Phrasing (inline) elements: whitespace must not be added next to them
@@ -622,6 +625,9 @@ struct Writer<'a> {
     /// are written with references, although these mean nothing there.
     lenient: bool,
     doctype_written: bool,
+    /// The depth of the open `script` or `style` element of HTML: nothing in
+    /// it is escaped (§7.2).
+    raw_from: Option<usize>,
     cdata: HashSet<(Option<String>, String)>,
     suppress: HashSet<(Option<String>, String)>,
     /// The namespaces that prefixes were bound to on the open elements, and
@@ -660,6 +666,7 @@ impl<'a> Writer<'a> {
             max_char: params.max_char().unwrap_or(0x10FFFF),
             lenient: false,
             doctype_written: false,
+            raw_from: None,
             cdata: params.cdata_section_elements.iter().map(key).collect(),
             suppress: params.suppress_indentation.iter().map(key).collect(),
             bindings: HashMap::new(),
@@ -994,16 +1001,32 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Names of HTML are the same in upper and lower case (§7.4.3).
+    fn suppresses_indentation(&self, node: &Node) -> bool {
+        let Some(name) = node.name().filter(|_| !self.suppress.is_empty()) else { return false };
+        if self.suppress.contains(&key(name)) {
+            return true;
+        }
+        let known = self.is_html_element(node) || name.namespace().is_some_and(is_unprefixed_namespace);
+        self.params.method == Method::Html
+            && known
+            && self.suppress.iter().any(|(namespace, local)| {
+                namespace.as_deref() == name.namespace() && local.eq_ignore_ascii_case(name.local_name())
+            })
+    }
+
     /// Whether an element's children may be indented: no non-whitespace
     /// text, and not listed in suppress-indentation.
     fn indentable(&self, node: &Node, children: &[Node]) -> bool {
-        if !self.params.indent || node.name().is_some_and(|n| self.suppress.contains(&key(n))) {
+        if !self.params.indent || self.suppresses_indentation(node) {
             return false;
         }
         if self.html_like() {
-            let inline = |n: &Node| {
-                n.kind() == NodeKind::Element
-                    && n.name().is_some_and(|q| HTML_INLINE.contains(&q.local_name().to_ascii_lowercase().as_str()))
+            let inline = |n: &Node| match n.kind() {
+                NodeKind::Element => {
+                    n.name().is_some_and(|q| HTML_INLINE.contains(&q.local_name().to_ascii_lowercase().as_str()))
+                }
+                kind => kind == NodeKind::ProcessingInstruction,
             };
             let formatted = node.name().is_some_and(|n| {
                 matches!(
@@ -1032,6 +1055,9 @@ impl<'a> Writer<'a> {
             }
             let (node, depth, preserve) = match step {
                 Step::Close(name, depth, indented) => {
+                    if self.raw_from == Some(depth) {
+                        self.raw_from = None;
+                    }
                     if indented {
                         self.newline(depth, out);
                     }
@@ -1062,12 +1088,6 @@ impl<'a> Writer<'a> {
                 NodeKind::Text => {
                     let parent_name = node.parent().and_then(|p| p.name().cloned());
                     let cdata = parent_name.as_ref().is_some_and(|n| self.cdata.contains(&key(n)));
-                    let raw = self.html_like()
-                        && self.params.method == Method::Html
-                        && node.parent().is_some_and(|p| self.is_html_element(&p))
-                        && parent_name.as_ref().is_some_and(|n| {
-                            matches!(n.local_name().to_ascii_lowercase().as_str(), "script" | "style")
-                        });
                     let text = node.string_value();
                     // cdata-section-elements applies to HTML only in XML
                     // islands, i.e. outside HTML elements (§7.4.4).
@@ -1075,7 +1095,7 @@ impl<'a> Writer<'a> {
                         self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));
                     if cdata && self.params.method != Method::Text && !in_html {
                         self.cdata_text(&text, out)?;
-                    } else if raw {
+                    } else if self.raw_from.is_some() {
                         self.raw_text(&text, out)?;
                     } else {
                         self.text(&text, out)?;
@@ -1123,7 +1143,9 @@ impl<'a> Writer<'a> {
                 continue;
             }
             out.push_str("=\"");
-            if html && self.params.escape_uri_attributes && is_uri_attribute(element, &lower) {
+            if self.raw_from.is_some() {
+                self.raw_text(&value, out)?;
+            } else if html && self.params.escape_uri_attributes && is_uri_attribute(element, &lower) {
                 let value = self.params.normalize_nfc.map_or_else(|| value.clone(), |f| f(&value));
                 // URI escaping takes the place of mapping and normalization.
                 self.escaped_value(&escape_uri(&value), out)?;
@@ -1179,7 +1201,7 @@ impl<'a> Writer<'a> {
             Some("preserve") => true,
             Some("default") => false,
             _ => preserve,
-        } || node.name().is_some_and(|n| self.suppress.contains(&key(n)));
+        } || self.suppresses_indentation(node);
         if children.is_empty() && !meta {
             if html && self.is_void(&local) {
                 out.push_str(if self.params.method == Method::Html { ">" } else { " />" });
@@ -1193,6 +1215,13 @@ impl<'a> Writer<'a> {
             return Ok(());
         }
         out.push('>');
+        if self.raw_from.is_none()
+            && html
+            && self.params.method == Method::Html
+            && matches!(local.as_str(), "script" | "style")
+        {
+            self.raw_from = Some(depth);
+        }
         let indented = !preserve && self.indentable(node, &children);
         if indented {
             children.retain(|c| c.kind() != NodeKind::Text);

@@ -194,7 +194,8 @@ fn index(array: &XdmArray, position: i128) -> Result<usize> {
 }
 
 fn subarray(array: &XdmArray, start: i128, length: i128) -> Result<Sequence> {
-    if length < 0 {
+    // Without a length, only the start can be wrong.
+    if length < 0 && start <= array.len() as i128 + 1 {
         return Err(Error::new("FOAY0002", "array:subarray length must not be negative"));
     }
     if start < 1 || start > array.len() as i128 + 1 {

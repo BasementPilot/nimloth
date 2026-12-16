@@ -8,7 +8,7 @@ mod context;
 mod datetime;
 mod error;
 mod format;
-mod hof;
+pub(crate) mod hof;
 pub(crate) mod json;
 mod maps;
 mod math;
@@ -138,13 +138,6 @@ impl Registrar<'_> {
     pub(crate) fn add_context(&mut self, local: &str, params: &[&str], result: &str, f: NativeFunction) {
         if let Some(sig) = self.build(local, params, result) {
             self.insert(FunctionDefinition::new(sig, f).context_dependent());
-        }
-    }
-
-    /// Registers an optional function that always reports its absence.
-    pub(crate) fn add_unavailable(&mut self, local: &str, params: &[&str], result: &str, f: NativeFunction) {
-        if let Some(sig) = self.build(local, params, result) {
-            self.insert(FunctionDefinition::new(sig, f).unavailable());
         }
     }
 

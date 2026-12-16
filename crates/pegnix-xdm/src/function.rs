@@ -2,11 +2,10 @@
 
 use std::any::Any;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::atomic::{AtomicType, AtomicValue, compare};
+use crate::atomic::{AtomicValue, compare};
 use crate::item::Item;
 use crate::qname::QName;
 use crate::sequence::Sequence;
@@ -48,14 +47,7 @@ pub fn drop_items(items: Vec<Item>) {
                     }
                 }
             }
-            Item::Map(mut map) => {
-                if let Some(data) = Arc::get_mut(&mut map.0) {
-                    data.index.clear();
-                    for (_, mut value) in data.entries.drain(..) {
-                        pending.extend(value.take_items());
-                    }
-                }
-            }
+            Item::Map(mut map) => pending.extend(map.take_items()),
             Item::Function(mut function) => {
                 if let Some(f) = Arc::get_mut(&mut function) {
                     pending.extend(f.detach_items());
@@ -78,57 +70,8 @@ impl Drop for XdmArray {
     }
 }
 
-impl Drop for XdmMap {
-    fn drop(&mut self) {
-        if let Some(data) = Arc::get_mut(&mut self.0) {
-            data.index.clear();
-            let mut items = Vec::new();
-            for (_, mut value) in data.entries.drain(..) {
-                items.extend(value.take_items());
-            }
-            drop_items(items);
-        }
-    }
-}
-
-/// The key used to index map entries: equal under `op:same-key` implies
-/// equal keys (but not vice versa).
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum KeyHash {
-    Number(u32),
-    Text(String),
-    Other(String),
-}
-
-fn key_hash(v: &AtomicValue) -> KeyHash {
-    if let Some(f) = v.to_f64() {
-        let f = if f.is_nan() {
-            f64::NAN
-        } else if f == 0.0 {
-            0.0
-        } else {
-            f
-        };
-        // Numeric equality may promote to xs:float, so f32 buckets.
-        return KeyHash::Number((f as f32).to_bits());
-    }
-    match v.plain() {
-        AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => {
-            KeyHash::Text(s.to_string())
-        }
-        AtomicValue::DateTime(d, t) => {
-            let family = if *t == AtomicType::DateTimeStamp { AtomicType::DateTime } else { *t };
-            KeyHash::Other(format!("{}:{}:{}", family.local_name(), d.timezone().is_some(), d.timeline(0)))
-        }
-        AtomicValue::Duration(d, _) => KeyHash::Other(format!("duration:{}:{}", d.months(), d.seconds())),
-        AtomicValue::QName(q) => KeyHash::Other(q.eqname()),
-        AtomicValue::Notation(q) => KeyHash::Other(format!("NOTATION:{}", q.eqname())),
-        other => KeyHash::Other(format!("{}:{}", other.atomic_type().primitive().local_name(), other.string_value())),
-    }
-}
-
 /// The exact mathematical value of a finite numeric value.
-fn exact_numeric(v: &AtomicValue) -> Option<crate::Decimal> {
+pub(crate) fn exact_numeric(v: &AtomicValue) -> Option<crate::Decimal> {
     match v {
         AtomicValue::Integer(i, _) => crate::Decimal::from_integer(i),
         AtomicValue::Decimal(d) => Some(d.clone()),
@@ -145,14 +88,18 @@ fn exact_numeric(v: &AtomicValue) -> Option<crate::Decimal> {
 /// values with and without timezone are never the same key.
 pub fn same_key(a: &AtomicValue, b: &AtomicValue) -> bool {
     let (a, b) = (a.plain(), b.plain());
+    if let (AtomicValue::Integer(x, _), AtomicValue::Integer(y, _)) = (a, b) {
+        return x == y;
+    }
     if a.is_numeric() && b.is_numeric() {
         if a.is_nan() || b.is_nan() {
             return a.is_nan() && b.is_nan();
         }
         return match (exact_numeric(a), exact_numeric(b)) {
             (Some(x), Some(y)) => x == y,
-            // Infinities.
-            _ => a.to_f64() == b.to_f64(),
+            (None, None) => a.to_f64() == b.to_f64(),
+            // An infinity.
+            _ => false,
         };
     }
     if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
@@ -163,98 +110,6 @@ pub fn same_key(a: &AtomicValue, b: &AtomicValue) -> bool {
             x.timezone().is_some() == y.timezone().is_some() && matches!(compare(a, b, 0), Ok(Some(Ordering::Equal)))
         }
         _ => matches!(compare(a, b, 0), Ok(Some(Ordering::Equal))),
-    }
-}
-
-#[derive(Clone, Default)]
-struct MapData {
-    entries: Vec<(AtomicValue, Sequence)>,
-    index: HashMap<KeyHash, Vec<usize>>,
-}
-
-/// An immutable map (XDM §2.8.2). Entries keep insertion order, which makes
-/// iteration deterministic (the specification leaves it
-/// implementation-dependent).
-#[derive(Clone, Default)]
-pub struct XdmMap(Arc<MapData>);
-
-impl XdmMap {
-    /// The empty map.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn position(&self, key: &AtomicValue) -> Option<usize> {
-        self.0.index.get(&key_hash(key))?.iter().copied().find(|&i| same_key(&self.0.entries[i].0, key))
-    }
-
-    /// The value for `key`.
-    pub fn get(&self, key: &AtomicValue) -> Option<&Sequence> {
-        self.position(key).map(|i| &self.0.entries[i].1)
-    }
-
-    /// Whether `key` is present.
-    pub fn contains(&self, key: &AtomicValue) -> bool {
-        self.position(key).is_some()
-    }
-
-    /// The number of entries.
-    pub fn len(&self) -> usize {
-        self.0.entries.len()
-    }
-
-    /// Whether the map is empty.
-    pub fn is_empty(&self) -> bool {
-        self.0.entries.is_empty()
-    }
-
-    /// The entries in insertion order.
-    pub fn entries(&self) -> impl Iterator<Item = (&AtomicValue, &Sequence)> {
-        self.0.entries.iter().map(|(k, v)| (k, v))
-    }
-
-    /// Adds or replaces an entry in place (copy-on-write).
-    pub fn insert(&mut self, key: AtomicValue, value: Sequence) {
-        let existing = self.position(&key);
-        let data = Arc::make_mut(&mut self.0);
-        match existing {
-            Some(i) => data.entries[i] = (key, value),
-            None => {
-                data.index.entry(key_hash(&key)).or_default().push(data.entries.len());
-                data.entries.push((key, value));
-            }
-        }
-    }
-
-    /// Adds an entry that must not exist yet; returns `false` (and leaves
-    /// the map unchanged) for a duplicate key.
-    pub fn insert_new(&mut self, key: AtomicValue, value: Sequence) -> bool {
-        if self.contains(&key) {
-            return false;
-        }
-        self.insert(key, value);
-        true
-    }
-
-    /// A copy without the given keys.
-    pub fn without(&self, keys: &[AtomicValue]) -> XdmMap {
-        let mut removed = XdmMap::new();
-        for key in keys {
-            removed.insert(key.clone(), Sequence::empty());
-        }
-        let mut out = XdmMap::new();
-        for (k, v) in self.entries() {
-            if !removed.contains(k) {
-                out.insert(k.clone(), v.clone());
-            }
-        }
-        out
-    }
-}
-
-impl fmt::Debug for XdmMap {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.entries()).finish()
     }
 }
 
@@ -298,7 +153,7 @@ impl fmt::Debug for XdmArray {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atomic::cast_from_str;
+    use crate::atomic::{AtomicType, cast_from_str};
 
     #[test]
     fn same_key_semantics() {
@@ -317,18 +172,5 @@ mod tests {
         assert!(!same_key(&with, &without));
         let other_tz = cast_from_str("2000-01-01T01:00:00+01:00", AtomicType::DateTime).unwrap();
         assert!(same_key(&with, &other_tz));
-    }
-
-    #[test]
-    fn maps() {
-        let mut m = XdmMap::new();
-        assert!(m.insert_new(AtomicValue::integer(1), Sequence::from("one")));
-        assert!(!m.insert_new(AtomicValue::Double(1.0), Sequence::from("uno")));
-        let snapshot = m.clone();
-        m.insert(AtomicValue::string("k"), Sequence::from(2));
-        assert_eq!(snapshot.len(), 1);
-        assert_eq!(m.len(), 2);
-        assert!(m.get(&AtomicValue::Decimal(crate::Decimal::from_parts(1, 0))).is_some());
-        assert_eq!(m.without(&[AtomicValue::integer(1)]).len(), 1);
     }
 }

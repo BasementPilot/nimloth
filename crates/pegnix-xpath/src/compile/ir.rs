@@ -74,6 +74,8 @@ pub(crate) struct InlineFunctionDef {
 
 #[derive(Debug)]
 pub(crate) enum IrKind {
+    /// An expression of XQuery.
+    Query(Box<super::query::QueryIr>),
     /// A reference to a focus-dependent built-in function: the focus is
     /// captured when the reference is evaluated.
     FocusFunctionRef {
@@ -204,6 +206,7 @@ impl Ir {
             Const(_) | LocalVar { .. } | ExternalVar { .. } | ContextItem | Root | FocusFunctionRef { .. } => {
                 Vec::new()
             }
+            Query(query) => query.children(),
             // The function body runs in its own frame and focus; only the
             // captured expressions belong to this frame.
             InlineFunction { captures, .. } => captures.iter().map(|(ir, _)| ir).collect(),

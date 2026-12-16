@@ -1,0 +1,327 @@
+//! Running queries: variables, functions and the context item.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use pegnix_functions::{FunctionContext, HostClosure, ModuleLoader, convert_argument};
+use pegnix_xdm::node::construct::XQUERY;
+use pegnix_xdm::types::SequenceType;
+use pegnix_xdm::{AtomicValue, Error, Item, Node, QName, Result, SchemaComponents, Sequence, WorkBudget};
+use pegnix_xpath::ast::query::ValidationMode;
+use pegnix_xpath::{Focus, Host, ProgramContext};
+use pegnix_xsd::{NodeValidation, Schema, ValidationCodes};
+
+use crate::function::ModuleFunction;
+use crate::home::HomeCell;
+use crate::options::is_limit;
+use crate::program::{Code, Global, Program, Reference, locate};
+
+/// The state of a value that is computed when it is needed.
+#[derive(Clone)]
+enum Lazy<T> {
+    New,
+    /// It is being computed.
+    Busy,
+    Done(T),
+}
+
+/// The state of a query.
+pub(crate) struct Runtime {
+    pub program: Arc<Program>,
+    pub xpath: ProgramContext,
+    /// The values for external variables.
+    pub variables: HashMap<QName, Sequence>,
+    /// The context item that the host gives.
+    pub given_item: Option<Item>,
+    /// For `fn:load-xquery-module` with the same modules and schemas.
+    pub loader: Arc<ModuleFunction>,
+    globals: RefCell<Vec<Lazy<Sequence>>>,
+    context_item: RefCell<Lazy<Option<Item>>>,
+    /// Whether a global variable has no value because of an error.
+    failed: Cell<bool>,
+    /// For functions that leave the query.
+    pub home: HomeCell,
+}
+
+impl Host for Runtime {
+    fn state(self: Rc<Self>) -> Rc<dyn Any> {
+        self
+    }
+
+    fn module_loader(&self, given: Option<Arc<dyn ModuleLoader>>) -> Option<Arc<dyn ModuleLoader>> {
+        Some(given.unwrap_or_else(|| Arc::clone(&self.loader) as Arc<dyn ModuleLoader>))
+    }
+
+    fn export(&self, value: Sequence) -> Result<Sequence> {
+        Runtime::export(self, value)
+    }
+
+    fn has_failed(&self) -> bool {
+        self.failed.get()
+    }
+
+    /// §3.21
+    fn validate(&self, node: &Node, how: &ValidationMode, schema: Option<&Arc<dyn SchemaComponents>>) -> Result<Node> {
+        let how = match how {
+            ValidationMode::Strict => NodeValidation::Strict,
+            ValidationMode::Lax => NodeValidation::Lax,
+            ValidationMode::Type(ty) => NodeValidation::Type(Arc::clone(ty)),
+        };
+        let codes = ValidationCodes {
+            invalid: "XQDY0027",
+            undeclared: "XQDY0084",
+            typed_root: false,
+            document: "XQDY0061",
+            ids: "XQDY0027",
+        };
+        let schema = match schema.and_then(|components| self.program.schema(components)) {
+            Some(schema) => schema.clone(),
+            None => Schema::builder().build()?,
+        };
+        schema.validate_node(node, &how, &codes, &XQUERY, self.budget())
+    }
+}
+
+/// What is needed to run a query.
+pub(crate) struct Setup {
+    pub program: Arc<Program>,
+    pub xpath: ProgramContext,
+    pub variables: HashMap<QName, Sequence>,
+    pub context_item: Option<Item>,
+    pub loader: Arc<ModuleFunction>,
+}
+
+impl Runtime {
+    pub fn new(setup: Setup) -> Rc<Self> {
+        let globals = vec![Lazy::New; setup.program.globals.len()];
+        Rc::new(Self {
+            program: setup.program,
+            xpath: setup.xpath,
+            variables: setup.variables,
+            given_item: setup.context_item,
+            loader: setup.loader,
+            globals: RefCell::new(globals),
+            context_item: RefCell::new(Lazy::New),
+            failed: Cell::new(false),
+            home: HomeCell::new(),
+        })
+    }
+
+    pub fn budget(&self) -> &WorkBudget {
+        &self.xpath.budget
+    }
+
+    fn check_stack(&self) -> Result<()> {
+        if self.xpath.guard.exhausted() {
+            return Err(Error::dynamic_limit("functions call each other too deeply"));
+        }
+        Ok(())
+    }
+
+    /// Checks the values that the host gives: also those that the query does
+    /// not use must have the declared types.
+    pub fn check_given(self: &Rc<Self>) -> Result<()> {
+        for global in self.program.globals.iter().filter(|g| g.external) {
+            self.given(global)?;
+        }
+        let declaration = &self.program.context_item;
+        if self.given_item.is_some() && (declaration.value.is_none() || declaration.external) {
+            self.item()?;
+        }
+        Ok(())
+    }
+
+    /// The value that the host gives for a variable. Untyped values are
+    /// converted to its type, as they are in calls of functions.
+    fn given(&self, global: &Global) -> Result<Option<Sequence>> {
+        let Some(value) = self.variables.get(&global.name).filter(|_| global.external) else { return Ok(None) };
+        let Some(ty) = &global.ty else { return Ok(Some(value.clone())) };
+        let wrong = |why: &str| {
+            let message = format!("the value of ${} is not of its type {ty}{why}", global.name);
+            locate(Error::new("XPTY0004", message).with_span(global.span), &global.source)
+        };
+        let is_untyped = |item: &Item| matches!(item, Item::Atomic(AtomicValue::UntypedAtomic(_)));
+        if !value.is_empty() && value.iter().all(is_untyped) {
+            let converted = convert_argument(value.clone(), ty, &self.xpath.limits, self.budget());
+            return converted
+                .map(Some)
+                .map_err(|e| if is_limit(&e) { e } else { wrong(&format!(": {}", e.message())) });
+        }
+        match ty.matches_within(value, self.budget())? {
+            true => Ok(Some(value.clone())),
+            false => Err(wrong("")),
+        }
+    }
+
+    /// The value of the query itself.
+    pub fn body(self: &Rc<Self>) -> Result<Sequence> {
+        let program = Arc::clone(&self.program);
+        let Some(body) = &program.body else { return Ok(Sequence::empty()) };
+        let focus = self.item()?.map(Focus::on);
+        self.eval(body, focus.as_ref(), &[])
+    }
+
+    fn eval(self: &Rc<Self>, code: &Code, focus: Option<&Focus>, args: &[Sequence]) -> Result<Sequence> {
+        let host: Rc<dyn Host> = Rc::clone(self) as Rc<dyn Host>;
+        let initial = focus.map(|f| &f.item);
+        code.expression.evaluate_hosted(&self.xpath, &host, focus, initial, &|index| match code.variables.get(index) {
+            Some(Reference::Parameter(index)) => Ok(args.get(*index).cloned().unwrap_or_default()),
+            Some(Reference::Global(index)) => self.global(*index),
+            None => Ok(Sequence::empty()),
+        })
+    }
+
+    /// Calls a function with converted arguments.
+    pub fn call(self: &Rc<Self>, index: usize, args: &[Sequence]) -> Result<Sequence> {
+        self.check_stack()?;
+        self.budget().spend(1)?;
+        let program = Arc::clone(&self.program);
+        let Some(function) = program.functions.get(index) else { return Ok(Sequence::empty()) };
+        let value = self.eval(&function.body, None, args)?;
+        let Some(ty) = &function.result else { return Ok(value) };
+        convert_argument(value, ty, &self.xpath.limits, self.budget()).map_err(|e| {
+            if !e.is("XPTY0004") {
+                return e;
+            }
+            Error::new("XPTY0004", format!("the result of {}: {}", function.name, e.message()))
+        })
+    }
+
+    /// The value of a global variable. If it has none, the query fails for
+    /// good: `try` around a reference does not catch errors in the
+    /// declaration (§3.17).
+    pub fn global(self: &Rc<Self>, index: usize) -> Result<Sequence> {
+        let state = self.globals.borrow().get(index).cloned();
+        match state {
+            Some(Lazy::Done(value)) => return Ok(value),
+            Some(Lazy::New) => {}
+            Some(Lazy::Busy) | None => {
+                let name = self.program.globals.get(index).map(|g| g.name.to_string()).unwrap_or_default();
+                self.failed.set(true);
+                return Err(Error::new("XQDY0054", format!("the value of ${name} depends on itself")));
+            }
+        }
+        if let Some(value) = self.home.get().and_then(|home| home.global(index)) {
+            self.set_global(index, Lazy::Done(value.clone()));
+            return Ok(value);
+        }
+        self.set_global(index, Lazy::Busy);
+        let value = self.compute_global(index);
+        match &value {
+            Ok(value) => {
+                self.set_global(index, Lazy::Done(value.clone()));
+                if let Some(home) = self.home.get() {
+                    home.remember(index, value);
+                }
+            }
+            Err(_) => {
+                self.failed.set(true);
+                self.set_global(index, Lazy::New);
+            }
+        }
+        value
+    }
+
+    fn set_global(&self, index: usize, state: Lazy<Sequence>) {
+        if let Some(place) = self.globals.borrow_mut().get_mut(index) {
+            *place = state;
+        }
+    }
+
+    /// The values of the variables that are known so far.
+    pub fn known_globals(&self) -> Vec<(usize, Sequence)> {
+        let globals = self.globals.borrow();
+        let known = globals.iter().enumerate().filter_map(|(index, state)| match state {
+            Lazy::Done(value) => Some((index, value.clone())),
+            _ => None,
+        });
+        known.collect()
+    }
+
+    #[inline(never)]
+    fn compute_global(self: &Rc<Self>, index: usize) -> Result<Sequence> {
+        self.check_stack()?;
+        let program = Arc::clone(&self.program);
+        let Some(global) = program.globals.get(index) else { return Ok(Sequence::empty()) };
+        let place = |e: Error| locate(e.with_span(global.span), &global.source);
+        let value = match (self.given(global)?, &global.value) {
+            (Some(value), _) => return Ok(value),
+            (None, Some(code)) => {
+                // While the context item is being computed there is none.
+                let is_busy = matches!(*self.context_item.borrow(), Lazy::Busy);
+                let focus = if is_busy { None } else { self.item()?.map(Focus::on) };
+                self.eval(code, focus.as_ref(), &[]).map_err(|e| match is_busy && e.is("XPDY0002") {
+                    true => Error::new("XQDY0054", "the context item depends on itself").with_cause(e),
+                    false => e,
+                })?
+            }
+            (None, None) => {
+                let message = format!("there is no value for the external variable ${}", global.name);
+                return Err(place(Error::new("XPDY0002", message)));
+            }
+        };
+        match &global.ty {
+            Some(ty) if !ty.matches_within(&value, self.budget())? => {
+                let message = format!("the value of ${} is not of its type {ty}", global.name);
+                Err(place(Error::new("XPTY0004", message)))
+            }
+            _ => Ok(value),
+        }
+    }
+
+    /// The context item for the query and its variables (§4.17).
+    pub fn item(self: &Rc<Self>) -> Result<Option<Item>> {
+        let state = self.context_item.borrow().clone();
+        match state {
+            Lazy::Done(item) => return Ok(item),
+            Lazy::New => {}
+            Lazy::Busy => return Err(Error::new("XQDY0054", "the context item depends on itself")),
+        }
+        self.context_item.replace(Lazy::Busy);
+        let item = self.compute_item();
+        self.context_item.replace(match &item {
+            Ok(item) => Lazy::Done(item.clone()),
+            Err(_) => Lazy::New,
+        });
+        item
+    }
+
+    fn compute_item(self: &Rc<Self>) -> Result<Option<Item>> {
+        let program = Arc::clone(&self.program);
+        let declaration = &program.context_item;
+        let item = match &declaration.value {
+            Some(code) if !declaration.external || self.given_item.is_none() => {
+                let value = self.eval(code, None, &[])?;
+                match value.as_slice() {
+                    [item] => Some(item.clone()),
+                    items => {
+                        let message = format!("the context item has {} values", items.len());
+                        return Err(Error::new("XPTY0004", message));
+                    }
+                }
+            }
+            _ => self.given_item.clone(),
+        };
+        if let Some(item) = &item {
+            let value = Sequence::one(item.clone());
+            for ty in &declaration.types {
+                let ty = SequenceType::one(ty.clone());
+                if !ty.matches_within(&value, self.budget())? {
+                    return Err(Error::new("XPTY0004", format!("the context item is not of the type {ty}")));
+                }
+            }
+        }
+        Ok(item)
+    }
+
+    /// A value whose functions can be called after the query.
+    pub fn export(&self, value: Sequence) -> Result<Sequence> {
+        HostClosure::export(value, &self.xpath.guard, self.budget(), &|| {
+            let home = self.home();
+            Ok(Arc::new(move |ctx: &mut dyn FunctionContext, f: &Item, args| home.call(ctx, f, args)))
+        })
+    }
+}

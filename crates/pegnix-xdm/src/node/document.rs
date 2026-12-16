@@ -121,6 +121,11 @@ pub struct Document {
 }
 
 impl Document {
+    /// A number that no other document of the process has.
+    pub fn id(&self) -> u64 {
+        self.data.id
+    }
+
     pub(crate) fn from_data(data: DocumentData) -> Self {
         Self { data: Arc::new(data) }
     }

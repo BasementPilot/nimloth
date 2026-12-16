@@ -17,6 +17,7 @@ pub(crate) fn explain(ir: &Ir) -> String {
 fn label(ir: &Ir) -> String {
     use IrKind::*;
     match &ir.kind {
+        Query(query) => query.label(),
         Const(seq) => {
             let items: Vec<String> = seq
                 .iter()

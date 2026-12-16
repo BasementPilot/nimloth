@@ -8,10 +8,10 @@ use pegnix_functions::Collation;
 use pegnix_xdm::atomic::{ComparisonOp, compare, value_compare};
 use pegnix_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence, namespaces, uri};
 
-use super::keys::Interner;
 use super::tree::Out;
 use super::{Cx, Dynamic, Frame, Runtime};
 use crate::ir::*;
+use pegnix_functions::{Interner, merge_sort};
 
 /// A sort key with the values of its attributes.
 #[derive(Clone, Debug)]
@@ -191,38 +191,27 @@ impl Runtime {
             }
             rows.push((row, item.clone()));
         }
-        self.sort_rows(&mut rows, &orders, "XTDE1030")?;
+        rows = self.sort_rows(rows, &orders, "XTDE1030")?;
         Ok(rows.into_iter().map(|(_, item)| item).collect())
     }
 
     /// Sorts rows by their values; those that are equal keep their order.
-    pub(super) fn sort_rows<T>(&self, rows: &mut [(Vec<SortValue>, T)], orders: &[Order], code: &str) -> Result<()> {
-        // A single value can be one that cannot be ordered.
-        let mut failure = None;
-        rows.sort_by(|(a, _), (b, _)| {
-            if failure.is_some() {
-                return Ordering::Equal;
-            }
-            if let Err(e) = self.budget().spend(1) {
-                failure = Some(e);
-                return Ordering::Equal;
-            }
+    pub(super) fn sort_rows<T>(
+        &self,
+        rows: Vec<(Vec<SortValue>, T)>,
+        orders: &[Order],
+        code: &str,
+    ) -> Result<Vec<(Vec<SortValue>, T)>> {
+        merge_sort(rows, &mut |a: &Vec<SortValue>, b: &Vec<SortValue>| {
+            self.budget().spend(1)?;
             for ((a, b), order) in a.iter().zip(b).zip(orders) {
-                match self.sort_compare(a, b, order, code) {
-                    Ok(Ordering::Equal) => {}
-                    Ok(other) => return other,
-                    Err(e) => {
-                        failure = Some(e);
-                        return Ordering::Equal;
-                    }
+                let ordering = self.sort_compare(a, b, order, code)?;
+                if ordering != Ordering::Equal {
+                    return Ok(ordering);
                 }
             }
-            Ordering::Equal
-        });
-        match failure {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+            Ok(Ordering::Equal)
+        })
     }
 
     #[inline(never)]
@@ -269,7 +258,7 @@ impl Runtime {
                 }
                 rows.push((row, group));
             }
-            self.sort_rows(&mut rows, &orders, "XTDE1030")?;
+            rows = self.sort_rows(rows, &orders, "XTDE1030")?;
             groups = rows.into_iter().map(|(_, group)| group).collect();
         }
         let size = groups.len();

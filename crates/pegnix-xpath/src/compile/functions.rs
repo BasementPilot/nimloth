@@ -58,7 +58,7 @@ impl Compiler<'_> {
             if arity != 1 {
                 return Err(Error::new("XPST0017", format!("constructor function {name} has arity 1, not {arity}")));
             }
-            let item = ConstructorFunction { name: name.clone(), target };
+            let item = ConstructorFunction { name: name.clone(), target, stat: Arc::clone(&self.stat) };
             return Ok(IrKind::Const(Box::new(Sequence::one(Item::Function(Arc::new(item))))));
         }
         let library = self.context.functions().clone();
@@ -66,7 +66,11 @@ impl Compiler<'_> {
             // References to functions that read the focus, the clock or the
             // implicit timezone are created at run time (so they are never
             // constant-folded and capture the focus of their evaluation).
-            Some(function) if function.is_focus_dependent() || function.is_context_dependent() => {
+            Some(function)
+                if function.is_focus_dependent()
+                    || function.is_context_dependent()
+                    || name.is(Some(namespaces::FN), "static-base-uri") =>
+            {
                 Ok(IrKind::FocusFunctionRef { function, arity })
             }
             Some(function) => {

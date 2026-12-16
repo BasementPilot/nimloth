@@ -1,15 +1,13 @@
 //! Values as keys of indexes: `xsl:key`, grouping and the results of
 //! functions that are kept.
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pegnix_functions::Collation;
-use pegnix_xdm::atomic::compare;
+use pegnix_functions::{Collation, Interner};
 use pegnix_xdm::node::Axis;
-use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence, XdmMap};
+use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
 use pegnix_xpath::Focus;
 
 use super::{Cx, Runtime};
@@ -44,84 +42,6 @@ pub(crate) fn call_key(args: &[Sequence]) -> Option<Vec<Atom>> {
         out.push(Atom::End);
     }
     Some(out)
-}
-
-/// Gives equal values the same number (§14.1: equal like the keys of
-/// grouping and `xsl:key`).
-pub(crate) struct Interner {
-    collation: Collation,
-    timezone: i16,
-    numbers: XdmMap,
-    /// Numeric values, in buckets by their values as `xs:float`: equality
-    /// by `eq` is not transitive among the numeric types.
-    numeric: HashMap<u32, Vec<(AtomicValue, u32)>>,
-    next: u32,
-}
-
-impl Interner {
-    pub fn new(collation: Collation, timezone: i16) -> Self {
-        Self { collation, timezone, numbers: XdmMap::new(), numeric: HashMap::new(), next: 0 }
-    }
-
-    /// The value that stands for all that are equal to it.
-    fn canonical(&self, value: &AtomicValue) -> AtomicValue {
-        let value = value.plain();
-        if let Some(text) = value.as_str() {
-            return AtomicValue::string(self.collation.key(text).into_owned());
-        }
-        if let AtomicValue::DateTime(time, ty) = value {
-            if time.timezone().is_none() {
-                if let Ok(time) = time.adjust_timezone_public(Some(self.timezone), self.timezone) {
-                    return AtomicValue::DateTime(Arc::new(time), *ty);
-                }
-            }
-        }
-        value.clone()
-    }
-
-    pub fn intern(&mut self, value: &AtomicValue) -> u32 {
-        let value = self.canonical(value);
-        if let Some(number) = self.find(&value) {
-            return number;
-        }
-        let number = self.next;
-        self.next += 1;
-        match bucket(&value) {
-            Some(bucket) => self.numeric.entry(bucket).or_default().push((value, number)),
-            None => {
-                let number = AtomicValue::integer(i64::from(number));
-                self.numbers.insert(value, Sequence::one(Item::Atomic(number)));
-            }
-        }
-        number
-    }
-
-    pub fn get(&self, value: &AtomicValue) -> Option<u32> {
-        self.find(&self.canonical(value))
-    }
-
-    fn find(&self, value: &AtomicValue) -> Option<u32> {
-        if let Some(bucket) = bucket(value) {
-            let equal = |other: &AtomicValue| {
-                (value.is_nan() && other.is_nan()) || matches!(compare(value, other, 0), Ok(Some(Ordering::Equal)))
-            };
-            return self.numeric.get(&bucket)?.iter().find(|(v, _)| equal(v)).map(|(_, number)| *number);
-        }
-        let found = self.numbers.get(value)?.first()?.as_atomic()?.to_f64()?;
-        Some(found as u32)
-    }
-}
-
-/// The value of a number as `xs:float`; numbers that are equal have the same.
-fn bucket(value: &AtomicValue) -> Option<u32> {
-    let number = value.to_f64().filter(|_| value.is_numeric())? as f32;
-    Some(if number.is_nan() {
-        f32::NAN.to_bits()
-    } else if number == 0.0 {
-        0
-    } else {
-        number.to_bits()
-    })
 }
 
 /// The nodes of a tree by the values of a key.

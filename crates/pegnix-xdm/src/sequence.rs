@@ -185,8 +185,8 @@ impl From<AtomicValue> for Sequence {
     }
 }
 
-impl From<crate::function::XdmMap> for Sequence {
-    fn from(v: crate::function::XdmMap) -> Self {
+impl From<crate::map::XdmMap> for Sequence {
+    fn from(v: crate::map::XdmMap) -> Self {
         Self::one(Item::Map(v))
     }
 }

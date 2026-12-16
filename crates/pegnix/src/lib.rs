@@ -4,8 +4,9 @@
 //! with zero third-party dependencies. *Born in Franconia. Forged in Rust.*
 //!
 //! This crate is the public facade: XML parsing, an XPath 3.1 engine with
-//! the F&O 3.1 function library, and serialization (see `CONFORMANCE.md`
-//! for what is supported and how it is tested).
+//! the F&O 3.1 function library, XML Schema 1.1, XSLT 3.0 ([`xslt`]),
+//! XQuery 3.1 ([`xquery`]) and serialization (see `CONFORMANCE.md` for what is
+//! supported and how it is tested).
 //!
 //! ```
 //! use pegnix::{Document, XPath};
@@ -100,6 +101,7 @@
 mod document;
 mod schema;
 mod xpath;
+pub mod xquery;
 pub mod xslt;
 
 pub use document::{Document, DtdValidation};

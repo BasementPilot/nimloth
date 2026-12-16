@@ -45,6 +45,14 @@ pub enum Sym {
     ColonColon,
     Assign,
     Hash,
+    /// `;` (XQuery)
+    Semicolon,
+    /// `%` (XQuery)
+    Percent,
+    /// `(#` (XQuery)
+    Pragma,
+    /// ``` ``[ ``` (XQuery)
+    StringStart,
 }
 
 impl Sym {
@@ -84,6 +92,10 @@ impl Sym {
             Sym::ColonColon => "::",
             Sym::Assign => ":=",
             Sym::Hash => "#",
+            Sym::Semicolon => ";",
+            Sym::Percent => "%",
+            Sym::Pragma => "(#",
+            Sym::StringStart => "``[",
         }
     }
 }
@@ -113,6 +125,8 @@ pub enum Tok {
     UriWildcard(String),
     /// Punctuation.
     Sym(Sym),
+    /// Characters that are no token: the lexer has the error.
+    Invalid,
     /// End of input.
     Eof,
 }
@@ -129,20 +143,65 @@ pub struct Token {
 /// Tokenizes an XPath expression.
 /// Takes steps from `budget`.
 pub fn tokenize(source: &str, budget: &WorkBudget) -> Result<Vec<Token>> {
-    let mut lexer = Lexer { src: source, pos: 0, tokens: Vec::new() };
-    lexer.run(budget)?;
+    let mut lexer = Lexer { src: source, pos: 0, tokens: Vec::new(), query: false, failure: None };
+    while !matches!(lexer.tokens.last(), Some(Token { tok: Tok::Eof, .. })) {
+        lexer.next(budget)?;
+    }
     Ok(lexer.tokens)
 }
 
-struct Lexer<'a> {
-    src: &'a str,
-    pos: usize,
-    tokens: Vec<Token>,
+/// The lexer of XQuery. Constructors and pragmas contain text that has no
+/// tokens, so that it only goes as far as the parser asks.
+pub(crate) struct Lexer<'a> {
+    pub src: &'a str,
+    pub pos: usize,
+    /// The tokens so far.
+    pub tokens: Vec<Token>,
+    /// Whether this is XQuery.
+    query: bool,
+    /// Why the last token is invalid.
+    pub failure: Option<Error>,
 }
 
 fn syntax(message: impl Into<String>, start: usize, end: usize) -> Error {
     Error::new("XPST0003", message).with_span(Span::new(start, end))
 }
+
+impl<'a> Lexer<'a> {
+    /// A lexer for XQuery.
+    pub fn of_query(src: &'a str) -> Self {
+        Self { src, pos: 0, tokens: Vec::new(), query: true, failure: None }
+    }
+
+    /// Adds tokens until there are `count`, or until one after which the
+    /// text may have no tokens.
+    pub fn fill(&mut self, count: usize, budget: &WorkBudget) {
+        while self.tokens.len() < count {
+            let stop = [Sym::RBrace, Sym::Lt, Sym::Pragma, Sym::StringStart];
+            let at = |i: usize| self.tokens.get(i).map(|t| &t.tok);
+            match self.tokens.len().checked_sub(1).and_then(at) {
+                Some(Tok::Eof | Tok::Invalid) => return,
+                // The parser is at this token.
+                Some(Tok::Sym(sym)) if stop.contains(sym) && self.tokens.len() + LOOKAHEAD > count => return,
+                _ => {}
+            }
+            if let Err(e) = self.next(budget) {
+                self.failure = Some(e);
+                self.push(Tok::Invalid, self.pos);
+            }
+        }
+    }
+
+    /// Goes on at another place.
+    pub fn restart(&mut self, pos: usize) {
+        self.pos = pos;
+        self.tokens.clear();
+        self.failure = None;
+    }
+}
+
+/// How many tokens from the current one on the parser looks at.
+pub(crate) const LOOKAHEAD: usize = 4;
 
 impl Lexer<'_> {
     fn peek(&self) -> Option<char> {
@@ -161,33 +220,37 @@ impl Lexer<'_> {
         self.tokens.push(Token { tok, span: Span::new(start, self.pos) });
     }
 
-    fn run(&mut self, budget: &WorkBudget) -> Result<()> {
-        let mut charged = 0;
-        loop {
-            self.skip_whitespace_and_comments()?;
-            budget.spend(1)?;
-            budget.spend_text(self.pos - charged)?;
-            charged = self.pos;
-            let start = self.pos;
-            let Some(c) = self.peek() else {
-                self.push(Tok::Eof, start);
-                return Ok(());
-            };
-            if c.is_ascii_digit() || (c == '.' && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())) {
-                self.number()?;
-            } else if c == '"' || c == '\'' {
-                self.string(c)?;
-            } else if c == 'Q' && self.peek_at(1) == Some('{') {
-                self.uri_qualified_name()?;
-            } else if is_ncname_start_char(c) {
-                self.name()?;
-            } else if c == '*' && self.peek_at(1) == Some(':') && self.peek_at(2).is_some_and(is_ncname_start_char) {
-                self.pos += 2;
-                let local = self.ncname();
-                self.push(Tok::LocalWildcard(local), start);
-            } else {
-                self.symbol(c)?;
-            }
+    /// Reads one token.
+    fn next(&mut self, budget: &WorkBudget) -> Result<()> {
+        let before = self.pos;
+        let result = self.read();
+        budget.spend(1)?;
+        budget.spend_text(self.pos - before)?;
+        result
+    }
+
+    fn read(&mut self) -> Result<()> {
+        self.skip_whitespace_and_comments()?;
+        let start = self.pos;
+        let Some(c) = self.peek() else {
+            self.push(Tok::Eof, start);
+            return Ok(());
+        };
+        if c.is_ascii_digit() || (c == '.' && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())) {
+            self.number()
+        } else if c == '"' || c == '\'' {
+            self.string(c)
+        } else if c == 'Q' && self.peek_at(1) == Some('{') {
+            self.uri_qualified_name()
+        } else if is_ncname_start_char(c) {
+            self.name()
+        } else if c == '*' && self.peek_at(1) == Some(':') && self.peek_at(2).is_some_and(is_ncname_start_char) {
+            self.pos += 2;
+            let local = self.ncname();
+            self.push(Tok::LocalWildcard(local), start);
+            Ok(())
+        } else {
+            self.symbol(c)
         }
     }
 
@@ -291,6 +354,7 @@ impl Lexer<'_> {
                         break;
                     }
                 }
+                Some('&') if self.query => value.push(self.reference()?),
                 Some(c) => {
                     if !is_xml_char(c) {
                         return Err(syntax("invalid character in string literal", self.pos, self.pos + c.len_utf8()));
@@ -302,6 +366,37 @@ impl Lexer<'_> {
         }
         self.push(Tok::String(value), start);
         Ok(())
+    }
+
+    /// A predefined entity reference or character reference (XQuery 3.1
+    /// §3.1.1), from the `&` on.
+    pub fn reference(&mut self) -> Result<char> {
+        let start = self.pos;
+        let end = self.rest().bytes().take(64).position(|b| b == b';').map(|n| start + n + 1);
+        let invalid = |end| syntax("'&' must start an entity or character reference", start, end);
+        let end = end.ok_or_else(|| invalid(start + 1))?;
+        let name = self.src.get(start + 1..end - 1).unwrap_or_default();
+        self.pos = end;
+        let number = match name {
+            "lt" => return Ok('<'),
+            "gt" => return Ok('>'),
+            "amp" => return Ok('&'),
+            "quot" => return Ok('"'),
+            "apos" => return Ok('\''),
+            _ => name.strip_prefix('#').ok_or_else(|| invalid(end))?,
+        };
+        let (digits, radix) = match number.strip_prefix('x') {
+            Some(hex) => (hex, 16),
+            None => (number, 10),
+        };
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+            return Err(invalid(end));
+        }
+        let c = u32::from_str_radix(digits, radix).ok().and_then(char::from_u32).filter(|c| is_xml_char(*c));
+        c.ok_or_else(|| {
+            let message = format!("the character reference &{name}; is not an XML character");
+            Error::new("XQST0090", message).with_span(Span::new(start, end))
+        })
     }
 
     fn ncname(&mut self) -> String {
@@ -342,16 +437,20 @@ impl Lexer<'_> {
     fn uri_qualified_name(&mut self) -> Result<()> {
         let start = self.pos;
         self.pos += 2;
-        let uri_start = self.pos;
+        let mut uri = String::new();
         loop {
             match self.peek() {
                 Some('}') => break,
+                Some('&') if self.query => uri.push(self.reference()?),
                 Some('{') => return Err(syntax("'{' is not allowed in a URIQualifiedName", start, self.pos + 1)),
-                Some(c) => self.pos += c.len_utf8(),
+                Some(c) => {
+                    uri.push(c);
+                    self.pos += c.len_utf8();
+                }
                 None => return Err(syntax("unterminated URIQualifiedName", start, self.pos)),
             }
         }
-        let uri = pegnix_xdm::chars::collapse_whitespace(&self.src[uri_start..self.pos]);
+        let uri = pegnix_xdm::chars::collapse_whitespace(&uri);
         self.pos += 1;
         match self.peek() {
             Some('*') => {
@@ -370,7 +469,11 @@ impl Lexer<'_> {
     fn symbol(&mut self, c: char) -> Result<()> {
         let start = self.pos;
         let two = |s: &str| self.rest().starts_with(s);
-        let (sym, len) = if two("//") {
+        let (sym, len) = if self.query && two("(#") {
+            (Sym::Pragma, 2)
+        } else if self.query && two("``[") {
+            (Sym::StringStart, 3)
+        } else if two("//") {
             (Sym::SlashSlash, 2)
         } else if two("||") {
             (Sym::Concat, 2)
@@ -416,6 +519,8 @@ impl Lexer<'_> {
                 '?' => Sym::Question,
                 ':' => Sym::Colon,
                 '#' => Sym::Hash,
+                ';' if self.query => Sym::Semicolon,
+                '%' if self.query => Sym::Percent,
                 other => {
                     return Err(syntax(
                         format!("unexpected character '{}'", other.escape_default()),

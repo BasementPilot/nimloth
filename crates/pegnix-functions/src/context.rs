@@ -96,6 +96,19 @@ pub trait FunctionContext {
     fn transformer(&self) -> Option<std::sync::Arc<dyn crate::Transformer>> {
         self.resources().and_then(crate::Resources::transformer)
     }
+    /// The processor for `fn:load-xquery-module`.
+    fn module_loader(&self) -> Option<std::sync::Arc<dyn crate::ModuleLoader>> {
+        self.resources().and_then(crate::Resources::module_loader)
+    }
+    /// A value that leaves the program which evaluates the expression: its
+    /// functions can then be called from elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// Exceeded limits.
+    fn export(&self, value: Sequence) -> Result<Sequence> {
+        Ok(value)
+    }
     /// A document already loaded by `fn:doc` during this evaluation (so
     /// that repeated calls return the same node, §14.6.1).
     fn cached_document(&self, uri: &str) -> Option<pegnix_xdm::Node> {

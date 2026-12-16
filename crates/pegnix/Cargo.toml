@@ -15,6 +15,7 @@ pegnix-xpath.workspace = true
 pegnix-functions.workspace = true
 pegnix-xsd.workspace = true
 pegnix-xslt.workspace = true
+pegnix-xquery.workspace = true
 
 [lints]
 workspace = true
