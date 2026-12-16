@@ -1061,9 +1061,9 @@ impl Runtime {
         };
         let node = self.strip(node, package)?;
         Ok(match fragment {
-            Some(id) => crate::loader::find_by_id(&node, &id)
-                .ok_or_else(|| Error::new("XTDE1160", format!("there is no element with the ID '{id}'")))?,
-            None => node,
+            Some(pointer) if !pointer.is_empty() => crate::loader::fragment(&node, &pointer, self.budget())?
+                .ok_or_else(|| Error::new("XTDE1160", format!("there is no element '{pointer}'")))?,
+            _ => node,
         })
     }
 }

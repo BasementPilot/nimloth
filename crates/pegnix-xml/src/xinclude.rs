@@ -24,6 +24,7 @@ use crate::decode::{Undecodable, decode, decode_text};
 use crate::options::ParseOptions;
 
 mod pointer;
+pub use pointer::find_by_pointer;
 
 /// The namespace of `xi:include` and `xi:fallback`.
 const XI: &str = "http://www.w3.org/2001/XInclude";
@@ -413,8 +414,9 @@ impl Includer<'_> {
     }
 
     fn point(&self, document: &Document, pointer: &str, same: bool) -> Result<Found> {
-        Ok(match pointer::find(pointer, document, self.budget)? {
-            Ok(element) => Found::Nodes(element.axis(Axis::SelfAxis), same),
+        Ok(match find_by_pointer(pointer, document, self.budget)? {
+            Ok(None) => Found::Missing(format!("'{pointer}' identifies nothing")),
+            Ok(Some(element)) => Found::Nodes(element.axis(Axis::SelfAxis), same),
             Err(reason) => Found::Missing(reason),
         })
     }

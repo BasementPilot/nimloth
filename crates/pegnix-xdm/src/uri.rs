@@ -218,17 +218,21 @@ fn decode_file_path(uri: &str) -> Option<String> {
         [b'/', d, b':', ..] if d.is_ascii_alphabetic() => &rest[1..],
         _ => rest,
     };
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
+    percent_decode(rest)
+}
+
+/// Replaces `%hh` by the bytes it stands for, or `None` if that is not UTF-8
+/// or a percent sign stands alone.
+pub fn percent_decode(text: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut digit = || char::from(bytes.next()?).to_digit(16);
+            let (high, low) = (digit()?, digit()?);
+            out.push(u8::try_from(high * 16 + low).ok()?);
         } else {
-            out.push(bytes[i]);
-            i += 1;
+            out.push(byte);
         }
     }
     String::from_utf8(out).ok()
@@ -239,6 +243,14 @@ mod tests {
     use super::*;
 
     const BASE: &str = "http://a/b/c/d;p?q";
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(percent_decode("a%C3%a9%25").as_deref(), Some("aé%"));
+        for wrong in ["%", "%4", "%+1", "%g0", "%ff"] {
+            assert_eq!(percent_decode(wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn rfc3986_normal_examples() {

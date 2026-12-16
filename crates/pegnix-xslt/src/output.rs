@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_functions::{complete_output, output_normalization, read_output_parameters};
-use pegnix_xdm::chars::{is_xml_whitespace, trim_xml_whitespace};
+use pegnix_xdm::chars::{is_public_id_char, is_xml_whitespace, trim_xml_whitespace};
 use pegnix_xdm::{Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, uri};
 use pegnix_xml::{Method, OutputParams, serialize_sequence, serialize_to_bytes};
 
@@ -253,7 +253,7 @@ impl Format {
             "byte-order-mark" => p.byte_order_mark = Some(flag()?),
             "cdata-section-elements" => p.cdata_section_elements.extend(names(value, true)?),
             "suppress-indentation" => p.suppress_indentation.extend(names(value, true)?),
-            "doctype-public" if !value.chars().all(is_public_id) => return Err(invalid()),
+            "doctype-public" if !value.chars().all(is_public_id_char) => return Err(invalid()),
             "doctype-public" => p.doctype_public = Some(value.to_owned()).filter(|v| !v.is_empty()),
             "doctype-system" => p.doctype_system = Some(value.to_owned()).filter(|v| !v.is_empty()),
             "encoding" => p.encoding = word.to_owned(),
@@ -305,11 +305,6 @@ fn add_map(package: &Package, name: &QName, out: &mut HashMap<char, String>) {
         }
         out.extend(characters.iter().cloned());
     }
-}
-
-/// Whether a character is permitted in a public identifier (XML 1.0 [13]).
-fn is_public_id(c: char) -> bool {
-    matches!(c, ' ' | '\r' | '\n') || c.is_ascii_alphanumeric() || "-'()+,./:=?;!*#@$_%".contains(c)
 }
 
 impl Runtime {
@@ -394,7 +389,10 @@ impl Runtime {
             value
                 .split_ascii_whitespace()
                 .map(|token| {
-                    let name = expand(token, "SEPM0016", &resolve)?;
+                    // A prefix without a namespace has a code of its own (§5.1.1).
+                    let undeclared =
+                        token.split_once(':').filter(|(p, _)| pegnix_xdm::chars::is_ncname(p) && resolve(p).is_none());
+                    let name = expand(token, if undeclared.is_some() { "XTDE0290" } else { "SEPM0016" }, &resolve)?;
                     let applies = default && name.namespace().is_none() && !token.starts_with("Q{");
                     Ok(match i.namespaces.get("").filter(|u| applies && !u.is_empty()) {
                         Some(uri) => QName::new(Some(uri), name.local_name()),

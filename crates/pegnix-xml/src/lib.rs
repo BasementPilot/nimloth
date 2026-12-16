@@ -46,6 +46,7 @@ pub use parser::DtdViolation;
 pub use resolver::{FileResolver, ResourceResolver};
 pub use serialize::{serialize_adaptive, serialize_node};
 pub use sink::{Attribute, Sink};
+pub use xinclude::find_by_pointer;
 
 /// Parses a document from raw bytes, detecting the encoding.
 pub fn parse_document(bytes: &[u8], options: &ParseOptions) -> Result<Document> {

@@ -23,6 +23,20 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - XML Schema: a content model near the end of the step limit could be checked with fewer steps than it
   needs. Now the limit is the error.
 
+### Fixed (error codes of the specifications)
+- Serialization: `doctype-system` with both kinds of quotation marks and `doctype-public` with
+  characters that public identifiers cannot have are the error `SEPM0016`; they gave text that
+  is not XML.
+- XSLT: `input-type-annotations` is also compared for modules without declarations, with shadow
+  attributes and with the `xsl:package` element (`XTSE0265`).
+- XSLT: fragment identifiers in `document()` and `xsl:source-document` can be pointers with
+  `element()` or be escaped; those with a wrong syntax are `XTDE1160` instead of nothing.
+- XSLT: undeclared prefixes in names computed for `xsl:result-document` are `XTDE0290`.
+- XQuery: schema imports that define the same component twice are `XQST0035`.
+
+### Added (pointers)
+- `pegnix_xml::find_by_pointer`, `pegnix_xdm::uri::percent_decode`.
+
 ### Added (XInclude)
 - XInclude 1.1: documents can include others, parts of them and texts, from the resolver of the
   host. `ParseOptions::xinclude` and `xinclude_fixup`, `Resources::set_xinclude` for documents

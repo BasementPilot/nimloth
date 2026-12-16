@@ -24,6 +24,14 @@ fn xml_escaping_and_parameters() {
     assert_error("serialize(parse-xml('<a/>'), map{'version': '1.1', 'doctype-system': 'x.dtd'})", "SEPM0009");
     assert_error("serialize(parse-xml('<\u{e9}/>'), map{'encoding': 'us-ascii'})", "SERE0008");
     assert_eval("serialize(parse-xml('<a/>'), map{'doctype-system': ''})", "<a/>");
+    assert_eval("serialize(parse-xml('<a/>'), map{'doctype-system': 'a\"b'})", "<!DOCTYPE a SYSTEM 'a\"b'><a/>");
+    for method in ["xml", "xhtml", "html"] {
+        let with =
+            |parameters: &str| format!("serialize(parse-xml('<a/>'), map{{'method': '{method}', {parameters}}})");
+        assert_error(&with("'doctype-system': 'a\"''b'"), "SEPM0016");
+        assert_error(&with("'doctype-system': 'a', 'doctype-public': '-//\u{e4}'"), "SEPM0016");
+        assert_error(&with("'doctype-system': 'a', 'doctype-public': 'a\"b'"), "SEPM0016");
+    }
     assert_error("serialize(1, map{'method': QName('', 'xml')})", "SEPM0016");
     assert_error("serialize(1, map{'method': 'json', 'json-node-output-method': 'json'})", "SEPM0016");
 }

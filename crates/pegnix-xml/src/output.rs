@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use pegnix_xdm::chars::{is_xml_char, is_xml11_restricted_char};
+use pegnix_xdm::chars::{is_public_id_char, is_xml_char, is_xml11_restricted_char};
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, WorkBudget, namespaces};
 
 /// An output method.
@@ -247,7 +247,13 @@ impl OutputParams {
                     return Err(Error::new("SESU0013", format!("unsupported HTML version {requested}")));
                 }
             }
-            _ => {}
+            _ => return Ok(()),
+        }
+        if self.doctype_public.as_ref().is_some_and(|id| !id.chars().all(is_public_id_char)) {
+            return Err(Error::new("SEPM0016", "doctype-public has a character that a public identifier cannot have"));
+        }
+        if self.doctype_system.as_ref().is_some_and(|id| id.contains('"') && id.contains('\'')) {
+            return Err(Error::new("SEPM0016", "doctype-system has quotation marks and apostrophes"));
         }
         Ok(())
     }

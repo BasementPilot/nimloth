@@ -114,8 +114,12 @@ impl Schemas<'_> {
     }
 }
 
+/// An import without a valid schema (§4.11).
 fn invalid(error: &Error) -> Error {
-    Error::new("XQST0012", format!("the schema is not valid: {}", error.message())).with_cause(error.clone())
+    // Two schemas, or two documents of one, that define the same component.
+    let twice = error.message().starts_with("sch-props-correct.2");
+    let code = if twice { "XQST0035" } else { "XQST0012" };
+    Error::new(code, format!("the schema is not valid: {}", error.message())).with_cause(error.clone())
 }
 
 fn parse(

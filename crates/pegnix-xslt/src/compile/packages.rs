@@ -196,6 +196,7 @@ impl Compiler<'_, '_> {
     ) -> Result<()> {
         if let Some((symbol, _)) = self.lookup(kind, name, arity) {
             if self.overridden.contains(&(kind, symbol)) {
+                // Functions break XTSE0770 as well, which the suite expects.
                 let code = if kind == FUNCTION { "XTSE0770" } else { "XTSE3055" };
                 return Err(elem.error(code, format!("'{}' is also overridden", name.lexical())));
             }

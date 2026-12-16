@@ -292,3 +292,82 @@ fn lowest_version() {
     assert_eq!([found(false, "*"), found(false, "1.*"), found(false, "1.9+")], ["2.0", "1.10", "2.0"]);
     assert_eq!([found(true, "*"), found(true, "1.10+"), found(true, "2.0")], ["1.9", "1.10", "2.0"]);
 }
+
+#[test]
+fn rules_for_packages() {
+    let library = package(
+        "urn:lib",
+        "",
+        "<xsl:function name='f:a' visibility='public'><xsl:sequence select='1'/></xsl:function>\
+         <xsl:function name='f:abs' visibility='abstract'/>\
+         <xsl:mode name='m' visibility='public'/><xsl:template match='a' mode='m'/>",
+    );
+    let one = std::slice::from_ref(&library);
+    let using_lib = |content: &str| format!("<xsl:use-package name='urn:lib'>{content}</xsl:use-package>");
+    let function = |name: &str, body: &str| {
+        format!("<xsl:function name='{name}' visibility='public'><xsl:sequence select='{body}'/></xsl:function>")
+    };
+    let overriding = |content: &str| using_lib(&format!("<xsl:override>{content}</xsl:override>"));
+    let defined = function("f:abs", "2");
+    using(one, &overriding(&defined)).unwrap();
+
+    let accept = |component: &str, names: &str| {
+        format!("<xsl:accept component='{component}' names='{names}' visibility='private'/>")
+    };
+    using(one, &using_lib(&format!("{}<xsl:override>{defined}</xsl:override>", accept("*", "*")))).unwrap();
+    using_fails(one, &using_lib(&accept("*", "f:a")), "XTSE3032");
+    let both = format!("{}<xsl:override>{defined}</xsl:override>", accept("function", "f:abs#0"));
+    using_fails(one, &using_lib(&both), "XTSE3051");
+    // A component of the same name, or the same override twice.
+    using_fails(one, &format!("{}{}", overriding(&function("f:a", "3")), function("f:a", "4")), "XTSE0770");
+    using_fails(one, &overriding(&function("f:a", "3").repeat(2)), "XTSE0770");
+    let variable = "<xsl:variable name='v' visibility='public' select='1'/>";
+    let with_variable = [package("urn:lib", "", variable)];
+    using(&with_variable, &overriding(variable)).unwrap();
+    using_fails(&with_variable, &format!("{}{variable}", overriding(variable)), "XTSE3055");
+    using_fails(one, &overriding(&function("f:abs", "xsl:original()")), "XTSE3075");
+
+    let rule = |attributes: &str, body: &str| {
+        overriding(&format!("{defined}<xsl:template match='a' {attributes}>{body}</xsl:template>"))
+    };
+    using(one, &rule("mode='m'", "<xsl:next-match/>")).unwrap();
+    for mode in ["", "mode='#all'", "mode='#unnamed'", "mode='#default'", "mode='m #default'"] {
+        using_fails(one, &rule(mode, ""), "XTSE3440");
+    }
+    using_fails(one, &rule("mode='m'", "<xsl:apply-imports/>"), "XTSE3460");
+}
+
+#[test]
+fn packages_that_cannot_be_used() {
+    let own = |content: &str| compile_package(&package("urn:main", "", content));
+    let function =
+        |visibility: &str| format!("<xsl:function name='f:a' {visibility}><xsl:sequence select='1'/></xsl:function>");
+    let expose = |component: &str, names: &str, visibility: &str| {
+        format!("<xsl:expose component='{component}' names='{names}' visibility='{visibility}'/>")
+    };
+    own(&format!("{}{}", expose("*", "*", "public"), function(""))).unwrap();
+    let code = |result: Result<Stylesheet>| result.map(drop).unwrap_err().code().local_name().to_owned();
+    assert_eq!(code(own(&format!("{}{}", expose("*", "f:a", "public"), function("")))), "XTSE3022");
+    assert_eq!(code(own(&format!("{}{}", expose("function", "f:a#0", "abstract"), function("")))), "XTSE3025");
+    let private = function("visibility='private'");
+    assert_eq!(code(own(&format!("{}{private}", expose("function", "f:a#0", "public")))), "XTSE3010");
+    assert_eq!(code(own("<xsl:function name='f:a' visibility='abstract'/>")), "XTSE3080");
+
+    let itself = package("urn:a", "", "<xsl:use-package name='urn:b'/>");
+    let other = package("urn:b", "", "<xsl:use-package name='urn:a'/>");
+    using_fails(&[itself, other], "<xsl:use-package name='urn:a'/>", "XTSE3005");
+    // Only modules that the main module includes can use packages.
+    let module = sheet("<xsl:use-package name='urn:c'/>");
+    let build = |kind: &str| {
+        let used = package("urn:c", "", "");
+        let resources = files(&[("m.xsl", &module)]);
+        let builder = Stylesheet::builder().resources(resources).package(document("c.xsl", &used).root());
+        compile_with(builder, &format!("<xsl:{kind} href='m.xsl'/>"))
+    };
+    build("include").unwrap();
+    assert_eq!(code(build("import")), "XTSE3008");
+}
+
+fn compile_package(text: &str) -> Result<Stylesheet> {
+    Stylesheet::builder().compile(&document("main.xsl", text).root())
+}

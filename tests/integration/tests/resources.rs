@@ -40,6 +40,12 @@ fn sample() -> Resources {
 }
 
 #[test]
+fn invalid_arguments() {
+    assert_eq!(code(&run("collection('a b<')", sample()).unwrap_err()), "FODC0004");
+    assert_eq!(code(&run("uri-collection('%zz')", sample()).unwrap_err()), "FODC0004");
+}
+
+#[test]
 fn documents() {
     assert_eq!(run("sum(doc('a.xml')//b)", sample()).unwrap(), "3");
     assert_eq!(run("doc('a.xml') is doc('http://example.org/base/a.xml')", sample()).unwrap(), "true");

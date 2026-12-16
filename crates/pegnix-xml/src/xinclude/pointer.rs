@@ -7,15 +7,22 @@ use pegnix_xdm::chars::{is_qname, is_xml_whitespace};
 
 use super::{Document, Node, NodeKind, Result, WorkBudget, is_ncname};
 
-/// The element that `pointer` identifies, or the reason why there is none.
-pub(super) fn find(
+/// The element that a pointer of the XPointer Framework identifies in a document:
+/// an ID, or parts with the scheme `element()`. Parts of other schemes are
+/// passed over.
+///
+/// The inner result is an error if `pointer` is not a pointer.
+///
+/// # Errors
+///
+/// When the steps of `budget` are used up.
+pub fn find_by_pointer(
     pointer: &str,
     document: &Document,
     budget: &WorkBudget,
-) -> Result<std::result::Result<Node, String>> {
-    let none = || format!("'{pointer}' identifies nothing");
+) -> Result<std::result::Result<Option<Node>, String>> {
     if is_ncname(pointer) {
-        return Ok(document.element_with_id(pointer).ok_or_else(none));
+        return Ok(Ok(document.element_with_id(pointer)));
     }
     let Some(parts) = parts(pointer) else {
         return Ok(Err(format!("'{pointer}' is not a pointer")));
@@ -27,10 +34,10 @@ pub(super) fn find(
             return Ok(Err(format!("'element({data})' is not a pointer")));
         };
         if let Some(element) = follow(document, id, &steps, budget)? {
-            return Ok(Ok(element));
+            return Ok(Ok(Some(element)));
         }
     }
-    Ok(Err(none()))
+    Ok(Ok(None))
 }
 
 /// The parts of a scheme-based pointer with their data (§3.1).

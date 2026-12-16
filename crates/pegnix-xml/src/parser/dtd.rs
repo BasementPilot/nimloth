@@ -10,7 +10,7 @@
 use std::rc::Rc;
 
 use pegnix_xdm::chars::{
-    is_name_char, is_name_start_char, is_ncname, is_nmtoken, is_xml_whitespace, trim_xml_whitespace,
+    is_name_char, is_name_start_char, is_ncname, is_nmtoken, is_public_id_char, is_xml_whitespace, trim_xml_whitespace,
 };
 use pegnix_xdm::{Result, UnparsedEntity};
 
@@ -141,7 +141,7 @@ impl Parser<'_> {
     /// `PubidLiteral`, with normalized white space (§4.2.2).
     fn public_id(&mut self, c: &mut Cursor<'_>) -> Result<Rc<str>> {
         let id = self.quoted(c)?;
-        if !id.chars().all(|ch| ch.is_ascii_alphanumeric() || " \r\n-'()+,./:=?;!*#@$_%".contains(ch)) {
+        if !id.chars().all(is_public_id_char) {
             return Err(self.error(c, "invalid character in public identifier"));
         }
         let words: Vec<&str> = id.split_ascii_whitespace().collect();

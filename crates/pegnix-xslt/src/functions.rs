@@ -356,8 +356,8 @@ fn read(ctx: Context<'_>, href: &str, base: Option<&str>) -> Result<Option<Node>
     };
     let node = ctx.prepare_document(node)?;
     Ok(match fragment {
-        Some(id) => crate::loader::find_by_id(&node, id),
-        None => Some(node),
+        Some(pointer) if !pointer.is_empty() => crate::loader::fragment(&node, pointer, ctx.budget())?,
+        _ => Some(node),
     })
 }
 

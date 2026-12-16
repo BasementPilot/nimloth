@@ -13,7 +13,7 @@ use super::check::check;
 use super::pattern::{alternatives, element_name, share, typed};
 use super::{Compiler, Declaration, Unit, Winner, declare, winners};
 use crate::ir::*;
-use crate::loader::{Module, is_limit, read_document};
+use crate::loader::{Module, Top, is_limit, read_document};
 use crate::tree::{Child, Elem, Scope, XSL, error};
 
 /// The declarations that stay after the names are resolved.
@@ -34,11 +34,11 @@ impl Compiler<'_, '_> {
         let mut all = Vec::new();
         // The precedence of this package is higher than that of the
         // packages it uses, which are compiled first.
+        self.input_types(&module)?;
         let used = self.use_packages(&module)?;
         self.flatten(module, &mut all);
         self.package_syntax(&root, &all)?;
         let declarations = self.known(all)?;
-        self.input_types(&declarations, &root)?;
         self.schemas(&declarations)?;
         self.aliases(&declarations)?;
         self.formats(&declarations)?;
@@ -110,28 +110,34 @@ impl Compiler<'_, '_> {
     }
 
     /// `input-type-annotations` (§4.4.1)
-    fn input_types(&mut self, declarations: &[Declaration], root: &Elem) -> Result<()> {
-        let mut seen: HashSet<&str> = HashSet::new();
-        // Only the values of modules count; their declarations know them.
-        let mut roots: Vec<pegnix_xdm::Node> = vec![root.node.clone()];
-        for d in declarations {
-            if let Some(parent) = d.elem.node.parent() {
-                if roots.last() != Some(&parent) {
-                    roots.push(parent);
-                }
-            }
-        }
-        for node in roots {
-            match node.attribute(None, "input-type-annotations").map(|a| a.string_value()).as_deref() {
-                Some("strip") => seen.insert("strip"),
-                Some("preserve") => seen.insert("preserve"),
-                _ => false,
+    fn input_types(&mut self, module: &Module) -> Result<()> {
+        // The value of the whole package.
+        let mut known = match module.root.attr("input-type-annotations").map(str::trim) {
+            Some("strip") => Some(true),
+            Some("preserve") => Some(false),
+            _ => None,
+        };
+        let fixed = module.root.is("package");
+        let mut pending = vec![module];
+        while let Some(module) = pending.pop() {
+            let found = match module.root.attr("input-type-annotations").map(str::trim) {
+                Some("strip") => Some(true),
+                Some("preserve") => Some(false),
+                _ => None,
             };
+            if found.is_some() && found != known {
+                if known.is_some() || fixed {
+                    let message = "not the same input-type-annotations as another module or the package";
+                    return Err(module.root.error("XTSE0265", message));
+                }
+                known = found;
+            }
+            pending.extend(module.top.iter().filter_map(|t| match t {
+                Top::Include(m) | Top::Import(m) => Some(m),
+                _ => None,
+            }));
         }
-        if seen.len() > 1 {
-            return Err(root.error("XTSE0265", "modules both strip and preserve type annotations"));
-        }
-        self.package.strip_types = seen.contains("strip");
+        self.package.strip_types = known == Some(true);
         Ok(())
     }
 

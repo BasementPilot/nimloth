@@ -194,7 +194,8 @@ impl<'a> Loader<'a> {
             .map_err(|e| if is_limit(&e) { e } else { not_found(e.message()) })?;
         let element = match fragment.filter(|f| !f.is_empty()) {
             None => document_element(&root),
-            Some(id) => find_by_id(&root, id),
+            Some(pointer) => self::fragment(&root, pointer, self.budget)
+                .map_err(|e| if is_limit(&e) { e } else { not_found(e.message()) })?,
         };
         let element = element.ok_or_else(|| not_found("there is no such element"))?;
         if element.name().is_some_and(|n| n.is(Some(XSL), "package")) {
@@ -584,13 +585,25 @@ pub(crate) fn document_element(root: &Node) -> Option<Node> {
     root.children().find(|n| n.kind() == NodeKind::Element)
 }
 
-/// The element that a URI with the fragment `id` refers to.
-pub(crate) fn find_by_id(root: &Node, id: &str) -> Option<Node> {
-    root.document().element_with_id(id).or_else(|| {
-        root.axis(pegnix_xdm::node::Axis::Descendant)
-            .filter(|n| n.kind() == NodeKind::Element)
-            .find(|n| n.attribute(None, "id").is_some_and(|a| a.string_value() == id))
-    })
+/// The element that a URI with the fragment identifier `pointer` refers to
+/// (§20.1). Attributes with the name `id` count as IDs, as the host may say.
+pub(crate) fn fragment(root: &Node, pointer: &str, budget: &WorkBudget) -> Result<Option<Node>> {
+    let pointer = uri::percent_decode(pointer);
+    let found = match &pointer {
+        Some(pointer) => pegnix_xml::find_by_pointer(pointer, root.document(), budget)?,
+        None => Err("the fragment identifier is not UTF-8".to_owned()),
+    };
+    let found = found.map_err(|e| Error::new("XTDE1160", e))?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    for node in root.axis(pegnix_xdm::node::Axis::Descendant).filter(|n| n.kind() == NodeKind::Element) {
+        budget.spend(1)?;
+        if node.attribute(None, "id").is_some_and(|a| Some(a.string_value().as_str()) == pointer.as_deref()) {
+            return Ok(Some(node));
+        }
+    }
+    Ok(None)
 }
 
 /// Reads the document at an absolute URI.
