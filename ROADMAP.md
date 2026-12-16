@@ -126,5 +126,8 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] QT3 suite for XQuery (`qt3-runner -- --xquery`), no failures; fuzzer
 - [ ] Static Typing (optional feature)
 
-## Future
-WebAssembly
+## Milestone 12 — WebAssembly
+- [x] The crates without threads and with 32-bit addresses
+- [x] `pegnix-wasm`: module without `unsafe`, API for JavaScript with types (ADR 0025)
+- [x] Tests in Node.js, Deno, Bun and a browser; Rust tests, suites and fuzzer as WebAssembly
+- [ ] Publishing a package (needs a decision of the maintainer)

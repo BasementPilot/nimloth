@@ -78,6 +78,8 @@ results keep the stylesheet and its resources.
 | Width modifiers in date pictures | 1,000,000 | `XPDY0130` |
 | Stack of compiling and executing stylesheets | 256 MiB on a thread of their own, measured (`Transformation::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
 | Stack of compiling and running queries | 256 MiB on a thread of their own, measured (`Execution::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
+| Stack without threads (WebAssembly) | 512 KiB, in `pegnix-wasm` 1 MiB (option `stack`), for all programs of a call together | `PGNX0001`, `XPDY0130` |
+| Sequence and string length with 32-bit addresses | 10,000,000; 256 MiB | `XPDY0130` |
 | `fn:transform` within `fn:transform` | 16 | `PGNX0001` |
 | Serialized output, indented JSON | string length limit, checked while writing | `XPDY0130` |
 
@@ -133,6 +135,25 @@ compiling, and default and enumerated values checked while building a schema,
 also have fixed step budgets (100,000 per constant expression; 50 million per
 schema).
 
+## WebAssembly
+
+`pegnix-wasm` runs in the sandbox of the engine and imports only clocks, random
+numbers and byte arrays for input and output: no files, no network, no environment.
+Programs see the files of the option `resources`, and documents can refer to them as
+external entities only with `entities: true`.
+
+- Calls are synchronous and cannot be cancelled. Set `maxSteps`, or run it in a worker
+  that the host can end.
+- A result for JavaScript has 10,000,000 items and 256 MiB of text at most, and arrays
+  and maps of about 80 levels.
+- Memory ends at 4 GiB, often before. A program that needs more is interrupted, as after a bug in
+  Pegnix: the call throws an error, and the next one starts a new instance without the
+  old documents and programs.
+- The stack of the engine is not visible. If it ends before the budget of Pegnix, the
+  same happens; the default leaves a margin (ADR 0025).
+- Documents, expressions and their results share one memory. Input of users who must not see
+  each other's data needs an instance for each of them, as anywhere in one process.
+
 ## Left to the host
 
 - **Time.** Set a step limit or use cancellation for untrusted documents,
@@ -151,5 +172,5 @@ timeouts, and results that a step limit changes; with `-- steps` it looks for
 operations that take more time than steps;
 `tests/integration/tests/steps.rs` covers the step limit and cancellation; `tests/integration/tests/limits.rs` covers the limits above on
 threads with 2 MiB of stack; `crates/pegnix-xsd/tests/hostile.rs` covers
-schemas, `crates/pegnix-xslt/tests/limits.rs` stylesheets and
+schemas, `crates/pegnix-wasm/test` the JavaScript API, `crates/pegnix-xslt/tests/limits.rs` stylesheets and
 `crates/pegnix-xquery/tests/limits.rs` queries.

@@ -4,6 +4,23 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (WebAssembly)
+- `pegnix-wasm`: a WebAssembly module and an API for JavaScript with XPath, XML Schema, XSLT,
+  XQuery and validation against DTDs, for browsers, Node.js, Deno and Bun.
+- `pegnix_xdm::stack::on_this_stack` for hosts without threads.
+- The test suites and the fuzzer run as WebAssembly (`tools/wasm`).
+
+### Changed (WebAssembly)
+- Where addresses have 32 bits, sequences have 10,000,000 items and strings 256 MiB at most
+  by default, as larger ones would end the program.
+- The message for recursion that needs too much stack says so, instead of naming the
+  limit of the depth.
+
+### Fixed (found with WebAssembly)
+- Schema documents whose URI has `.` or `..`, such as `a/../b.xsd`, are the same as those
+  without: a schema that others include again is no longer reported as defined twice.
+- `pegnix` reports an error if it cannot start a thread, instead of ending silently.
+
 ### Added (XQuery)
 - XQuery 3.1: `pegnix::xquery` with `Query` and `Execution`, and the command
   `pegnix xquery`. All of the language with modules, schema awareness, windows,

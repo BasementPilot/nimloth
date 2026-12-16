@@ -26,3 +26,4 @@
 | [0022](0022-xslt-as-a-tree-of-instructions.md) | XSLT as a tree of instructions around the XPath engine |
 | [0023](0023-xquery-as-a-mode-of-the-xpath-engine.md) | XQuery as a mode of the XPath engine |
 | [0024](0024-persistent-maps.md) | Maps share their entries |
+| [0025](0025-webassembly-without-unsafe.md) | WebAssembly as a program that is called again and again |

@@ -323,6 +323,23 @@ which are not part of the data model; for one, the suite says that no entities
 are needed to see the error, but it is in the external subset. The unsupported
 test refers to an undeclared entity.
 
+## WebAssembly
+
+The suites also run as WebAssembly in Node.js (tools/wasm/README.md), last on 2026-12-16 with
+the same versions as above:
+
+| Suite | Passed | Native | Why not the same |
+|---|---|---|---|
+| QT3, XPath 3.1 | 22,336 | 22,336 | |
+| QT3, XQuery 3.1 | 31,328 | 31,333 | 5 tests recurse deeper than the stack allows |
+| XML Schema 1.1 | 41,378 | 41,378 | |
+| XML 1.0 and 1.1 | 2,221 | 2,221 | |
+| XSLT 3.0 | 8,821 | 8,826 | 5 tests recurse deeper than the stack allows |
+
+There are no threads, so stylesheets and queries have the 512 KiB of the crates instead of
+256 MiB (1 MiB in `pegnix-wasm`, about 300 nested calls). These tests raise
+`XPDY0130`; no result is wrong.
+
 ## Static analysis
 
 Pegnix does not implement the optional Static Typing Feature (QT3 tests that
@@ -417,6 +434,7 @@ Dynamic errors (such as division by zero) are never raised statically.
   not valid against its schema or DTD, PGNX0008 cancelled.
 - Evaluation limits raise `err:XPDY0130` (with a `pgnx:PGNX0001` cause):
   depth 512, sequence length 50,000,000, string length 1 GiB, stack budget 512 KiB.
+  With 32-bit addresses: 10,000,000 items and 256 MiB.
   The number of steps is not limited unless the host sets `max_steps`, which
   also exists for parsing, compiling, loading schemas and validation.
 - Compilation limits raise `pgnx:PGNX0001`: stack budget 512 KiB (configurable

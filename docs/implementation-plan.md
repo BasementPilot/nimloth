@@ -4,8 +4,8 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-Milestones 0 to 11 are done. The next large step is WebAssembly, which the
-maintainer has to start. The queue below improves what exists.
+Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
+decision of the maintainer. The queue below improves what exists.
 
 ## Plan for the known limitations
 

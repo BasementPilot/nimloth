@@ -7,9 +7,7 @@ conversation. Keep it accurate.
 
 Build Pegnix: a production-grade, standards-compliant XML platform in pure Rust.
 Current focus: **XPath 3.1** with its foundations (XDM, XML parsing, F&O),
-**XML Schema 1.1**, **XSLT 3.0** and **XQuery 3.1**.
-Future (do not implement prematurely): WASM.
-Reserved crate name: `pegnix-wasm` (do not create a placeholder crate).
+**XML Schema 1.1**, **XSLT 3.0** and **XQuery 3.1**, also as **WebAssembly** for JavaScript.
 
 ## Non-negotiable rules
 
@@ -52,7 +50,7 @@ Reserved crate name: `pegnix-wasm` (do not create a placeholder crate).
 ## Architecture in one paragraph
 
 `pegnix-xdm` (no deps) ← `pegnix-xml`, `pegnix-functions` ← `pegnix-xpath` ←
-`pegnix-xsd` ← `pegnix-xslt`, `pegnix-xquery` ← `pegnix` (facade) ← `pegnix-cli`, tools. XDM is language-neutral. Functions get
+`pegnix-xsd` ← `pegnix-xslt`, `pegnix-xquery` ← `pegnix` (facade) ← `pegnix-cli`, `pegnix-wasm`, tools. XDM is language-neutral. Functions get
 the dynamic context through the `FunctionContext` trait. XPath pipeline:
 lexer → parser (names resolved against the static context) → AST → compiler
 (variables → slots, functions → registry, constant folding) → IR →
@@ -78,6 +76,10 @@ After each meaningful increment:
    after schema changes also `-- schema 60000 <seed>`, after XSLT changes `-- xslt 100000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after new functions or
    operators add them to `tools/fuzz/src/steps.rs` and run `-- steps`
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
+   After changes of `crates/pegnix-wasm`, the stack or anything that uses threads, files or
+   the clock: `node crates/pegnix-wasm/build.mjs` and
+   `node --expose-gc crates/pegnix-wasm/test/run.mjs`; the Rust tests and the suites also run as
+   WebAssembly (tools/wasm/README.md).
    `.github/workflows/` runs steps 1 to 5 and the fuzzer for every push, and the
    suites weekly or on demand.
 7. Update ROADMAP.md, docs/implementation-plan.md and CHANGELOG.md
@@ -138,5 +140,10 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   `schemas.rs`, `function.rs` (`fn:load-xquery-module`), `home.rs`
 - Maps: `crates/pegnix-xdm/src/map.rs` (ADR 0024); construction of trees for XSLT and
   XQuery: `crates/pegnix-xdm/src/node/construct.rs`
+- WebAssembly (ADR 0025): `crates/pegnix-wasm/`: `src/session.rs` (requests), `src/convert.rs`
+  (values), `src/wire.rs` and `js/wire.js` (format), `js/pegnix.js` and `js/pegnix.d.ts` (API),
+  `js/wasi.js` (what the standard library needs), `test/suite.mjs`; a new option needs a place in
+  the session, the types and the tests. One stack for nested programs:
+  `pegnix_xdm::stack::on_this_stack`
 - Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`

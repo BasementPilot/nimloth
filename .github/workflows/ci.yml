@@ -57,6 +57,27 @@ jobs:
             exit 1
           fi
 
+  wasm:
+    name: WebAssembly
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: rustup toolchain install stable --profile minimal --target wasm32-wasip2 --no-self-update
+      - run: node crates/pegnix-wasm/build.mjs
+      - run: node --expose-gc crates/pegnix-wasm/test/run.mjs
+      - name: Rust tests as WebAssembly (tools/wasm/README.md)
+        run: |
+          export RUSTFLAGS="-C link-arg=--skip-wit-component -C link-arg=-zstack-size=16777216"
+          export RUSTDOCFLAGS="$RUSTFLAGS"
+          export CARGO_TARGET_WASM32_WASIP2_RUNNER="node $PWD/tools/wasm/run.mjs"
+          cargo test --release --locked --target wasm32-wasip2 --workspace --exclude pegnix-cli
+
   fuzz:
     name: Fuzzer
     runs-on: ubuntu-latest

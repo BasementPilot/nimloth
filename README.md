@@ -7,7 +7,8 @@ in safe, stable Rust with **zero third-party dependencies**. Its name comes from
 the Pegnitz river flowing through Nürnberg, Middle Franconia.
 
 Pegnix has an XPath 3.1 engine, an XML Schema 1.1 validator, an XSLT 3.0
-processor and an XQuery 3.1 processor. WebAssembly support is planned.
+processor and an XQuery 3.1 processor, for Rust, the command line, and as
+WebAssembly for JavaScript.
 
 > **Status:** early development (0.1.0). The XPath 3.1 language and the
 > F&O 3.1 function library are implemented; every applicable QT3 test passes,
@@ -16,7 +17,7 @@ processor and an XQuery 3.1 processor. WebAssembly support is planned.
 > reason for every other result is documented. XSLT 3.0 is implemented without
 > streaming and passes 99.1 % of the applicable tests of the W3C XSLT suite; the
 > others are explained as well. XQuery 3.1 is implemented with all optional features
-except static typing, and every applicable QT3 test passes. Unsupported features fail
+> except static typing, and every applicable QT3 test passes. Unsupported features fail
 > with the explicit error `pgnx:PGNX0002`. Pegnix does **not** claim
 > compliance with any of them. See [CONFORMANCE.md](CONFORMANCE.md).
 
@@ -105,6 +106,19 @@ cat books.xml | pegnix xpath "//title" -
 
 Exit codes: 0 success, 1 error in an expression, query or stylesheet, or invalid document, 2 usage error, 3 input error.
 
+## JavaScript
+
+[`crates/pegnix-wasm`](crates/pegnix-wasm/README.md) runs in browsers, Node.js, Deno and Bun:
+
+```js
+import { load } from "./js/pegnix.js";
+
+const pegnix = await load();
+const books = pegnix.parse("<books><book price='42'>Rust</book></books>");
+pegnix.xpath("//book[@price > 20]/string()", { context: books });   // [ "Rust" ]
+pegnix.transform(stylesheet, books, { parameters: { title: "Books" } }).text;
+```
+
 ## Workspace
 
 | Crate | Purpose |
@@ -118,12 +132,14 @@ Exit codes: 0 success, 1 error in an expression, query or stylesheet, or invalid
 | `pegnix-xslt` | XSLT 3.0: stylesheets, packages, transformations |
 | `pegnix-xquery` | XQuery 3.1: modules, prologs, running queries |
 | `pegnix-cli` | The `pegnix` binary |
+| `pegnix-wasm` | WebAssembly module and API for JavaScript |
 | `tools/qt3-runner` | W3C QT3 conformance runner |
 | `tools/xsd-runner` | W3C XML Schema test suite runner |
 | `tools/xml-runner` | W3C XML conformance test suite runner |
 | `tools/xslt-runner` | W3C XSLT 3.0 test suite runner |
 | `tools/bench` | Dependency-free benchmark harness |
 | `tools/fuzz` | Dependency-free mutation fuzzer |
+| `tools/wasm` | Runs tests and suites as WebAssembly in Node.js |
 
 See [docs/architecture.md](docs/architecture.md).
 
@@ -142,6 +158,8 @@ cargo run --release -p xslt-runner       # needs the W3C XSLT suite, likewise
 cargo run --release -p pegnix-bench
 cargo run --release -p pegnix-fuzz -- 400000 1   # mutation fuzzing, must report no problems
 cargo run --release -p pegnix-fuzz -- steps      # time per step of expensive operations
+node crates/pegnix-wasm/build.mjs        # WebAssembly, see crates/pegnix-wasm/README.md
+node --expose-gc crates/pegnix-wasm/test/run.mjs
 ```
 
 Contributor and agent instructions: [AGENTS.md](AGENTS.md). Plan: [ROADMAP.md](ROADMAP.md).

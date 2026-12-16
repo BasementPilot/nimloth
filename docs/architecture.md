@@ -15,7 +15,7 @@ pegnix-xdm  ◄── pegnix-xml
                       ▲
 pegnix (facade: xdm + xml + functions + xpath + xsd + xslt + xquery)
     ▲
-pegnix-cli, tools/qt3-runner, tools/bench, tests/integration
+pegnix-cli, pegnix-wasm, tools/qt3-runner, tools/bench, tests/integration
 ```
 
 No cycles. Lower crates never depend on language crates.
@@ -151,6 +151,14 @@ expression is a chain of clauses through which each tuple goes; `order by` and
    and computes variables and the context item when they are first needed.
 3. `options` makes the serialization parameters from the prolog.
 
+## WebAssembly
+
+`pegnix-wasm` is a program for `wasm32-wasip2` that JavaScript calls once per request
+(ADR 0025): `main` reads a request, `Session` executes it and keeps documents and
+compiled programs by number, and the response has the values. `js/pegnix.js` wraps
+the numbers in objects, frees what the garbage collector finds, and starts a new
+instance after a crash. The other crates know nothing of JavaScript.
+
 ## Stack safety
 
 Parsing, compiling and evaluating nested expressions is recursive. Each
@@ -162,6 +170,10 @@ level costs few frames. Walks over documents (serialization, `deep-equal`,
 `base-uri`, string values, axes), JSON parsing and conversion, regex
 matching and nested values are iterative and unbounded by stack; regex
 parsing is recursive with a nesting cap of 200.
+
+Stylesheets and queries run on threads with a stack of their own (`with_stack`). Without
+threads, or within `on_this_stack`, all programs of a call share one stack and its
+budget.
 
 ## Diagnostics
 
