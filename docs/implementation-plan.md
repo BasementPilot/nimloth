@@ -5,7 +5,7 @@ Actionable next steps, in order. Update as work lands.
 ## Next task (start here)
 
 Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
-decision of the maintainer. Groups A to H are done; the queue goes on with I.
+decision of the maintainer. Groups A to I are done; the queue goes on with J.
 
 ## Plan for the known limitations
 
@@ -28,7 +28,7 @@ the context item), B6 (`liberal` in `parse-json`), B7 (`xsi:schemaLocation`).
 
 Nothing may be downloaded without approval. The generators exist or extend
 `tools/unicode-gen`; new data needs an entry in THIRD-PARTY.md. All done: C1
-(tables of Unicode 18.0; case mappings still come from the Rust standard library),
+(tables of Unicode 18.0),
 C2 (German, French, Spanish and Italian names and number words) and C3 (orders of
 languages and `reorder` in collations), both from CLDR 49.
 
@@ -40,9 +40,10 @@ vectors, but the first items are computed without the rest, ADR 0021).
 
 ### E. Stays as it is
 
-Undeclared entities, case mappings, `disable-output-escaping`, streaming and static typing
-were here; they are now in I and L.
+Streaming and static typing were here; they are now in L.
 
+- By default, references to undeclared entities stay an error and `disable-output-escaping` has no
+  effect: both would change documents without anybody noticing. The host can choose.
 - Languages are added on demand; others use English and say so.
 - EBCDIC and other encodings that hardly any document has are not read.
 - Output has the encodings that every XML processor can read, and ISO-8859-1.
@@ -70,7 +71,7 @@ language should look at the words, as the CLDR has mistakes.
 
 Measured on 2026-12-16 by running tests that the runners leave out as not applicable.
 Numbers of tests are from that experiment; its changes to the runners are not in the
-repository. Sizes: S, M, L, XL. Order: I to K, then a decision about L.
+repository. Sizes: S, M, L, XL. Order: J, K, then a decision about L.
 
 ### G. Run what is left out without need
 
@@ -86,21 +87,16 @@ QT3 tests that need XML 1.1 pass: 15 for XPath, all for XQuery.
 
 ### I. Small gaps
 
-| | Item | Found | Size |
-|---|---|---|---|
-| I1 | `disable-output-escaping`, as an option of the host | 33 tests do not apply, about 20 of them and 3 others fail | M |
-| I2 | References to undeclared entities: an option that leaves them out and tells the host. The only limitation that a specification does not allow | 1 test of the XML suite | S |
-| I3 | Ideographic numbers in `format-integer` (`一`) as the suite expects them | 1 test | S |
-| I4 | Default language by the host, also with a region (`fr-CA`); XSLT package versions by choice of the host (`lowest_version`); HTML 4 as default | 1, 8 and 2 tests | S |
-| I5 | Recursion as WebAssembly: smaller frames of function and template calls | 10 tests of QT3 and XSLT | M |
-| I6 | Case mappings of Unicode 18.0 instead of those of the Rust standard library. Needs `UnicodeData.txt` and `SpecialCasing.txt` for the generator | Limitation in CONFORMANCE.md | S |
-| I7 | XInclude 1.1 for documents, through the resolver of the host | 1 test; useful beyond the suites | M |
+All done: I1 (`disable-output-escaping` on request), I2 (documents without the entities that are
+not known), I3 (ideographic numbers), I4 (default language, package versions and version of HTML by
+choice of the host), I5 (smaller frames, and calls at the end of functions and templates that
+take no stack), I6 (case mappings of Unicode 18.0) and I7 (XInclude 1.1, ADR 0027).
 
 ### J. Review of explained failures
 
 Nothing is wrong by the suites, but the reasons are our own reading.
 
-- J1: read the 65 reasons of XSLT and the 12 + 38 of XML Schema once more against the
+- J1: read the 66 reasons of XSLT and the 12 + 38 of XML Schema once more against the
   text of the specification, by somebody who does not know the first answer. (S)
 - J2: the 195 schemas that XSD 1.1 §3.4.6.4 rejects: an option that accepts such
   restrictions with a warning, for schemas written for XSD 1.0. The default stays. (M)
@@ -122,7 +118,7 @@ Nothing is wrong by the suites, but the reasons are our own reading.
 | | Item | Gain | Size |
 |---|---|---|---|
 | L1 | Streamability analysis (XSLT §19): `XTSE3430` for what is not streamable | 152 tests; needed for L2 | L |
-| L2 | Execution without the whole document in memory | Documents larger than the memory; the 2,897 streaming tests apply | XL |
+| L2 | Execution without the whole document in memory | Documents larger than the memory; the 2,900 streaming tests apply | XL |
 | L3 | Static Typing Feature for XPath and XQuery | 46 and 75 tests; hardly used in practice | XL |
 
 Not planned: XSLT 2.0 as a version of its own (1,098 tests, replaced by 3.0), categories of

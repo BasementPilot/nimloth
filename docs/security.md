@@ -25,6 +25,7 @@ All crates forbid `unsafe` and have no third-party dependencies.
 | Locations in documents (`xsi:schemaLocation`) | ignored | `SchemaBuilder::located_by`, `pegnix validate --use-locations` |
 | Environment variables | hidden | `Resources::set_environment_variables`, `expose_process_environment` |
 | External XML entities, external DTD subsets | never loaded (`PGNX0002`) | `ParseOptions::resolver`, `Resources::set_entity_resolver`, `--entities DIR` |
+| Documents and texts of `xi:include` | elements stay as they are | `ParseOptions::xinclude`, `Resources::set_xinclude`, `--xinclude`; they come from the resolver for entities |
 | `fn:transform` | `FOXT0004` | `Resources::set_transformer` |
 | Modules, schemas and packages of stylesheets | nothing can be read | `StylesheetBuilder::resources`, `package`, `schema` |
 | Writing result documents | never: results are values | the host; `pegnix xslt --output` |
@@ -52,6 +53,9 @@ per file. It checks the path before it opens the file, so nobody untrusted
 should be able to change the directory. A resolver of your own must do its
 own checks, and should not access the network for documents from others.
 
+With XInclude, documents ask for texts of any kind, not only for XML, and their
+content becomes part of the document. The same holds for them: the resolver decides.
+
 The command line tool enables file access and exposes the environment: it is
 meant for expressions written by its user.
 
@@ -68,6 +72,7 @@ results keep the stylesheet and its resources.
 | Stack use of parsing, compiling, evaluating | 512 KiB, measured (configurable) | `PGNX0001`, `XPDY0130` |
 | Evaluation depth, sequence length, string length | 512; 50,000,000; 1 GiB (configurable) | `XPDY0130` |
 | XML nesting, entity expansions, expanded text with external entities and DTDs | 4096; 100,000; 16 MiB (configurable) | `PGNX0001` |
+| Inclusions (XInclude) of a document, what they load and add, documents that include each other | 100,000; 16 MiB; 32 levels (the same options) | `PGNX0001` |
 | Default values of attributes added to a document | 16 MiB (configurable) + 64 times its length | `PGNX0001` |
 | Regular expression nesting, program size | 200; 2^20 instructions | `XPDY0130` |
 | Regular expression matching | 300 million steps per input string, summed over all matches | `XPDY0130` |
@@ -141,7 +146,7 @@ schema).
 `pegnix-wasm` runs in the sandbox of the engine and imports only clocks, random
 numbers and byte arrays for input and output: no files, no network, no environment.
 Programs see the files of the option `resources`, and documents can refer to them as
-external entities only with `entities: true`.
+external entities, or include them, only with `entities: true`.
 
 - Calls are synchronous and cannot be cancelled. Set `maxSteps`, or run it in a worker
   that the host can end.

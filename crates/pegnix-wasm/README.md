@@ -80,6 +80,10 @@ const resources = pegnix.resources({
 pegnix.compileStylesheet(xsl, { uri: "https://example.org/main.xsl", resources });
 ```
 
+With `entities: true`, documents can refer to the same files as external entities and DTDs.
+With `xinclude: true`, in the options of `parse` or in `resources`, `xi:include` elements are
+replaced by what they refer to there (XInclude 1.1).
+
 ### Errors
 
 All are `PegnixError` with `code` (such as `XPST0003`), `category`, `reason`, `line` and

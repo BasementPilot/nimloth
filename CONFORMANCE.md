@@ -10,15 +10,15 @@ Run on 2026-12-16 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | XPath | XQuery |
 |---|---|---|
-| Passed | 22,380 | 31,400 |
+| Passed | 22,382 | 31,402 |
 | Failed | 0 | 0 |
 | Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 0 | 0 |
-| Not applicable (other language, optional features, other spec versions) | 9,441 | 421 |
+| Not applicable (other language, optional features, other spec versions) | 9,439 | 419 |
 | **Total in catalog** | **31,821** | **31,821** |
 
 Pass rate over applicable tests (pass + fail + unsupported): 100.0 % for both.
 
-Of the 421 tests that do not apply to XQuery, most are for earlier versions of XQuery or
+Of the 419 tests that do not apply to XQuery, most are for earlier versions of XQuery or
 for XPath, 75 for the Static Typing Feature, and 37 for XSD 1.0 as the only version. The
 33 tests that only apply to XML 1.1 run with that version as an option (ADR 0026). Others require that a feature is absent which Pegnix has. The report of the
 runner lists all reasons.
@@ -104,18 +104,17 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 
 | Limitation | What happens | Allowed by the specification | Plan |
 |---|---|---|---|
-| References to undeclared entities, where that is only a validity error, without validation | `PGNX0002`, as there is no text to put in place (ADR 0015) | No: such a document is well-formed (XML 1.0 §4.1) | I2 |
+| References to undeclared entities, where that is only a validity error, without validation | `PGNX0002` by default, as there is no text to put in place. On request they are left out, and the document says which ones (`ParseOptions::skip_unknown_entities`, ADR 0015) | Only on request: such a document is well-formed (XML 1.0 §4.1) | E |
 | Documents in EBCDIC and other rare encodings, such as UTF-7, HZ and EUC-TW | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | E |
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
-| Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | I6 |
 | Streaming in XSLT | Stylesheets that ask for it work, but documents are held in memory; streamability is not checked | Yes, XSLT §27.5 | L1, L2 |
-| `disable-output-escaping` | Ignored | Yes, XSLT §26.2 | I1 |
+| `disable-output-escaping` | Ignored unless the host allows it (`StylesheetBuilder::allow_unescaped_output`) | Yes, XSLT §26.2 | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | L3 |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
 
-Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 65 of the
+Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 66 of the
 XSLT suite fail for reasons that are explained in their sections.
 
 ## XML Schema 1.1
@@ -196,15 +195,15 @@ automaton, and the schema reader with the schema for schema documents.
 
 The language is implemented except for what is in "Known limitations" above.
 Results of the W3C XSLT 3.0 test suite (https://github.com/w3c/xslt30-test,
-commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-15:
+commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-16:
 
 | Status | Tests |
 |---|---|
-| Passed | 8,826 |
+| Passed | 8,862 |
 | Failed without a known reason | 0 |
-| Failed for a known reason | 65 |
-| Unsupported | 11 |
-| Not applicable | 5,699 |
+| Failed for a known reason | 66 |
+| Unsupported | 10 |
+| Not applicable | 5,663 |
 | **Total** | **14,601** |
 
 Pass rate of applicable tests: 99.1 %.
@@ -217,21 +216,21 @@ are no passes. The largest groups:
 - The rest are codes of errors that the specification names otherwise, choices that
   it leaves to the processor, and tests that need another processor or the network.
 
-Unsupported are tests whose documents come from the network, need XInclude, do not
+Unsupported are tests whose documents come from the network, do not
 exist or are not valid against their DTD or schema. Not applicable are tests for
-streaming (2,897), for categories of characters in Unicode 6.0 and 9.0 (1,580), for
+streaming (2,900), for categories of characters in Unicode 6.0 and 9.0 (1,580), for
 XSLT 1.0 or 2.0 only, and for properties that Pegnix does not have or cannot switch
 off.
 
 ### Tests for streaming
 
-Pegnix does not stream, so the 2,897 tests for that feature do not count above. With
+Pegnix does not stream, so the 2,900 tests for that feature do not count above. With
 `cargo run --release -p xslt-runner -- --streaming` they run with their documents in
 memory, as a check of everything else in them (2026-12-16):
 
 | Status | Tests |
 |---|---|
-| Passed | 2,709 |
+| Passed | 2,712 |
 | Expect `XTSE3430`, as the stylesheet is not streamable, which Pegnix does not check | 152 |
 | Failed for another known reason (`tools/xslt-runner/src/streaming.txt`) | 36 |
 | Failed without a known reason | 0 |
@@ -262,9 +261,14 @@ Implementation-defined choices (appendix F):
 - Messages and warnings are given to the host. `xsl:message` without a code has
   `XTMM9000`, and a message that terminates ends the transformation with it.
 - If several errors are in a stylesheet, the one reported is always the same.
+- Results are HTML 5 unless the stylesheet or the host (`default_html_version`) says otherwise.
+- Of several versions of a package the highest one that fits is used; the host can ask for the
+  lowest one instead (`StylesheetBuilder::prefer_lowest_package_versions`).
+- `disable-output-escaping` has no effect, with a warning, unless the host allows it.
 - Limits: a stack of 256 MiB, enough for 20,000 and more nested calls of templates,
   depth and steps as in XPath (`Transformation::limits`), and 16 nested
-  `fn:transform`.
+  `fn:transform`. A template that calls another one or itself as the last thing it does
+  takes no stack, up to 10 million times in a row.
 
 ## XQuery 3.1
 
@@ -313,19 +317,21 @@ Implementation-defined choices (appendix D):
 - The host chooses XML 1.0, the default, or XML 1.1 (ADR 0026). With XML 1.1 lines also end
   at U+0085 and U+2028, `xmlns:p=""` undeclares a prefix instead of raising `XQST0085`, and
   the result is written as XML 1.1 unless the query says otherwise.
-- Limits: a stack of 256 MiB, depth and steps as in XPath (`Execution::limits`).
+- Limits: a stack of 256 MiB, depth and steps as in XPath (`Execution::limits`). A function that
+  calls another one or itself as the last thing it does takes no stack, up to 10 million times
+  in a row.
 
 ## W3C XML test suite
 
 The suite of 2013-09-23 (`xmlts20130923.zip`) with
-`cargo run --release -p xml-runner` on 2026-12-15, for a namespace-aware parser,
+`cargo run --release -p xml-runner` on 2026-12-16, for a namespace-aware parser,
 with and without validation, of XML 1.0, fifth edition, and XML 1.1:
 
 | Status | Tests |
 |---|---|
-| Passed | 2,221 |
+| Passed | 2,222 |
 | Failed | 4 |
-| Unsupported | 1 |
+| Unsupported | 0 |
 | Not applicable (earlier editions, optional errors, documents against Namespaces in XML) | 359 |
 
 Not well-formed documents must be rejected with `pgnx:PGNX0003`, all others
@@ -336,8 +342,29 @@ valid documents must have no violation, and invalid ones at least one.
 
 Three of the failures expect processing instructions of the DTD in the output,
 which are not part of the data model; for one, the suite says that no entities
-are needed to see the error, but it is in the external subset. The unsupported
-test refers to an undeclared entity.
+are needed to see the error, but it is in the external subset. References to undeclared
+entities are left out (`skip_unknown_entities`), as one test expects.
+
+## XInclude 1.1
+
+Documents include others, parts of them and texts if the host asks for it
+(`ParseOptions::xinclude`, ADR 0027); what is included comes from its resolver. The W3C has no
+current test suite for it. Our own tests are in `crates/pegnix-xml/tests/xinclude.rs`, and the fuzzer
+checks that results can be written and read again with the same base URIs and namespaces.
+The one XSLT test that needs it expects what Xerces does instead of the specification, as
+the test itself says.
+
+What the specification leaves open:
+
+- Pointers are IDs and the scheme `element()`; others, such as `xpointer()` and `xpath()`, are
+  passed over. In texts `char=` and `line=` (RFC 5147) are supported, with `length=` but not `md5=`.
+- `parse` other than XML and text is a resource error, so that the fallback is used.
+- `href=""` without a pointer works for text if the resolver gives the document itself.
+- The attributes `accept` and `accept-language` are checked, but resolvers do not get them.
+- Unparsed entities of included documents are all taken, as the data model does not know which
+  ones attributes refer to; different ones with the same name are an error.
+- `xml:base` is absolute. The host can do without `xml:base` and `xml:lang` (`xinclude_fixup`).
+- Fatal errors are `PGNX0009`, resource errors without a fallback `PGNX0004`.
 
 ## WebAssembly
 
@@ -346,15 +373,16 @@ the same versions as above:
 
 | Suite | Passed | Native | Why not the same |
 |---|---|---|---|
-| QT3, XPath 3.1 | 22,380 | 22,380 | |
-| QT3, XQuery 3.1 | 31,395 | 31,400 | 5 tests recurse deeper than the stack allows |
+| QT3, XPath 3.1 | 22,382 | 22,382 | |
+| QT3, XQuery 3.1 | 31,402 | 31,402 | |
 | XML Schema 1.1 | 41,378 | 41,378 | |
-| XML 1.0 and 1.1 | 2,221 | 2,221 | |
-| XSLT 3.0 | 8,821 | 8,826 | 5 tests recurse deeper than the stack allows |
+| XML 1.0 and 1.1 | 2,222 | 2,222 | |
+| XSLT 3.0 | 8,860 | 8,862 | 2 tests recurse deeper than the stack allows |
 
 There are no threads, so stylesheets and queries have the 512 KiB of the crates instead of
-256 MiB (1 MiB in `pegnix-wasm`, about 300 nested calls). These tests raise
-`XPDY0130`; no result is wrong.
+256 MiB (576 KiB in `pegnix-wasm`, 200 to 350 nested calls of functions or templates; the host can
+set more). Calls at the end of a function or a named template take no stack. These tests
+raise `XPDY0130`; no result is wrong.
 
 ## Static analysis
 
@@ -398,7 +426,9 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Time zones: IANA database 2026f, part of the library (ADR 0017). The default
   place is none. Formatting an `xs:time` in a zone uses its standard time.
 - Unicode data: version 18.0.0 tables (categories, blocks, decompositions);
-  case mappings from the Rust standard library.
+  also for case mappings, which do not depend on the language.
+- "Alphanumeric" characters in pictures and formats are letters and numbers by their general
+  category, as F&O and XSLT say, so that circled letters are separators.
 - Calendars: `AH` is the tabular Islamic calendar from 16 July 622 (Julian), `SE`
   the national calendar of India, `BE` the Gregorian calendar with years from 543
   BC, `JE` starts with the Gregorian calendar in Japan (1873), and `SH` covers the
@@ -416,7 +446,8 @@ Dynamic errors (such as division by zero) are never raised statically.
   `xml` first.
 - `format-*`: the languages of "Known limitations", with names and
   number words of the Unicode CLDR 49 (ADR 0018); regions such as `de-AT` make no
-  difference. The default language is `en`. Text in parentheses of a modifier:
+  difference. The default language is `en` unless the host sets another one, also with a region
+  (`Resources::set_default_language`). Ideographic numbers (`一`) are positional. Text in parentheses of a modifier:
   `o(-er)` is the form whose word for 1 ends in `er`, `o(%spellout-ordinal)`
   names a rule set of the CLDR, and anything else is ignored. Numbers from
   10^18 (English: 10^21) and unknown numbering sequences fall back to decimal
@@ -447,7 +478,7 @@ Dynamic errors (such as division by zero) are never raised statically.
 - Pegnix error namespace `urn:pegnix:errors`: PGNX0001 limit exceeded,
   PGNX0002 unsupported, PGNX0003 malformed XML, PGNX0004 resource error,
   PGNX0005 invalid API argument, PGNX0006 invalid schema, PGNX0007 document
-  not valid against its schema or DTD, PGNX0008 cancelled.
+  not valid against its schema or DTD, PGNX0008 cancelled, PGNX0009 wrong inclusions (XInclude).
 - Evaluation limits raise `err:XPDY0130` (with a `pgnx:PGNX0001` cause):
   depth 512, sequence length 50,000,000, string length 1 GiB, stack budget 512 KiB.
   With 32-bit addresses: 10,000,000 items and 256 MiB.

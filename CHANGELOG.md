@@ -4,6 +4,39 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (XInclude)
+- XInclude 1.1: documents can include others, parts of them and texts, from the resolver of the
+  host. `ParseOptions::xinclude` and `xinclude_fixup`, `Resources::set_xinclude` for documents
+  that programs read, `--xinclude` and `--no-fixup` on the command line, `xinclude` and
+  `xincludeFixup` in JavaScript. Wrong inclusions are the error `PGNX0009`.
+
+### Added (choices of the host)
+- `ParseOptions::skip_unknown_entities`, `--skip-entities`, `skipUnknownEntities`: references to
+  entities that are not known are left out instead of being an error, and
+  `Document::skipped_entities` names them.
+- `StylesheetBuilder::allow_unescaped_output`, `--unescaped`, `unescapedOutput`:
+  `disable-output-escaping` has an effect.
+- `Resources::set_default_language`, `--language`, `defaultLanguage`: the language of
+  `fn:default-language` and of numbers, names and sorting without one, also with a region.
+- `Transformation::default_html_version`, `--html-version`, `htmlVersion`, and
+  `StylesheetBuilder::prefer_lowest_package_versions`, `lowestPackageVersions`.
+
+### Changed (recursion)
+- Functions of XQuery and named templates of XSLT that call another one or themselves as the last
+  thing they do take no stack. More than 10 million such calls in a row are an error.
+- Calls need less stack. `pegnix-wasm` has 576 KiB by default, which is enough for 200 to 350
+  nested calls and safe with the stacks that engines have.
+
+### Changed (Unicode)
+- Case mappings are those of Unicode 18.0 instead of those of the Rust standard library.
+- Characters are alphanumeric in pictures and number formats by their general category, as F&O and
+  XSLT say: circled letters and combining vowels are separators.
+- Ideographic numbers (`一`) are positional.
+
+### Fixed (choices of the host)
+- The `xhtml` method writes the `meta` element with the content type also into a `head` of the
+  XHTML namespace before HTML 5.
+
 ### Added (XML 1.1)
 - The version of XML that expressions, queries and stylesheets follow can be chosen:
   `xml_version` of the builders with `XmlVersion`, `--xml-version` on the command line,
@@ -12,6 +45,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   the default.
 
 ### Changed (API)
+- `PegnixCode::InvalidInclusion` is new.
 - `pegnix::xquery::decode`, `pegnix_functions::decode_text` and
   `pegnix_xpath::lexer::tokenize` need the version of XML.
 

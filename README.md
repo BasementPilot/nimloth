@@ -97,6 +97,7 @@ pegnix xpath --schema books.xsd "sum(//price)" books.xml
 pegnix validate --schema books.xsd books.xml
 pegnix validate --use-locations books.xml
 pegnix validate --dtd --entities . books.xml
+pegnix xpath --xinclude --entities . "count(//chapter)" book.xml
 pegnix xslt books.xsl books.xml
 pegnix xslt --param year=2026 --output out/index.html books.xsl books.xml
 pegnix xquery books.xq books.xml
@@ -125,7 +126,7 @@ pegnix.transform(stylesheet, books, { parameters: { title: "Books" } }).text;
 |---|---|
 | `pegnix` | Public facade: `Document`, `XPath`, `Expression`, `Schema`, `xslt`, `xquery` |
 | `pegnix-xdm` | XDM 3.1: atomic values, node store, sequences, errors, sequence types |
-| `pegnix-xml` | XML 1.0 and 1.1 + Namespaces parser and serializer |
+| `pegnix-xml` | XML 1.0 and 1.1 + Namespaces parser, DTD validation, XInclude and serializer |
 | `pegnix-functions` | F&O 3.1 function library, shared by all languages |
 | `pegnix-xpath` | Lexer, parser, compiler and evaluator for XPath 3.1 and the expressions of XQuery 3.1 |
 | `pegnix-xsd` | XML Schema 1.1: schema reader, components and validator |

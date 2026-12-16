@@ -36,6 +36,10 @@ them at all makes documents that rely on them unusable.
 - A reference to an undeclared entity is only a validity error if there is an
   external subset or a parameter-entity reference, even if everything was
   read. There is no text to put in place, so it raises `pgnx:PGNX0002`.
+  Hosts that rather have the rest of the document set
+  `ParseOptions::skip_unknown_entities`: then such references and those to
+  entities that were not loaded leave nothing, and `Document::skipped_entities`
+  names them. The default stays, as nothing else would show that text is missing.
 - A parameter entity may contain the end of a declaration or conditional
   section that starts outside of it, and the beginning of one that ends
   outside. These are validity errors only, so the reader of declarations keeps

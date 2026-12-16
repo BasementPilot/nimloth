@@ -497,6 +497,7 @@ fn limits() {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs threads")]
 fn deep_fallbacks_take_no_stack() {
     let open = "<xi:include href='none'><xi:fallback>".repeat(2000);
     let close = "</xi:fallback></xi:include>".repeat(2000);

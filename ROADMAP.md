@@ -26,6 +26,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] External entities and DTDs through a resolver; parameter entities;
       conditional sections
 - [x] Validation against DTDs: all validity constraints of XML 1.0
+- [x] XInclude 1.1 through the resolver (ADR 0027)
 - [x] Run the W3C XML test suite (`tools/xml-runner`): all failures explained
 - [x] Security limits: entity expansion count/size/nesting, element depth
 - [x] Arena document storage, stable node identity, document order

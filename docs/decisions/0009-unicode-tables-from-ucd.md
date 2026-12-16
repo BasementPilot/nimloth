@@ -15,14 +15,18 @@ exposes none of these, and third-party crates are not allowed (ADR 0001).
 `tools/unicode-gen` (a dependency-free workspace binary) reads Unicode
 Character Database data and writes
 `crates/pegnix-functions/src/unicode/tables.rs`, which is committed.
-The generator reads `UnicodeData.txt`, `Blocks.txt` and
-`DerivedNormalizationProps.txt` from `UCD.zip` of a Unicode release. The
+The generator reads `UnicodeData.txt`, `Blocks.txt`,
+`DerivedNormalizationProps.txt`, `SpecialCasing.txt` and
+`DerivedCoreProperties.txt` from `UCD.zip` of a Unicode release. The
 committed tables are Unicode 18.0.0 (`pegnix::UNICODE_VERSION`), like the
 collation table (ADR 0016). At first they were 15.0.0, read from the files
 that ship with Perl.
 
-Case mapping (`upper-case`, `lower-case`, case-insensitive regexes) uses
-the Rust standard library, whose Unicode version may be newer.
+Case mappings (`upper-case`, `lower-case`, case-insensitive regexes, names and
+words in pictures) come from the same tables, with those to several characters and
+the final sigma, but without rules of languages. At first they were those of the Rust
+standard library, whose version of Unicode depends on the compiler. A test
+compares the two: they differ only for characters that one of them does not know.
 
 ## Consequences
 

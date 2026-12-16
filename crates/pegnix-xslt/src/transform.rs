@@ -131,8 +131,8 @@ impl StylesheetBuilder {
     /// always well-formed, but stylesheets written for other processors may
     /// rely on it.
     ///
-    /// The text is marked in the result tree, and every serialization of the
-    /// tree or of copies of it writes it as it is. Other uses see normal text.
+    /// The text is marked in the result tree, and all output methods for markup
+    /// write it as it is, also in copies (`pegnix_xml::serialize_node` does not). Other uses see normal text.
     /// Transformations by `fn:transform` ignore the attribute.
     ///
     /// ```
@@ -490,8 +490,8 @@ impl<'s> Transformation<'s> {
     }
 
     /// Sets the version of HTML for results where the stylesheet does not say
-    /// it, 5 by default: for example `4.01`. Other versions are an error when
-    /// such a result is serialized as HTML or XHTML (`SESU0013`).
+    /// it, 5 by default: for example `4.01`. A version that the method `html`
+    /// does not know is an error when a result is written with it (`SESU0013`).
     #[must_use]
     pub fn default_html_version(mut self, version: &str) -> Self {
         self.html_version = Some(version.to_owned());
