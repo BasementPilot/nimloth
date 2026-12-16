@@ -5,7 +5,7 @@ Actionable next steps, in order. Update as work lands.
 ## Next task (start here)
 
 Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
-decision of the maintainer. Groups A to I are done; the queue goes on with J.
+decision of the maintainer. Groups A to I are done, J except for sending reports; the queue goes on with K.
 
 ## Plan for the known limitations
 
@@ -71,7 +71,7 @@ language should look at the words, as the CLDR has mistakes.
 
 Measured on 2026-12-16 by running tests that the runners leave out as not applicable.
 Numbers of tests are from that experiment; its changes to the runners are not in the
-repository. Sizes: S, M, L, XL. Order: J, K, then a decision about L.
+repository. Sizes: S, M, L, XL. Order: K, then a decision about L.
 
 ### G. Run what is left out without need
 
@@ -94,14 +94,14 @@ take no stack), I6 (case mappings of Unicode 18.0) and I7 (XInclude 1.1, ADR 002
 
 ### J. Review of explained failures
 
-Nothing is wrong by the suites, but the reasons are our own reading.
-
-- J1: read the 66 reasons of XSLT and the 12 + 38 of XML Schema once more against the
-  text of the specification, by somebody who does not know the first answer. (S)
-- J2: the 195 schemas that XSD 1.1 §3.4.6.4 rejects: an option that accepts such
-  restrictions with a warning, for schemas written for XSD 1.0. The default stays. (M)
-- J3: report the mistakes of the suites to the W3C. Needs the approval of the
-  maintainer, as it is public. (S)
+- J1, done: readers who did not know the first answers read the 66 reasons of XSLT and 50 of
+  XML Schema once more. Two were mistakes of Pegnix and are corrected: the code of items that no
+  result can have (`SENR0001`), and unknown instructions without a fallback, which are static errors.
+  Two were choices of the host that now exist or that the runner did not use. The others
+  stay, some with a more exact reason.
+- J2, done: `SchemaBuilder::allow_undeclared` for the 195 schemas of XSD 1.0.
+- J3: the drafts of reports to the W3C are in [suite-reports.md](suite-reports.md). Sending
+  them needs the approval of the maintainer, as it is public.
 
 ### K. Beyond the suites
 

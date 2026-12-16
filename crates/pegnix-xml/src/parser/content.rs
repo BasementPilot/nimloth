@@ -34,6 +34,10 @@ impl Parser<'_> {
     }
 
     fn parse_item(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        if c.starts_with("<") && !c.starts_with("<![CDATA[") {
+            self.pending_space.clear();
+            self.in_text = false;
+        }
         if c.starts_with("</") {
             self.end_tag(c)
         } else if c.starts_with("<!--") {
@@ -45,7 +49,7 @@ impl Parser<'_> {
             let text = c.until("]]>").ok_or_else(|| self.error(c, "unterminated CDATA section"))?;
             c.eat("]]>");
             self.validate_item(c, Item::Data, text);
-            self.sink.text(text)
+            self.text(text)
         } else if c.starts_with("<?") {
             let (target, data) = self.processing_instruction(c)?;
             self.announce_entity()?;
@@ -96,6 +100,24 @@ impl Parser<'_> {
         }
         self.validate_item(c, Item::Text, text);
         c.pos += end;
+        if !self.in_text
+            && text.chars().all(is_xml_whitespace)
+            && self.open.last().is_some_and(|name| self.element_content.get(name) == Some(&true))
+        {
+            // A text node is left out only as a whole.
+            self.pending_space.push_str(text);
+            return Ok(());
+        }
+        self.text(text)
+    }
+
+    /// Passes on text, with the white space before it.
+    fn text(&mut self, text: &str) -> Result<()> {
+        self.in_text = true;
+        if !self.pending_space.is_empty() {
+            let space = std::mem::take(&mut self.pending_space);
+            self.sink.text(&space)?;
+        }
         self.sink.text(text)
     }
 
@@ -105,12 +127,12 @@ impl Parser<'_> {
             let ch = self.char_reference(c)?;
             let mut buf = [0u8; 4];
             self.validate_item(c, Item::Data, "");
-            return self.sink.text(ch.encode_utf8(&mut buf));
+            return self.text(ch.encode_utf8(&mut buf));
         }
         let name = self.entity_name(c)?;
         if let Some(text) = predefined_entity(name) {
             self.validate_item(c, Item::Data, text);
-            return self.sink.text(text);
+            return self.text(text);
         }
         self.validate_item(c, Item::Other, "");
         let expansion = self.begin_expansion(c, name, false)?;

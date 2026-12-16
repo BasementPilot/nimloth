@@ -96,6 +96,7 @@ pegnix xpath --encoding UTF-16 / books.xml
 pegnix xpath --schema books.xsd "sum(//price)" books.xml
 pegnix validate --schema books.xsd books.xml
 pegnix validate --use-locations books.xml
+pegnix validate --allow-undeclared --schema old.xsd books.xml
 pegnix validate --dtd --entities . books.xml
 pegnix xpath --xinclude --entities . "count(//chapter)" book.xml
 pegnix xslt books.xsl books.xml

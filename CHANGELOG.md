@@ -4,6 +4,23 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (schemas written for XSD 1.0, white space)
+- `SchemaBuilder::allow_undeclared` with `Schema::warnings`, `--allow-undeclared` and
+  `allowUndeclared`: restrictions can declare what the base type allows only through a strict
+  wildcard, as in XSD 1.0.
+- `ParseOptions::skip_element_whitespace`, `Resources::set_skip_element_whitespace`,
+  `--skip-whitespace` and `skipElementWhitespace`: no text nodes for white space in elements that
+  can only contain elements by their DTD.
+
+### Fixed (review of the conformance suites)
+- XSLT: maps, functions, attributes and namespaces in a result that becomes a tree are the error
+  `SENR0001` instead of `XTDE0450` and `XTDE0420`.
+- XSLT: with forwards-compatible behaviour, an unknown instruction without `xsl:fallback` is the static
+  error `XTSE0010`, also where it is not evaluated. Elements of XSLT 3.0 that are no instructions
+  can have a fallback there.
+- XML Schema: errors for simple types that are defined by themselves name the rules for simple types,
+  and the one for schemas that redefine each other says so.
+
 ### Added (XInclude)
 - XInclude 1.1: documents can include others, parts of them and texts, from the resolver of the
   host. `ParseOptions::xinclude` and `xinclude_fixup`, `Resources::set_xinclude` for documents

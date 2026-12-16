@@ -307,6 +307,15 @@ export const tests = {
     equal(pegnix.validateDtd("<a/>", { maxViolations: 1 }).violations.length, 1);
   },
 
+  "white space in element content"({ pegnix }) {
+    const text = "<!DOCTYPE a [<!ELEMENT a (b)*><!ELEMENT b (#PCDATA)>]><a> <b> </b> </a>";
+    equal(pegnix.xpath("string-length(.)", { context: pegnix.parse(text) }), [3]);
+    equal(pegnix.xpath("string-length(.)", { context: pegnix.parse(text, { skipElementWhitespace: true }) }), [1]);
+    const files = { "urn:d": text };
+    equal(pegnix.xpath("string-length(doc('urn:d'))", { resources: { files } }), [3]);
+    equal(pegnix.xpath("string-length(doc('urn:d'))", { resources: { files, skipElementWhitespace: true } }), [1]);
+  },
+
   "schemas"({ pegnix }) {
     const schema = pegnix.compileSchema(
       XSD(`<xs:element name="a"><xs:complexType><xs:sequence>

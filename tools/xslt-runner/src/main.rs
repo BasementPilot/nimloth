@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pegnix::xslt::{Outcome, Stylesheet, StylesheetBuilder, Transformation};
-use pegnix::{Error, EvaluationLimits, Item, Node, NodeKind, Sequence};
+use pegnix::{Error, EvaluationLimits, Item, Node, NodeKind, Sequence, XmlVersion};
 
 use assertions::{Verdict, Yield};
 use catalog::{attr, child, children, file_uri, is, qname, read};
@@ -190,6 +190,9 @@ impl Runner<'_> {
         builder = builder
             .allow_unescaped_output(choices.unescaped_output)
             .prefer_lowest_package_versions(choices.lowest_packages);
+        if choices.xml_11 {
+            builder = builder.xml_version(XmlVersion::V1_1);
+        }
         for schema in &environment.schemas {
             builder = builder.schema(&schema.root());
         }

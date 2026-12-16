@@ -250,11 +250,11 @@ MS-Particles2006-07-15 particlesK006/particlesK006
 = XSD 1.1 §3.8.6.4: an element declaration may compete with a wildcard, which XSD 1.0 had forbidden.
 MS-Particles2006-07-15 particlesZ033_g/particlesZ033_g
 
-= XSD 1.1 Part 2 §3.3.19: xs:NOTATION cannot validate literals directly, not as the member of a union either.
+= XSD 1.1 Part 2 §3.3.19: xs:NOTATION cannot validate literals directly, not as the member of a union either. The suite contradicts itself: simple093, which is newer, expects that such a schema is invalid.
 MS-Particles2006-07-15 particlesZ007/particlesZ007
 MS-Particles2006-07-15 particlesZ007/particlesZ007.i
 
-= W3C bug 4135 (disputed): redefines an attribute group that does not exist, which src-redefine forbids.
+= W3C bug 4135 (disputed): two schemas redefine each other. XSD 1.1 §4.2.4 does not say what that means; by its clause 4 both definitions of the groups would be there.
 MS-Schema2006-07-15 schU1/schU1
 
 = W3C bug 4681 (queried): XSD 1.1 Part 2 §4.3.1.4 forbids length together with new values of minLength or maxLength.

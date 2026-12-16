@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use pegnix_xdm::node::construct::annotated_attribute;
-pub(crate) use pegnix_xdm::node::construct::{CopyMode, Tree, XSLT, check_copy, copy_alone, copy_to_document};
+pub(crate) use pegnix_xdm::node::construct::{
+    CopyMode, Tree, XSLT, XSLT_RESULT, check_copy, copy_alone, copy_to_document,
+};
 use pegnix_xdm::{DocumentBuilder, Item, LoneNode, QName, Result, SchemaType, Sequence, WorkBudget};
 
 /// Where instructions write their results.
@@ -24,6 +26,11 @@ impl Out {
     #[inline(never)]
     pub fn document(base: Option<&str>) -> Self {
         Out::Tree(Box::new(Tree::new(base, true, &XSLT)))
+    }
+
+    /// A result of the transformation that becomes a tree.
+    pub fn result(base: Option<&str>) -> Self {
+        Out::Tree(Box::new(Tree::new(base, true, &XSLT_RESULT)))
     }
 
     /// A tree for an element under construction.

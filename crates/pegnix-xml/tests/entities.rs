@@ -617,3 +617,39 @@ fn validation_does_not_leave_entities_out() {
     let e = pegnix_xml::validate_document("<!DOCTYPE r SYSTEM 'x.dtd'><r>&a;</r>".as_bytes(), &options, 10);
     assert_eq!(e.map(|_| ()).unwrap_err().code().local_name(), "PGNX0002");
 }
+
+/// XDM 3.1 §6.7.3: no text nodes for white space in element content, if asked for.
+#[test]
+fn white_space_in_element_content() {
+    let dtd = "<!ELEMENT a (b|c)*><!ELEMENT b (#PCDATA|c)*><!ELEMENT c EMPTY><!ENTITY s ' '><!ENTITY t ' t'>";
+    let skips = |content: &str, expected: &str| {
+        let text = format!("<!DOCTYPE a [{dtd}]><a>{content}</a>");
+        let options = ParseOptions { skip_element_whitespace: true, ..ParseOptions::default() };
+        let document = parse_str(&text, &options).unwrap_or_else(|e| panic!("{e}: {content}"));
+        assert_eq!(serialize_node(&document.root()), format!("<a>{expected}</a>"), "{content}");
+        // By default everything stays.
+        let all = parse_str(&text, &ParseOptions::default()).unwrap();
+        let kept = content.replace("&s;", " ").replace("&t;", " t").replace("&#32;", " ");
+        let kept = kept.replace("<![CDATA[ ]]>", " ").replace("<c></c>", "<c/>");
+        assert_eq!(serialize_node(&all.root()), format!("<a>{kept}</a>"), "{content}");
+    };
+    skips(" <b> </b>\n\t<c/> ", "<b> </b><c/>");
+    skips(" <!--x--> <?y z?> ", "<!--x--><?y z?>");
+    skips(" &s; <c/>&s;", "<c/>");
+    // Elements that the DTD does not know, or that have mixed content.
+    skips("<d> <c/> </d> <b> <c/> </b>", "<d> <c/> </d><b> <c/> </b>");
+    // Only whole text nodes are left out. This is not valid, but well-formed.
+    skips(" x <c/> ", " x <c/>");
+    skips(" &t; <c/>", "  t <c/>");
+    skips(" <![CDATA[ ]]> <c/> ", "   <c/>");
+    skips(" &#32; <c/> ", "   <c/>");
+    skips("&#32;&s; <c/> <c/>", "   <c/><c/>");
+    // The first declaration counts, also one in an external subset.
+    for (subset, expected) in
+        [("<!ELEMENT a (c)><!ELEMENT a ANY>", "<a><c/></a>"), ("<!ELEMENT a ANY><!ELEMENT a (c)>", "<a> <c/> </a>")]
+    {
+        let options = ParseOptions { skip_element_whitespace: true, ..options(memory(&[("d", subset)])) };
+        let document = parse_str("<!DOCTYPE a SYSTEM '../d'><a> <c/> </a>", &options).unwrap();
+        assert_eq!(serialize_node(&document.root()), expected, "{subset}");
+    }
+}

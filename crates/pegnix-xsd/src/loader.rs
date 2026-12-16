@@ -626,7 +626,18 @@ impl<'a> Loader<'a> {
             let Some(space) = ComponentKind::of(&local(&child)) else { continue };
             let name = QName::new(namespace.as_deref(), &token(&child, "name").unwrap_or_default());
             let Some(previous) = self.definitions.get(&(space, name.clone())) else {
-                let message = format!("there is no {} {} to redefine", space.describe(), name.readable());
+                let (kind, name) = (space.describe(), name.readable());
+                // It can be there, but is not read yet.
+                let circular = self.documents.get(redefined).is_some_and(|d| {
+                    let defines = |c: &Node| {
+                        ComponentKind::of(&local(c)) == Some(space) && token(c, "name") == token(&child, "name")
+                    };
+                    schema_children(&d.root).iter().any(defines)
+                });
+                let message = match circular {
+                    true => format!("the {kind} {name} is in a schema that redefines this one, which is circular"),
+                    false => format!("there is no {kind} {name} to redefine"),
+                };
                 return Err(schema_error("src-redefine", message, &child));
             };
             if same_definition(&previous.node, &child) {

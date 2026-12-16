@@ -191,6 +191,18 @@ pub(crate) fn build(loader: Loader<'_>, allow_undeclared: bool) -> Result<(Compo
     b.finish()
 }
 
+/// The error for a type whose definition needs the type itself (§3.4.6.1,
+/// §3.16.6.1, §3.16.6.2).
+fn circular_type(node: &Node) -> Error {
+    if !crate::syntax::is_schema_element(node, "simpleType") {
+        return schema_error("ct-props-correct.3", "the type is derived from itself", node);
+    }
+    if node.children().any(|c| crate::syntax::is_schema_element(&c, "union")) {
+        return schema_error("cos-st-restricts.3.3", "the type is a member of itself", node);
+    }
+    schema_error("st-props-correct.2", "the type is derived from itself", node)
+}
+
 fn xs(local: &str) -> QName {
     QName::with_prefix(Some("xs"), Some(namespaces::XS), local)
 }
@@ -483,7 +495,7 @@ impl<'a> Builder<'a> {
             Progress::Active => {
                 let node = self.type_nodes.get(&id).cloned();
                 Err(match node {
-                    Some(node) => schema_error("ct-props-correct.3", "the type is derived from itself", &node),
+                    Some(node) => circular_type(&node),
                     None => Error::limit("circular type definition"),
                 })
             }

@@ -212,7 +212,11 @@ fn lists_and_unions() {
     bad("<xs:simpleType name='a'><xs:list itemType='xs:NMTOKENS'/></xs:simpleType>", "cos-st-restricts.2.1");
     bad("<xs:simpleType name='a'><xs:list/></xs:simpleType>", "src-simple-type.3");
     bad("<xs:simpleType name='a'><xs:union/></xs:simpleType>", "src-union-memberTypes-or-simpleTypes");
-    bad("<xs:simpleType name='a'><xs:union memberTypes='a'/></xs:simpleType>", "ct-props-correct.3");
+    bad("<xs:simpleType name='a'><xs:union memberTypes='a'/></xs:simpleType>", "cos-st-restricts.3.3");
+    bad(
+        "<xs:simpleType name='a'><xs:restriction base='b'/></xs:simpleType><xs:simpleType name='b'><xs:restriction base='a'/></xs:simpleType>",
+        "st-props-correct.2",
+    );
     bad("<xs:simpleType name='a'><xs:restriction base='xs:anySimpleType'/></xs:simpleType>", "cos-st-restricts.1.1");
     bad(
         "<xs:simpleType name='a' final='list'><xs:restriction base='xs:int'/></xs:simpleType><xs:simpleType name='b'><xs:list itemType='a'/></xs:simpleType>",

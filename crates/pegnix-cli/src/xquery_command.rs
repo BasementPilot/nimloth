@@ -10,7 +10,7 @@ use pegnix::{AtomicValue, Error, EvaluationLimits, Item, ParseOptions, PegnixCod
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{Inclusion, load, load_schema, options, read, warn_skipped, working_directory};
+use crate::input::{load, load_schema, options, read, warn_skipped, working_directory};
 use crate::xpath_command::{parse_steps, parse_version, report, set_language, trace};
 use crate::xslt_command::{Failure, Given, pair, write};
 
@@ -43,6 +43,8 @@ OPTIONS:
                                  DTDs in files below the directory DIR
         --skip-entities          Leave out references to entities that are not
                                  known, with a warning, instead of giving up
+        --skip-whitespace        Leave out white space in elements that can only
+                                 contain elements by the DTD of the document
         --xinclude               Replace xi:include elements in documents with
                                  what they refer to in the directory DIR
         --no-fixup               With --xinclude, do not give included elements
@@ -74,6 +76,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--skip-whitespace", aliases: &[], takes_value: false },
     Spec { name: "--xinclude", aliases: &[], takes_value: false },
     Spec { name: "--no-fixup", aliases: &[], takes_value: false },
     Spec { name: "--language", aliases: &[], takes_value: true },
@@ -95,12 +98,7 @@ fn query(
         None => u64::MAX,
     };
     let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
-    let parsing = options(
-        given.last("--entities"),
-        given.has("--skip-entities"),
-        Inclusion::chosen(|name| given.has(name)),
-        max_steps,
-    )?;
+    let parsing = options(given.last("--entities"), |name| given.has(name), max_steps)?;
     // Only documents include others.
     let modules = ParseOptions { xinclude: false, ..parsing.clone() };
     let mut variables: Vec<(QName, Sequence)> = Vec::new();
@@ -116,6 +114,7 @@ fn query(
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
     resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
+    resources.set_skip_element_whitespace(parsing.skip_element_whitespace);
     resources.set_xinclude(parsing.xinclude);
     resources.set_xinclude_fixup(parsing.xinclude_fixup);
     if let Some(language) = given.last("--language") {

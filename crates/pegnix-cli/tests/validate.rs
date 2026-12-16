@@ -272,6 +272,20 @@ fn external_entities() {
 }
 
 #[test]
+fn white_space_in_element_content() {
+    let files = Files::new("cli-whitespace");
+    std::fs::write(files.0.join("w.xml"), "<!DOCTYPE a [<!ELEMENT a (b)*><!ELEMENT b ANY>]><a> <b> </b> </a>").unwrap();
+    for (command, skipped) in [
+        ("xpath --skip-whitespace string-length(.) w.xml", "1"),
+        ("xpath --skip-whitespace string-length(doc('w.xml')) w.xml", "1"),
+        ("xquery --skip-whitespace -q string-length(.) w.xml", "1"),
+    ] {
+        assert_eq!(files.run(command, "").1.trim(), skipped, "{command}");
+        assert_eq!(files.run(&command.replace("--skip-whitespace ", ""), "").1.trim(), "3", "{command}");
+    }
+}
+
+#[test]
 fn inclusions() {
     let files = Files::new("cli-xinclude");
     let parts = files.0.join("parts");

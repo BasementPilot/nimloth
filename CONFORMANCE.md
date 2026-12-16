@@ -114,7 +114,7 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Static Typing Feature | Only certain type errors are static | Yes, optional | L3 |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
 
-Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 66 of the
+Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 56 of the
 XSLT suite fail for reasons that are explained in their sections.
 
 ## XML Schema 1.1
@@ -142,7 +142,10 @@ count as failures, and expected results are used as they are.
   attribute that the base type only allows through a strict wildcard and that
   has no global declaration. XSD 1.1 §3.4.6.4 does not allow this; the
   expectation is that of XSD 1.0 (W3C bug 4067). A schema written for XSD
-  1.0 may therefore be rejected.
+  1.0 may therefore be rejected. On request it is accepted, with a warning for each
+  such type (`SchemaBuilder::allow_undeclared`, `pegnix validate --allow-undeclared`,
+  `allowUndeclared`). With `xsd-runner -- --allow-undeclared` these 195 tests
+  pass, and no other result changes. Imports in stylesheets and queries do not have this option.
 - 38 are marked as queried or disputed in the suite itself (patterns of
   W3C bug 4113, `xsi:schemaLocation` hints, and single cases).
 - 12 expect other rules of XSD 1.0 or an older `xml.xsd`.
@@ -199,22 +202,30 @@ commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-16:
 
 | Status | Tests |
 |---|---|
-| Passed | 8,862 |
+| Passed | 8,872 |
 | Failed without a known reason | 0 |
-| Failed for a known reason | 66 |
+| Failed for a known reason | 56 |
 | Unsupported | 10 |
 | Not applicable | 5,663 |
 | **Total** | **14,601** |
 
-Pass rate of applicable tests: 99.1 %.
+Pass rate of applicable tests: 99.3 %.
 
 Known reasons are listed with their tests in
 `tools/xslt-runner/src/deviations.txt`; the runner fails if another test does. They
 are no passes. The largest groups:
 
-- 20: the expected result has other whitespace than the stylesheet produces.
+- 17: the expected result has other whitespace than the stylesheet produces.
 - The rest are codes of errors that the specification names otherwise, choices that
   it leaves to the processor, and tests that need another processor or the network.
+
+The reasons were checked a second time on 2026-12-16 by readers who did not know them, here and
+for XML Schema. What could be reported to the W3C is in
+[docs/suite-reports.md](docs/suite-reports.md).
+
+Every test gets the choices of the host that it depends on, such as the version of HTML or of XML.
+Beyond that the documents are read with one option that is not the default:
+`skip_element_whitespace`, as three tests depend on it.
 
 Unsupported are tests whose documents come from the network, do not
 exist or are not valid against their DTD or schema. Not applicable are tests for
@@ -256,6 +267,8 @@ Implementation-defined choices (appendix F):
   says; without a source document with `xsl:initial-template`.
 - Secondary results are values with their URIs, relative to the output URI that the
   host sets; the command line tool uses `--output`.
+- Source documents keep all white space, also where the DTD allows only elements, unless the host
+  asks for what XDM 3.1 §6.7.3 describes (`ParseOptions::skip_element_whitespace`).
 - `xsl:try` discards what was written before an error. With `rollback-output="no"`
   it raises `XTDE3530` if something was written to a final result.
 - Messages and warnings are given to the host. `xsl:message` without a code has
@@ -377,7 +390,7 @@ the same versions as above:
 | QT3, XQuery 3.1 | 31,402 | 31,402 | |
 | XML Schema 1.1 | 41,378 | 41,378 | |
 | XML 1.0 and 1.1 | 2,222 | 2,222 | |
-| XSLT 3.0 | 8,860 | 8,862 | 2 tests recurse deeper than the stack allows |
+| XSLT 3.0 | 8,870 | 8,872 | 2 tests recurse deeper than the stack allows |
 
 There are no threads, so stylesheets and queries have the 512 KiB of the crates instead of
 256 MiB (576 KiB in `pegnix-wasm`, 200 to 350 nested calls of functions or templates; the host can

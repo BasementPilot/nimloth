@@ -181,6 +181,13 @@ pub(crate) struct Parser<'a> {
     line: (usize, u32),
     /// What is checked besides well-formedness, if anything.
     validity: Option<Validity>,
+    /// Whether the declared elements contain only elements, if white space in
+    /// them is left out.
+    element_content: HashMap<String, bool>,
+    /// White space there that is only kept if other text follows.
+    pending_space: String,
+    /// Whether the last item was text.
+    in_text: bool,
 }
 
 /// Parses a document. With `max_violations` it is also checked against its
@@ -224,6 +231,9 @@ pub(crate) fn parse(
         reference_position: None,
         line: (0, 1),
         validity: max_violations.map(Validity::new),
+        element_content: HashMap::new(),
+        pending_space: String::new(),
+        in_text: false,
     };
     let mut c = Cursor::new(text, Origin::Main);
     parser.document(&mut c)?;

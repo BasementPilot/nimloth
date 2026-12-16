@@ -45,6 +45,13 @@ pub struct ParseOptions {
     /// says which ones it lacks. Where a declaration is required, its absence
     /// stays an error.
     pub skip_unknown_entities: bool,
+    /// Whether white space is left out in elements whose declaration in the DTD
+    /// allows only elements there: the characters of the infoset with the
+    /// property [element content whitespace], for which the data model has no
+    /// text nodes (XDM 3.1 §6.7.3). The property is optional, and by default
+    /// all text is kept, as the document then depends on less. Text in CDATA
+    /// sections and by character references always stays.
+    pub skip_element_whitespace: bool,
     /// Whether `xi:include` elements are replaced by what they refer to
     /// (XInclude 1.1), which `resolver` loads: other documents, parts of them
     /// that `element()` pointers and IDs identify, and texts. A document
@@ -76,6 +83,7 @@ impl Default for ParseOptions {
             cancellation: None,
             line_numbers: false,
             skip_unknown_entities: false,
+            skip_element_whitespace: false,
             xinclude: false,
             xinclude_fixup: true,
         }
@@ -101,6 +109,7 @@ impl fmt::Debug for ParseOptions {
             .field("resolver", &self.resolver.is_some())
             .field("max_steps", &self.max_steps)
             .field("skip_unknown_entities", &self.skip_unknown_entities)
+            .field("skip_element_whitespace", &self.skip_element_whitespace)
             .field("xinclude", &self.xinclude)
             .field("xinclude_fixup", &self.xinclude_fixup)
             .finish()

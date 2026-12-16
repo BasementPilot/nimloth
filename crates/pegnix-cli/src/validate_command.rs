@@ -7,7 +7,7 @@ use pegnix::{Document, ParseOptions, Result, RootMode, ValidationOptions};
 use crate::Status;
 use crate::args::{Spec, parse};
 use crate::input::{
-    Inclusion, load, load_schema, options as parse_options, read, warn_skipped, warn_undeclared, working_directory,
+    load, load_schema, options as parse_options, read, warn_skipped, warn_undeclared, working_directory,
 };
 
 pub(crate) const HELP: &str = "\
@@ -34,6 +34,8 @@ OPTIONS:
                           and DTDs in files below the directory DIR
         --skip-entities   Leave out references to entities that are not known,
                           with a warning, instead of giving up. Not with --dtd
+        --skip-whitespace Leave out white space in elements that can only
+                          contain elements by the DTD of the document
         --xinclude        Replace xi:include elements in documents with what
                           they refer to in the directory DIR, after the check
                           with --dtd and before the one against a schema
@@ -66,6 +68,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--skip-whitespace", aliases: &[], takes_value: false },
     Spec { name: "--xinclude", aliases: &[], takes_value: false },
     Spec { name: "--allow-undeclared", aliases: &[], takes_value: false },
     Spec { name: "--no-fixup", aliases: &[], takes_value: false },
@@ -145,14 +148,11 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         return usage_error(stderr, "standard input can only be read once");
     }
     // With locations, every document has a schema of its own.
-    let shared =
-        parse_options(entities, flag("--skip-entities"), Inclusion::chosen(flag), options.max_steps).and_then(|p| {
-            match use_locations || dtd {
-                true if dtd => Ok((None, p)),
-                true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
-                false => Ok((Some(load_schema(schemas.iter().copied(), None, &p, allow_undeclared)?), p)),
-            }
-        });
+    let shared = parse_options(entities, flag, options.max_steps).and_then(|p| match use_locations || dtd {
+        true if dtd => Ok((None, p)),
+        true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
+        false => Ok((Some(load_schema(schemas.iter().copied(), None, &p, allow_undeclared)?), p)),
+    });
     let (shared, parsing) = match shared {
         Ok(s) => s,
         Err(e) => {

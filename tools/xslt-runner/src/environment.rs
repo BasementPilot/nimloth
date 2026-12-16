@@ -180,13 +180,18 @@ impl Environment {
                     resolver: crate::catalog::resolver(),
                     document_uri: Some(uri.clone().unwrap_or(place)),
                     xinclude,
+                    skip_element_whitespace: true,
                     ..ParseOptions::default()
                 };
                 read_large(&path, &options)
             }
             (None, Some(content)) => {
-                let options =
-                    ParseOptions { resolver: crate::catalog::resolver(), xinclude, ..ParseOptions::default() };
+                let options = ParseOptions {
+                    resolver: crate::catalog::resolver(),
+                    xinclude,
+                    skip_element_whitespace: true,
+                    ..ParseOptions::default()
+                };
                 let options = ParseOptions { document_uri: uri.clone(), ..options };
                 let options = ParseOptions { base_uri: Some(base.to_owned()), ..options };
                 Document::parse_with(content.string_value().trim_start(), &options)
@@ -239,6 +244,8 @@ impl Environment {
     pub fn resources(&self) -> Resources {
         let mut resources = Resources::new();
         resources.allow_file_access(true);
+        // The results of the suite are those without this white space (§4.4.2).
+        resources.set_skip_element_whitespace(true);
         resources.set_entity_resolver(crate::catalog::resolver());
         for (uri, document) in &self.documents {
             resources.add_document(uri, document.as_xdm().clone());

@@ -149,7 +149,7 @@ impl Format {
     /// Where the content of a result is written. With a separator the items
     /// are needed first.
     pub fn out(&self, builds_tree: bool, uri: Option<&str>) -> Out {
-        if builds_tree && self.params.item_separator.is_none() { Out::document(uri) } else { Out::items() }
+        if builds_tree && self.params.item_separator.is_none() { Out::result(uri) } else { Out::items() }
     }
 
     /// The content of a result: sequence normalization (Serialization 3.1
@@ -159,7 +159,7 @@ impl Format {
             Some(separator) if builds_tree => separator,
             _ => return out.finish(),
         };
-        let mut tree = Out::document(uri);
+        let mut tree = Out::result(uri);
         let mut open: Vec<Item> = out.finish()?.iter().rev().cloned().collect();
         let mut first = true;
         while let Some(item) = open.pop() {

@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pegnix::{
-    Document, Error, ErrorCategory, Evaluation, EvaluationLimits, ParseOptions, ResourceResolver, Sequence, WorkBudget,
-    XPath, XmlVersion, serialize_adaptive,
+    Axis, Document, Error, ErrorCategory, Evaluation, EvaluationLimits, NodeKind, ParseOptions, ResourceResolver,
+    Sequence, WorkBudget, XPath, XmlVersion, serialize_adaptive,
 };
 
 /// xorshift64* pseudo-random generator.
@@ -122,6 +122,27 @@ fn check_validation(text: &str, options: &ParseOptions) {
         }
         (Ok(_), Err(e)) => assert!(e.code().local_name() == "PGNX0002", "{e}: {text}"),
         (Err(_), Err(_)) => {}
+    }
+}
+
+/// Leaving out white space in element content changes nothing else.
+fn check_element_whitespace(text: &str, options: &ParseOptions) {
+    let skipping = ParseOptions { skip_element_whitespace: true, ..options.clone() };
+    match (Document::parse_with(text, options), Document::parse_with(text, &skipping)) {
+        (Ok(all), Ok(skipped)) => {
+            let same = skipped.to_xml() == all.to_xml();
+            assert!(same || text.contains("<!DOCTYPE"), "another document without a DTD: {text}");
+            let rest = |document: &Document| {
+                let nodes = document.root().axis(Axis::Descendant);
+                let kept = nodes.filter(|n| n.kind() != NodeKind::Text || !n.string_value().trim().is_empty());
+                kept.map(|n| (n.kind(), n.name().cloned(), n.string_value().replace([' ', '\t', '\r', '\n'], "")))
+                    .collect::<Vec<_>>()
+            };
+            assert!(rest(&all) == rest(&skipped), "lost more than white space: {text}");
+        }
+        (all, skipped) => {
+            assert!(all.err().map(|e| e.to_string()) == skipped.err().map(|e| e.to_string()), "another error: {text}");
+        }
     }
 }
 
@@ -560,6 +581,7 @@ fn run(iterations: usize, seed: u64) -> usize {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             if kind == "xml" {
                 check_validation(&input, &options);
+                check_element_whitespace(&input, &options);
                 let position = rng.next();
                 check_budget(
                     |budget| {

@@ -604,6 +604,10 @@ impl Parser<'_> {
             return Err(self.error(c, "expected EMPTY, ANY or a content model"));
         };
         self.end_declaration(c)?;
+        if self.options.skip_element_whitespace && !self.ignoring {
+            let only_elements = matches!(content, Content::Children(_));
+            self.element_content.entry(name.to_owned()).or_insert(only_elements);
+        }
         self.declare_element(c, name, content);
         Ok(())
     }

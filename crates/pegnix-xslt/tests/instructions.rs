@@ -282,7 +282,14 @@ fn evaluate() {
 fn forwards_and_backwards() {
     let version = |v: &str, content: &str| format!("<xsl:for-each select='*' version='{v}'>{content}</xsl:for-each>");
     yields("<a xsl:version='9.0'><xsl:new><xsl:fallback>f</xsl:fallback></xsl:new></a>", "<r/>", "<a>f</a>");
-    refuses("<a xsl:version='9.0'><xsl:new/></a>", "<r/>", "XTDE1450");
+    // Without a fallback the error is static, so also where nothing is evaluated.
+    refuses("<a xsl:version='9.0'><xsl:new/></a>", "<r/>", "XTSE0010");
+    refuses("<a xsl:version='9.0'><xsl:if test='false()'><xsl:new/></xsl:if></a>", "<r/>", "XTSE0010");
+    refuses("<a xsl:version='3.0'><xsl:new><xsl:fallback/></xsl:new></a>", "<r/>", "XTSE0010");
+    // Elements of XSLT 3.0 that are no instructions count as well.
+    yields("<a xsl:version='9.0'><xsl:key><xsl:fallback>f</xsl:fallback></xsl:key></a>", "<r/>", "<a>f</a>");
+    refuses("<a xsl:version='9.0'><xsl:key/></a>", "<r/>", "XTSE0010");
+    yields("<a xsl:version='9.0'><xsl:new use-when='false()'/></a>", "<r/>", "<a/>");
     refuses(&version("x", ""), "<r/>", "XTSE0110");
     yields("<a xsl:version='1.0'><xsl:value-of select='1, 2'/></a>", "<r/>", "<a>1</a>");
     yields("<a xsl:version='1.0'>{\"3\" + 1}</a>", "<r/>", "<a>4</a>");

@@ -12,10 +12,7 @@ use-package-170
 use-package-171
 use-package-172
 use-package-173
-id-003
-id-036
 for-each-group-085
-number-4501
 accumulator-054
 type-0114
 type-functions-0401
@@ -32,11 +29,6 @@ analyze-string-097a
 output-0102c
 output-0103c
 
-= XSLT 3.0 [ERR XTDE0450]: a result tree is built before it is serialized, and a map in it is this error. The tests expect a processor that serializes the items themselves.
-output-0710
-output-0711
-output-0712
-
 = XSD 1.1 Part 2 §5.4 permits processors without a limit for years. The tests assume that none supports them.
 date-094e
 date-094f
@@ -50,7 +42,7 @@ date-064
 number-0813
 number-0828
 
-= F&O 3.1 §6.1 [ERR FORG0002]: a reference with a space is not valid by RFC 3986 or RFC 3987.
+= F&O 3.1 §6.1 [ERR FORG0002]: a reference with a space is not valid by RFC 3986 or RFC 3987. Which extensions are accepted is implementation-defined.
 type-functions-0304
 
 = XSLT 3.0 [ERR XTTE1540]: the code for a value that is not valid against the type attribute; XTTE1555 is for the constraints of whole documents.
@@ -59,17 +51,14 @@ validation-0006
 = XSLT 3.0 [ERR XTTE1515]: the code for validation="lax"; XTTE1510 is that for validation="strict".
 validation-1702
 
-= XSLT 3.0 [ERR XTTE1512]: there is no declaration of the element.
+= XSLT 3.0 §25.4.1.1: XTTE1512, as there is no declaration of the element; XTTE1510 applies as well.
 import-schema-137
 
-= The schema for stylesheets only belongs to the environment of the test; the stylesheet does not import it.
+= XSLT 3.0 §25.4.1.1: validation may use components that the stylesheet does not import, but need not. The schema for stylesheets only belongs to the environment of the test.
 catalog-005
 
 = The expected code XXXX9999 does not exist.
 import-schema-203
-
-= XSLT 3.0 [ERR XTDE1450]: an unknown instruction with forwards-compatible behaviour is an error only when it is evaluated.
-error-0010bb
 
 = XSLT 3.0 [ERR XTDE0050]: the code for a stylesheet parameter without its value; XTDE0700 is for template parameters.
 error-0610d
@@ -86,17 +75,21 @@ accumulator-073
 
 = The test needs access to the network.
 error-1160a
+
+= XSLT 3.0 §10.4.2: whether document() is available in xsl:evaluate is implementation-defined. Where it is not, the call of nothing is XPTY0004; the other expected result needs the network.
 evaluate-048
 
 = XSLT 3.0 [ERR XTDE3160]: the code of XSLT for an expression that is not valid, not that of XPath.
 evaluate-042
 
-= XSLT 3.0 [ERR XTSE3120] and [ERR XTSE0090]: the more specific codes.
+= XSLT 3.0 §2.14: of several errors any can be reported. Besides XTSE0010 there are xsl:next-iteration that is not in tail position (XTSE3120), and an attribute that xsl:param does not have (XTSE0090).
 iterate-023
 iterate-024
 
-= XSLT 3.0 [ERR XTSE0020]: the attribute has a value that is not permitted.
+= XSLT 3.0 §2.14: of several errors any can be reported. The version has quotation marks, which are not permitted (XTSE0020), so that no package fits either (XTSE3000).
 package-200
+
+= XSLT 3.0 [ERR XTSE0020]: the attribute has a value that is not permitted.
 package-021err
 package-022err
 
@@ -105,11 +98,6 @@ merge-097
 
 = The stylesheet only knows certain processors, and ends with a message for others.
 docbook-001
-
-= XML 1.0 does not permit the characters that the JSON text would need to have in XML.
-xml-to-json-D015
-xml-to-json-D017
-xml-to-json-D018
 
 = XSLT 3.0 §9.11: attribute sets that use themselves are the dynamic error XTDE0640; XTSE0720 is that of XSLT 2.0.
 error-0720a

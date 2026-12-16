@@ -27,6 +27,8 @@ pub struct Rules {
     pub late: &'static str,
     /// The code for attributes and namespaces in a document.
     pub in_document: &'static str,
+    /// The code for functions and maps in a document.
+    pub function_in_document: &'static str,
     /// The code for several attributes with the same name, if not simply the
     /// last one counts.
     pub duplicate: Option<&'static str>,
@@ -46,6 +48,7 @@ pub static XSLT: Rules = Rules {
     function: "XTDE0450",
     late: "XTDE0410",
     in_document: "XTDE0420",
+    function_in_document: "XTDE0450",
     duplicate: None,
     default_namespace: "XTDE0440",
     namespace_conflict: "XTDE0430",
@@ -53,11 +56,17 @@ pub static XSLT: Rules = Rules {
     strip_ids: false,
 };
 
+/// The rules for the results of transformations: what cannot be in the
+/// document node itself is an error of sequence normalization (XSLT §2.3.6.1,
+/// Serialization §2).
+pub static XSLT_RESULT: Rules = Rules { in_document: "SENR0001", function_in_document: "SENR0001", ..XSLT };
+
 /// The rules of XQuery.
 pub static XQUERY: Rules = Rules {
     function: "XQTY0105",
     late: "XQTY0024",
     in_document: "XPTY0004",
+    function_in_document: "XQTY0105",
     duplicate: Some("XQDY0025"),
     default_namespace: "XQDY0102",
     namespace_conflict: "XQDY0102",
@@ -206,7 +215,11 @@ impl Tree {
                 Ok(())
             }
             Item::Map(_) | Item::Function(_) => {
-                Err(Error::new(self.rules.function, format!("{} cannot be part of a node", item.describe())))
+                let code = match self.open.is_empty() && self.start.is_none() && self.document {
+                    true => self.rules.function_in_document,
+                    false => self.rules.function,
+                };
+                Err(Error::new(code, format!("{} cannot be part of a node", item.describe())))
             }
         }
     }

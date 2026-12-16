@@ -5,35 +5,18 @@ use std::sync::Arc;
 
 use pegnix::{Document, Error, FileResolver, ParseOptions, PegnixCode, ResourceResolver, Result};
 
-/// What to do with `xi:include` elements.
-#[derive(Clone, Copy)]
-pub(crate) struct Inclusion {
-    xinclude: bool,
-    fixup: bool,
-}
-
-impl Inclusion {
-    /// What the flags say that `has` knows.
-    pub(crate) fn chosen(has: impl Fn(&str) -> bool) -> Self {
-        Self { xinclude: has("--xinclude"), fixup: !has("--no-fixup") }
-    }
-}
-
 /// The options for parsing documents when external entities may be read from
-/// the directory `entities` (`--entities`). With `skip` (`--skip-entities`)
-/// those that are not known are left out. With `xinclude` (`--xinclude`),
-/// documents include others from there; schemas and programs do not.
+/// the directory `entities` (`--entities`). `has` knows the flags: with
+/// `--skip-entities` those that are not known are left out, with
+/// `--skip-whitespace` white space where the DTD allows only elements, and with
+/// `--xinclude` documents include others from there; schemas and programs do not.
 /// `max_steps` (`--max-steps`) limits the parsing of each document and, in
 /// [`load_schema`], also building the schema.
-pub(crate) fn options(
-    entities: Option<&str>,
-    skip: bool,
-    inclusion: Inclusion,
-    max_steps: u64,
-) -> Result<ParseOptions> {
+pub(crate) fn options(entities: Option<&str>, has: impl Fn(&str) -> bool, max_steps: u64) -> Result<ParseOptions> {
+    let xinclude = has("--xinclude");
     let resolver: Option<Arc<dyn ResourceResolver>> = match entities {
         Some(directory) => Some(Arc::new(FileResolver::new(directory)?)),
-        None if inclusion.xinclude => {
+        None if xinclude => {
             let message = "--xinclude needs --entities with the directory that has what is included";
             return Err(Error::pegnix(PegnixCode::InvalidArgument, message));
         }
@@ -42,9 +25,10 @@ pub(crate) fn options(
     Ok(ParseOptions {
         resolver,
         max_steps,
-        skip_unknown_entities: skip,
-        xinclude: inclusion.xinclude,
-        xinclude_fixup: inclusion.fixup,
+        skip_unknown_entities: has("--skip-entities"),
+        skip_element_whitespace: has("--skip-whitespace"),
+        xinclude,
+        xinclude_fixup: !has("--no-fixup"),
         ..ParseOptions::default()
     })
 }

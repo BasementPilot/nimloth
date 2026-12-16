@@ -240,7 +240,8 @@ impl Compiler<'_, '_> {
     }
 
     /// The content of an instruction that is not implemented here: its
-    /// `xsl:fallback` children (§24.2.3).
+    /// `xsl:fallback` children (§3.10, §24.2.3). Extension instructions need
+    /// none until they are evaluated.
     fn fallback(&mut self, elem: &Elem, unit: &mut Unit) -> Result<Instr> {
         let mut body = Vec::new();
         let mut found = false;
@@ -265,9 +266,14 @@ impl Compiler<'_, '_> {
             return self.literal(elem, unit);
         };
         let known = crate::syntax::find(name);
-        if known.is_none() && elem.scope.is_forwards() {
+        if !known.is_some_and(crate::syntax::Syntax::is_instruction)
+            && elem.scope.is_forwards()
+            && elem.elements().any(|c| c.is("fallback"))
+        {
             return self.fallback(elem, unit);
         }
+        // Without a fallback it is a static error also with forwards-compatible
+        // behaviour (§3.10).
         if !known.is_some_and(crate::syntax::Syntax::is_instruction) {
             return Err(elem.error("XTSE0010", "is not an instruction"));
         }

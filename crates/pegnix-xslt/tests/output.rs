@@ -100,7 +100,32 @@ fn raw_results() {
     assert_eq!(results.principal().value().len(), 4);
     assert!(results.principal().document().is_none());
     assert!(results.principal().serialize().unwrap_err().is("SENR0001"));
-    assert!(Transformation::new(&sheet).initial_template(local("t")).run().into_result().unwrap_err().is("XTDE0450"));
+    assert!(Transformation::new(&sheet).initial_template(local("t")).run().into_result().unwrap_err().is("SENR0001"));
+}
+
+/// Results become trees by sequence normalization, so what cannot be in them is
+/// an error of serialization, not one of constructing a node (§2.3.6.1).
+#[test]
+fn items_that_no_result_can_have() {
+    let code = |body: &str| {
+        let sheet = compile(&format!("<xsl:template name='t'>{body}</xsl:template>")).unwrap();
+        let run = Transformation::new(&sheet).initial_template(local("t")).output_uri("http://example.com/x").run();
+        run.into_result().unwrap_err().code().local_name().to_owned()
+    };
+    for (item, inside) in [
+        ("<xsl:sequence select='map{}'/>", "XTDE0450"),
+        ("<xsl:sequence select='abs#1'/>", "XTDE0450"),
+        ("<xsl:attribute name='a'/>", "XTDE0420"),
+        ("<xsl:namespace name='a'>urn:a</xsl:namespace>", "XTDE0420"),
+    ] {
+        assert_eq!(code(item), "SENR0001", "{item}");
+        assert_eq!(code(&format!("<a/>{item}")), "SENR0001", "{item}");
+        assert_eq!(code(&format!("<xsl:result-document href='y'>{item}</xsl:result-document>")), "SENR0001", "{item}");
+        assert_eq!(code(&format!("<xsl:document>{item}</xsl:document>")), inside, "{item}");
+        assert_eq!(code(&format!("<xsl:variable name='v'>{item}</xsl:variable>{{$v}}")), inside, "{item}");
+    }
+    assert_eq!(code("<a><xsl:sequence select='map{}'/></a>"), "XTDE0450");
+    assert_eq!(code("<a><b/><xsl:attribute name='a'/></a>"), "XTDE0410");
 }
 
 /// The result with `disable-output-escaping` in effect, and without.

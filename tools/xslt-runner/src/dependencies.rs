@@ -120,13 +120,16 @@ pub struct Choices {
     pub lowest_packages: bool,
     /// HTML 4 is the default version.
     pub html_4: bool,
+    /// Strings have the characters of XML 1.1.
+    pub xml_11: bool,
 }
 
 /// Whether the host has the choice about a dependency.
 fn is_choice(dependency: &Node) -> bool {
     let value = attr(dependency, "value").unwrap_or_default();
     match local_name(dependency).as_str() {
-        "feature" => value == "disabling_output_escaping",
+        // Documents can always be XML 1.1, so tests without it do not apply.
+        "feature" => value == "disabling_output_escaping" || value == "XML_1.1" && is_wanted(dependency),
         "package_version_resolution" => matches!(value.as_str(), "highest_version" | "lowest_version"),
         "default_html_version" => matches!(value.as_str(), "4" | "5"),
         _ => false,
@@ -141,6 +144,7 @@ impl Choices {
             let wanted = is_wanted(&dependency);
             match attr(&dependency, "value").as_deref() {
                 Some("disabling_output_escaping") => self.unescaped_output = wanted,
+                Some("XML_1.1") => self.xml_11 = true,
                 Some(value @ ("highest_version" | "lowest_version")) => {
                     self.lowest_packages = (value == "lowest_version") == wanted;
                 }

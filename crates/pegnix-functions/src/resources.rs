@@ -28,6 +28,7 @@ pub struct Resources {
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
     skip_unknown_entities: bool,
+    skip_element_whitespace: bool,
     xinclude: bool,
     without_xinclude_fixup: bool,
     default_language: Option<Box<str>>,
@@ -173,6 +174,13 @@ impl Resources {
         self.xinclude = include;
     }
 
+    /// Whether these documents lack the white space in elements that can only
+    /// contain elements by their DTD (see
+    /// [`ParseOptions::skip_element_whitespace`]).
+    pub fn set_skip_element_whitespace(&mut self, skip: bool) {
+        self.skip_element_whitespace = skip;
+    }
+
     /// Whether elements that were included get `xml:base` and `xml:lang` (see
     /// [`ParseOptions::xinclude_fixup`]), as they do by default.
     pub fn set_xinclude_fixup(&mut self, fixup: bool) {
@@ -181,7 +189,12 @@ impl Resources {
 
     /// The options for the documents that expressions ask for.
     pub fn source_options(&self) -> ParseOptions {
-        ParseOptions { xinclude: self.xinclude, xinclude_fixup: !self.without_xinclude_fixup, ..self.parse_options() }
+        ParseOptions {
+            xinclude: self.xinclude,
+            xinclude_fixup: !self.without_xinclude_fixup,
+            skip_element_whitespace: self.skip_element_whitespace,
+            ..self.parse_options()
+        }
     }
 
     /// Sets the environment variables visible to

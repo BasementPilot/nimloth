@@ -33,6 +33,23 @@ fn fails(documents: &[(&str, String)], rule: &str) {
     assert!(e.message().starts_with(rule), "expected {rule}: {e}");
 }
 
+/// The specification does not say what it means that two schemas redefine each
+/// other; the error says so.
+#[test]
+fn circular_redefinitions() {
+    let schema = |own: &str, other: &str| {
+        format!(
+            "<xs:schema {XS}><xs:redefine schemaLocation='{other}.xsd'><xs:attributeGroup name='{other}'/></xs:redefine>
+               <xs:attributeGroup name='{own}'/></xs:schema>"
+        )
+    };
+    let error = build(&[("a.xsd", schema("a", "b")), ("b.xsd", schema("b", "a"))]).unwrap_err();
+    assert!(error.message().starts_with("src-redefine: "), "{error}");
+    assert!(error.message().contains("circular"), "{error}");
+    let error = build(&[("a.xsd", schema("a", "b")), ("b.xsd", format!("<xs:schema {XS}/>"))]).unwrap_err();
+    assert!(error.message().contains("there is no attribute group b"), "{error}");
+}
+
 #[test]
 fn include_and_chameleon() {
     let main = format!(
