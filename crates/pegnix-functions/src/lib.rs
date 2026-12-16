@@ -49,4 +49,4 @@ pub use library::{
 pub use regex::SchemaPattern;
 pub use resources::{ModuleLoader, Resources, Transformer, decode_text};
 pub use signature::{FunctionSignature, parse_sequence_type};
-pub use unicode::UNICODE_VERSION;
+pub use unicode::{UNICODE_VERSION, is_alphanumeric};

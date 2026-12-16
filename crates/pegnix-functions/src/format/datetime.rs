@@ -9,6 +9,7 @@ use pegnix_xdm::atomic::days_from_civil;
 use pegnix_xdm::{Error, Result};
 
 use crate::languages::{self, Language, Name};
+use crate::unicode::{capitalized, is_alphanumeric, lower_case, upper_case};
 use crate::zones::{self, Place};
 
 use super::calendars::{Calendar, Fields};
@@ -261,15 +262,9 @@ fn default_presentation(component: char) -> &'static str {
 
 fn apply_case(name: &str, presentation: &str) -> String {
     match presentation {
-        "N" => name.to_uppercase(),
-        "n" => name.to_lowercase(),
-        _ => {
-            let mut chars = name.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect(),
-                None => String::new(),
-            }
-        }
+        "N" => upper_case(name),
+        "n" => lower_case(name),
+        _ => capitalized(&lower_case(name)),
     }
 }
 
@@ -386,7 +381,7 @@ fn fraction_pattern(presentation: &str) -> Result<Option<FractionPattern>> {
             zero = Some(z);
             p.mandatory += 1;
             p.width += 1;
-        } else if c.is_alphanumeric() || p.width == 0 {
+        } else if is_alphanumeric(c) || p.width == 0 {
             return Err(picture_error(format!("invalid fractional seconds picture '{presentation}'")));
         } else {
             p.separators.push((p.width, c));

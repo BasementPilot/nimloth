@@ -254,7 +254,7 @@ fn fn_analyze_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
 fn fn_normalize_unicode(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let s = string_arg(&a[0]);
     let form = a.get(1).map(string_arg).unwrap_or_else(|| "NFC".to_owned());
-    let form = form.trim_matches([' ', '\t', '\n', '\r']).to_uppercase();
+    let form = form.trim_matches([' ', '\t', '\n', '\r']).to_ascii_uppercase();
     let form = match form.as_str() {
         "" => return string_result(ctx, s),
         "NFC" => NormalizationForm::Nfc,

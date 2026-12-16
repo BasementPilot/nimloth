@@ -24,6 +24,15 @@ fn strings() {
     assert_eval("normalize-space('  a \t b\n ')", "a b");
     assert_eval("upper-case('straße')", "STRASSE");
     assert_eval("lower-case('ÄB')", "äb");
+    assert_eval("lower-case('ΟΔΟΣ Σ')", "οδος σ");
+    // Letters of Unicode 18, whatever the compiler knows.
+    assert_eval(
+        "string-to-codepoints(upper-case('&#xA7CF;')) = 42958".replace("&#xA7CF;", "\u{A7CF}").as_str(),
+        "true",
+    );
+    assert_eval("matches('\u{A7CE}', '^[\u{A7CF}]$', 'i') and matches('\u{A7CF}', '\u{A7CE}', 'i')", "true");
+    // Circled letters are symbols, so they can separate groups of digits.
+    assert_eval("format-integer(1234, '0\u{24D0}000')", "1\u{24D0}234");
     assert_eval("translate('bar', 'abc', 'ABC')", "BAr");
     assert_eval("translate('--aaa--', 'abc-', 'ABC')", "AAA");
     assert_eval("contains('tattoo', 'tat')", "true");

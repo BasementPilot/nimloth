@@ -318,7 +318,7 @@ fn fn_serialize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
 
 /// `normalization-form` (Serialization 3.1 §5.1.9).
 pub(crate) fn normalization(form: &str) -> Result<Option<Normalization>> {
-    let normalize: fn(&str) -> String = match form.to_uppercase().as_str() {
+    let normalize: fn(&str) -> String = match form.to_ascii_uppercase().as_str() {
         "NONE" | "" => return Ok(None),
         "NFC" | "FULLY-NORMALIZED" => |s| normalize(s, NormalizationForm::Nfc),
         "NFD" => |s| normalize(s, NormalizationForm::Nfd),

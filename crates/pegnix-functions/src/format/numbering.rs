@@ -4,7 +4,7 @@
 use pegnix_xdm::{Error, Result};
 
 use crate::languages::Language;
-use crate::unicode;
+use crate::unicode::{self, capitalized, is_alphanumeric, lower_case, upper_case};
 
 pub(crate) fn picture_error(message: impl Into<String>) -> Error {
     Error::new("FODF1310", message.into())
@@ -141,7 +141,7 @@ pub(crate) fn digit_pattern(token: &str) -> Result<DigitPattern> {
             mandatory += 1;
             width += 1;
             last_was_separator = false;
-        } else if c.is_alphanumeric() {
+        } else if is_alphanumeric(*c) {
             return Err(picture_error(format!("invalid character '{c}' in a decimal digit pattern")));
         } else {
             if last_was_separator {
@@ -265,7 +265,7 @@ fn roman(mut n: u128, upper: bool) -> String {
             n -= value;
         }
     }
-    if upper { out.to_uppercase() } else { out }
+    if upper { out.to_ascii_uppercase() } else { out }
 }
 
 /// A number in Chinese characters as they are used in Japanese, or `None` if
@@ -388,16 +388,7 @@ fn ordinal_word(word: &str) -> String {
 }
 
 fn capitalize(word: &str) -> String {
-    word.split('-')
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(c) => c.to_uppercase().chain(chars).collect::<String>(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("-")
+    word.split('-').map(capitalized).collect::<Vec<_>>().join("-")
 }
 
 /// How numbers are written as words and as ordinal numbers.
@@ -423,8 +414,8 @@ impl Style<'_> {
             self.language.words(n, self.ordinal, self.variant)?
         };
         Some(match case {
-            WordCase::Lower => words.to_lowercase(),
-            WordCase::Upper => words.to_uppercase(),
+            WordCase::Lower => lower_case(&words),
+            WordCase::Upper => upper_case(&words),
             WordCase::Title => {
                 // The example of F&O 3.1 §9.8.5 is "Two Thousand and Two".
                 let word = |w: &str| if w == "and" { w.to_owned() } else { capitalize(w) };

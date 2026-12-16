@@ -7,8 +7,10 @@ use pegnix_xdm::chars::collapse_whitespace;
 use pegnix_xdm::{AtomicValue, Error, Item, Result, Sequence};
 
 use super::Registrar;
+
 use super::util::{collation, context_string, double_arg, opt_string, round_half_up, string_arg, string_result};
 use crate::context::FunctionContext;
+use crate::unicode::{lower_case, upper_case};
 
 pub(super) fn register(r: &mut Registrar<'_>) {
     r.add_variadic("concat", &["xs:anyAtomicType?", "xs:anyAtomicType?"], "xs:string", fn_concat);
@@ -25,8 +27,8 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("normalize-space", &["xs:string?"], "xs:string", |ctx, a| {
         string_result(ctx, collapse_whitespace(&string_arg(&a[0])))
     });
-    r.add("upper-case", &["xs:string?"], "xs:string", |ctx, a| string_result(ctx, string_arg(&a[0]).to_uppercase()));
-    r.add("lower-case", &["xs:string?"], "xs:string", |ctx, a| string_result(ctx, string_arg(&a[0]).to_lowercase()));
+    r.add("upper-case", &["xs:string?"], "xs:string", |ctx, a| string_result(ctx, upper_case(&string_arg(&a[0]))));
+    r.add("lower-case", &["xs:string?"], "xs:string", |ctx, a| string_result(ctx, lower_case(&string_arg(&a[0]))));
     r.add("translate", &["xs:string?", "xs:string", "xs:string"], "xs:string", fn_translate);
     r.add("codepoints-to-string", &["xs:integer*"], "xs:string", fn_codepoints_to_string);
     r.add("string-to-codepoints", &["xs:string?"], "xs:integer*", |_, a| {

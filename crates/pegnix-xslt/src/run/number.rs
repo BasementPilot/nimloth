@@ -42,7 +42,7 @@ impl Format {
     fn parse(format: &str) -> Self {
         let mut parts: Vec<(bool, String)> = Vec::new();
         for c in format.chars() {
-            let token = c.is_alphanumeric();
+            let token = pegnix_functions::is_alphanumeric(c);
             match parts.last_mut() {
                 Some((kind, part)) if *kind == token => part.push(c),
                 _ => parts.push((token, c.to_string())),

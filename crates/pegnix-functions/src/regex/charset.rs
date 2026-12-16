@@ -1,5 +1,7 @@
 //! Sets of characters as sorted, disjoint, non-adjacent code point ranges.
 
+use crate::unicode::{Mapped, changed, lower, upper};
+
 const MAX: u32 = 0x10FFFF;
 
 /// A set of Unicode code points.
@@ -94,7 +96,7 @@ impl CharSet {
 /// Whether two characters are case-variants (F&O 3.1 §5.6.2): their
 /// `fn:lower-case` or their `fn:upper-case` forms are equal.
 pub(crate) fn are_case_variants(a: char, b: char) -> bool {
-    a.to_lowercase().eq(b.to_lowercase()) || a.to_uppercase().eq(b.to_uppercase())
+    lower(a) == lower(b) || upper(a) == upper(b)
 }
 
 /// Every character that has case-variants, with those variants.
@@ -104,27 +106,25 @@ fn case_table() -> &'static [(char, Vec<char>)] {
         use std::collections::{BTreeSet, HashMap};
         // Characters changed by a mapping, and the targets of the mappings.
         let mut cased = BTreeSet::new();
-        for c in (0..=MAX).filter_map(char::from_u32) {
-            for mapped in [c.to_lowercase().collect::<Vec<_>>(), c.to_uppercase().collect()] {
-                if mapped != [c] {
-                    cased.insert(c);
-                    if let [target] = mapped[..] {
-                        cased.insert(target);
-                    }
+        for c in changed() {
+            cased.insert(c);
+            for mapped in [lower(c), upper(c)] {
+                if let Mapped::One(target) = mapped {
+                    cased.insert(target);
                 }
             }
         }
-        let mut by_lower: HashMap<String, Vec<char>> = HashMap::new();
-        let mut by_upper: HashMap<String, Vec<char>> = HashMap::new();
+        let mut by_lower: HashMap<Mapped, Vec<char>> = HashMap::new();
+        let mut by_upper: HashMap<Mapped, Vec<char>> = HashMap::new();
         for c in &cased {
-            by_lower.entry(c.to_lowercase().collect()).or_default().push(*c);
-            by_upper.entry(c.to_uppercase().collect()).or_default().push(*c);
+            by_lower.entry(lower(*c)).or_default().push(*c);
+            by_upper.entry(upper(*c)).or_default().push(*c);
         }
         cased
             .iter()
             .map(|c| {
-                let mut variants = by_lower.get(&c.to_lowercase().collect::<String>()).cloned().unwrap_or_default();
-                variants.extend(by_upper.get(&c.to_uppercase().collect::<String>()).into_iter().flatten());
+                let mut variants = by_lower.get(&lower(*c)).cloned().unwrap_or_default();
+                variants.extend(by_upper.get(&upper(*c)).into_iter().flatten());
                 variants.retain(|v| v != c);
                 (*c, variants)
             })
