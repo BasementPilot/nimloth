@@ -224,7 +224,7 @@ impl Inference<'_> {
                 self.visit(predicate, Some(&item))?;
                 base.ty.or_empty()
             }
-            IrKind::Step { axis, test, predicates } => {
+            IrKind::Step { axis, test, predicates, key } => {
                 if focus.is_some_and(never_node) {
                     return Err(Error::new("XPTY0020", "the context item for an axis step is never a node")
                         .with_span(span_ir.span));
@@ -233,6 +233,7 @@ impl Inference<'_> {
                 for predicate in predicates.iter_mut() {
                     self.visit(predicate, Some(&ty.item))?;
                 }
+                *key = super::keys::of_step(*axis, predicates);
                 if predicates.is_empty() { ty } else { ty.or_empty() }
             }
             IrKind::Path { lhs, rhs } => {
@@ -574,7 +575,7 @@ fn rewrite_descendant(lhs: &mut Box<Ir>, rhs: &mut Box<Ir>) {
     let child_step = matches!(&rhs.kind, IrKind::Step { axis: Axis::Child, predicates, .. }
         if predicates.iter().all(position_independent));
     let inner_is_descendant_or_self = matches!(&lhs.kind, IrKind::Path { rhs: inner, .. }
-        if matches!(&inner.kind, IrKind::Step { axis: Axis::DescendantOrSelf, test, predicates }
+        if matches!(&inner.kind, IrKind::Step { axis: Axis::DescendantOrSelf, test, predicates, .. }
             if matches!(**test, NodeTest::Kind(KindTest::AnyNode)) && predicates.is_empty()));
     if !(child_step && inner_is_descendant_or_self) {
         return;

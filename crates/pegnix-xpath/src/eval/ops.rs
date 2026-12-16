@@ -4,7 +4,7 @@ use pegnix_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, cast, negate, v
 use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, Result, Sequence};
 
-use super::{Evaluator, Focus, compare, path};
+use super::{Evaluator, Focus, compare, index, path};
 use crate::ast::CastTarget;
 use crate::compile::ir::{Compatibility, Ir, IrKind, NodeComparison, SetOp};
 
@@ -50,6 +50,21 @@ impl Evaluator<'_> {
                 "empty" => self.nonempty(&args[0], focus)?.map(|b| !b),
                 "boolean" => self.nonempty_path(&args[0], focus)?,
                 "not" => self.nonempty_path(&args[0], focus)?.map(|b| !b),
+                "count" => {
+                    if let Some(count) = self.count_preceding(&args[0], focus)? {
+                        return Ok(Sequence::from(AtomicValue::from(count)));
+                    }
+                    let mut count = 0;
+                    let visited = self.visit_path(&args[0], focus, path::Visit::Distinct, &mut |_, _| {
+                        count += 1;
+                        Ok(false)
+                    })?;
+                    if visited.is_some() {
+                        self.check_length(count)?;
+                        return Ok(Sequence::from(AtomicValue::from(count)));
+                    }
+                    None
+                }
                 "head" => match self.first_items(&args[0], focus, 1)? {
                     Some(items) => return Ok(Sequence::from_vec(items)),
                     None => None,
@@ -69,7 +84,11 @@ impl Evaluator<'_> {
             return Ok(item);
         }
         // `(path)[3]` and `(path)[position() < 4]` need only a prefix.
-        if let Some(needed) = path::needed_prefix(predicate) {
+        let needed = match predicate.kind {
+            IrKind::LocalVar { .. } => path::selected_position(&self.eval(predicate, None)?).flatten(),
+            _ => path::needed_prefix(predicate),
+        };
+        if let Some(needed) = needed {
             if let Some(items) = self.first_items(base, focus, needed)? {
                 return Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?));
             }
@@ -84,12 +103,21 @@ impl Evaluator<'_> {
         }
         let items = self.eval(base, focus)?;
         // `$items[$i]`: the value does not depend on the item.
-        if matches!(predicate.kind, IrKind::LocalVar { .. }) {
-            let value = self.eval(predicate, None)?;
-            if let Some(position) = path::selected_position(&value) {
-                let item = position.and_then(|p| items.as_slice().get(p - 1));
-                return Ok(item.map_or_else(Sequence::empty, |i| Sequence::one(i.clone())));
+        let position = match predicate.kind {
+            IrKind::LocalVar { .. } => path::selected_position(&self.eval(predicate, None)?),
+            _ => path::constant_position(predicate),
+        };
+        if let Some(position) = position {
+            let item = position.and_then(|p| items.as_slice().get(p - 1));
+            return Ok(item.map_or_else(Sequence::empty, |i| Sequence::one(i.clone())));
+        }
+        // `$items[position() > 1]`
+        if let Some((skip, take)) = path::position_window(predicate) {
+            let part = items.slice(skip, take.map_or(usize::MAX, |take| skip.saturating_add(take)));
+            if part.len() < items.len() && part.identity().is_some() {
+                self.spend(part.len())?;
             }
+            return Ok(part);
         }
         let items = items.to_vec();
         self.spend(items.len())?;
@@ -134,7 +162,15 @@ impl Evaluator<'_> {
             return Ok(Sequence::from(result));
         }
         let l = self.eval(a, focus)?;
+        if l.is_empty() {
+            return Ok(Sequence::from(false));
+        }
         let r = self.eval(b, focus)?;
+        if op == ComparisonOp::Eq && self.stat.collation.is_none() {
+            if let Some(result) = self.look_up(&l, &r)? {
+                return Ok(Sequence::from(result));
+            }
+        }
         Ok(Sequence::from(compare::general(
             op,
             &l,
@@ -144,6 +180,16 @@ impl Evaluator<'_> {
             self.comparison_limits(),
             &|prefix| self.namespace(prefix),
         )?))
+    }
+
+    /// `=` for a short and a long operand, if there is an index for the long one.
+    fn look_up(&self, l: &Sequence, r: &Sequence) -> Result<Option<bool>> {
+        let (short, long) = if l.len() <= r.len() { (l, r) } else { (r, l) };
+        if short.is_empty() || long.len() < index::MIN_LENGTH {
+            return Ok(None);
+        }
+        let limits = self.comparison_limits();
+        self.env.documents.indexes.contains(long, || limits.atomize(short), self.env.budget)
     }
 
     /// A general comparison with the rules of XPath 1.0 (§3.7.2).

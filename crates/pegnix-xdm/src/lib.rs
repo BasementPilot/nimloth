@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+mod array;
 pub mod atomic;
 pub mod budget;
 pub mod chars;
@@ -32,14 +33,15 @@ pub mod stack;
 pub mod types;
 pub mod uri;
 
+pub use array::{Members, MembersIter, XdmArray};
 pub use atomic::{AtomicType, AtomicValue, Decimal, Integer};
 pub use budget::{CancellationToken, WorkBudget};
 pub use chars::XmlVersion;
 pub use error::{Error, ErrorCategory, Location, Origin, PegnixCode, Result, Span};
-pub use function::{FunctionItem, XdmArray, drop_items, same_key};
+pub use function::{FunctionItem, drop_items, same_key};
 pub use item::Item;
 pub use map::XdmMap;
 pub use node::{AttributeType, Document, DocumentBuilder, LoneNode, Node, NodeHandle, NodeKind, UnparsedEntity};
 pub use qname::QName;
 pub use schema::{SchemaComponents, SchemaType};
-pub use sequence::Sequence;
+pub use sequence::{Sequence, SequenceIdentity};

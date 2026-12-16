@@ -61,6 +61,18 @@ pub(crate) enum LookupKey {
     Wildcard,
 }
 
+/// A step whose first predicate compares something of the node with a value that does
+/// not depend on it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StepKey {
+    /// Tells the step from all others.
+    pub id: u64,
+    /// The value is on the left.
+    pub swapped: bool,
+    /// The comparison is an error for more than one value.
+    pub single: bool,
+}
+
 /// The compiled form of an inline function expression; shared by every
 /// closure created from it.
 #[derive(Debug)]
@@ -131,6 +143,8 @@ pub(crate) enum IrKind {
         axis: Axis,
         test: Box<NodeTest>,
         predicates: Vec<Ir>,
+        /// For an index of the nodes, if the first predicate suits one.
+        key: Option<StepKey>,
     },
     Path {
         lhs: Box<Ir>,

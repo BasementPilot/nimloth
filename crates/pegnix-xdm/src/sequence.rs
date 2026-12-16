@@ -1,7 +1,7 @@
 //! XDM sequences.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::atomic::{AtomicValue, Decimal};
 use crate::budget::WorkBudget;
@@ -24,9 +24,38 @@ enum Repr {
     Empty,
     One(Item),
     Many(Arc<[Item]>),
+    /// The items of a longer sequence from `start` to `end`: at least half of them, so
+    /// that no memory is kept for a few items.
+    Part {
+        items: Arc<[Item]>,
+        start: u32,
+        end: u32,
+    },
 }
 
+/// Tells the items of one sequence of two or more from those of every other sequence, also
+/// after the sequence is gone. It does not keep the items alive.
+#[derive(Clone, Debug)]
+pub struct SequenceIdentity(Weak<[Item]>);
+
+impl PartialEq for SequenceIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for SequenceIdentity {}
+
 impl Sequence {
+    /// What tells this sequence from others that are not copies of it. Nothing for
+    /// sequences with fewer than two items, which do not share their memory.
+    pub fn identity(&self) -> Option<SequenceIdentity> {
+        match &self.repr {
+            Repr::Many(items) => Some(SequenceIdentity(Arc::downgrade(items))),
+            _ => None,
+        }
+    }
+
     /// The empty sequence.
     pub fn empty() -> Self {
         Self { repr: Repr::Empty }
@@ -55,6 +84,7 @@ impl Sequence {
             Repr::Empty => &[],
             Repr::One(item) => std::slice::from_ref(item),
             Repr::Many(items) => items,
+            Repr::Part { items, start, end } => items.get(*start as usize..*end as usize).unwrap_or_default(),
         }
     }
 
@@ -85,7 +115,7 @@ impl Sequence {
         match std::mem::take(&mut self.repr) {
             Repr::Empty => Vec::new(),
             Repr::One(item) => vec![item],
-            Repr::Many(mut items) => match Arc::get_mut(&mut items) {
+            Repr::Many(mut items) | Repr::Part { mut items, .. } => match Arc::get_mut(&mut items) {
                 Some(slots) => slots
                     .iter_mut()
                     .map(|slot| std::mem::replace(slot, Item::Atomic(AtomicValue::Boolean(false))))
@@ -93,6 +123,30 @@ impl Sequence {
                 None => Vec::new(),
             },
         }
+    }
+
+    /// The items from index `start` up to `end` (not included), without those that do not
+    /// exist. Long parts share the memory of the sequence, so that taking the first item
+    /// off again and again, as recursive functions do, takes time in proportion to the
+    /// length and not to its square.
+    #[must_use]
+    pub fn slice(&self, start: usize, end: usize) -> Self {
+        let end = end.min(self.len());
+        let start = start.min(end);
+        if end - start == self.len() {
+            return self.clone();
+        }
+        let (items, offset) = match &self.repr {
+            Repr::Many(items) => (items, 0),
+            Repr::Part { items, start, .. } => (items, *start as usize),
+            _ => return Self::empty(),
+        };
+        if end - start >= 2 && end - start >= items.len() / 2 {
+            if let (Ok(start), Ok(end)) = (u32::try_from(offset + start), u32::try_from(offset + end)) {
+                return Self { repr: Repr::Part { items: Arc::clone(items), start, end } };
+            }
+        }
+        Self::from_vec(self.as_slice().get(start..end).unwrap_or_default().to_vec())
     }
 
     /// Copies the items into a vector.
@@ -191,8 +245,8 @@ impl From<crate::map::XdmMap> for Sequence {
     }
 }
 
-impl From<crate::function::XdmArray> for Sequence {
-    fn from(v: crate::function::XdmArray) -> Self {
+impl From<crate::array::XdmArray> for Sequence {
+    fn from(v: crate::array::XdmArray) -> Self {
         Self::one(Item::Array(v))
     }
 }

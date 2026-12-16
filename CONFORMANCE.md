@@ -114,6 +114,10 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Static Typing Feature | Only certain type errors are static | Yes, optional | L3 |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
 
+Apart from the suites, `tests/integration/tests/error_codes_listed.rs` checks that every error code of
+the specifications is raised and tested or has a reason, and `tests/rules.rs` of `pegnix-xslt` and
+`pegnix-xquery` has examples for their rules.
+
 Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 56 of the
 XSLT suite fail for reasons that are explained in their sections.
 
@@ -258,7 +262,7 @@ memory, as a check of everything else in them (2026-12-16):
 | §13–§15 | Sorting, grouping, merging | Done | Collations and languages as in XPath |
 | §16–§18 | `analyze-string`, streaming instructions, accumulators | Done, in memory | `source-document`, `fork` and the functions for streaming work without it |
 | §20–§22 | Keys, additional functions, maps and JSON | Done | — |
-| §23, §24 | `message`, `assert`, extension instructions | Done | No extension instructions of its own; `fallback` is used |
+| §23, §24 | `message`, `assert`, extension instructions | Done | Assertions are ignored unless the host asks for them (`Transformation::assertions`), as §23.2 says. No extension instructions of its own; `fallback` is used |
 | §25, §26 | Result documents, `xsl:output`, character maps, serialization | Done | All methods of Serialization 3.1 |
 
 Implementation-defined choices (appendix F):

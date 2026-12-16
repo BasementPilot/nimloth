@@ -5,7 +5,8 @@ Actionable next steps, in order. Update as work lands.
 ## Next task (start here)
 
 Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
-decision of the maintainer. Groups A to I are done, J except for sending reports; the queue goes on with K.
+decision of the maintainer. Groups A to K are done, except for
+sending the reports of J3. What is left is group L, which needs a decision of the maintainer, too.
 
 ## Plan for the known limitations
 
@@ -105,13 +106,17 @@ take no stack), I6 (case mappings of Unicode 18.0) and I7 (XInclude 1.1, ADR 002
 
 ### K. Beyond the suites
 
-- K1: error codes. 54 codes that the suites name do not occur in the crates. Most are of
-  XSLT 2.0 or alternatives to the code Pegnix raises; the others need a test or a
-  reason. Then the same with the lists of codes in the specifications themselves. (M)
-- K2: a table of rules of XSLT 3.0 and XQuery 3.1 ("must") with the test for each, as
-  for F&O. (L)
-- K3: XQuery and XSLT with large inputs: the 1,460 tests for Unicode 9.0 take 3 seconds
-  each, mostly for matching a character class with every character. (M)
+All done:
+
+- K1: every error code of XPath, XQuery, F&O, Serialization and XSLT is raised and has a test in this
+  repository, or a reason why it is never raised (`tests/integration/tests/error_codes_listed.rs`).
+- K2: tables with about 170 examples for the rules of XSLT 3.0 and 220 for those of XQuery 3.1
+  (`tests/rules.rs` of both crates).
+- K3: large inputs. Matching characters with classes was not the reason for the 3 seconds, but
+  `$all[not(. = $some)]`. Such comparisons, joins, recursion with `tail`, arrays that grow,
+  counting siblings and positions in patterns no longer grow with the square of the input (ADR 0028 and
+  0029); `tests/large.rs` of both crates limits their steps. What still goes through the
+  sequence for every call is listed in ADR 0029.
 
 ### L. Large optional features (need a decision)
 

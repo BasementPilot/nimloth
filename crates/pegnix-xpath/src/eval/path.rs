@@ -5,9 +5,9 @@ use pegnix_xdm::atomic::{ComparisonOp, value_compare};
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, Result, Sequence};
 
-use super::{Evaluator, Focus};
+use super::{Evaluator, Focus, index};
 use crate::ast::NodeTest;
-use crate::compile::ir::{Ir, IrKind, SetOp};
+use crate::compile::ir::{Ir, IrKind, SetOp, StepKey};
 
 pub(crate) fn matches(test: &NodeTest, axis: Axis, node: &Node) -> bool {
     let principal = || node.kind() == axis.principal_node_kind();
@@ -93,7 +93,7 @@ pub(super) fn constant_position(predicate: &Ir) -> Option<Option<usize>> {
 /// For a predicate `position() op N` (or `N op position()`) with a numeric
 /// constant `N`, the positions it selects as (items to skip, items to
 /// take); `None` for other predicates.
-fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> {
+pub(super) fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> {
     use crate::compile::ir::IrKind as K;
     let (op, lhs, rhs) = match &predicate.kind {
         K::GeneralCompare(op, l, r) | K::ValueCompare(op, l, r) => (*op, l.as_ref(), r.as_ref()),
@@ -347,7 +347,7 @@ impl Evaluator<'_> {
         if self.guard.exhausted() {
             return Err(Error::dynamic_limit("path expression is nested too deeply"));
         }
-        let IrKind::Step { axis, test, predicates } = &first.kind else {
+        let IrKind::Step { axis, test, predicates, key } = &first.kind else {
             return Ok(Visited::Unsuitable);
         };
         let next_descends = rest.first().is_some_and(|s| descends(s));
@@ -360,10 +360,30 @@ impl Evaluator<'_> {
         if no_nesting && self.nested_contexts {
             return Ok(Visited::Unsuitable);
         }
+        let keyed = match key {
+            Some(key) => self.keyed_nodes(key, node, *axis, test, predicates)?,
+            None => None,
+        };
+        let is_keyed = keyed.is_some();
+        // Those of the index satisfy the first predicate.
+        let predicates = predicates.get(usize::from(is_keyed)..).unwrap_or_default();
+        let mut keyed = keyed.unwrap_or_default().into_iter();
+        let mut others = if is_keyed { None } else { Some(node.axis_within(*axis, self.env.budget)?) };
         let mut previous: Option<Node> = None;
-        for candidate in node.axis_within(*axis, self.env.budget)? {
+        let mut scanned = 0;
+        loop {
+            let Some(candidate) = (match &mut others {
+                Some(others) => others.next(),
+                None => keyed.next(),
+            }) else {
+                break;
+            };
             self.spend(1)?;
-            if !matches(test, *axis, &candidate) {
+            scanned += 1;
+            if scanned == index::MIN_LENGTH && !is_keyed {
+                self.note_step(key.as_ref(), node, scanned);
+            }
+            if !is_keyed && !matches(test, *axis, &candidate) {
                 continue;
             }
             if next_descends && previous.as_ref().is_some_and(|p| p.is_ancestor_of(&candidate)) {
@@ -439,6 +459,7 @@ impl Evaluator<'_> {
         axis: Axis,
         test: &NodeTest,
         predicates: &[Ir],
+        key: Option<&StepKey>,
         focus: Option<&Focus>,
     ) -> Result<Sequence> {
         let focus = focus.ok_or_else(|| Error::new("XPDY0002", "the context item for an axis step is absent"))?;
@@ -446,16 +467,34 @@ impl Evaluator<'_> {
             .item
             .as_node()
             .ok_or_else(|| Error::new("XPTY0020", "the context item for an axis step is not a node"))?;
+        if let Some(key) = key {
+            if let Some(nodes) = self.keyed_nodes(key, node, axis, test, predicates)? {
+                let mut items = nodes.into_iter().map(Item::Node).collect();
+                for predicate in predicates.iter().skip(1) {
+                    items = self.apply_predicate(items, predicate)?;
+                }
+                return Ok(Sequence::from_vec(items));
+            }
+        }
         // Nodes are collected in axis order so that predicate positions are
         // relative to the axis direction (e.g. `ancestor::*[1]` is the parent).
+        // A leading constant positional predicate such as `[1]`, or a variable with a
+        // number, selects one node without materializing the whole axis.
+        let first = match predicates.split_first() {
+            Some((p, rest)) => {
+                let position = match p.kind {
+                    IrKind::LocalVar { .. } => selected_position(&self.eval(p, None)?),
+                    _ => constant_position(p),
+                };
+                position.map(|position| (position, rest))
+            }
+            None => None,
+        };
         let mut scanned = 0;
         let mut matching = node.axis_within(axis, self.env.budget)?.filter(|n| {
             scanned += 1;
             matches(test, axis, n)
         });
-        // A leading constant positional predicate such as `[1]` selects one
-        // node without materializing the whole axis.
-        let first = predicates.split_first().and_then(|(p, rest)| Some((constant_position(p)?, rest)));
         // A leading `[position() < N]` (and similar) slices the axis.
         let window = predicates.split_first().and_then(|(p, rest)| Some((position_window(p)?, rest)));
         let (mut items, remaining): (Vec<Item>, &[Ir]) = match (first, window) {
@@ -475,6 +514,7 @@ impl Evaluator<'_> {
             (None, None) => (matching.map(Item::Node).collect(), predicates),
         };
         self.spend(scanned)?;
+        self.note_step(key, node, scanned);
         self.check_length(items.len())?;
         for predicate in remaining {
             items = self.apply_predicate(items, predicate)?;

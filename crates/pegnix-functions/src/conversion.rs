@@ -23,6 +23,23 @@ pub fn convert_argument(
     let converted = match &expected.item {
         Some(ItemType::Atomic(target)) => {
             let target = *target;
+            // Nothing to convert: long sequences are not copied.
+            let fits = |item: &Item| match item {
+                Item::Atomic(a) => {
+                    (target == AtomicType::AnyAtomic || !matches!(a, AtomicValue::UntypedAtomic(_)))
+                        && ItemType::Atomic(target).matches(item)
+                }
+                _ => false,
+            };
+            if value.len() > 1 && value.iter().all(fits) {
+                budget.spend_items(value.len())?;
+                limits.check_sequence_length(value.len())?;
+                return if expected.occurrence.allows(value.len()) {
+                    Ok(value)
+                } else {
+                    Err(type_mismatch(&value, expected))
+                };
+            }
             let mut out = Vec::with_capacity(value.len());
             for a in atomize(&value)? {
                 out.push(Item::Atomic(convert_atomic(a, target)?));

@@ -1,0 +1,46 @@
+# 0029: Indexes for comparisons and steps
+
+Status: accepted (2026-12-16)
+
+## Context
+
+`$all[not(. = $some)]`, `item[@id = $order/@item]` and joins with `for` and `where` compare every
+item with every other one if they are evaluated as they are written. Users of XSLT have keys for
+that, but many programs do not use them, and XPath and XQuery have none. Patterns such as
+`a[last()]` select all siblings again for every node that is tested.
+
+## Decision
+
+Indexes are built while the program runs, where the same work comes again. There are no
+options and no declarations.
+
+- `=` with a sequence of at least 16 items (`crates/pegnix-xpath/src/eval/index.rs`): from the second
+  comparison with the same sequence on, a set of its values answers. The last 8 sequences are
+  remembered by weak references. `some $x in $s satisfies $x = E` is compiled to `$s = E`.
+- Steps with a predicate such as `[@id = E]`, where `E` does not depend on the context item: the third
+  time the step is taken from the same node, its nodes are put into a map by their keys.
+  `for $x in P/a where $x/@id = $y return R` is compiled to such a step
+  (`crates/pegnix-xpath/src/compile/keys.rs`).
+- `$s[$i]`, `$s[1]` and `$s[position() > n]` go to the place.
+- `count(preceding-sibling::a)` continues from the sibling that was asked last.
+- Patterns with positions (`crates/pegnix-xslt/src/run/pattern.rs`) remember the siblings of the last
+  8 steps.
+
+The result has to be that of the plain evaluation, with the errors:
+
+- Values are only looked up if a map can decide about them: integers, and strings, URIs and untyped
+  values under the codepoint collation; numbers against untyped values if all of these are numbers. Everything else,
+  and everything that could be an error, is left to the comparison of all pairs.
+- Functions in `E` must be known not to see the focus. The list is short on purpose, as hosts
+  add functions such as `fn:key` that do.
+- `tests/large.rs` of `pegnix-xquery` runs the same queries with a collation that has no
+  indexes, and compares the results. The tests there and in `pegnix-xslt` also limit the steps, so
+  that a pattern that becomes quadratic again fails.
+
+## Consequences
+
+- Building an index takes steps of the budget for every value, like one pass without it.
+- An index needs memory like the values it is for, until the evaluation ends or 8 others
+  were needed.
+- Still proportional to the sequence for every call: `fn:index-of`, `fn:path` (it counts
+  siblings), and `E/a[$i]` in a loop over `$i`.

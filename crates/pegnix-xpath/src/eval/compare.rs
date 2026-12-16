@@ -14,7 +14,7 @@ pub(super) struct Limits<'a> {
 }
 
 impl Limits<'_> {
-    fn atomize(self, value: &Sequence) -> Result<Vec<AtomicValue>> {
+    pub(super) fn atomize(self, value: &Sequence) -> Result<Vec<AtomicValue>> {
         value.atomize_within(self.budget, self.max_sequence_length)
     }
 }

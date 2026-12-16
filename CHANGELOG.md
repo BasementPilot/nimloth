@@ -23,6 +23,15 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - XML Schema: a content model near the end of the step limit could be checked with fewer steps than it
   needs. Now the limit is the error.
 
+### Changed (large inputs)
+
+- Work that grew with the square of the input and no longer does (ADR 0028, 0029): `=` and `some` with
+  a long sequence, predicates such as `[@id = $x]` and joins of `for` with `where`, recursion with
+  `tail` or `$s[position() > 1]`, `subsequence`, `array:append` and `array:put`, `substring` of
+  ASCII text, `count(preceding-sibling::a)`, and patterns with positions such as `a[last()]`.
+- These, and calls of declared functions, take fewer steps of `EvaluationLimits::max_steps`.
+- `XdmArray::members` returns `Members`, an iterator, instead of a slice; `Sequence::slice` is new.
+
 ### Changed (assertions of stylesheets)
 
 - `xsl:assert` is ignored unless the host asks for it, as XSLT 3.0 §23.2 demands:

@@ -184,6 +184,8 @@ pub(crate) struct Runtime {
     /// A context where everything is absent.
     blank: Rc<Dynamic>,
     counted: RefCell<number::Counted>,
+    /// What steps of patterns with positions selected last.
+    siblings: RefCell<pattern::Siblings>,
     pub keys: RefCell<keys::Indexes>,
     pub accumulators: RefCell<accumulate::Computed>,
     calls: RefCell<HashMap<(usize, Vec<keys::Atom>), Sequence>>,
@@ -279,6 +281,7 @@ impl Runtime {
             results: RefCell::default(),
             read: RefCell::default(),
             prepared_documents: RefCell::default(),
+            siblings: RefCell::default(),
             home: HomeCell::new(),
         })
     }

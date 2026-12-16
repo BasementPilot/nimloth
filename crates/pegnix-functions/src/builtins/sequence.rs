@@ -12,7 +12,7 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("empty", &["item()*"], "xs:boolean", |_, a| Ok(Sequence::from(a[0].is_empty())));
     r.add("exists", &["item()*"], "xs:boolean", |_, a| Ok(Sequence::from(!a[0].is_empty())));
     r.add("head", &["item()*"], "item()?", |_, a| Ok(a[0].first().cloned().map(Sequence::one).unwrap_or_default()));
-    r.add("tail", &["item()*"], "item()*", |_, a| Ok(a[0].iter().skip(1).cloned().collect()));
+    r.add("tail", &["item()*"], "item()*", |ctx, a| part(ctx, &a[0], 1, usize::MAX));
     r.add("insert-before", &["item()*", "xs:integer", "item()*"], "item()*", fn_insert_before);
     r.add("remove", &["item()*", "xs:integer"], "item()*", fn_remove);
     r.add("reverse", &["item()*"], "item()*", |_, a| Ok(a[0].iter().rev().cloned().collect()));
@@ -64,21 +64,33 @@ fn fn_remove(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     Ok(a[0].iter().enumerate().filter(|(i, _)| (*i as i128) + 1 != position).map(|(_, item)| item.clone()).collect())
 }
 
-fn fn_subsequence(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
+fn fn_subsequence(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let start = round_half_up(double_arg(&a[1]));
     let end = match a.get(2) {
         Some(len) => start + round_half_up(double_arg(len)),
         None => f64::INFINITY,
     };
-    Ok(a[0]
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| {
-            let p = (*i + 1) as f64;
-            p >= start && p < end
-        })
-        .map(|(_, item)| item.clone())
-        .collect())
+    let (start, end) = positions(start, end);
+    part(ctx, &a[0], start, end)
+}
+
+/// The items from index `start` up to `end`, with steps for those that are copied.
+fn part(ctx: &mut dyn FunctionContext, items: &Sequence, start: usize, end: usize) -> Result<Sequence> {
+    let part = items.slice(start, end);
+    if part.len() < items.len() && part.identity().is_some() {
+        ctx.budget().spend_items(part.len())?;
+    }
+    Ok(part)
+}
+
+/// The indexes of the positions `p` with `start <= p < end`, which are whole numbers,
+/// infinite or NaN: from the first up to the second.
+pub(super) fn positions(start: f64, end: f64) -> (usize, usize) {
+    if start.is_nan() || end.is_nan() {
+        return (0, 0);
+    }
+    // Numbers out of range become the nearest that there is.
+    ((start - 1.0).max(0.0) as usize, (end - 1.0).max(0.0) as usize)
 }
 
 /// A hash key consistent with [`values_equal_for_grouping`]: values that
@@ -150,6 +162,11 @@ fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
         return Ok(Sequence::empty());
     };
     let mut found = Vec::new();
+    if let (AtomicValue::String(search, _), Collation::Codepoint) = (search.plain(), &c) {
+        let same = |v: &Item| v.as_atomic().and_then(AtomicValue::as_str).is_some_and(|s| *s == **search);
+        let places = a[0].iter().enumerate().filter(|(_, v)| same(v));
+        return Ok(places.map(|(i, _)| Item::Atomic(AtomicValue::from(i + 1))).collect());
+    }
     for (i, v) in a[0].iter().enumerate().filter_map(|(i, item)| Some((i, item.as_atomic()?))) {
         // NaN is not equal to itself for fn:index-of (it uses `eq`).
         if !v.is_nan() && atomic_equal(&c, v, search, tz, ctx.budget())? {

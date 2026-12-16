@@ -7,6 +7,7 @@ use std::rc::Rc;
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{Error, Item, Node, NodeKind, Result};
 use pegnix_xpath::Focus;
+use pegnix_xpath::ast::NodeTest;
 
 use super::{Cx, Dynamic, Frame, Runtime, is_fatal};
 use crate::ir::{Pattern, Predicate, Step, Xp};
@@ -15,6 +16,13 @@ use crate::ir::{Pattern, Predicate, Step, Xp};
 /// root that is not a document: the axes `child-or-top` and so on, in the
 /// first step only, select the root from there.
 type Origin<'a> = dyn Fn(Option<&Node>) -> Result<bool> + 'a;
+
+/// The nodes that a step without its predicates selects from one place, for the last
+/// places and steps: every one of them is usually tested in turn.
+pub(super) type Siblings = Vec<(Node, Axis, NodeTest, Rc<Vec<Node>>)>;
+
+/// How many results are remembered.
+const REMEMBERED: usize = 8;
 
 /// What all parts of a pattern need.
 struct Matcher<'a> {
@@ -163,7 +171,20 @@ impl Matcher<'_> {
         let holds = |place: Option<&Node>| -> Result<bool> {
             if positional {
                 let nodes = self.candidates(step, place, node)?;
-                if !self.filter(nodes, &step.predicates)?.contains(node) {
+                let index = match step.axis {
+                    Axis::Namespace => nodes.iter().position(|n| n == node),
+                    _ => nodes.binary_search(node).ok(),
+                };
+                let Some(index) = index else { return Ok(false) };
+                // The others only matter if a later predicate sees positions.
+                let one = match step.predicates.split_first() {
+                    Some((first, rest)) if !rest.iter().any(|p| p.positional) => {
+                        let item = Item::Node(node.clone());
+                        self.holds(first, &item, index + 1, nodes.len())? && self.all(rest, &item, 1, 1)?
+                    }
+                    _ => self.filter(nodes.to_vec(), &step.predicates)?.contains(node),
+                };
+                if !one {
                     return Ok(false);
                 }
             }
@@ -190,8 +211,15 @@ impl Matcher<'_> {
     }
 
     /// The nodes that a step selects without its predicates.
-    fn candidates(&self, step: &Step, place: Option<&Node>, node: &Node) -> Result<Vec<Node>> {
+    fn candidates(&self, step: &Step, place: Option<&Node>, node: &Node) -> Result<Rc<Vec<Node>>> {
         let budget = self.runtime.budget();
+        if let Some(place) = place {
+            let known = self.runtime.siblings.borrow();
+            let same = known.iter().find(|(p, axis, test, _)| p == place && *axis == step.axis && *test == step.test);
+            if let Some((.., nodes)) = same {
+                return Ok(Rc::clone(nodes));
+            }
+        }
         let mut out = Vec::new();
         match place {
             Some(place) => {
@@ -208,6 +236,14 @@ impl Matcher<'_> {
                     out.push(top);
                 }
             }
+        }
+        let out = Rc::new(out);
+        if let Some(place) = place {
+            let mut known = self.runtime.siblings.borrow_mut();
+            if known.len() == REMEMBERED {
+                known.remove(0);
+            }
+            known.push((place.clone(), step.axis, step.test.clone(), Rc::clone(&out)));
         }
         Ok(out)
     }
@@ -250,7 +286,7 @@ impl Matcher<'_> {
             }
             Pattern::Step(step) => {
                 let nodes = self.candidates(step, place, node)?;
-                self.filter(nodes, &step.predicates)?
+                self.filter(nodes.to_vec(), &step.predicates)?
             }
             Pattern::Filter(base, predicates) => {
                 let nodes = self.select(base, place, node)?;

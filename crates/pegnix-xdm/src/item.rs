@@ -3,10 +3,11 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::array::XdmArray;
 use crate::atomic::AtomicValue;
 use crate::budget::{WorkBudget, atomic_cost};
 use crate::error::{Error, Result};
-use crate::function::{FunctionItem, XdmArray};
+use crate::function::FunctionItem;
 use crate::map::XdmMap;
 use crate::node::Node;
 

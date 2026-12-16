@@ -84,15 +84,12 @@ fn fn_substring(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
         Some(len) => start + round_half_up(double_arg(len)),
         None => f64::INFINITY,
     };
-    let out: String = s
-        .chars()
-        .enumerate()
-        .filter(|(i, _)| {
-            let p = (*i + 1) as f64;
-            p >= start && p < end
-        })
-        .map(|(_, c)| c)
-        .collect();
+    let (start, end) = super::sequence::positions(start, end);
+    if s.is_ascii() {
+        let end = end.min(s.len());
+        return string_result(ctx, s.get(start.min(end)..end).unwrap_or_default().to_owned());
+    }
+    let out: String = s.chars().skip(start).take(end.saturating_sub(start)).collect();
     string_result(ctx, out)
 }
 

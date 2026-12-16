@@ -35,6 +35,7 @@ pub struct FunctionDefinition {
     constant_time: bool,
     host: bool,
     number: Option<usize>,
+    declared: bool,
     looked_up: Option<Arc<FunctionDefinition>>,
     never_found: bool,
 }
@@ -77,6 +78,14 @@ impl FunctionDefinition {
         self
     }
 
+    /// Marks a function that a program declares. Its body takes the steps for what it does with the
+    /// arguments, so that passing them on takes none.
+    #[must_use]
+    pub fn declared(mut self) -> Self {
+        self.declared = true;
+        self
+    }
+
     /// Hides the function from `fn:function-lookup`.
     #[must_use]
     pub fn never_found(mut self) -> Self {
@@ -93,6 +102,7 @@ impl FunctionDefinition {
         Self {
             host: false,
             number: None,
+            declared: false,
             signature,
             implementation,
             focus_dependent: false,
@@ -136,6 +146,14 @@ impl FunctionDefinition {
     /// Invokes the implementation with converted arguments and takes steps
     /// for going through the arguments and the result.
     pub fn invoke(&self, ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
+        // Functions of a program get their arguments as they are.
+        if self.declared {
+            ctx.budget().spend(1)?;
+            return match &self.implementation {
+                Implementation::Native(f) => f(ctx, args),
+                Implementation::Host(f) => f(ctx, args),
+            };
+        }
         let walked = args.get(usize::from(self.constant_time)..).unwrap_or_default();
         ctx.budget().spend(walked.iter().fold(0u64, |sum, a| sum.saturating_add(sequence_cost(a))))?;
         let result = match &self.implementation {

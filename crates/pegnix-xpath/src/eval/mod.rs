@@ -8,6 +8,7 @@ mod call;
 mod compare;
 mod construct;
 pub(crate) mod function;
+mod index;
 mod ops;
 pub(crate) mod path;
 mod query;
@@ -116,14 +117,20 @@ pub(crate) struct Environment<'a> {
     pub resources: Option<&'a pegnix_functions::Resources>,
     /// Receives the output of `fn:trace`.
     pub trace: Option<&'a crate::expression::TraceHandler>,
-    /// Documents loaded by `fn:doc` during this evaluation, by URI.
+    /// Documents loaded by `fn:doc` during this evaluation, and indexes of sequences.
     pub documents: &'a Documents,
     /// The language the expression is part of.
     pub host: Option<&'a Rc<dyn Host>>,
 }
 
-/// Documents by URI.
-pub type Documents = std::cell::RefCell<HashMap<String, pegnix_xdm::Node>>;
+/// What one evaluation remembers.
+#[derive(Debug, Default)]
+pub struct Documents {
+    by_uri: std::cell::RefCell<HashMap<String, pegnix_xdm::Node>>,
+    indexes: index::Indexes,
+    steps: index::Steps,
+    counted: index::Counted,
+}
 
 /// A language that evaluates XPath expressions as parts of its programs.
 pub trait Host: 'static {
@@ -349,7 +356,7 @@ impl<'a> Evaluator<'a> {
             Sequence(items) => self.sequence(items, focus),
             Call { function, args } => self.call_expression(function, args, focus),
             Filter { base, predicate } => self.filter(base, predicate, focus),
-            Step { axis, test, predicates } => self.step(*axis, test, predicates, focus),
+            Step { axis, test, predicates, key } => self.step(*axis, test, predicates, key.as_ref(), focus),
             Path { lhs, rhs } => self.path(lhs, rhs, focus),
             SimpleMap { lhs, rhs } => self.simple_map(lhs, rhs, focus),
             Or(a, b) => self.or(a, b, focus),

@@ -10,6 +10,7 @@ mod fold;
 mod functions;
 pub(crate) mod infer;
 pub(crate) mod ir;
+mod keys;
 pub(crate) mod query;
 pub(crate) mod types;
 
@@ -127,6 +128,26 @@ fn boxed(ir: Ir) -> Box<Ir> {
     Box::new(ir)
 }
 
+/// `some $x in $values satisfies $x = E` is `$values = E`, for which there are indexes.
+/// The values are on the left: without any, `E` is not evaluated in either form.
+fn some(slot: usize, input: Box<Ir>, mut body: Box<Ir>) -> IrKind {
+    let is_variable = |ir: &Ir| matches!(ir.kind, IrKind::LocalVar { slot: s, .. } if s == slot);
+    // Others may not be needed as a whole.
+    if matches!(input.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. }) {
+        if let IrKind::GeneralCompare(op, a, b) = &mut body.kind {
+            if is_variable(b) && !is_variable(a) {
+                std::mem::swap(a, b);
+                *op = op.swapped();
+            }
+            if is_variable(a) && !keys::uses(b, slot) {
+                *a = input;
+                return body.kind;
+            }
+        }
+    }
+    IrKind::Quantified { every: false, slot, input, body }
+}
+
 impl Compiler<'_> {
     fn compile(&mut self, expr: &Expr) -> Result<Ir> {
         self.depth += 1;
@@ -237,6 +258,7 @@ impl Compiler<'_> {
                 axis: *axis,
                 test: test.clone(),
                 predicates: predicates.iter().map(|p| self.compile(p)).collect::<Result<_>>()?,
+                key: None,
             },
             ExprKind::Unary { negate, operand } => {
                 let mut operand = self.compile(operand)?;
@@ -301,8 +323,12 @@ impl Compiler<'_> {
     fn binding(&mut self, expr: &Expr) -> Result<IrKind> {
         match &expr.kind {
             ExprKind::For { var, input, body } => {
-                let input = boxed(self.compile(input)?);
-                self.bind(var, |c, slot| Ok(IrKind::For { slot, input, body: boxed(c.compile(body)?) }))
+                let mut input = boxed(self.compile(input)?);
+                self.bind(var, |c, slot| {
+                    let mut body = boxed(c.compile(body)?);
+                    keys::join(slot, &mut input, &mut body);
+                    Ok(IrKind::For { slot, input, body })
+                })
             }
             ExprKind::Let { var, value, body } => {
                 let value = boxed(self.compile(value)?);
@@ -311,7 +337,10 @@ impl Compiler<'_> {
             ExprKind::Quantified { every, var, input, body } => {
                 let input = boxed(self.compile(input)?);
                 let every = *every;
-                self.bind(var, |c, slot| Ok(IrKind::Quantified { every, slot, input, body: boxed(c.compile(body)?) }))
+                self.bind(var, |c, slot| {
+                    let body = boxed(c.compile(body)?);
+                    Ok(if every { IrKind::Quantified { every, slot, input, body } } else { some(slot, input, body) })
+                })
             }
             _ => Err(Error::new("XPST0003", "internal error: unexpected expression kind")),
         }

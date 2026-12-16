@@ -109,7 +109,7 @@ pub fn is_ncname_char(c: char) -> bool {
     c != ':' && is_name_char(c)
 }
 
-/// Whether a public identifier can have `c` (`PubidChar`, XML 1.0 [13]).
+/// Whether a public identifier can have `c` (`PubidChar`, XML 1.0, production 13).
 pub fn is_public_id_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || " \r\n-'()+,./:=?;!*#@$_%".contains(c)
 }

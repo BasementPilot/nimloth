@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, strip_annotations};
-use pegnix_xdm::budget::sequence_cost;
 use pegnix_xdm::{Error, Item, QName, Result, Sequence, WorkBudget};
 
 use super::{Evaluator, Focus};
@@ -76,11 +75,11 @@ impl FunctionContext for CallContext<'_, '_> {
     }
 
     fn cached_document(&self, uri: &str) -> Option<pegnix_xdm::Node> {
-        self.eval.env.documents.borrow().get(uri).cloned()
+        self.eval.env.documents.by_uri.borrow().get(uri).cloned()
     }
 
     fn cache_document(&mut self, uri: &str, document: pegnix_xdm::Node) {
-        self.eval.env.documents.borrow_mut().insert(uri.to_owned(), document);
+        self.eval.env.documents.by_uri.borrow_mut().insert(uri.to_owned(), document);
     }
 
     fn trace(&mut self, value: &Sequence, label: Option<&str>) {
@@ -207,7 +206,6 @@ impl Evaluator<'_> {
                     let Some(number) = function.number() else { break };
                     self.spend(1)?;
                     let values = self.arguments(function, args, focus).map_err(|e| e.with_span(ir.span))?;
-                    self.env.budget.spend(values.iter().fold(0u64, |sum, v| sum.saturating_add(sequence_cost(v))))?;
                     return Ok(Evaluated::Call(number, values));
                 }
                 _ => break,

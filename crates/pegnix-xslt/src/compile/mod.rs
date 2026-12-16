@@ -582,10 +582,12 @@ fn function_definition(
     let found = FunctionDefinition::of_host(
         signature.clone(),
         Arc::new(move |context, args| crate::run::runtime(context)?.call_found(symbol, package, args)),
-    );
+    )
+    .declared();
     FunctionDefinition::of_host(
         signature,
         Arc::new(move |context, args| crate::run::runtime(context)?.call_function(symbol, args)),
     )
+    .declared()
     .when_looked_up(found)
 }

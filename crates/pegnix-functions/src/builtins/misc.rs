@@ -180,7 +180,9 @@ fn generator(state: u64) -> Result<Sequence> {
     );
     map.insert(
         AtomicValue::string("permute"),
-        Sequence::from(closure(&["item()*"], "item()*", next_state, |_, a| {
+        Sequence::from(closure(&["item()*"], "item()*", next_state, |ctx, a| {
+            // Copying and shuffling.
+            ctx.budget().spend_items(a[1].len().saturating_mul(2))?;
             let mut state = state_arg(&a[0]);
             let mut items = a[1].to_vec();
             // Fisher–Yates shuffle.

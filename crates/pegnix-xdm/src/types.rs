@@ -449,6 +449,8 @@ impl SequenceType {
     pub fn matches(&self, sequence: &Sequence) -> bool {
         match &self.item {
             None => sequence.is_empty(),
+            // Long sequences are passed on and on as `item()*`.
+            Some(ItemType::AnyItem) => self.occurrence.allows(sequence.len()),
             Some(t) => self.occurrence.allows(sequence.len()) && sequence.iter().all(|i| t.matches(i)),
         }
     }
@@ -463,7 +465,8 @@ impl SequenceType {
         let members = match &self.item {
             None => return Ok(()),
             Some(_) if !self.occurrence.allows(sequence.len()) => return Ok(()),
-            Some(ItemType::AnyItem) => return budget.spend_items(sequence.len() / 16),
+            // Only the number of items matters.
+            Some(ItemType::AnyItem) => return Ok(()),
             Some(ItemType::TypedMap(t)) => &t.1,
             Some(ItemType::TypedArray(t)) => t,
             Some(ItemType::TypedFunction(t)) => &t.result,

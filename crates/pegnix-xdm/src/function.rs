@@ -8,7 +8,6 @@ use std::sync::Arc;
 use crate::atomic::{AtomicValue, compare};
 use crate::item::Item;
 use crate::qname::QName;
-use crate::sequence::Sequence;
 use crate::types::SequenceType;
 
 /// A function item. Implementations live in the language crates (closures
@@ -40,13 +39,7 @@ pub fn drop_items(items: Vec<Item>) {
     let mut pending = items;
     while let Some(item) = pending.pop() {
         match item {
-            Item::Array(mut array) => {
-                if let Some(members) = Arc::get_mut(&mut array.0) {
-                    for mut member in members.drain(..) {
-                        pending.extend(member.take_items());
-                    }
-                }
-            }
+            Item::Array(mut array) => pending.extend(array.take_items()),
             Item::Map(mut map) => pending.extend(map.take_items()),
             Item::Function(mut function) => {
                 if let Some(f) = Arc::get_mut(&mut function) {
@@ -54,18 +47,6 @@ pub fn drop_items(items: Vec<Item>) {
                 }
             }
             Item::Atomic(_) | Item::Node(_) => {}
-        }
-    }
-}
-
-impl Drop for XdmArray {
-    fn drop(&mut self) {
-        if let Some(members) = Arc::get_mut(&mut self.0) {
-            let mut items = Vec::new();
-            for mut member in members.drain(..) {
-                items.extend(member.take_items());
-            }
-            drop_items(items);
         }
     }
 }
@@ -110,43 +91,6 @@ pub fn same_key(a: &AtomicValue, b: &AtomicValue) -> bool {
             x.timezone().is_some() == y.timezone().is_some() && matches!(compare(a, b, 0), Ok(Some(Ordering::Equal)))
         }
         _ => matches!(compare(a, b, 0), Ok(Some(Ordering::Equal))),
-    }
-}
-
-/// An immutable array (XDM §2.8.3): a sequence of members, each a sequence.
-#[derive(Clone, Default)]
-pub struct XdmArray(Arc<Vec<Sequence>>);
-
-impl XdmArray {
-    /// An array of the given members.
-    pub fn new(members: Vec<Sequence>) -> Self {
-        Self(Arc::new(members))
-    }
-
-    /// The members.
-    pub fn members(&self) -> &[Sequence] {
-        &self.0
-    }
-
-    /// The number of members.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether the array has no members.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The member at 1-based `position`.
-    pub fn get(&self, position: usize) -> Option<&Sequence> {
-        position.checked_sub(1).and_then(|i| self.0.get(i))
-    }
-}
-
-impl fmt::Debug for XdmArray {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.0.iter()).finish()
     }
 }
 

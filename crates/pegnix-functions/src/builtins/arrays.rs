@@ -13,28 +13,24 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     });
     r.add("array:get", &["array(*)", "xs:integer"], "item()*", |_, a| {
         let array = array_arg(&a[0])?;
-        Ok(array.members()[index(array, integer_arg(&a[1])?)?].clone())
+        Ok(array.get(index(array, integer_arg(&a[1])?)? + 1).cloned().unwrap_or_default())
     });
-    r.add("array:put", &["array(*)", "xs:integer", "item()*"], "array(*)", |_, a| {
-        let array = array_arg(&a[0])?;
+    r.add("array:put", &["array(*)", "xs:integer", "item()*"], "array(*)", |ctx, a| {
+        let array = shared_array(ctx, &a[0])?;
         let i = index(array, integer_arg(&a[1])?)?;
-        let mut members = array.members().to_vec();
-        members[i] = a[2].clone();
-        Ok(array_result(members))
+        Ok(array.put(i + 1, a[2].clone()).map(one_array).unwrap_or_default())
     });
-    r.add("array:append", &["array(*)", "item()*"], "array(*)", |_, a| {
-        let mut members = array_arg(&a[0])?.members().to_vec();
-        members.push(a[1].clone());
-        Ok(array_result(members))
+    r.add("array:append", &["array(*)", "item()*"], "array(*)", |ctx, a| {
+        Ok(one_array(shared_array(ctx, &a[0])?.append(a[1].clone())))
     });
-    r.add("array:subarray", &["array(*)", "xs:integer"], "array(*)", |_, a| {
-        let array = array_arg(&a[0])?;
+    r.add("array:subarray", &["array(*)", "xs:integer"], "array(*)", |ctx, a| {
+        let array = shared_array(ctx, &a[0])?;
         let start = integer_arg(&a[1])?;
         let length = array.len() as i128 - start + 1;
         subarray(array, start, length)
     });
-    r.add("array:subarray", &["array(*)", "xs:integer", "xs:integer"], "array(*)", |_, a| {
-        subarray(array_arg(&a[0])?, integer_arg(&a[1])?, integer_arg(&a[2])?)
+    r.add("array:subarray", &["array(*)", "xs:integer", "xs:integer"], "array(*)", |ctx, a| {
+        subarray(shared_array(ctx, &a[0])?, integer_arg(&a[1])?, integer_arg(&a[2])?)
     });
     r.add("array:remove", &["array(*)", "xs:integer*"], "array(*)", |_, a| {
         let array = array_arg(&a[0])?;
@@ -61,18 +57,14 @@ pub(super) fn register(r: &mut Registrar<'_>) {
         Ok(array_result(members))
     });
     r.add("array:head", &["array(*)"], "item()*", |_, a| {
-        array_arg(&a[0])?
-            .members()
-            .first()
-            .cloned()
-            .ok_or_else(|| Error::new("FOAY0001", "array:head of an empty array"))
+        array_arg(&a[0])?.get(1).cloned().ok_or_else(|| Error::new("FOAY0001", "array:head of an empty array"))
     });
-    r.add("array:tail", &["array(*)"], "array(*)", |_, a| {
-        let array = array_arg(&a[0])?;
+    r.add("array:tail", &["array(*)"], "array(*)", |ctx, a| {
+        let array = shared_array(ctx, &a[0])?;
         if array.is_empty() {
             return Err(Error::new("FOAY0001", "array:tail of an empty array"));
         }
-        Ok(array_result(array.members()[1..].to_vec()))
+        Ok(one_array(array.slice(1, usize::MAX)))
     });
     r.add("array:reverse", &["array(*)"], "array(*)", |_, a| {
         Ok(array_result(array_arg(&a[0])?.members().iter().rev().cloned().collect()))
@@ -176,8 +168,19 @@ fn array_arg(arg: &Sequence) -> Result<&XdmArray> {
     }
 }
 
+/// An array for a new version of it that shares most of the members, with steps for the rest.
+fn shared_array<'a>(ctx: &mut dyn FunctionContext, arg: &'a Sequence) -> Result<&'a XdmArray> {
+    let array = array_arg(arg)?;
+    ctx.budget().spend_items(array.len() / 16)?;
+    Ok(array)
+}
+
 fn array_result(members: Vec<Sequence>) -> Sequence {
-    Sequence::one(Item::Array(XdmArray::new(members)))
+    one_array(XdmArray::new(members))
+}
+
+fn one_array(array: XdmArray) -> Sequence {
+    Sequence::one(Item::Array(array))
 }
 
 fn out_of_bounds(position: i128, size: usize) -> Error {
@@ -205,7 +208,7 @@ fn subarray(array: &XdmArray, start: i128, length: i128) -> Result<Sequence> {
         return Err(out_of_bounds(start + length - 1, array.len()));
     }
     let from = (start - 1) as usize;
-    Ok(array_result(array.members()[from..from + length as usize].to_vec()))
+    Ok(one_array(array.slice(from, length as usize)))
 }
 
 fn fn_for_each_pair(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {

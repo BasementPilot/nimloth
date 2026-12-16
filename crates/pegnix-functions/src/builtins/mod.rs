@@ -70,14 +70,20 @@ const CONSTANT_TIME: &[&str] = &[
     "fn:head",
     "fn:not",
     "fn:one-or-more",
+    "fn:subsequence",
+    "fn:tail",
     "fn:unordered",
     "fn:zero-or-one",
     "map:contains",
     "map:get",
     "map:size",
+    "array:append",
     "array:get",
     "array:head",
+    "array:put",
     "array:size",
+    "array:subarray",
+    "array:tail",
 ];
 
 pub(crate) struct Registrar<'a> {
