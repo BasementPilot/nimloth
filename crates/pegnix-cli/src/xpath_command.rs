@@ -196,6 +196,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
     resources.set_transformer(Some(std::sync::Arc::new(pegnix::xslt::TransformFunction::new())));
+    resources.set_module_loader(Some(std::sync::Arc::new(pegnix::xquery::ModuleFunction::new())));
     let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources)).trace(trace);
     if let Some(d) = &document {
         evaluation = evaluation.document(d);

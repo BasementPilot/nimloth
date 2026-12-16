@@ -146,6 +146,7 @@ const OPERATIONS: &[&str] = &[
     "$a?($n)",
     "$empties?*",
     "map:put($m, 'x', 1)",
+    "map:put($m, $i mod 100000, 1)",
     "map:remove($m, $n)",
     "map:remove($m, 1)",
     "map:keys($m)[1]",
@@ -350,5 +351,5 @@ pub fn run() -> usize {
             println!("{elapsed:?} for {} steps ({outcome}): {name}", budget.spent());
         }
     }
-    problems + crate::xslt::expensive(STEPS, ALLOWED)
+    problems + crate::xslt::expensive(STEPS, ALLOWED) + crate::xquery::expensive(STEPS, ALLOWED)
 }

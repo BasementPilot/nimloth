@@ -10,6 +10,7 @@ mod args;
 mod input;
 mod validate_command;
 mod xpath_command;
+mod xquery_command;
 mod xslt_command;
 
 use std::io::Write;
@@ -23,6 +24,7 @@ USAGE:
     pegnix xpath [OPTIONS] <EXPRESSION> [FILE | -]
     pegnix validate [--schema XSD | --dtd] [OPTIONS] [FILE | -]...
     pegnix xslt [OPTIONS] <STYLESHEET> [FILE | -]
+    pegnix xquery [OPTIONS] <QUERY | -> [FILE | -]
     pegnix help [COMMAND]
     pegnix --version
     pegnix --help
@@ -31,6 +33,7 @@ COMMANDS:
     xpath       Evaluate an XPath 3.1 expression
     validate    Validate documents against an XML Schema (XSD 1.1) or a DTD
     xslt        Transform a document with an XSLT 3.0 stylesheet
+    xquery      Run an XQuery 3.1 query
 
 Run 'pegnix help COMMAND' for the options of a command.";
 
@@ -73,6 +76,10 @@ fn run(arguments: Vec<String>) -> Status {
                 let _ = writeln!(stdout, "{}", xslt_command::HELP);
                 Status::Success
             }
+            Some("xquery") => {
+                let _ = writeln!(stdout, "{}", xquery_command::HELP);
+                Status::Success
+            }
             None => {
                 let _ = writeln!(stdout, "{USAGE}");
                 Status::Success
@@ -85,10 +92,7 @@ fn run(arguments: Vec<String>) -> Status {
         "xpath" => xpath_command::run(&arguments[1..], &mut stdout, &mut stderr),
         "validate" => validate_command::run(&arguments[1..], &mut stdout, &mut stderr),
         "xslt" => xslt_command::run(&arguments[1..], &mut stdout, &mut stderr),
-        "xquery" => {
-            let _ = writeln!(stderr, "pegnix: the '{command}' command is planned but not available yet");
-            Status::Usage
-        }
+        "xquery" => xquery_command::run(&arguments[1..], &mut stdout, &mut stderr),
         other => {
             let _ = writeln!(stderr, "pegnix: unknown command '{other}'\n\n{USAGE}");
             Status::Usage

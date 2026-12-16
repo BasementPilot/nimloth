@@ -67,7 +67,7 @@ const SPECS: &[Spec] = &[
 ];
 
 /// What is wrong with the call, or with what it works on.
-enum Failure {
+pub(crate) enum Failure {
     Usage(String),
     Error(Error),
 }
@@ -79,13 +79,13 @@ impl From<Error> for Failure {
 }
 
 /// The options that were given, in order.
-struct Given<'a> {
+pub(crate) struct Given<'a> {
     parsed: &'a Parsed,
     namespaces: HashMap<&'a str, &'a str>,
 }
 
 impl<'a> Given<'a> {
-    fn new(parsed: &'a Parsed) -> std::result::Result<Self, Failure> {
+    pub(crate) fn new(parsed: &'a Parsed) -> std::result::Result<Self, Failure> {
         let mut given = Self { parsed, namespaces: HashMap::new() };
         given.namespaces.insert("xsl", "http://www.w3.org/1999/XSL/Transform");
         for text in given.all("--namespace") {
@@ -95,15 +95,19 @@ impl<'a> Given<'a> {
         Ok(given)
     }
 
-    fn all(&self, name: &'static str) -> impl Iterator<Item = &'a str> + use<'a> {
+    pub(crate) fn has(&self, flag: &str) -> bool {
+        self.parsed.flags.iter().any(|f| f == flag)
+    }
+
+    pub(crate) fn all(&self, name: &'static str) -> impl Iterator<Item = &'a str> + use<'a> {
         self.parsed.options.iter().filter(move |(option, _)| option == name).map(|(_, value)| value.as_str())
     }
 
-    fn last(&self, name: &'static str) -> Option<&'a str> {
+    pub(crate) fn last(&self, name: &'static str) -> Option<&'a str> {
         self.all(name).last()
     }
 
-    fn name(&self, text: &str) -> std::result::Result<QName, Failure> {
+    pub(crate) fn name(&self, text: &str) -> std::result::Result<QName, Failure> {
         if let Some((uri, local)) = text.strip_prefix("Q{").and_then(|rest| rest.split_once('}')) {
             return Ok(QName::new(Some(uri).filter(|uri| !uri.is_empty()), local));
         }
@@ -115,7 +119,7 @@ impl<'a> Given<'a> {
     }
 }
 
-fn pair<'a>(option: &str, text: &'a str) -> std::result::Result<(&'a str, &'a str), Failure> {
+pub(crate) fn pair<'a>(option: &str, text: &'a str) -> std::result::Result<(&'a str, &'a str), Failure> {
     text.split_once('=').ok_or_else(|| Failure::Usage(format!("{option} expects NAME=VALUE, got '{text}'")))
 }
 
@@ -130,7 +134,7 @@ fn place(result: &ResultTree, directory: &Path) -> Result<PathBuf> {
     path.ok_or_else(|| Error::pegnix(PegnixCode::Resource, message()))
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let directory = path.parent().map_or(Ok(()), std::fs::create_dir_all);
     directory
         .and_then(|()| std::fs::write(path, bytes))
@@ -198,6 +202,7 @@ fn transform(
         transformer = transformer.schema(&schema);
     }
     resources.set_transformer(Some(Arc::new(transformer)));
+    resources.set_module_loader(Some(Arc::new(pegnix::xquery::ModuleFunction::new())));
     let resources = Arc::new(resources);
     builder = builder.resources(Arc::clone(&resources));
     if let Some(directory) = working_directory() {
@@ -218,7 +223,7 @@ fn transform(
         .limits(limits)
         .resources(resources)
         .trace(trace)
-        .assertions(!given.parsed.flags.iter().any(|f| f == "--no-assertions"));
+        .assertions(!given.has("--no-assertions"));
     for (name, value) in parameters {
         run = run.parameter(name, value);
     }

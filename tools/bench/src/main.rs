@@ -99,6 +99,9 @@ fn main() -> Result<(), pegnix::Error> {
         "((1 to 1000000) ! (. + 1))[1]",
         "exists((1 to 1000000)[. mod 7 = 0])",
         "head(for $i in 1 to 1000000 return $i + 1)",
+        "map:size(map:merge((1 to 100000) ! map:entry(., .)))",
+        "map:size(fold-left(1 to 100000, map {}, function($m, $i) { map:put($m, $i, $i) }))",
+        "let $m := map:merge((1 to 100000) ! map:entry(., .)) return sum((1 to 100000) ! $m(.))",
     ] {
         let compiled = XPath::compile(expression)?;
         bench(&format!("evaluate {expression}"), budget, || {
