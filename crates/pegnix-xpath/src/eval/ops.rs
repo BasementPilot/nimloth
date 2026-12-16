@@ -50,21 +50,10 @@ impl Evaluator<'_> {
                 "empty" => self.nonempty(&args[0], focus)?.map(|b| !b),
                 "boolean" => self.nonempty_path(&args[0], focus)?,
                 "not" => self.nonempty_path(&args[0], focus)?.map(|b| !b),
-                "count" => {
-                    if let Some(count) = self.count_preceding(&args[0], focus)? {
-                        return Ok(Sequence::from(AtomicValue::from(count)));
-                    }
-                    let mut count = 0;
-                    let visited = self.visit_path(&args[0], focus, path::Visit::Distinct, &mut |_, _| {
-                        count += 1;
-                        Ok(false)
-                    })?;
-                    if visited.is_some() {
-                        self.check_length(count)?;
-                        return Ok(Sequence::from(AtomicValue::from(count)));
-                    }
-                    None
-                }
+                "count" => match self.count_nodes(&args[0], focus)? {
+                    Some(count) => return Ok(Sequence::from(AtomicValue::from(count))),
+                    None => None,
+                },
                 "head" => match self.first_items(&args[0], focus, 1)? {
                     Some(items) => return Ok(Sequence::from_vec(items)),
                     None => None,
@@ -102,6 +91,35 @@ impl Evaluator<'_> {
             return Ok(Sequence::from_vec(out));
         }
         let items = self.eval(base, focus)?;
+        if let Some(part) = self.part(&items, predicate)? {
+            return Ok(part);
+        }
+        let items = items.to_vec();
+        self.spend(items.len())?;
+        Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?))
+    }
+
+    /// The number of nodes that a path selects, without collecting them.
+    #[inline(never)]
+    fn count_nodes(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<usize>> {
+        if let Some(count) = self.count_preceding(ir, focus)? {
+            return Ok(Some(count));
+        }
+        let mut count = 0;
+        let visited = self.visit_path(ir, focus, path::Visit::Distinct, &mut |_, _| {
+            count += 1;
+            Ok(false)
+        })?;
+        if visited.is_none() {
+            return Ok(None);
+        }
+        self.check_length(count)?;
+        Ok(Some(count))
+    }
+
+    /// The items at the places that a predicate names without a look at the items.
+    #[inline(never)]
+    fn part(&mut self, items: &Sequence, predicate: &Ir) -> Result<Option<Sequence>> {
         // `$items[$i]`: the value does not depend on the item.
         let position = match predicate.kind {
             IrKind::LocalVar { .. } => path::selected_position(&self.eval(predicate, None)?),
@@ -109,7 +127,7 @@ impl Evaluator<'_> {
         };
         if let Some(position) = position {
             let item = position.and_then(|p| items.as_slice().get(p - 1));
-            return Ok(item.map_or_else(Sequence::empty, |i| Sequence::one(i.clone())));
+            return Ok(Some(item.map_or_else(Sequence::empty, |i| Sequence::one(i.clone()))));
         }
         // `$items[position() > 1]`
         if let Some((skip, take)) = path::position_window(predicate) {
@@ -117,11 +135,9 @@ impl Evaluator<'_> {
             if part.len() < items.len() && part.identity().is_some() {
                 self.spend(part.len())?;
             }
-            return Ok(part);
+            return Ok(Some(part));
         }
-        let items = items.to_vec();
-        self.spend(items.len())?;
-        Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?))
+        Ok(None)
     }
 
     #[inline(never)]
@@ -183,6 +199,7 @@ impl Evaluator<'_> {
     }
 
     /// `=` for a short and a long operand, if there is an index for the long one.
+    #[inline(never)]
     fn look_up(&self, l: &Sequence, r: &Sequence) -> Result<Option<bool>> {
         let (short, long) = if l.len() <= r.len() { (l, r) } else { (r, l) };
         if short.is_empty() || long.len() < index::MIN_LENGTH {

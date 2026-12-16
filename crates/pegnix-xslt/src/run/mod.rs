@@ -98,6 +98,7 @@ impl Cx {
 
     /// The context for what an instruction calls. One in a streamable
     /// construct does not pass on the current group.
+    #[inline(never)]
     pub fn for_call(&self, streamable: bool) -> Cx {
         if !streamable || self.dynamic.group.is_none() && self.dynamic.group_key.is_none() {
             return self.clone();

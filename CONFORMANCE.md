@@ -206,11 +206,11 @@ commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-16:
 
 | Status | Tests |
 |---|---|
-| Passed | 8,872 |
+| Passed | 8,873 |
 | Failed without a known reason | 0 |
 | Failed for a known reason | 56 |
 | Unsupported | 10 |
-| Not applicable | 5,663 |
+| Not applicable | 5,662 |
 | **Total** | **14,601** |
 
 Pass rate of applicable tests: 99.3 %.
@@ -394,7 +394,7 @@ the same versions as above:
 | QT3, XQuery 3.1 | 31,402 | 31,402 | |
 | XML Schema 1.1 | 41,378 | 41,378 | |
 | XML 1.0 and 1.1 | 2,222 | 2,222 | |
-| XSLT 3.0 | 8,870 | 8,872 | 2 tests recurse deeper than the stack allows |
+| XSLT 3.0 | 8,871 | 8,873 | 2 tests recurse deeper than the stack allows |
 
 There are no threads, so stylesheets and queries have the 512 KiB of the crates instead of
 256 MiB (576 KiB in `pegnix-wasm`, 200 to 350 nested calls of functions or templates; the host can
