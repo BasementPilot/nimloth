@@ -173,7 +173,7 @@ impl Session {
             "node" => self.inspect(options, exporter),
             "serialize" => self.serialize(options, exporter),
             "resources" => self.resources(options),
-            "schema" => self.schema(options),
+            "schema" => self.schema(options, report),
             "validate" => self.validate(options, exporter),
             "validate-dtd" => self.validate_dtd(options, exporter),
             "expression" => self.expression(options),
@@ -355,7 +355,7 @@ impl Session {
         })
     }
 
-    fn schema(&mut self, options: Options<'_>) -> Result<Value> {
+    fn schema(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
         let resources = self.given_resources(&options)?;
         let parsing = ParseOptions { resolver: resources.parse_options().resolver, ..ParseOptions::default() };
         let mut builder = Schema::builder();
@@ -367,6 +367,7 @@ impl Session {
         if let Some(steps) = options.count("maxSteps")? {
             builder = builder.max_steps(steps);
         }
+        builder = builder.allow_undeclared(options.flag("allowUndeclared")?.unwrap_or(false));
         options.finish()?;
         let builder = builder.resolver(move |uri| {
             if let Some(node) = resources.document(uri) {
@@ -377,6 +378,7 @@ impl Session {
             Some(Document::parse_bytes(&bytes, &options))
         });
         let schema = builder.build()?;
+        report.warnings = schema.warnings().iter().map(|e| e.message().to_owned()).collect();
         Ok(self.store(Object::Schema(schema)))
     }
 

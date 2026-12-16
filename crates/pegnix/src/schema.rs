@@ -102,6 +102,12 @@ impl Schema {
         self.inner.annotations_of(kind, name)
     }
 
+    /// The errors that [`SchemaBuilder::allow_undeclared`] permitted. There are
+    /// none without that option.
+    pub fn warnings(&self) -> &[crate::Error] {
+        self.inner.warnings()
+    }
+
     pub(crate) fn components(&self) -> Arc<dyn SchemaComponents> {
         self.inner.components()
     }
@@ -219,6 +225,40 @@ impl SchemaBuilder {
     #[must_use]
     pub fn max_steps(self, steps: u64) -> Self {
         SchemaBuilder { inner: self.inner.max_steps(steps) }
+    }
+
+    /// Accepts restrictions of complex types that declare an element or
+    /// attribute which the base type allows only through a wildcard with
+    /// `processContents="strict"`, although there is no global declaration.
+    ///
+    /// XSD 1.0 permits such schemas and XSD 1.1 does not (Structures §3.4.6.4):
+    /// an element that is valid by the restriction is not valid by the base
+    /// type. By default they are an error; with this option each such type is
+    /// named by [`Schema::warnings`]. Nothing else of XSD 1.0 is accepted.
+    ///
+    /// ```
+    /// use pegnix::{Document, Schema};
+    ///
+    /// let document = Document::parse(
+    ///     r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    ///          <xs:complexType name="anything">
+    ///            <xs:sequence><xs:any processContents="strict"/></xs:sequence>
+    ///          </xs:complexType>
+    ///          <xs:complexType name="note">
+    ///            <xs:complexContent><xs:restriction base="anything">
+    ///              <xs:sequence><xs:element name="text" type="xs:string"/></xs:sequence>
+    ///            </xs:restriction></xs:complexContent>
+    ///          </xs:complexType>
+    ///        </xs:schema>"#,
+    /// )?;
+    /// assert!(Schema::builder().schema(&document).build().is_err());
+    /// let schema = Schema::builder().schema(&document).allow_undeclared(true).build()?;
+    /// assert_eq!(schema.warnings().len(), 1);
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    #[must_use]
+    pub fn allow_undeclared(self, allow: bool) -> Self {
+        SchemaBuilder { inner: self.inner.allow_undeclared(allow) }
     }
 
     /// Lets `token` cancel [`SchemaBuilder::build`] from another thread,

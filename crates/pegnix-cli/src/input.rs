@@ -80,6 +80,13 @@ pub(crate) fn load(path: &str, options: &ParseOptions) -> Result<Document> {
     Document::parse_bytes(&bytes, &options)
 }
 
+/// Says what `--allow-undeclared` permitted.
+pub(crate) fn warn_undeclared(schema: &pegnix::Schema, stderr: &mut dyn Write) {
+    for warning in schema.warnings() {
+        let _ = writeln!(stderr, "warning: {}", warning.message());
+    }
+}
+
 /// Says which entities a document lacks.
 pub(crate) fn warn_skipped(document: &Document, stderr: &mut dyn Write) {
     for name in document.skipped_entities() {
@@ -93,9 +100,13 @@ pub(crate) fn load_schema<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     located_by: Option<&Document>,
     options: &ParseOptions,
+    allow_undeclared: bool,
 ) -> Result<pegnix::Schema> {
     let options = &ParseOptions { xinclude: false, ..options.clone() };
-    let mut builder = pegnix::Schema::builder().allow_file_access_with(options.clone()).max_steps(options.max_steps);
+    let mut builder = pegnix::Schema::builder()
+        .allow_file_access_with(options.clone())
+        .max_steps(options.max_steps)
+        .allow_undeclared(allow_undeclared);
     for path in paths {
         builder = builder.schema(&load(path, options)?);
     }

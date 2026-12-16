@@ -48,7 +48,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use pegnix_xdm::{CancellationToken, Document, NodeKind, QName, Result, SchemaComponents, WorkBudget, namespaces};
+use pegnix_xdm::{
+    CancellationToken, Document, Error, NodeKind, QName, Result, SchemaComponents, WorkBudget, namespaces,
+};
 use pegnix_xml::{ParseOptions, parse_str};
 
 pub use annotations::Annotation;
@@ -64,6 +66,7 @@ pub type SchemaResolver = dyn Fn(&str) -> Option<Result<Document>>;
 pub struct Schema {
     components: Arc<model::Components>,
     annotations: Arc<[Annotation]>,
+    warnings: Arc<[Error]>,
 }
 
 impl fmt::Debug for Schema {
@@ -130,6 +133,12 @@ impl Schema {
         self.annotations.iter().filter(move |a| !a.is_nested() && a.component() == Some((kind, name)))
     }
 
+    /// The errors that [`SchemaBuilder::allow_undeclared`] permitted. There are
+    /// none without that option.
+    pub fn warnings(&self) -> &[Error] {
+        &self.warnings
+    }
+
     /// The declarations and types for use in XPath expressions.
     pub fn components(&self) -> Arc<dyn SchemaComponents> {
         let components: Arc<model::Components> = Arc::clone(&self.components);
@@ -171,6 +180,7 @@ pub struct SchemaBuilder {
     by_uri: HashMap<String, Document>,
     resolver: Option<Box<SchemaResolver>>,
     max_steps: Option<u64>,
+    allow_undeclared: bool,
     cancellation: Option<CancellationToken>,
 }
 
@@ -224,6 +234,20 @@ impl SchemaBuilder {
         self
     }
 
+    /// Accepts restrictions of complex types that declare an element or
+    /// attribute which the base type allows only through a wildcard with
+    /// `processContents="strict"`, although there is no global declaration.
+    ///
+    /// XSD 1.0 permits such schemas and XSD 1.1 does not (Structures §3.4.6.4):
+    /// an element that is valid by the restriction is not valid by the base
+    /// type. By default they are an error; with this option each such type is
+    /// named by [`Schema::warnings`]. Nothing else of XSD 1.0 is accepted.
+    #[must_use]
+    pub fn allow_undeclared(mut self, allow: bool) -> Self {
+        self.allow_undeclared = allow;
+        self
+    }
+
     /// Lets `token` cancel [`SchemaBuilder::build`] from another thread.
     #[must_use]
     pub fn cancellation(mut self, token: CancellationToken) -> Self {
@@ -259,7 +283,8 @@ impl SchemaBuilder {
             loader.add(&self, &schemas_document()?)?;
         }
         let annotations = annotations::collect(&loader)?.into();
-        Ok(Schema { components: Arc::new(build::build(loader)?), annotations })
+        let (components, warnings) = build::build(loader, self.allow_undeclared)?;
+        Ok(Schema { components: Arc::new(components), annotations, warnings: warnings.into() })
     }
 }
 

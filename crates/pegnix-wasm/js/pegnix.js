@@ -246,6 +246,12 @@ export class Expression extends Held {
 
 /** A schema. */
 export class Schema extends Held {
+  constructor(secret, handle, warnings) {
+    super(secret, handle);
+    /** What `allowUndeclared` permitted. */
+    this.warnings = warnings;
+  }
+
   /** Whether a document is valid, and what is wrong with it. */
   validate(document, options = {}) {
     const instance = Held.instanceOf(this);
@@ -753,8 +759,8 @@ export class Pegnix {
   compileSchema(documents, options = {}) {
     const instance = this.#instance;
     const request = { ...options, resources: instance.resources(options.resources) };
-    const { ok } = instance.call({ do: "schema", ...request, documents: instance.sources(documents) });
-    return new Schema(SECRET, new Handle(instance, ok));
+    const { ok, warnings } = instance.call({ do: "schema", ...request, documents: instance.sources(documents) });
+    return new Schema(SECRET, new Handle(instance, ok), warnings);
   }
 
   compileStylesheet(source, options = {}) {

@@ -784,8 +784,9 @@ pub(crate) fn check_restriction(
     Ok(find_violation(schema, derived, base, subsumes, work)?.map(|v| v.problem))
 }
 
-/// Says what is wrong if the first declaration is not subsumed by the second.
-type Subsumes<'a> = dyn Fn(ElementId, ElementId) -> Option<String> + 'a;
+/// Says what is wrong if the first declaration is not subsumed by the second,
+/// or by a strict wildcard for a name without a global declaration.
+type Subsumes<'a> = dyn Fn(ElementId, Option<ElementId>) -> Option<String> + 'a;
 
 struct Violation {
     /// The child that is not allowed, unless children are missing.
@@ -836,15 +837,13 @@ fn find_violation(
                 (_, Binding::Keyword(Process::Lax)) => None,
                 (Binding::Keyword(Process::Lax), _) => Some("lax wildcard".to_owned()),
                 (Binding::Keyword(Process::Strict), Binding::Keyword(Process::Strict)) => None,
-                // Without a global declaration, the strict wildcard accepts
-                // no such element.
-                (_, Binding::Keyword(Process::Strict)) => Some("the base type needs a global declaration".to_owned()),
+                (Binding::Declaration(x), Binding::Keyword(Process::Strict)) => subsumes.and_then(|s| s(x, None)),
                 (Binding::Keyword(Process::Strict), Binding::Declaration(_)) => Some("wildcard".to_owned()),
                 (Binding::Declaration(x), Binding::Declaration(y)) => {
                     if x == y {
                         None
                     } else {
-                        subsumes.and_then(|s| s(x, y))
+                        subsumes.and_then(|s| s(x, Some(y)))
                     }
                 }
             };
@@ -910,8 +909,8 @@ pub(crate) fn check_two_steps(
             && !schema.element(*id).is_abstract
             && known.get(name).is_none_or(|r| r == id || same_type(*id, *r))
     });
-    let subsumes = |specific: ElementId, general: ElementId| {
-        let added = !ids.contains(&general) && first.iter().any(|(_, id)| *id == general);
+    let subsumes = |specific: ElementId, general: Option<ElementId>| {
+        let added = general.is_some_and(|g| !ids.contains(&g) && first.iter().any(|(_, id)| *id == g));
         if added { None } else { subsumes(specific, general) }
     };
     let attempt = |first: &[(QName, ElementId)], work: &mut usize| {

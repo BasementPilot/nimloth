@@ -276,7 +276,7 @@ fn transform(
         warn_skipped(&document, stderr);
         let schemas: Vec<&str> = given.all("--schema").collect();
         if !schemas.is_empty() {
-            document = load_schema(schemas, None, &parsing)?.validate(&document)?;
+            document = load_schema(schemas, None, &parsing, false)?.validate(&document)?;
         }
         run = run.source(document.root());
     }

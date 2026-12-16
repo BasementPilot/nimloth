@@ -6,7 +6,9 @@ use pegnix::{Document, ParseOptions, Result, RootMode, ValidationOptions};
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{Inclusion, load, load_schema, options as parse_options, read, warn_skipped, working_directory};
+use crate::input::{
+    Inclusion, load, load_schema, options as parse_options, read, warn_skipped, warn_undeclared, working_directory,
+};
 
 pub(crate) const HELP: &str = "\
 Validate documents against an XML Schema (XSD 1.1), or against their DTD.
@@ -38,6 +40,10 @@ OPTIONS:
         --no-fixup        With --xinclude, do not give included elements the
                           attributes xml:base and xml:lang, which the schema
                           may not know
+        --allow-undeclared
+                          Accept restrictions in schemas written for XSD 1.0
+                          that declare what the base type allows only through
+                          a strict wildcard, with a warning
         --lax             Accept document elements that the schema does
                           not declare, and validate what it does declare
         --max-errors N    Stop after N violations per document (default 100)
@@ -61,6 +67,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--skip-entities", aliases: &[], takes_value: false },
     Spec { name: "--xinclude", aliases: &[], takes_value: false },
+    Spec { name: "--allow-undeclared", aliases: &[], takes_value: false },
     Spec { name: "--no-fixup", aliases: &[], takes_value: false },
     Spec { name: "--max-errors", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
@@ -121,6 +128,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     }
     let use_locations = flag("--use-locations");
     let dtd = flag("--dtd");
+    let allow_undeclared = flag("--allow-undeclared");
     if dtd && (use_locations || flag("--skip-entities") || flag("--lax") || !schemas.is_empty()) {
         return usage_error(stderr, "--dtd cannot be used with --schema, --use-locations, --skip-entities or --lax");
     }
@@ -142,7 +150,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             match use_locations || dtd {
                 true if dtd => Ok((None, p)),
                 true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
-                false => Ok((Some(load_schema(schemas.iter().copied(), None, &p)?), p)),
+                false => Ok((Some(load_schema(schemas.iter().copied(), None, &p, allow_undeclared)?), p)),
             }
         });
     let (shared, parsing) = match shared {
@@ -152,12 +160,19 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             return Status::Input;
         }
     };
+    if let Some(schema) = &shared {
+        warn_undeclared(schema, stderr);
+    }
     let against_schema = |path: &str, stderr: &mut dyn Write| {
         let document = load(path, &parsing)?;
         warn_skipped(&document, stderr);
         let validation = match &shared {
             Some(schema) => schema.assess(&document, &options),
-            None => load_schema(schemas.iter().copied(), Some(&document), &parsing)?.assess(&document, &options),
+            None => {
+                let schema = load_schema(schemas.iter().copied(), Some(&document), &parsing, allow_undeclared)?;
+                warn_undeclared(&schema, stderr);
+                schema.assess(&document, &options)
+            }
         }?;
         Ok(validation.violations().iter().map(ToString::to_string).collect())
     };

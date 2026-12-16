@@ -4,9 +4,9 @@
 
 mod common;
 
-use common::{assess, bad, doc, lax, no, ok, schema, wrap_t};
+use common::{assess, bad, doc, lax, no, ok, schema, wrap, wrap_t};
 use pegnix_xdm::Node;
-use pegnix_xsd::ValidationOptions;
+use pegnix_xsd::{Schema, ValidationOptions};
 
 fn first(node: &Node) -> Node {
     node.children().next().unwrap()
@@ -383,6 +383,63 @@ fn invalid_restrictions() {
         &derived("<xs:sequence><xs:element name='a' type='xs:integer'/></xs:sequence><xs:anyAttribute/>"),
         "derivation-ok-restriction.3",
     );
+}
+
+/// XSD 1.0 permits restrictions that declare what the base type allows only
+/// through a strict wildcard. The host can accept them.
+#[test]
+fn undeclared_restrictions() {
+    let build = |body: &str, allow| Schema::builder().schema(&doc(&wrap(body))).allow_undeclared(allow).build();
+    let derived = |base: &str, own: &str| {
+        format!(
+            "<xs:complexType name='b'>{base}</xs:complexType>
+             <xs:complexType name='c'><xs:complexContent><xs:restriction base='b'>{own}</xs:restriction></xs:complexContent></xs:complexType>
+             <xs:element name='r' type='c'/>"
+        )
+    };
+    let any = "<xs:sequence><xs:any processContents='strict'/></xs:sequence>";
+    let element = "<xs:sequence><xs:element name='e' type='xs:int'/></xs:sequence>";
+    let attribute = "<xs:attribute name='a' type='xs:int'/>";
+    for (base, own, rule) in
+        [(any, element, "cos-content-act-restrict"), ("<xs:anyAttribute/>", attribute, "derivation-ok-restriction.3")]
+    {
+        let body = derived(base, own);
+        bad(&body, rule);
+        let schema = build(&body, true).unwrap();
+        assert_eq!(schema.warnings().len(), 1);
+        assert!(schema.warnings()[0].message().starts_with(rule));
+    }
+    let both = build(&derived(&format!("{any}<xs:anyAttribute/>"), &format!("{element}{attribute}")), true).unwrap();
+    assert_eq!(both.warnings().len(), 1);
+    ok(&both, "<r a='1'><e>2</e></r>");
+    no(&both, "<r a='1'><e>x</e></r>", "cvc-datatype-valid");
+    // What XSD 1.1 permits gives no warning.
+    let global = format!("{}<xs:element name='e' type='xs:int'/>", derived(any, element));
+    assert!(build(&global, true).unwrap().warnings().is_empty());
+    assert!(build(&global, false).unwrap().warnings().is_empty());
+    // Everything else stays an error, and is the one that is named.
+    for (base, own, rule) in [
+        (any, "<xs:sequence><xs:any processContents='lax'/></xs:sequence>", "cos-content-act-restrict"),
+        (any, "<xs:sequence><xs:element name='e' minOccurs='0'/></xs:sequence>", "cos-content-act-restrict"),
+        ("<xs:anyAttribute/>", "<xs:anyAttribute processContents='skip'/>", "derivation-ok-restriction.3"),
+        (
+            "<xs:sequence><xs:any/></xs:sequence><xs:attribute name='x' use='required'/>",
+            "<xs:sequence><xs:element name='e'/></xs:sequence><xs:attribute name='x' use='optional'/>",
+            "derivation-ok-restriction.3",
+        ),
+    ] {
+        let error = build(&derived(base, own), true).unwrap_err();
+        assert!(error.message().starts_with(rule), "{error}");
+    }
+    // A global declaration with another type is no missing one.
+    let other = format!("{}<xs:element name='e' type='xs:date'/>", derived(any, element));
+    assert!(build(&other, true).unwrap_err().message().starts_with("cos-content-act-restrict"));
+    // Limits stay errors.
+    let document = doc(&wrap(&derived(any, element)));
+    for steps in 0..2000 {
+        let limited = Schema::builder().schema(&document).allow_undeclared(true).max_steps(steps).build();
+        assert!(limited.map_or_else(|e| e.is("XPDY0130"), |s| s.warnings().len() == 1), "{steps}");
+    }
 }
 
 #[test]

@@ -300,10 +300,18 @@ export interface SchemaOptions {
   uri?: string;
   resources?: Resources | ResourceOptions;
   maxSteps?: number;
+  /**
+   * Accepts restrictions that declare an element or attribute which the base type
+   * allows only through a strict wildcard, without a global declaration. XSD 1.0
+   * permits them, XSD 1.1 does not. `warnings` names them.
+   */
+  allowUndeclared?: boolean;
 }
 
 export class Schema implements Held {
   private constructor();
+  /** What `allowUndeclared` permitted. */
+  readonly warnings: string[];
   validate(document: Source, options?: ValidateOptions): Validation;
   free(): void;
 }

@@ -326,6 +326,14 @@ export const tests = {
     equal(pegnix.xpath("'2020-01-01' cast as t", { schema }), [new Atomic("date", "2020-01-01")]);
     fails("PGNX0005", () => schema.validate(good.document.children[0]));
     fails("PGNX0006", () => pegnix.compileSchema(XSD(`<xs:element name="a" type="none"/>`)));
+    equal(schema.warnings, []);
+    const old = XSD(`<xs:complexType name="b"><xs:sequence><xs:any/></xs:sequence></xs:complexType>
+      <xs:complexType name="c"><xs:complexContent><xs:restriction base="b"><xs:sequence>
+        <xs:element name="x" type="xs:int"/></xs:sequence></xs:restriction></xs:complexContent></xs:complexType>`);
+    fails("PGNX0006", () => pegnix.compileSchema(old));
+    const tolerant = pegnix.compileSchema(old, { allowUndeclared: true });
+    equal(tolerant.warnings.length, 1);
+    equal(tolerant.validate("<e><x>1</x></e>", { rootType: "c" }).valid, true);
     fails("XPDY0130", () => schema.validate("<a><n>1</n></a>", { maxSteps: 2 }));
     fails("PGNX0005", () => pegnix.xpath("1", { schema: {} }));
   },

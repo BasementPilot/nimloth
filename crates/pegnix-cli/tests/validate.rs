@@ -152,6 +152,26 @@ fn usage_errors() {
 }
 
 #[test]
+fn schemas_written_for_xsd_1_0() {
+    let files = Files::new("undeclared");
+    let schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
+      <xs:complexType name='b'><xs:sequence><xs:any/></xs:sequence></xs:complexType>
+      <xs:element name='r'><xs:complexType><xs:complexContent><xs:restriction base='b'><xs:sequence>
+        <xs:element name='n' type='xs:int'/></xs:sequence></xs:restriction></xs:complexContent></xs:complexType></xs:element>
+      </xs:schema>";
+    std::fs::write(files.0.join("old.xsd"), schema).unwrap();
+    std::fs::write(files.0.join("one.xml"), "<r><n>1</n></r>").unwrap();
+    let (status, _, error) = files.run("validate --schema old.xsd one.xml", "");
+    assert_eq!(status, 3, "{error}");
+    let (status, output, error) = files.run("validate --allow-undeclared --schema old.xsd one.xml", "");
+    assert_eq!((status, output.as_str()), (0, "one.xml: valid\n"));
+    assert!(error.starts_with("warning: cos-content-act-restrict"), "{error}");
+    let (status, output, error) = files.run("xpath --allow-undeclared --schema old.xsd data(//n)+1 one.xml", "");
+    assert_eq!((status, output.as_str()), (0, "2\n"), "{error}");
+    assert!(error.starts_with("warning: "), "{error}");
+}
+
+#[test]
 fn xpath_with_a_schema() {
     let files = Files::new("cli-xpath");
     let sum = "sum(//n[.instance$of$element(*,small)])".replace('$', " ");

@@ -142,13 +142,20 @@ pub(crate) struct Builder<'a> {
     /// What is left for checking default and fixed values, whose types can
     /// have patterns and assertions.
     value_steps: Cell<u64>,
+    /// Whether restrictions can declare what the base type allows only through
+    /// a strict wildcard, and whether the current check permits it.
+    allow_undeclared: bool,
+    tolerant: bool,
+    /// What was permitted only for that reason.
+    warnings: Vec<Error>,
 }
 
 /// The most steps spent on the default and fixed values of a schema.
 const MAX_VALUE_STEPS: u64 = 50_000_000;
 
-/// Builds the components of all loaded schema documents.
-pub(crate) fn build(loader: Loader<'_>) -> Result<Components> {
+/// Builds the components of all loaded schema documents. The errors are those
+/// that `allow_undeclared` turns into warnings.
+pub(crate) fn build(loader: Loader<'_>, allow_undeclared: bool) -> Result<(Components, Vec<Error>)> {
     let mut b = Builder {
         loader,
         schema: Components::default(),
@@ -170,6 +177,9 @@ pub(crate) fn build(loader: Loader<'_>) -> Result<Components> {
         guard: StackGuard::new(DEFAULT_STACK_BUDGET),
         work: Cell::new(check::MAX_WORK),
         value_steps: Cell::new(MAX_VALUE_STEPS),
+        allow_undeclared,
+        tolerant: false,
+        warnings: Vec::new(),
     };
     b.builtins();
     b.allocate();

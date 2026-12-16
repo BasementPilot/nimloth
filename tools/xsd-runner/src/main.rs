@@ -22,7 +22,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use pegnix::{Axis, Document, Node, ParseOptions, Schema, ValidationOptions};
@@ -160,7 +160,10 @@ fn collect_parts(path: &Path, parts: &mut HashSet<PathBuf>) {
 fn read_schema(paths: &[PathBuf], located_by: Option<&Document>) -> Result<Schema, Outcome> {
     let options = ParseOptions { document_uri: Some(XLINK_LOCATION.to_owned()), ..ParseOptions::default() };
     let xlink = Document::parse_bytes(include_bytes!("xlink.xsd"), &options).map_err(|e| Outcome::of_error(&e))?;
-    let mut builder = Schema::builder().allow_file_access_with(entities::options()).available(&xlink);
+    let mut builder = Schema::builder()
+        .allow_file_access_with(entities::options())
+        .available(&xlink)
+        .allow_undeclared(ALLOW_UNDECLARED.load(Ordering::Relaxed));
     for path in paths {
         let document = entities::read(path).map_err(|e| Outcome::of_error(&e))?;
         builder = builder.schema(&document);
@@ -304,6 +307,12 @@ fn run_set(path: &Path, filter: Option<&str>) -> Result<Vec<TestResult>, String>
     Ok(results)
 }
 
+/// Whether schemas are read with `SchemaBuilder::allow_undeclared`, as a check
+/// of that option. The results are not those of XSD 1.1.
+static ALLOW_UNDECLARED: AtomicBool = AtomicBool::new(false);
+
+const USAGE: &str = "usage: xsd-runner [SUITE_DIR] [--filter TEXT] [--report FILE] [--allow-undeclared]";
+
 struct Options {
     root: PathBuf,
     filter: Option<String>,
@@ -321,7 +330,8 @@ fn parse_args() -> Result<Options, String> {
         match a.as_str() {
             "--filter" => options.filter = Some(args.next().ok_or("--filter needs a value")?),
             "--report" => options.report = PathBuf::from(args.next().ok_or("--report needs a value")?),
-            "--help" | "-h" => return Err("usage: xsd-runner [SUITE_DIR] [--filter TEXT] [--report FILE]".into()),
+            "--allow-undeclared" => ALLOW_UNDECLARED.store(true, Ordering::Relaxed),
+            "--help" | "-h" => return Err(USAGE.into()),
             other => options.root = PathBuf::from(other),
         }
     }

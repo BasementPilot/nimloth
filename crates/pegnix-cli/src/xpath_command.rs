@@ -9,7 +9,7 @@ use pegnix::{
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{Inclusion, load, load_schema, options, warn_skipped, working_directory};
+use crate::input::{Inclusion, load, load_schema, options, warn_skipped, warn_undeclared, working_directory};
 
 pub(crate) const HELP: &str = "\
 Evaluate an XPath 3.1 expression.
@@ -26,6 +26,9 @@ OPTIONS:
                                  (as xs:untypedAtomic)
     -s, --schema XSD             Validate FILE against this schema and use its
                                  types in the expression; may be repeated
+        --allow-undeclared       Accept restrictions in schemas written for XSD 1.0
+                                 that declare what the base type allows only
+                                 through a strict wildcard, with a warning
         --entities DIR           Let documents refer to external entities and
                                  DTDs in files below the directory DIR
         --skip-entities          Leave out references to entities that are not
@@ -70,6 +73,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--skip-entities", aliases: &[], takes_value: false },
     Spec { name: "--xinclude", aliases: &[], takes_value: false },
+    Spec { name: "--allow-undeclared", aliases: &[], takes_value: false },
     Spec { name: "--no-fixup", aliases: &[], takes_value: false },
     Spec { name: "--language", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
@@ -175,8 +179,11 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         parsed.options.iter().filter(|(name, _)| name == "--schema").map(|(_, path)| path.as_str()).collect();
     let schema = match schemas.is_empty() {
         true => None,
-        false => match load_schema(schemas, None, &parsing) {
-            Ok(s) => Some(s),
+        false => match load_schema(schemas, None, &parsing, flag("--allow-undeclared")) {
+            Ok(s) => {
+                warn_undeclared(&s, stderr);
+                Some(s)
+            }
             Err(e) => return report(stderr, &e),
         },
     };

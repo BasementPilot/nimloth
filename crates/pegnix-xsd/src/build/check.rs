@@ -60,14 +60,14 @@ impl Builder<'_> {
         names
     }
 
-    pub(super) fn finish(mut self) -> Result<Components> {
+    pub(super) fn finish(mut self) -> Result<(Components, Vec<Error>)> {
         self.drain()?;
         self.resolve_references()?;
         self.check_elements()?;
         self.substitution_groups()?;
         self.compile_models()?;
         for index in 0..self.schema.types.len() {
-            self.check_derivation(TypeId(index as u32))?;
+            self.tolerating(|b| b.check_derivation(TypeId(index as u32)))?;
         }
         for (own, previous, node) in std::mem::take(&mut self.group_restrictions) {
             let model = |particle| {
@@ -84,14 +84,32 @@ impl Builder<'_> {
         }
         for (own, previous, node) in std::mem::take(&mut self.attribute_restrictions) {
             let AttributeSet { uses, wildcard, .. } = &previous;
-            let problem = self.restricts_attributes((&own.uses, own.wildcard.as_ref()), (uses, wildcard.as_ref()));
-            if let Some(problem) = problem {
-                let message = format!("the group is not a restriction of the one it redefines: {problem}");
-                return Err(schema_error("src-redefine.7.2.2", message, &node));
-            }
+            self.tolerating(|b| {
+                let problem = b.restricts_attributes((&own.uses, own.wildcard.as_ref()), (uses, wildcard.as_ref()));
+                problem.map_or(Ok(()), |problem| {
+                    let message = format!("the group is not a restriction of the one it redefines: {problem}");
+                    Err(schema_error("src-redefine.7.2.2", message, &node))
+                })
+            })?;
         }
         self.declare();
-        Ok(self.schema)
+        Ok((self.schema, self.warnings))
+    }
+
+    /// Runs a check. If it fails only because a strict wildcard needs a global
+    /// declaration, and the host permits that, the error becomes a warning.
+    fn tolerating(&mut self, check: impl Fn(&Self) -> Result<()>) -> Result<()> {
+        let Err(error) = check(self) else { return Ok(()) };
+        if !self.allow_undeclared || error.category() == ErrorCategory::Limit {
+            return Err(error);
+        }
+        self.tolerant = true;
+        let result = check(self);
+        self.tolerant = false;
+        if result.is_ok() {
+            self.warnings.push(error);
+        }
+        result
     }
 
     fn resolve_references(&mut self) -> Result<()> {
@@ -373,7 +391,7 @@ impl Builder<'_> {
                     return content_error("mixed content cannot restrict element-only content".to_owned());
                 }
                 if let (Some(a), Some(b)) = (&own.model, &base.model) {
-                    let subsumes = |derived, base| self.subsumes(base, derived);
+                    let subsumes = |derived, base| self.subsumes_or_strict(base, derived);
                     let problem = self.limited(|work| check_restriction(&self.schema, a, b, Some(&subsumes), work))?;
                     if let Some(problem) = problem {
                         let message =
@@ -436,12 +454,22 @@ impl Builder<'_> {
     /// The same for the content, where any extension counts.
     fn two_step_content_problem(&self, own: &ComplexDef, root: &ComplexDef) -> Result<Option<String>> {
         let Some(model) = &own.model else { return Ok(None) };
-        let subsumes = |specific, general| self.subsumes(general, specific);
+        let subsumes = |specific, general| self.subsumes_or_strict(general, specific);
         let same_type = |specific, general| {
             let (s, g) = (self.schema.element(specific), self.schema.element(general));
             self.schema.substitutable(s.ty, g.ty, AS_RESTRICTION) && equivalent(&s.alternatives, &g.alternatives)
         };
         self.limited(|work| check_two_steps(&self.schema, model, &root.content, &subsumes, &same_type, work))
+    }
+
+    /// The same as `subsumes`; without `general` a strict wildcard matches the
+    /// element, which then needs a global declaration.
+    fn subsumes_or_strict(&self, general: Option<ElementId>, specific: ElementId) -> Option<String> {
+        match general {
+            Some(general) => self.subsumes(general, specific),
+            None if self.tolerant => None,
+            None => Some("the base type needs a global declaration".to_owned()),
+        }
     }
 
     /// Whether the element declaration `general` subsumes `specific`
@@ -498,7 +526,7 @@ impl Builder<'_> {
         let subsumes = |g: &Result<AttributeUse, Process>, s: &Result<AttributeUse, Process>| match (g, s) {
             (Err(Process::Skip), _) => true,
             (Err(Process::Lax), s) => !matches!(s, Err(Process::Skip)),
-            (Err(Process::Strict), s) => matches!(s, Err(Process::Strict)),
+            (Err(Process::Strict), s) => matches!(s, Err(Process::Strict)) || self.tolerant && s.is_ok(),
             (Ok(_), Err(_)) => false,
             (Ok(g), Ok(s)) => {
                 let (gt, st) = (self.schema.attribute(g.decl).ty, self.schema.attribute(s.decl).ty);
