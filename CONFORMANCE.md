@@ -104,15 +104,15 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 
 | Limitation | What happens | Allowed by the specification | Plan |
 |---|---|---|---|
-| References to undeclared entities, where that is only a validity error, without validation | `PGNX0002`, as there is no text to put in place (ADR 0015) | No: such a document is well-formed (XML 1.0 §4.1) | E |
+| References to undeclared entities, where that is only a validity error, without validation | `PGNX0002`, as there is no text to put in place (ADR 0015) | No: such a document is well-formed (XML 1.0 §4.1) | I2 |
 | Documents in EBCDIC and other rare encodings, such as UTF-7, HZ and EUC-TW | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | E |
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
-| Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | E |
-| Streaming in XSLT | Stylesheets that ask for it work, but documents are held in memory; streamability is not checked | Yes, XSLT §27.5 | E |
-| `disable-output-escaping` | Ignored | Yes, XSLT §26.2 | E |
-| Static Typing Feature | Only certain type errors are static | Yes, optional | E |
+| Case mappings come from the Rust standard library, not from Unicode 18.0 | New letters may have no mapping | Yes, F&O §5.4.7 leaves the version open | I6 |
+| Streaming in XSLT | Stylesheets that ask for it work, but documents are held in memory; streamability is not checked | Yes, XSLT §27.5 | L1, L2 |
+| `disable-output-escaping` | Ignored | Yes, XSLT §26.2 | I1 |
+| Static Typing Feature | Only certain type errors are static | Yes, optional | L3 |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
 
 Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 65 of the
