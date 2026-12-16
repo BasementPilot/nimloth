@@ -78,7 +78,8 @@ results keep the stylesheet and its resources.
 | Width modifiers in date pictures | 1,000,000 | `XPDY0130` |
 | Stack of compiling and executing stylesheets | 256 MiB on a thread of their own, measured (`Transformation::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
 | Stack of compiling and running queries | 256 MiB on a thread of their own, measured (`Execution::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
-| Stack without threads (WebAssembly) | 512 KiB, in `pegnix-wasm` 1 MiB (option `stack`), for all programs of a call together | `PGNX0001`, `XPDY0130` |
+| Stack without threads (WebAssembly) | 512 KiB, in `pegnix-wasm` 576 KiB (option `stack`), for all programs of a call together | `PGNX0001`, `XPDY0130` |
+| Calls at the end of templates and functions of queries, which take no stack | 10 million in a row | `XPDY0130` |
 | Sequence and string length with 32-bit addresses | 10,000,000; 256 MiB | `XPDY0130` |
 | `fn:transform` within `fn:transform` | 16 | `PGNX0001` |
 | Serialized output, indented JSON | string length limit, checked while writing | `XPDY0130` |

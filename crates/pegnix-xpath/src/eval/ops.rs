@@ -16,10 +16,12 @@ fn number(value: &AtomicValue) -> AtomicValue {
 }
 
 impl Evaluator<'_> {
+    #[inline(never)]
     pub(super) fn context_item(focus: Option<&Focus>) -> Value {
         focus.map(|f| Sequence::one(f.item.clone())).ok_or_else(|| Error::new("XPDY0002", "the context item is absent"))
     }
 
+    #[inline(never)]
     pub(super) fn sequence(&mut self, items: &[Ir], focus: Option<&Focus>) -> Value {
         let mut out = Vec::new();
         for item in items {
@@ -29,6 +31,7 @@ impl Evaluator<'_> {
         Ok(Sequence::from_vec(out))
     }
 
+    #[inline(never)]
     pub(super) fn call_expression(
         &mut self,
         function: &std::sync::Arc<pegnix_functions::FunctionDefinition>,
@@ -60,6 +63,7 @@ impl Evaluator<'_> {
         self.call(function, args, focus)
     }
 
+    #[inline(never)]
     pub(super) fn filter(&mut self, base: &Ir, predicate: &Ir, focus: Option<&Focus>) -> Value {
         if let Some(item) = self.item_of_range(base, predicate, focus)? {
             return Ok(item);
@@ -92,6 +96,7 @@ impl Evaluator<'_> {
         Ok(Sequence::from_vec(self.apply_predicate(items, predicate)?))
     }
 
+    #[inline(never)]
     pub(super) fn simple_map(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Value {
         let mut out = Vec::new();
         self.visit_focused(lhs, focus, true, &mut |ev, f| {
@@ -101,10 +106,12 @@ impl Evaluator<'_> {
         Ok(Sequence::from_vec(out))
     }
 
+    #[inline(never)]
     pub(super) fn or(&mut self, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         Ok(Sequence::from(self.ebv(a, focus)? || self.ebv(b, focus)?))
     }
 
+    #[inline(never)]
     pub(super) fn and(&mut self, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         Ok(Sequence::from(self.ebv(a, focus)? && self.ebv(b, focus)?))
     }
@@ -121,6 +128,7 @@ impl Evaluator<'_> {
         compare::Limits { budget: self.env.budget, max_sequence_length: self.env.limits.max_sequence_length }
     }
 
+    #[inline(never)]
     pub(super) fn general_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         if let Some(result) = self.compare_with_range(op, a, b, focus)? {
             return Ok(Sequence::from(result));
@@ -139,6 +147,7 @@ impl Evaluator<'_> {
     }
 
     /// A general comparison with the rules of XPath 1.0 (§3.7.2).
+    #[inline(never)]
     pub(super) fn compatible_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
@@ -173,6 +182,7 @@ impl Evaluator<'_> {
     }
 
     /// The conversions of operands in the mode for XPath 1.0.
+    #[inline(never)]
     pub(super) fn compatible(&mut self, rule: Compatibility, operand: &Ir, focus: Option<&Focus>) -> Value {
         let value = self.eval(operand, focus)?;
         let first = value.first().cloned();
@@ -190,18 +200,21 @@ impl Evaluator<'_> {
         })
     }
 
+    #[inline(never)]
     pub(super) fn value_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
         compare::value(op, &l, &r, self.env.implicit_timezone, self.stat.collation.as_ref(), self.comparison_limits())
     }
 
+    #[inline(never)]
     pub(super) fn node_comparison(&mut self, op: NodeComparison, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
         compare::node(op, &l, &r)
     }
 
+    #[inline(never)]
     pub(super) fn concat(&mut self, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let mut s = String::new();
         for operand in [a, b] {
@@ -214,22 +227,39 @@ impl Evaluator<'_> {
         Ok(Sequence::from(AtomicValue::string(s)))
     }
 
+    #[inline(never)]
     pub(super) fn range_expression(&mut self, ir: &Ir, focus: Option<&Focus>) -> Value {
         let bounds = self.range_of(ir, focus)?.flatten();
         self.materialize(bounds)
     }
 
+    #[inline(never)]
     pub(super) fn arithmetic(&mut self, op: ArithmeticOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
-        let l = self.single_atomic(l, "an arithmetic operator")?;
+        // The operand is atomized before the other one is evaluated, for the
+        // order of errors.
+        let l = self.operand(l)?;
         let r = self.eval(b, focus)?;
+        self.calculate(op, &l, r)
+    }
+
+    /// An operand of an arithmetic operator as one atomic value, if any.
+    #[inline(never)]
+    fn operand(&self, value: Sequence) -> Value {
+        let value = self.single_atomic(value, "an arithmetic operator")?;
+        Ok(value.map(Sequence::from).unwrap_or_default())
+    }
+
+    #[inline(never)]
+    fn calculate(&self, op: ArithmeticOp, l: &Sequence, r: Sequence) -> Value {
         let r = self.single_atomic(r, "an arithmetic operator")?;
-        match (l, r) {
-            (Some(l), Some(r)) => Ok(Sequence::from(arithmetic(op, &l, &r, self.env.implicit_timezone)?)),
+        match (l.as_slice(), r) {
+            ([Item::Atomic(l)], Some(r)) => Ok(Sequence::from(arithmetic(op, l, &r, self.env.implicit_timezone)?)),
             _ => Ok(Sequence::empty()),
         }
     }
 
+    #[inline(never)]
     pub(super) fn set(&mut self, op: SetOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
@@ -237,6 +267,7 @@ impl Evaluator<'_> {
         path::set_operation(op, &l, &r)
     }
 
+    #[inline(never)]
     pub(super) fn unary(&mut self, minus: bool, operand: &Ir, focus: Option<&Focus>) -> Value {
         let value = self.eval(operand, focus)?;
         let Some(v) = self.single_atomic(value, "a unary operator")? else {
@@ -259,10 +290,12 @@ impl Evaluator<'_> {
         Ok(Sequence::from(v))
     }
 
+    #[inline(never)]
     pub(super) fn conditional(&mut self, condition: &Ir, then: &Ir, otherwise: &Ir, focus: Option<&Focus>) -> Value {
         if self.ebv(condition, focus)? { self.eval(then, focus) } else { self.eval(otherwise, focus) }
     }
 
+    #[inline(never)]
     pub(super) fn for_expression(&mut self, slot: usize, input: &Ir, body: &Ir, focus: Option<&Focus>) -> Value {
         if let Some(bounds) = self.range_of(input, focus)? {
             return self.for_over_range(slot, bounds, body, focus);
@@ -277,12 +310,14 @@ impl Evaluator<'_> {
         Ok(Sequence::from_vec(out))
     }
 
+    #[inline(never)]
     pub(super) fn let_expression(&mut self, slot: usize, value: &Ir, body: &Ir, focus: Option<&Focus>) -> Value {
         let v = self.eval(value, focus)?;
         self.set_local(slot, v);
         self.eval(body, focus)
     }
 
+    #[inline(never)]
     pub(super) fn quantified(
         &mut self,
         every: bool,
@@ -308,11 +343,13 @@ impl Evaluator<'_> {
         Ok(Sequence::from(stopped != every))
     }
 
+    #[inline(never)]
     pub(super) fn instance_of(&mut self, expr: &Ir, ty: &SequenceType, focus: Option<&Focus>) -> Value {
         let v = self.eval(expr, focus)?;
         Ok(Sequence::from(ty.matches_within(&v, self.env.budget)?))
     }
 
+    #[inline(never)]
     pub(super) fn treat_as(&mut self, expr: &Ir, ty: &SequenceType, focus: Option<&Focus>) -> Value {
         let v = self.eval(expr, focus)?;
         if ty.matches_within(&v, self.env.budget)? {
@@ -322,6 +359,7 @@ impl Evaluator<'_> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn cast_expression(
         &mut self,
         expr: &Ir,
@@ -333,6 +371,7 @@ impl Evaluator<'_> {
         self.cast(v, target, optional)
     }
 
+    #[inline(never)]
     pub(super) fn castable(&mut self, expr: &Ir, target: &CastTarget, optional: bool, focus: Option<&Focus>) -> Value {
         let v = self.eval(expr, focus)?;
         // Errors of the operand, atomization included, are not caught.

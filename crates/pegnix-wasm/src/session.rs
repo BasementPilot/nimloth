@@ -9,7 +9,7 @@ use pegnix::{
     Document, Error, EvaluationLimits, Expression, Item, Node, NodeKind, ParseOptions, PegnixCode, QName, Resources,
     Result, RootMode, Schema, Sequence, ValidationOptions, XPath,
 };
-use pegnix_xdm::stack::{DEFAULT_STACK_BUDGET, on_this_stack};
+use pegnix_xdm::stack::on_this_stack;
 
 use crate::convert::{Exporter, item, sequence};
 use crate::report::Report;
@@ -19,7 +19,7 @@ use crate::wire::Value;
 /// The stack of a request. The memory of a WebAssembly module has enough for
 /// [`MAX_STACK`], see `build.rs`, but JavaScript engines have a second stack
 /// that grows with it (ADR 0025).
-const DEFAULT_STACK: usize = if cfg!(target_family = "wasm") { 1 << 20 } else { DEFAULT_STACK_BUDGET };
+const DEFAULT_STACK: usize = 576 << 10;
 const MIN_STACK: u64 = 64 << 10;
 const MAX_STACK: u64 = 14 << 20;
 

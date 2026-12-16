@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use pegnix_functions::{FunctionContext, HostClosure, ModuleLoader, convert_argument};
 use pegnix_xdm::node::construct::XQUERY;
+use pegnix_xdm::stack::MAX_TAIL_CALLS;
 use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, QName, Result, SchemaComponents, Sequence, WorkBudget};
 use pegnix_xpath::ast::query::ValidationMode;
-use pegnix_xpath::{Focus, Host, ProgramContext};
+use pegnix_xpath::{Evaluated, Focus, Host, ProgramContext};
 use pegnix_xsd::{NodeValidation, Schema, ValidationCodes};
 
 use crate::function::ModuleFunction;
@@ -165,13 +166,27 @@ impl Runtime {
     }
 
     fn eval(self: &Rc<Self>, code: &Code, focus: Option<&Focus>, args: &[Sequence]) -> Result<Sequence> {
+        match self.eval_until_call(code, focus, args, false)? {
+            Evaluated::Value(value) => Ok(value),
+            Evaluated::Call(index, args) => self.call(index, &args),
+        }
+    }
+
+    fn eval_until_call(
+        self: &Rc<Self>,
+        code: &Code,
+        focus: Option<&Focus>,
+        args: &[Sequence],
+        leave_call: bool,
+    ) -> Result<Evaluated> {
         let host: Rc<dyn Host> = Rc::clone(self) as Rc<dyn Host>;
         let initial = focus.map(|f| &f.item);
-        code.expression.evaluate_hosted(&self.xpath, &host, focus, initial, &|index| match code.variables.get(index) {
+        let variables = |index: usize| match code.variables.get(index) {
             Some(Reference::Parameter(index)) => Ok(args.get(*index).cloned().unwrap_or_default()),
             Some(Reference::Global(index)) => self.global(*index),
             None => Ok(Sequence::empty()),
-        })
+        };
+        code.expression.evaluate_until_call(&self.xpath, &host, focus, initial, &variables, leave_call)
     }
 
     /// Calls a function with converted arguments.
@@ -180,7 +195,10 @@ impl Runtime {
         self.budget().spend(1)?;
         let program = Arc::clone(&self.program);
         let Some(function) = program.functions.get(index) else { return Ok(Sequence::empty()) };
-        let value = self.eval(&function.body, None, args)?;
+        let value = match self.eval_until_call(&function.body, None, args, true)? {
+            Evaluated::Value(value) => value,
+            Evaluated::Call(next, args) => self.follow(function.result.as_ref(), next, args)?,
+        };
         let Some(ty) = &function.result else { return Ok(value) };
         convert_argument(value, ty, &self.xpath.limits, self.budget()).map_err(|e| {
             if !e.is("XPTY0004") {
@@ -188,6 +206,30 @@ impl Runtime {
             }
             Error::new("XPTY0004", format!("the result of {}: {}", function.name, e.message()))
         })
+    }
+
+    /// The value of a function that ends with the call of another one. If that
+    /// has the same type of result, and so on, all of them take the stack of
+    /// one.
+    #[inline(never)]
+    fn follow(
+        self: &Rc<Self>,
+        result: Option<&SequenceType>,
+        mut index: usize,
+        mut args: Vec<Sequence>,
+    ) -> Result<Sequence> {
+        for _ in 0..MAX_TAIL_CALLS {
+            let Some(function) = self.program.functions.get(index) else { return Ok(Sequence::empty()) };
+            if result.is_some() && function.result.as_ref() != result {
+                return self.call(index, &args);
+            }
+            self.budget().spend(1)?;
+            match self.eval_until_call(&function.body, None, &args, true)? {
+                Evaluated::Value(value) => return Ok(value),
+                Evaluated::Call(next, values) => (index, args) = (next, values),
+            }
+        }
+        Err(Error::dynamic_limit("functions call each other without end"))
     }
 
     /// The value of a global variable. If it has none, the query fails for

@@ -9,7 +9,7 @@ use pegnix_xdm::atomic::{ComparisonOp, compare, value_compare};
 use pegnix_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence, namespaces, uri};
 
 use super::tree::Out;
-use super::{Cx, Dynamic, Frame, Runtime};
+use super::{Cx, Frame, Runtime};
 use crate::ir::*;
 use pegnix_functions::{Interner, merge_sort};
 
@@ -41,6 +41,19 @@ pub(super) fn collation(uri: &str, base: Option<&str>, code: &str) -> Result<Col
         _ => uri.to_owned(),
     };
     Collation::from_uri(&absolute).map_err(|_| Error::new(code, format!("there is no collation '{uri}'")))
+}
+
+/// The context for a group.
+#[inline(never)]
+fn within_group(group: &Group, position: usize, size: usize, outer: &Cx) -> Cx {
+    let cx = outer.with(|d| {
+        d.group = Some(group.items.iter().cloned().collect());
+        d.group_key = group.key.clone();
+    });
+    match group.items.first() {
+        Some(first) => cx.focused(first.clone(), position, size),
+        None => cx,
+    }
 }
 
 impl Runtime {
@@ -222,6 +235,19 @@ impl Runtime {
         frame: &mut Frame,
         out: &mut Out,
     ) -> Result<()> {
+        let outer = cx.without_rule();
+        let groups = self.sorted_groups(i, cx, &outer, frame)?;
+        let size = groups.len();
+        for (index, group) in groups.into_iter().enumerate() {
+            let cx = within_group(&group, index + 1, size, &outer);
+            self.exec(&i.body, &cx, frame, out)?;
+        }
+        Ok(())
+    }
+
+    /// The groups in the order in which they are processed.
+    #[inline(never)]
+    fn sorted_groups(self: &Rc<Self>, i: &ForEachGroup, cx: &Cx, outer: &Cx, frame: &mut Frame) -> Result<Vec<Group>> {
         let value = self.eval(&i.select, cx, frame)?;
         self.budget().spend_items(value.len())?;
         let mut groups = match &i.by {
@@ -232,26 +258,13 @@ impl Runtime {
             GroupBy::StartingWith(pattern) => self.pattern_groups(pattern, true, &value, frame)?,
             GroupBy::EndingWith(pattern) => self.pattern_groups(pattern, false, &value, frame)?,
         };
-        let outer = cx.without_rule();
-        let enter = |group: &Group, position: usize, size: usize, temporary: bool| {
-            let dynamic = Dynamic {
-                group: Some(group.items.iter().cloned().collect()),
-                group_key: group.key.clone(),
-                temporary: temporary || outer.dynamic.temporary,
-                ..(*outer.dynamic).clone()
-            };
-            let cx = outer.with(dynamic);
-            match group.items.first() {
-                Some(first) => cx.focused(first.clone(), position, size),
-                None => cx,
-            }
-        };
         if !i.sort.is_empty() {
             let orders: Vec<Order> = i.sort.iter().map(|k| self.order(k, cx, frame)).collect::<Result<_>>()?;
+            let outer = outer.temporary();
             let size = groups.len();
             let mut rows = Vec::with_capacity(size);
             for (index, group) in groups.into_iter().enumerate() {
-                let cx = enter(&group, index + 1, size, true);
+                let cx = within_group(&group, index + 1, size, &outer);
                 let mut row = Vec::with_capacity(orders.len());
                 for (key, order) in i.sort.iter().zip(&orders) {
                     row.push(self.sort_value(key, order, &cx, frame, "XTTE1020")?.0);
@@ -261,12 +274,7 @@ impl Runtime {
             rows = self.sort_rows(rows, &orders, "XTDE1030")?;
             groups = rows.into_iter().map(|(_, group)| group).collect();
         }
-        let size = groups.len();
-        for (index, group) in groups.iter().enumerate() {
-            let cx = enter(group, index + 1, size, false);
-            self.exec(&i.body, &cx, frame, out)?;
-        }
-        Ok(())
+        Ok(groups)
     }
 
     /// Groups by the values of a key (§14.1).

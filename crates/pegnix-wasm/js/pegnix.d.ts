@@ -15,7 +15,7 @@ export function load(
 
 export interface LoadOptions {
   /**
-   * How many bytes of stack a call may use: 64 KiB to 14 MiB, 1 MiB by default.
+   * How many bytes of stack a call may use: 64 KiB to 14 MiB, 576 KiB by default.
    * More allows deeper recursion, but engines have a stack of their own for
    * WebAssembly, which must be larger as well (in Node.js `--stack-size`, or
    * `resourceLimits.stackSizeMb` of a worker).

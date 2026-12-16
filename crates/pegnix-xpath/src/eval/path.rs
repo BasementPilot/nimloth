@@ -433,6 +433,7 @@ impl Evaluator<'_> {
         Ok(out)
     }
 
+    #[inline(never)]
     pub(super) fn step(
         &mut self,
         axis: Axis,
@@ -486,6 +487,7 @@ impl Evaluator<'_> {
     }
 
     /// `E1/E2` (§3.3.1.1).
+    #[inline(never)]
     pub(super) fn path(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
         self.path_to(lhs, rhs, focus, false)
     }

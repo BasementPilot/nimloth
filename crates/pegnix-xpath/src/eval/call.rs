@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, strip_annotations};
+use pegnix_xdm::budget::sequence_cost;
 use pegnix_xdm::{Error, Item, QName, Result, Sequence, WorkBudget};
 
 use super::{Evaluator, Focus};
-use crate::compile::ir::Ir;
+use crate::compile::ir::{Ir, IrKind};
+use crate::expression::Evaluated;
 
 /// The dynamic context as seen by a function implementation. It borrows the
 /// evaluator so that higher-order functions can call function items.
@@ -184,18 +186,60 @@ impl Evaluator<'_> {
         function.invoke(&mut context, values)
     }
 
+    /// Evaluates an expression up to a call of a numbered function whose
+    /// result is that of the expression.
+    pub(crate) fn eval_until_call(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Evaluated> {
+        let mut ir = ir;
+        loop {
+            ir = match &ir.kind {
+                IrKind::If { condition, then_branch, else_branch } => {
+                    self.spend(1)?;
+                    let holds = self.ebv(condition, focus).map_err(|e| e.with_span(ir.span))?;
+                    if holds { then_branch } else { else_branch }
+                }
+                IrKind::Let { slot, value, body } => {
+                    self.spend(1)?;
+                    let value = self.eval(value, focus)?;
+                    self.set_local(*slot, value);
+                    body
+                }
+                IrKind::Call { function, args } => {
+                    let Some(number) = function.number() else { break };
+                    self.spend(1)?;
+                    let values = self.arguments(function, args, focus).map_err(|e| e.with_span(ir.span))?;
+                    self.env.budget.spend(values.iter().fold(0u64, |sum, v| sum.saturating_add(sequence_cost(v))))?;
+                    return Ok(Evaluated::Call(number, values));
+                }
+                _ => break,
+            }
+        }
+        self.eval(ir, focus).map(Evaluated::Value)
+    }
+
+    #[inline(never)]
     pub(super) fn call(
         &mut self,
         function: &Arc<FunctionDefinition>,
         args: &[Ir],
         focus: Option<&Focus>,
     ) -> Result<Sequence> {
+        let values = self.arguments(function, args, focus)?;
+        self.invoke_builtin(function, &values, focus)
+    }
+
+    /// The converted arguments of a call.
+    #[inline(never)]
+    fn arguments(
+        &mut self,
+        function: &FunctionDefinition,
+        args: &[Ir],
+        focus: Option<&Focus>,
+    ) -> Result<Vec<Sequence>> {
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
             values.push(self.eval(arg, focus)?);
         }
         let spans: Vec<_> = args.iter().map(|a| a.span).collect();
-        let values = self.convert_arguments(function, values, &spans)?;
-        self.invoke_builtin(function, &values, focus)
+        self.convert_arguments(function, values, &spans)
     }
 }

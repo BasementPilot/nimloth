@@ -19,24 +19,44 @@ enum NameOf {
     Attribute,
 }
 
+#[inline(never)]
+fn finished(tree: Box<Tree>) -> Value {
+    Ok(Sequence::one(Item::Node(tree.finish()?)))
+}
+
 impl Evaluator<'_> {
     /// Evaluates a node constructor.
     #[inline(never)]
     pub(super) fn construct(&mut self, query: &QueryIr, focus: Option<&Focus>) -> Value {
-        let node = match query {
+        match query {
             QueryIr::Element(element) => {
-                let mut tree = Tree::new(self.stat.base_uri.as_deref(), false, &XQUERY);
+                let mut tree = self.tree(false);
                 self.write_element(element, focus, false, &mut tree)?;
-                tree.finish()?
+                finished(tree)
             }
             QueryIr::Document(value) => {
-                let mut tree = Tree::new(self.stat.base_uri.as_deref(), true, &XQUERY);
+                let mut tree = self.tree(true);
                 if !self.stat.settings.preserve_types {
                     tree.strip_types();
                 }
                 self.write_value(value, focus, false, &mut tree)?;
-                tree.finish()?
+                finished(tree)
             }
+            _ => self.lone_node(query, focus),
+        }
+    }
+
+    /// A tree in construction. It is too large for the stack, where every
+    /// level of nested constructors has one.
+    #[inline(never)]
+    fn tree(&self, document: bool) -> Box<Tree> {
+        Box::new(Tree::new(self.stat.base_uri.as_deref(), document, &XQUERY))
+    }
+
+    /// The constructors of nodes that have no children.
+    #[inline(never)]
+    fn lone_node(&mut self, query: &QueryIr, focus: Option<&Focus>) -> Value {
+        let node = match query {
             QueryIr::Attribute { name, value } => {
                 let name = self.node_name(name, NameOf::Attribute, focus)?;
                 let value = normal_value(&name, self.joined(value, focus)?)?;
@@ -71,12 +91,14 @@ impl Evaluator<'_> {
 
     /// The atomized value of an expression as strings with spaces between
     /// them.
+    #[inline(never)]
     fn joined(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<String> {
         let value = self.eval(ir, focus)?;
         let atoms = self.atomize(&value)?;
         self.join(&atoms)
     }
 
+    #[inline(never)]
     fn join(&self, atoms: &[AtomicValue]) -> Result<String> {
         let mut text = String::new();
         for (i, atom) in atoms.iter().enumerate() {
@@ -92,6 +114,7 @@ impl Evaluator<'_> {
     }
 
     /// The value of an attribute or string constructor.
+    #[inline(never)]
     pub(super) fn text_of_parts(&mut self, parts: &[PartIr], focus: Option<&Focus>) -> Result<String> {
         let mut text = String::new();
         for part in parts {
@@ -158,6 +181,7 @@ impl Evaluator<'_> {
 
     /// Writes the value of an expression as content (§3.9.1.3).
     /// `nested` is for constructors directly in that of an element.
+    #[inline(never)]
     fn write_value(&mut self, ir: &Ir, focus: Option<&Focus>, nested: bool, tree: &mut Tree) -> Result<()> {
         tree.separate();
         let settings = self.stat.settings;
@@ -248,6 +272,7 @@ impl Evaluator<'_> {
         Ok(QName::with_prefix(prefix, uri.as_deref(), local))
     }
 
+    #[inline(never)]
     fn comment_text(&mut self, value: &Ir, focus: Option<&Focus>) -> Result<String> {
         let text = self.joined(value, focus)?;
         if text.contains("--") || text.ends_with('-') {
@@ -286,6 +311,7 @@ impl Evaluator<'_> {
     }
 
     /// The prefix of a namespace node (§3.9.3.7).
+    #[inline(never)]
     fn prefix(&mut self, prefix: &NameIr, focus: Option<&Focus>) -> Result<Option<String>> {
         let ir = match prefix {
             NameIr::Fixed(name) => return Ok(Some(name.local_name().to_owned())),

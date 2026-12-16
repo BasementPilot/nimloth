@@ -404,7 +404,7 @@ fn definition(function: &pegnix_xpath::ast::query::FunctionDeclaration, index: u
         let runtime = host.ok_or_else(|| Error::unsupported("a function of a query is called from outside of it"))?;
         runtime.call(index, args)
     };
-    FunctionDefinition::of_host(signature, Arc::new(call))
+    FunctionDefinition::of_host(signature, Arc::new(call)).numbered(index)
 }
 
 /// The text of a module that is in a file. Without a byte order mark it is in

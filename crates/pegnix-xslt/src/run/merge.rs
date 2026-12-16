@@ -8,7 +8,7 @@ use pegnix_xdm::{AtomicType, Error, Item, Result, Sequence};
 
 use super::group::{Order, SortValue};
 use super::tree::Out;
-use super::{Cx, Dynamic, Frame, MergeGroup, Runtime};
+use super::{Cx, Frame, MergeGroup, Runtime};
 use crate::functions::snapshots;
 use crate::ir::*;
 
@@ -21,9 +21,44 @@ struct Entry {
 
 type Row = (Vec<SortValue>, Entry);
 
+/// The context for a group.
+#[inline(never)]
+fn within_group(i: &Merge, group: Vec<Row>, position: usize, size: usize, outer: &Cx) -> Option<Cx> {
+    let mut sources: Vec<Vec<Item>> = i.sources.iter().map(|_| Vec::new()).collect();
+    let mut key = None;
+    let mut focus = None;
+    for (_, entry) in group {
+        focus.get_or_insert_with(|| entry.item.clone());
+        key.get_or_insert_with(|| entry.key.iter().flat_map(|v| v.iter().cloned()).collect::<Sequence>());
+        if let Some(items) = sources.get_mut(entry.source) {
+            items.push(entry.item);
+        }
+    }
+    let names = i.sources.iter().map(|s| s.name.clone());
+    let sources = names.zip(sources.into_iter().map(Sequence::from_vec)).collect();
+    let cx = outer.with(|d| {
+        d.merge_group = Some(Rc::new(MergeGroup { sources }));
+        d.merge_key = key;
+    });
+    Some(cx.focused(focus?, position, size))
+}
+
 impl Runtime {
     #[inline(never)]
     pub(super) fn merge(self: &Rc<Self>, i: &Merge, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let groups = self.merge_groups(i, cx, frame)?;
+        let outer = cx.without_rule();
+        let size = groups.len();
+        for (position, group) in groups.into_iter().enumerate() {
+            let Some(cx) = within_group(i, group, position + 1, size, &outer) else { continue };
+            self.exec(&i.action, &cx, frame, out)?;
+        }
+        Ok(())
+    }
+
+    /// The groups of items with the same key, in their order.
+    #[inline(never)]
+    fn merge_groups(self: &Rc<Self>, i: &Merge, cx: &Cx, frame: &mut Frame) -> Result<Vec<Vec<Row>>> {
         let mut rows: Vec<Row> = Vec::new();
         let mut first: Option<Vec<Order>> = None;
         for source in &i.sources {
@@ -47,31 +82,7 @@ impl Runtime {
                 _ => groups.push(vec![row]),
             }
         }
-        let outer = cx.without_rule();
-        let size = groups.len();
-        for (position, group) in groups.into_iter().enumerate() {
-            let mut sources: Vec<Vec<Item>> = i.sources.iter().map(|_| Vec::new()).collect();
-            let mut key = None;
-            let mut focus = None;
-            for (_, entry) in group {
-                focus.get_or_insert_with(|| entry.item.clone());
-                key.get_or_insert_with(|| entry.key.iter().flat_map(|v| v.iter().cloned()).collect::<Sequence>());
-                if let Some(items) = sources.get_mut(entry.source) {
-                    items.push(entry.item);
-                }
-            }
-            let names = i.sources.iter().map(|s| s.name.clone());
-            let sources = names.zip(sources.into_iter().map(Sequence::from_vec)).collect();
-            let dynamic = Dynamic {
-                merge_group: Some(Rc::new(MergeGroup { sources })),
-                merge_key: key,
-                ..(*outer.dynamic).clone()
-            };
-            let Some(focus) = focus else { continue };
-            let cx = outer.with(dynamic).focused(focus, position + 1, size);
-            self.exec(&i.action, &cx, frame, out)?;
-        }
-        Ok(())
+        Ok(groups)
     }
 
     fn same_key(&self, group: &[Row], row: &Row, orders: &[Order]) -> Result<bool> {

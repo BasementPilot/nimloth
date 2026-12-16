@@ -55,6 +55,47 @@ fn endless_recursion() {
 }
 
 #[test]
+fn calls_at_the_end_of_functions() {
+    // They take no stack, whatever the types of results.
+    let sum = "if ($n = 0) then $s else let $t := $s + $n return local:f($n - 1, $t)";
+    for ty in ["", "as xs:integer", "as item()*"] {
+        let query = format!("declare function local:f($n, $s) {ty} {{ {sum} }}; local:f(100000, 0)");
+        assert_eq!(run(&query).unwrap(), "5000050000", "{ty}");
+    }
+    let query = "declare function local:even($n) as xs:boolean { if ($n = 0) then true() else local:odd($n - 1) }; \
+                 declare function local:odd($n) as xs:boolean { if ($n = 0) then false() else local:even($n - 1) }; \
+                 local:even(100001)";
+    assert_eq!(run(query).unwrap(), "false");
+    // Every function still converts its result and its arguments.
+    let query = "declare function local:a($x) as xs:double { local:b($x) }; \
+                 declare function local:b($x) as xs:integer { local:c($x) }; \
+                 declare function local:c($x as xs:string) { xs:untypedAtomic($x) }; \
+                 local:a(<x>7</x>) ! (. instance of xs:double, .)";
+    assert_eq!(run(query).unwrap(), "true 7");
+    let fails = |query: &str, code: &str| {
+        let e = run(query).unwrap_err();
+        assert!(e.is(code), "{e}: {query}");
+    };
+    fails(
+        "declare function local:a() as xs:integer { local:b() }; declare function local:b() { 'x' }; local:a()",
+        "XPTY0004",
+    );
+    fails(
+        "declare function local:a($x as xs:integer) { if ($x = 0) then 1 else local:a('x') }; local:a(1)",
+        "XPTY0004",
+    );
+    fails("declare function local:a($x) { if (1, 2) then local:a(1) else 2 }; local:a(1)", "FORG0006");
+    // Errors are caught outside of the last call.
+    let query = "declare function local:a($x) { if ($x = 0) then error() else local:a($x - 1) }; \
+                 try { local:a(1000) } catch * { 'caught' }";
+    assert_eq!(run(query).unwrap(), "caught");
+    // Those without end are found by the steps.
+    let query = Query::parse("declare function local:f($x) { local:f($x + 1) }; local:f(1)").unwrap();
+    let limits = EvaluationLimits { max_steps: 100_000, ..Default::default() };
+    assert_eq!(Execution::new(&query).limits(limits).run().unwrap_err().category(), ErrorCategory::Limit);
+}
+
+#[test]
 fn deep_results() {
     // Trees grow without recursion.
     let query = "declare function local:f($n, $e) { if ($n = 0) then $e else local:f($n - 1, <a>{$e}</a>) }; \

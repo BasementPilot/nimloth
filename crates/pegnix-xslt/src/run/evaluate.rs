@@ -8,7 +8,7 @@ use pegnix_xdm::{AtomicValue, Error, ErrorCategory, Item, QName, Result, Sequenc
 use pegnix_xpath::{Focus, PreparedContext, StaticContext};
 
 use super::tree::Out;
-use super::{Cx, Dynamic, Frame, Runtime, is_fatal};
+use super::{Cx, Frame, Runtime, is_fatal};
 use crate::ir::*;
 
 impl Runtime {
@@ -17,6 +17,29 @@ impl Runtime {
         if !self.evaluate_enabled {
             return Err(Error::new("XTDE3175", "xsl:evaluate is disabled"));
         }
+        let (compiled, focus, values) = self.evaluation(i, cx, frame)?;
+        let initial = focus.as_ref().map(|f| f.item.clone());
+        let host: Rc<dyn pegnix_xpath::Host> = Rc::clone(self) as Rc<dyn pegnix_xpath::Host>;
+        let previous = self.current.replace(Cx::of_function(None).dynamic);
+        let result = compiled.evaluate_hosted(&self.xpath, &host, focus.as_ref(), initial.as_ref(), &|index| {
+            Ok(values.get(index).cloned().unwrap_or_default())
+        });
+        self.current.replace(previous);
+        let mut value = result?;
+        if let Some(ty) = &i.ty {
+            value = self.convert(value, ty, "XPTY0004")?;
+        }
+        out.sequence(&value, self.budget())
+    }
+
+    /// The expression, its focus and the values of its variables.
+    #[inline(never)]
+    fn evaluation(
+        self: &Rc<Self>,
+        i: &Evaluate,
+        cx: &Cx,
+        frame: &mut Frame,
+    ) -> Result<(Box<pegnix_xpath::CompiledExpression>, Option<Focus>, Vec<Sequence>)> {
         let source = match self.atomize(&self.eval(&i.xpath, cx, frame)?)?.as_slice() {
             [one] if one.plain().as_str().is_some() => one.string_value(),
             _ => return Err(Error::new("XPTY0004", "the attribute xpath must yield a single string")),
@@ -57,19 +80,7 @@ impl Runtime {
             })?;
         let values: Vec<Sequence> =
             compiled.external_variables().iter().map(|n| variables.get(n).cloned().unwrap_or_default()).collect();
-        let initial = focus.as_ref().map(|f| f.item.clone());
-        let host: Rc<dyn pegnix_xpath::Host> = Rc::clone(self) as Rc<dyn pegnix_xpath::Host>;
-        let dynamic = Dynamic { temporary: true, ..Dynamic::default() };
-        let previous = self.current.replace(Rc::new(dynamic));
-        let result = compiled.evaluate_hosted(&self.xpath, &host, focus.as_ref(), initial.as_ref(), &|index| {
-            Ok(values.get(index).cloned().unwrap_or_default())
-        });
-        self.current.replace(previous);
-        let mut value = result?;
-        if let Some(ty) = &i.ty {
-            value = self.convert(value, ty, "XPTY0004")?;
-        }
-        out.sequence(&value, self.budget())
+        Ok((Box::new(compiled), focus, values))
     }
 
     /// The static context of the expression (§10.4.1).

@@ -8,12 +8,15 @@ use pegnix_xdm::chars::{is_ncname, trim_xml_whitespace};
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Origin, QName, Result, Sequence, XdmMap, namespaces};
 
-use super::tree::{CopyMode, Out, Tree, XSLT, check_copy, copy_alone};
-use super::{Cx, Dynamic, Frame, MessageRecord, Runtime, is_fatal};
+use super::tree::{CopyMode, Out, XSLT, check_copy, copy_alone};
+use super::{Cx, Frame, MessageRecord, Passed, Runtime, is_fatal};
 use crate::ir::*;
 use crate::tree::expand;
 
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+
+/// A part of a string, and its groups if it matches a regular expression.
+type Part = (String, Option<Rc<Vec<String>>>);
 
 /// How a sequence constructor ended.
 pub(crate) enum Flow {
@@ -22,15 +25,40 @@ pub(crate) enum Flow {
     Next(Vec<(QName, Sequence)>),
     /// `xsl:break`
     Break,
+    /// The last instruction of a template is the call of another one, which
+    /// is left to [`Runtime::call_template`].
+    Call(Box<LastCall>),
+}
+
+/// A call that is the last thing that a template does.
+pub(crate) struct LastCall {
+    pub template: usize,
+    pub passed: Passed,
+    pub cx: Cx,
 }
 
 impl Runtime {
     /// Executes a sequence constructor.
+    #[inline(never)]
     pub fn exec(self: &Rc<Self>, body: &[Instr], cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<Flow> {
+        self.exec_until_call(body, cx, frame, out, false)
+    }
+
+    /// Like [`Runtime::exec`]. With `leave_call` the body is that of a
+    /// template, and a call at its end is not executed.
+    #[inline(never)]
+    pub fn exec_until_call(
+        self: &Rc<Self>,
+        body: &[Instr],
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+        leave_call: bool,
+    ) -> Result<Flow> {
         self.check_stack()?;
         self.budget().spend(body.len() as u64)?;
         let mut place = None;
-        self.exec_all(body, cx, frame, out, &mut place).map_err(|e| match place {
+        self.exec_all(body, cx, frame, (out, leave_call), &mut place).map_err(|e| match place {
             Some(place) => e.with_origin(place),
             None => e,
         })
@@ -44,10 +72,11 @@ impl Runtime {
         body: &'b [Instr],
         cx: &Cx,
         frame: &mut Frame,
-        out: &mut Out,
+        (out, leave_call): (&mut Out, bool),
         place: &mut Option<&'b Arc<Origin>>,
     ) -> Result<Flow> {
-        for instruction in body {
+        for (index, instruction) in body.iter().enumerate() {
+            let leave_call = leave_call && index + 1 == body.len();
             match instruction {
                 Instr::At(origin) => *place = Some(origin),
                 Instr::Text(text) => out.text(text, None)?,
@@ -68,7 +97,7 @@ impl Runtime {
                 }
                 Instr::Choose(branches) => {
                     if let Some(branch) = self.choose(branches, cx, frame)? {
-                        match self.exec(branch, cx, frame, out)? {
+                        match self.exec_until_call(branch, cx, frame, out, leave_call)? {
                             Flow::Normal => {}
                             other => return Ok(other),
                         }
@@ -88,12 +117,28 @@ impl Runtime {
                     other => return Ok(other),
                 },
                 Instr::Failure(error) => return Err(error.clone()),
+                Instr::CallTemplate(i) if leave_call => return self.last_call(i.0, &i.1, i.2, cx, frame),
                 other => self.instruction(other, cx, frame, out)?,
             }
         }
         Ok(Flow::Normal)
     }
 
+    #[inline(never)]
+    fn last_call(
+        self: &Rc<Self>,
+        symbol: usize,
+        params: &[WithParam],
+        streamable: bool,
+        cx: &Cx,
+        frame: &mut Frame,
+    ) -> Result<Flow> {
+        let passed = self.passed(params, cx, frame)?;
+        let template = self.program.template_symbols.get(symbol).copied().unwrap_or(usize::MAX);
+        Ok(Flow::Call(Box::new(LastCall { template, passed, cx: cx.for_call(streamable) })))
+    }
+
+    #[inline(never)]
     fn choose<'b>(
         self: &Rc<Self>,
         branches: &'b [(Option<Xp>, Body)],
@@ -134,28 +179,14 @@ impl Runtime {
             Instr::Copy(i) => self.copy(i, cx, frame, out),
             Instr::CopyOf(i) => self.copy_of(i, cx, frame, out),
             Instr::ApplyTemplates(i) => self.apply_templates(i, cx, frame, out),
-            Instr::ApplyImports(i) => {
-                let passed = self.passed(&i.0, cx, frame)?;
-                self.next_rule(passed, true, &cx.for_call(i.1), out)
-            }
-            Instr::NextMatch(i) => {
-                let passed = self.passed(&i.0, cx, frame)?;
-                self.next_rule(passed, false, &cx.for_call(i.1), out)
-            }
-            Instr::CallTemplate(i) => {
-                let passed = self.passed(&i.1, cx, frame)?;
-                let index = self.program.template_symbols.get(i.0).copied().unwrap_or(usize::MAX);
-                self.call_template(index, passed, &cx.for_call(i.2), out)
+            Instr::ApplyImports(_) | Instr::NextMatch(_) | Instr::CallTemplate(_) => {
+                self.call(instruction, cx, frame, out)
             }
             Instr::ForEach(i) => self.for_each(i, cx, frame, out),
             Instr::ForEachGroup(i) => self.for_each_group(i, cx, frame, out),
             Instr::Iterate(i) => self.iterate(i, cx, frame, out),
             Instr::Number(i) => self.number(i, cx, frame, out),
-            Instr::PerformSort(i) => {
-                let value = self.content(&i.0, cx, frame)?;
-                let sorted = self.sort(value, &i.1, cx, frame)?;
-                out.sequence(&sorted, self.budget())
-            }
+            Instr::PerformSort(i) => self.perform_sort(&i.0, &i.1, cx, frame, out),
             Instr::AnalyzeString(i) => self.analyze_string(i, cx, frame, out),
             Instr::Message(message) => self.message(message, "XTMM9000", false, cx, frame),
             Instr::Assert(i) => {
@@ -170,19 +201,56 @@ impl Runtime {
             Instr::Merge(i) => self.merge(i, cx, frame, out),
             Instr::Map(body) => self.map(body, cx, frame, out),
             Instr::MapEntry(i) => self.map_entry(&i.0, &i.1, cx, frame, out),
-            Instr::WherePopulated(body) => {
-                let value = self.body(body, cx, frame)?;
-                for item in value.iter().filter(|i| is_populated(i)) {
-                    out.item(item, self.budget())?;
-                }
-                Ok(())
-            }
+            Instr::WherePopulated(body) => self.where_populated(body, cx, frame, out),
             Instr::Conditional(parts) => self.conditional(parts, cx, frame, out),
             _ => Ok(()),
         }
     }
 
+    /// Instructions that execute templates with parameters.
+    #[inline(never)]
+    fn call(self: &Rc<Self>, instruction: &Instr, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let (params, streamable) = match instruction {
+            Instr::ApplyImports(i) | Instr::NextMatch(i) => (&i.0, i.1),
+            Instr::CallTemplate(i) => (&i.1, i.2),
+            _ => return Ok(()),
+        };
+        let passed = self.passed(params, cx, frame)?;
+        let cx = cx.for_call(streamable);
+        match instruction {
+            Instr::CallTemplate(i) => {
+                let index = self.program.template_symbols.get(i.0).copied().unwrap_or(usize::MAX);
+                self.call_template(index, passed, &cx, out)
+            }
+            _ => self.next_rule(passed, matches!(instruction, Instr::ApplyImports(_)), &cx, out),
+        }
+    }
+
+    #[inline(never)]
+    fn perform_sort(
+        self: &Rc<Self>,
+        content: &Content,
+        keys: &[SortKey],
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<()> {
+        let value = self.content(content, cx, frame)?;
+        let sorted = self.sort(value, keys, cx, frame)?;
+        out.sequence(&sorted, self.budget())
+    }
+
+    #[inline(never)]
+    fn where_populated(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let value = self.body(body, cx, frame)?;
+        for item in value.iter().filter(|i| is_populated(i)) {
+            out.item(item, self.budget())?;
+        }
+        Ok(())
+    }
+
     /// An error in the test of an assertion makes it fail (§23.2).
+    #[inline(never)]
     fn holds(self: &Rc<Self>, test: &Xp, cx: &Cx, frame: &Frame) -> Result<bool> {
         match self.test(test, cx, frame) {
             Err(e) if is_fatal(&e) => Err(e),
@@ -191,6 +259,7 @@ impl Runtime {
     }
 
     /// The string for a node with simple content (§5.7.2).
+    #[inline(never)]
     pub fn simple(self: &Rc<Self>, value: &Sequence, separator: &str) -> Result<String> {
         let mut out = String::new();
         let mut first = true;
@@ -229,6 +298,7 @@ impl Runtime {
 
     /// The string of `select` or of a sequence constructor; the items of
     /// the first are separated by spaces unless there is another separator.
+    #[inline(never)]
     fn simple_content(
         self: &Rc<Self>,
         content: &Content,
@@ -243,6 +313,7 @@ impl Runtime {
 
     /// Text with `disable-output-escaping`, which has no effect in temporary
     /// output state (§26.2).
+    #[inline(never)]
     fn unescaped(self: &Rc<Self>, text: &Instr, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         if cx.dynamic.temporary {
             return match text {
@@ -258,6 +329,7 @@ impl Runtime {
         }
     }
 
+    #[inline(never)]
     fn value_of(self: &Rc<Self>, i: &ValueOf, cx: &Cx, frame: &mut Frame) -> Result<String> {
         let separator = self.optional_avt(&i.separator, cx, frame)?;
         if i.first && matches!(i.content, Content::Select(_)) {
@@ -291,17 +363,21 @@ impl Runtime {
             }
             return Ok(());
         }
-        let mut tree = Tree::new(base, false, &XSLT);
-        tree.start(name, inherit, preserve || !direct)?;
-        let mut own = Out::Tree(Box::new(tree));
+        let mut own = Out::element(base);
+        if let Out::Tree(tree) = &mut own {
+            tree.start(name, inherit, preserve || !direct)?;
+        }
         content(&mut own)?;
         if let Out::Tree(tree) = &mut own {
             tree.end()?;
         }
-        let Out::Tree(tree) = own else { return Ok(()) };
-        let node = tree.finish()?;
-        let node = if direct { node } else { self.validate(&node, validate)? };
-        out.item(&Item::Node(node), self.budget())
+        for item in own.finish()?.iter() {
+            match item {
+                Item::Node(node) if !direct => out.item(&Item::Node(self.validate(node, validate)?), self.budget())?,
+                item => out.item(item, self.budget())?,
+            }
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -324,6 +400,7 @@ impl Runtime {
     }
 
     /// The name for `xsl:element` and `xsl:attribute`.
+    #[inline(never)]
     fn computed_name(
         self: &Rc<Self>,
         name: &ComputedName,
@@ -431,6 +508,7 @@ impl Runtime {
         out.attribute(&name, &value, ty.as_ref(), None)
     }
 
+    #[inline(never)]
     fn namespace(
         self: &Rc<Self>,
         name: &Avt,
@@ -457,6 +535,7 @@ impl Runtime {
         out.namespace(Some(prefix.as_str()).filter(|p| !p.is_empty()), &uri)
     }
 
+    #[inline(never)]
     fn comment(self: &Rc<Self>, content: &Content, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         let text = self.simple_content(content, Some(" "), cx, frame)?;
         // Hyphens are separated by spaces (§11.6).
@@ -473,6 +552,7 @@ impl Runtime {
         out.comment(&safe, None)
     }
 
+    #[inline(never)]
     fn processing_instruction(
         self: &Rc<Self>,
         name: &Avt,
@@ -491,6 +571,7 @@ impl Runtime {
         out.processing_instruction(name, &text, None)
     }
 
+    #[inline(never)]
     fn document(
         self: &Rc<Self>,
         body: &Body,
@@ -647,7 +728,7 @@ impl Runtime {
             inner = inner.focused(item.clone(), index + 1, size);
             let given = match self.exec(&i.body, &inner, frame, out)? {
                 Flow::Normal => continue,
-                Flow::Break => return Ok(()),
+                Flow::Break | Flow::Call(_) => return Ok(()),
                 Flow::Next(given) => given,
             };
             for (name, value) in given {
@@ -671,9 +752,26 @@ impl Runtime {
 
     #[inline(never)]
     fn analyze_string(self: &Rc<Self>, i: &AnalyzeString, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let parts = self.matched_parts(i, cx, frame)?;
+        let size = parts.len();
+        let outer = cx.without_rule();
+        for (index, (text, groups)) in parts.into_iter().enumerate() {
+            let body = if groups.is_some() { &i.matching } else { &i.other };
+            let Some(body) = body else { continue };
+            let item = Item::Atomic(AtomicValue::string(text));
+            let groups = groups.or_else(|| Some(Rc::new(Vec::new())));
+            let cx = outer.with(|d| d.regex = groups).focused(item, index + 1, size);
+            self.exec(body, &cx, frame, out)?;
+        }
+        Ok(())
+    }
+
+    /// The parts of the string, with the groups of those that match.
+    #[inline(never)]
+    fn matched_parts(self: &Rc<Self>, i: &AnalyzeString, cx: &Cx, frame: &mut Frame) -> Result<Vec<Part>> {
         let value = self.eval(&i.select, cx, frame)?;
         let input = match self.atomize(&value)?.as_slice() {
-            [] => return Ok(()),
+            [] => return Ok(Vec::new()),
             [one]
                 if matches!(
                     one.plain(),
@@ -695,7 +793,7 @@ impl Runtime {
             };
             Error::new(code, e.message())
         })?;
-        let mut parts: Vec<(String, Option<Rc<Vec<String>>>)> = Vec::new();
+        let mut parts: Vec<Part> = Vec::new();
         for found in matches {
             if !found.before.is_empty() {
                 parts.push((found.before, None));
@@ -706,17 +804,7 @@ impl Runtime {
         if !rest.is_empty() {
             parts.push((rest, None));
         }
-        let size = parts.len();
-        let outer = cx.without_rule();
-        for (index, (text, groups)) in parts.into_iter().enumerate() {
-            let body = if groups.is_some() { &i.matching } else { &i.other };
-            let Some(body) = body else { continue };
-            let item = Item::Atomic(AtomicValue::string(text));
-            let groups = groups.or_else(|| Some(Rc::new(Vec::new())));
-            let cx = outer.with(Dynamic { regex: groups, ..(*outer.dynamic).clone() }).focused(item, index + 1, size);
-            self.exec(body, &cx, frame, out)?;
-        }
-        Ok(())
+        Ok(parts)
     }
 
     #[inline(never)]
@@ -792,6 +880,32 @@ impl Runtime {
             Err(error) if is_fatal(&error) => return Err(error),
             Err(error) => error,
         };
+        let wrote = !matches!(&own, Out::Items(items) if items.is_empty());
+        drop(own);
+        let catch = self.caught(i, place, error, (results, wrote), cx, frame)?;
+        match &catch.content {
+            Content::Select(xp) => {
+                let value = self.eval(xp, cx, frame)?;
+                out.sequence(&value, self.budget())?;
+                Ok(Flow::Normal)
+            }
+            Content::Body(body) => self.exec(body, cx, frame, out),
+        }
+    }
+
+    /// The `xsl:catch` for an error, whose variables get their values.
+    /// `results` is the number of results before, and `wrote` whether there
+    /// was output.
+    #[inline(never)]
+    fn caught<'b>(
+        &self,
+        i: &'b Try,
+        place: Option<&Arc<Origin>>,
+        error: Error,
+        (results, wrote): (usize, bool),
+        cx: &Cx,
+        frame: &mut Frame,
+    ) -> Result<&'b Catch> {
         // Errors in global variables belong to the stylesheet as a whole.
         if self
             .failed_global
@@ -802,7 +916,6 @@ impl Runtime {
             return Err(error);
         }
         let Some(catch) = i.catches.iter().find(|c| catches(c, error.code())) else { return Err(error) };
-        let wrote = !matches!(&own, Out::Items(items) if items.is_empty());
         if !i.rollback && wrote && !cx.dynamic.temporary {
             let message = format!("what was written before the error cannot be undone ({})", error.message());
             return Err(Error::new("XTDE3530", message));
@@ -832,16 +945,10 @@ impl Runtime {
                 *place = value;
             }
         }
-        match &catch.content {
-            Content::Select(xp) => {
-                let value = self.eval(xp, cx, frame)?;
-                out.sequence(&value, self.budget())?;
-                Ok(Flow::Normal)
-            }
-            Content::Body(body) => self.exec(body, cx, frame, out),
-        }
+        Ok(catch)
     }
 
+    #[inline(never)]
     fn map(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         let value = self.body(body, cx, frame)?;
         let mut map = XdmMap::new();
@@ -860,6 +967,7 @@ impl Runtime {
         out.item(&Item::Map(map), self.budget())
     }
 
+    #[inline(never)]
     fn map_entry(
         self: &Rc<Self>,
         key: &Xp,

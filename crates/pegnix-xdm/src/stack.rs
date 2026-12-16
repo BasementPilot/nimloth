@@ -51,6 +51,11 @@ impl StackGuard {
 /// templates and functions that are called once for every item of a list.
 pub const PROGRAM_STACK: usize = (256 << 20) - RESERVE;
 
+/// More calls in a row than these are taken for an endless recursion, if each
+/// is the last thing that a function or template does. They take no stack, so
+/// that nothing else would end them.
+pub const MAX_TAIL_CALLS: usize = 10_000_000;
+
 /// What stays free for the functions that do not check the stack.
 const RESERVE: usize = 8 << 20;
 

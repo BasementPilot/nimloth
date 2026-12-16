@@ -265,6 +265,15 @@ fn finish(
     })
 }
 
+/// What [`CompiledExpression::evaluate_until_call`] yields.
+#[derive(Debug)]
+pub enum Evaluated {
+    Value(Sequence),
+    /// The value is that of a call: the number of the function and the
+    /// converted arguments.
+    Call(usize, Vec<Sequence>),
+}
+
 impl CompiledExpression {
     /// The source text.
     pub fn source(&self) -> &str {
@@ -342,6 +351,29 @@ impl CompiledExpression {
         initial: Option<&Item>,
         variables: &dyn Fn(usize) -> Result<Sequence>,
     ) -> Result<Sequence> {
+        match self.evaluate_until_call(program, host, focus, initial, variables, false)? {
+            Evaluated::Value(value) => Ok(value),
+            Evaluated::Call(..) => Err(Error::new("XPST0003", "internal error: a call was not expected")),
+        }
+    }
+
+    /// Like [`evaluate_hosted`](CompiledExpression::evaluate_hosted). With
+    /// `leave_call`, a call of a [numbered](pegnix_functions::FunctionDefinition::numbered)
+    /// function whose result would be that of the expression is left to the
+    /// caller, so that recursion of this kind takes no stack.
+    ///
+    /// # Errors
+    ///
+    /// Type errors and dynamic errors.
+    pub fn evaluate_until_call(
+        &self,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        focus: Option<&Focus>,
+        initial: Option<&Item>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+        leave_call: bool,
+    ) -> Result<Evaluated> {
         let env = Environment {
             externals: variables,
             limits: &program.limits,
@@ -356,7 +388,11 @@ impl CompiledExpression {
         let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
         evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
-        evaluator.eval(&self.ir, focus).map_err(|e| match &self.stat.module {
+        let result = match leave_call {
+            true => evaluator.eval_until_call(&self.ir, focus),
+            false => evaluator.eval(&self.ir, focus).map(Evaluated::Value),
+        };
+        result.map_err(|e| match &self.stat.module {
             Some(_) => self.stat.locate(e),
             None => e.locate(&self.source),
         })

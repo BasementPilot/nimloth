@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_functions::{FunctionContext, Transformer, convert_argument};
+use pegnix_xdm::stack::MAX_TAIL_CALLS;
 use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{AtomicValue, Error, ErrorCategory, Item, Node, QName, Result, Sequence, WorkBudget};
 use pegnix_xpath::{Focus, Host, ProgramContext};
@@ -29,6 +30,7 @@ use crate::ir::*;
 use crate::loader::is_limit;
 use crate::output::OutputChange;
 use crate::output::ResultTree;
+use exec::Flow;
 use tree::Out;
 
 /// Tunnel parameters.
@@ -83,8 +85,7 @@ impl Cx {
         if self.dynamic.temporary {
             return self.clone();
         }
-        let dynamic = Dynamic { temporary: true, ..(*self.dynamic).clone() };
-        Cx { focus: self.focus.clone(), dynamic: Rc::new(dynamic) }
+        self.with(|d| d.temporary = true)
     }
 
     /// The context without current template rule.
@@ -92,7 +93,7 @@ impl Cx {
         if self.dynamic.rule.is_none() {
             return self.clone();
         }
-        Cx { focus: self.focus.clone(), dynamic: Rc::new(Dynamic { rule: None, ..(*self.dynamic).clone() }) }
+        self.with(|d| d.rule = None)
     }
 
     /// The context for what an instruction calls. One in a streamable
@@ -101,15 +102,29 @@ impl Cx {
         if !streamable || self.dynamic.group.is_none() && self.dynamic.group_key.is_none() {
             return self.clone();
         }
-        self.with(Dynamic { group: None, group_key: None, ..(*self.dynamic).clone() })
+        self.with(|d| {
+            d.group = None;
+            d.group_key = None;
+        })
     }
 
     pub fn focused(&self, item: Item, position: usize, size: usize) -> Cx {
         Cx { focus: Some(Focus { item, position, size }), dynamic: Rc::clone(&self.dynamic) }
     }
 
-    pub fn with(&self, dynamic: Dynamic) -> Cx {
-        Cx { focus: self.focus.clone(), dynamic: Rc::new(dynamic) }
+    /// The context with a change. The copy is large: it is made here, so
+    /// that it is not in the frames of those who call each other.
+    #[inline(never)]
+    pub fn with(&self, change: impl FnOnce(&mut Dynamic)) -> Cx {
+        let mut dynamic = Rc::clone(&self.dynamic);
+        change(Rc::make_mut(&mut dynamic));
+        Cx { focus: self.focus.clone(), dynamic }
+    }
+
+    /// The context of functions: without focus, and not for output.
+    #[inline(never)]
+    pub fn of_function(focus: Option<Focus>) -> Cx {
+        Cx { focus, dynamic: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }) }
     }
 }
 
@@ -285,6 +300,7 @@ impl Runtime {
     }
 
     /// Evaluates an expression where `fn:current` is `initial`.
+    #[inline(never)]
     pub fn eval_for(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
         let (expression, variables, package) = match xp {
             Xp::Failure(error) => return Err(error.clone()),
@@ -319,6 +335,7 @@ impl Runtime {
     }
 
     /// The effective value of an attribute value template.
+    #[inline(never)]
     pub fn avt(self: &Rc<Self>, avt: &Avt, cx: &Cx, frame: &Frame) -> Result<Arc<str>> {
         let parts = match avt {
             Avt::Fixed(text) => return Ok(Arc::clone(text)),
@@ -345,12 +362,14 @@ impl Runtime {
     }
 
     /// Applies the function conversion rules; `code` is that of the error.
+    #[inline(never)]
     pub fn convert(&self, value: Sequence, ty: &SequenceType, code: &str) -> Result<Sequence> {
         convert_argument(value, ty, &self.xpath.limits, self.budget())
             .map_err(|e| if e.is("XPTY0004") || e.is("FORG0001") { Error::new(code, e.message()) } else { e })
     }
 
     /// The items that a sequence constructor yields.
+    #[inline(never)]
     pub fn body(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame) -> Result<Sequence> {
         if let [Instr::Sequence(xp)] = body.as_slice() {
             return self.eval(xp, cx, frame);
@@ -368,6 +387,7 @@ impl Runtime {
     }
 
     /// The value of a variable or parameter (§9.3).
+    #[inline(never)]
     pub fn value(self: &Rc<Self>, value: &Value, cx: &Cx, frame: &mut Frame) -> Result<Sequence> {
         let result = match &value.content {
             Content::Select(xp) => self.eval(xp, cx, frame)?,
@@ -389,6 +409,7 @@ impl Runtime {
     }
 
     /// The value of a global variable, by its symbol.
+    #[inline(never)]
     pub fn global(self: &Rc<Self>, symbol: usize) -> Result<Sequence> {
         let index = self.program.global_symbols.get(symbol).copied().unwrap_or(usize::MAX);
         let state = self.globals.borrow().get(index).cloned();
@@ -441,7 +462,7 @@ impl Runtime {
         }
         // Only the top-level package sees the global context item.
         let item = if global.package == self.main { self.global_item.borrow().clone() } else { None };
-        let cx = Cx { focus: item.map(Focus::on), dynamic: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }) };
+        let cx = Cx::of_function(item.map(Focus::on));
         let mut frame = vec![Sequence::empty(); global.slots];
         self.value(&global.value, &cx, &mut frame)
     }
@@ -484,22 +505,34 @@ impl Runtime {
         self.call_implementation(index.unwrap_or(usize::MAX), args)
     }
 
+    /// The variables of a function when it is called.
+    #[inline(never)]
+    fn arguments(&self, function: &Function, args: &[Sequence]) -> Result<Vec<Sequence>> {
+        let mut frame = vec![Sequence::empty(); function.slots.max(args.len())];
+        for ((place, arg), ty) in frame.iter_mut().zip(args).zip(&function.params) {
+            *place = self.convert(arg.clone(), ty, "XPTY0004")?;
+        }
+        Ok(frame)
+    }
+
+    /// The result of a call that was made before.
+    #[inline(never)]
+    fn known_call(&self, index: usize, key: &[keys::Atom]) -> Option<Sequence> {
+        self.calls.borrow().get(&(index, key.to_vec())).cloned()
+    }
+
+    #[inline(never)]
     fn call_implementation(self: &Rc<Self>, index: usize, args: &[Sequence]) -> Result<Sequence> {
         let program = Arc::clone(&self.program);
         let Some(function) = program.functions.get(index) else {
             return Err(Error::new("XPST0017", "the function has no implementation"));
         };
         let key = if function.cache { keys::call_key(args) } else { None };
-        if let Some(key) = &key {
-            if let Some(value) = self.calls.borrow().get(&(index, key.clone())) {
-                return Ok(value.clone());
-            }
+        if let Some(value) = key.as_ref().and_then(|key| self.known_call(index, key)) {
+            return Ok(value);
         }
-        let mut frame = vec![Sequence::empty(); function.slots.max(args.len())];
-        for ((place, arg), ty) in frame.iter_mut().zip(args).zip(&function.params) {
-            *place = self.convert(arg.clone(), ty, "XPTY0004")?;
-        }
-        let cx = Cx { focus: None, dynamic: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }) };
+        let mut frame = self.arguments(function, args)?;
+        let cx = Cx::of_function(None);
         let mut value = self.body(&function.body, &cx, &mut frame)?;
         if let Some(ty) = &function.ty {
             value = self.convert(value, ty, "XTTE0780")?;
@@ -513,6 +546,21 @@ impl Runtime {
     /// Executes a template (§10.1) and writes its result.
     #[inline(never)]
     pub fn call_template(self: &Rc<Self>, index: usize, passed: Passed, cx: &Cx, out: &mut Out) -> Result<()> {
+        let mut call = self.execute_template(index, passed, cx, out)?;
+        let mut count = 0;
+        while let Flow::Call(next) = call {
+            count += 1;
+            if count > MAX_TAIL_CALLS {
+                return Err(Error::dynamic_limit("templates call each other without end"));
+            }
+            call = self.execute_template(next.template, next.passed, &next.cx, out)?;
+        }
+        Ok(())
+    }
+
+    /// Executes a template up to a call at its end.
+    #[inline(never)]
+    fn execute_template(self: &Rc<Self>, index: usize, passed: Passed, cx: &Cx, out: &mut Out) -> Result<Flow> {
         self.check_stack()?;
         self.budget().spend(1)?;
         let program = Arc::clone(&self.program);
@@ -524,23 +572,27 @@ impl Runtime {
         }
         let mut cx = Cx { focus: cx.focus.clone(), dynamic: Rc::clone(&cx.dynamic) };
         if !Rc::ptr_eq(&cx.dynamic.tunnel, &passed.tunnel) || cx.dynamic.merge_key.is_some() {
-            let tunnel = Rc::clone(&passed.tunnel);
-            cx = cx.with(Dynamic { tunnel, merge_group: None, merge_key: None, ..(*cx.dynamic).clone() });
+            cx = cx.with(|d| {
+                d.tunnel = Rc::clone(&passed.tunnel);
+                d.merge_group = None;
+                d.merge_key = None;
+            });
         }
         self.context_item(template, &mut cx)?;
         let mut frame = vec![Sequence::empty(); template.slots];
         self.bind(template, &passed, &cx, &mut frame)?;
         drop(passed);
         let Some(ty) = &template.ty else {
-            self.exec(&template.body, &cx, &mut frame, out)?;
-            return Ok(());
+            return self.exec_until_call(&template.body, &cx, &mut frame, out, true);
         };
         let value = self.body(&template.body, &cx, &mut frame)?;
         let value = self.convert(value, ty, "XTTE0505")?;
-        out.sequence(&value, self.budget())
+        out.sequence(&value, self.budget())?;
+        Ok(Flow::Normal)
     }
 
     /// `xsl:context-item` (§10.1.1)
+    #[inline(never)]
     fn context_item(&self, template: &Template, cx: &mut Cx) -> Result<()> {
         let context = &template.context;
         if context.usage == Usage::Absent {
@@ -562,6 +614,7 @@ impl Runtime {
     }
 
     /// Gives the parameters of a template their values.
+    #[inline(never)]
     fn bind(self: &Rc<Self>, template: &Template, passed: &Passed, cx: &Cx, frame: &mut Frame) -> Result<()> {
         for param in &template.params {
             let given = if param.tunnel {
@@ -586,6 +639,7 @@ impl Runtime {
     }
 
     /// Evaluates `xsl:with-param` elements.
+    #[inline(never)]
     pub fn passed(self: &Rc<Self>, params: &[WithParam], cx: &Cx, frame: &mut Frame) -> Result<Passed> {
         let mut plain = Vec::new();
         let mut tunnel = Rc::clone(&cx.dynamic.tunnel);

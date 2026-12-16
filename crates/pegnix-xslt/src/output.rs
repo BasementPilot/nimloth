@@ -12,7 +12,7 @@ use pegnix_xml::{Method, OutputParams, serialize_sequence, serialize_to_bytes};
 
 use crate::ir::{OutputDefinition, Package, ResultDocument as Instruction};
 use crate::run::tree::Out;
-use crate::run::{Cx, Dynamic, Frame, Runtime};
+use crate::run::{Cx, Frame, Runtime};
 use crate::syntax::boolean;
 use crate::tree::expand;
 
@@ -457,7 +457,7 @@ impl Runtime {
         };
         self.results.borrow_mut().push(tree);
         let output_uri = uri.as_deref().map(Rc::from);
-        let cx = cx.with(Dynamic { output_uri, ..(*cx.dynamic).clone() });
+        let cx = cx.with(|d| d.output_uri = output_uri);
         let mut own = format.out(builds_tree, uri.as_deref());
         self.exec(&i.body, &cx, frame, &mut own)?;
         let mut value = format.finish(own, builds_tree, uri.as_deref(), self.budget())?;

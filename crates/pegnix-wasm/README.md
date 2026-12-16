@@ -100,13 +100,13 @@ the system; `pegnix.close()` lets go of all of it.
 
 ### Stack
 
-The option `stack` of `load` says how deeply programs can recurse. The default of 1 MiB is
-enough for about 300 nested calls of functions or templates, and safe with the stacks
+The option `stack` of `load` says how deeply programs can recurse. The default of 576 KiB is
+enough for 200 to 350 nested calls of functions or templates, and safe with the stacks
 that engines have by default. For more, the stack of the engine must be larger too:
 
 ```js
 new Worker("worker.mjs", { resourceLimits: { stackSizeMb: 8 } });   // Node.js
-const pegnix = await load(undefined, { stack: 7 * 2 ** 20 });       // in the worker, about 2,000 calls
+const pegnix = await load(undefined, { stack: 5 * 2 ** 20 });       // in the worker, 2,000 to 3,000 calls
 ```
 
 ## In a browser

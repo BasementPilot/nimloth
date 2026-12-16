@@ -10,7 +10,7 @@ use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, QName, Resu
 
 use super::{Evaluator, Focus, StaticPart};
 use crate::ast::CastTarget;
-use crate::compile::ir::InlineFunctionDef;
+use crate::compile::ir::{InlineFunctionDef, Ir, IrKind, LookupKey};
 
 /// A reference to a built-in function (`fn:abs#1`). Focus-dependent
 /// functions carry the focus that was current when the reference was
@@ -142,6 +142,15 @@ pub(crate) struct PartialFunction {
     pub bound: Vec<Option<Sequence>>,
 }
 
+impl PartialFunction {
+    /// All arguments for `base`.
+    #[inline(never)]
+    fn complete(&self, args: Vec<Sequence>) -> Vec<Sequence> {
+        let mut supplied = args.into_iter();
+        self.bound.iter().map(|b| b.clone().or_else(|| supplied.next()).unwrap_or_default()).collect()
+    }
+}
+
 impl FunctionItem for PartialFunction {
     fn detach_items(&mut self) -> Vec<Item> {
         let mut out = vec![std::mem::replace(&mut self.base, Item::Atomic(AtomicValue::Boolean(false)))];
@@ -205,6 +214,29 @@ fn parameter_types(item: &Item) -> Vec<SequenceType> {
     }
 }
 
+/// The target of a dynamic call.
+#[inline(never)]
+fn called(value: &Sequence) -> Result<Item> {
+    match value.as_slice() {
+        [item] if item.is_function() => Ok(item.clone()),
+        _ => Err(Error::new(
+            "XPTY0004",
+            format!("the target of a dynamic call must be a single function, got {} item(s)", value.len()),
+        )),
+    }
+}
+
+#[inline(never)]
+fn partially_applied(base: Item, bound: Vec<Option<Sequence>>) -> Result<Sequence> {
+    if arity(&base) != Some(bound.len()) {
+        return Err(Error::new(
+            "XPTY0004",
+            format!("{} cannot be partially applied to {} arguments", base.describe(), bound.len()),
+        ));
+    }
+    Ok(Sequence::one(Item::Function(Arc::new(PartialFunction { base, bound }))))
+}
+
 fn return_type(item: &Item) -> SequenceType {
     match item {
         Item::Function(f) => f.return_type(),
@@ -259,73 +291,87 @@ impl Evaluator<'_> {
         }
     }
 
+    /// Every kind of function has a method of its own, so that this frame
+    /// stays small.
     fn call_function_item(&mut self, f: &dyn FunctionItem, args: Vec<Sequence>) -> Result<Sequence> {
         let any = f.as_any();
-        if let Some(builtin) = any.downcast_ref::<BuiltinFunction>() {
-            let values = self.convert_arguments(&builtin.function, args, &[])?;
-            let (stat, mut initial) = match builtin.origin.clone() {
-                Some(origin) => (origin.stat, origin.initial),
-                None => (Arc::clone(&self.stat), self.initial.clone()),
-            };
-            // The item for a function like `current` of the host language
-            // is not a part of the closure.
-            if builtin.function.is_of_host() {
-                initial = None;
-            }
-            let stat = std::mem::replace(&mut self.stat, stat);
-            let initial = std::mem::replace(&mut self.initial, initial);
-            let result = self.invoke_builtin(&builtin.function, &values, builtin.focus.as_ref());
-            self.stat = stat;
-            self.initial = initial;
-            return result;
-        }
         if let Some(closure) = any.downcast_ref::<Closure>() {
             return self.call_closure(closure, args);
         }
-        if let Some(constructor) = any.downcast_ref::<ConstructorFunction>() {
-            let value = self.convert(args.into_iter().next().unwrap_or_default(), &constructor.parameter_types()[0])?;
-            let stat = std::mem::replace(&mut self.stat, Arc::clone(&constructor.stat));
-            let result = self.cast(value, &constructor.target, true);
-            self.stat = stat;
-            return result;
+        if let Some(builtin) = any.downcast_ref::<BuiltinFunction>() {
+            return self.call_builtin(builtin, args);
         }
         if let Some(partial) = any.downcast_ref::<PartialFunction>() {
-            let mut supplied = args.into_iter();
-            let full =
-                partial.bound.iter().map(|b| b.clone().or_else(|| supplied.next()).unwrap_or_default()).collect();
-            return self.call_item(&partial.base, full);
-        }
-        if let Some(native) = any.downcast_ref::<pegnix_functions::NativeClosure>() {
-            let mut values = native.captured.clone();
-            for (a, t) in args.into_iter().zip(&native.params) {
-                values.push(self.convert(a, t)?);
-            }
-            let mut context = super::call::CallContext { eval: self, focus: None };
-            let result = (native.function)(&mut context, &values)?;
-            return self.convert(result, &native.result);
+            return self.call_item(&partial.base, partial.complete(args));
         }
         if let Some(closure) = any.downcast_ref::<pegnix_functions::HostClosure>() {
             let mut context = super::call::CallContext { eval: self, focus: None };
             return closure.call(&mut context, args);
         }
         if let Some(coerced) = any.downcast_ref::<CoercedFunction>() {
-            let converted = args
-                .into_iter()
-                .zip(&coerced.test.params)
-                .map(|(a, t)| self.convert(a, t))
-                .collect::<Result<Vec<_>>>()?;
+            let converted = self.converted(args, &coerced.test.params)?;
             let result = self.call_item(&coerced.inner, converted)?;
             return self.convert(result, &coerced.test.result);
         }
+        if let Some(native) = any.downcast_ref::<pegnix_functions::NativeClosure>() {
+            return self.call_native(native, args);
+        }
+        if let Some(constructor) = any.downcast_ref::<ConstructorFunction>() {
+            return self.call_constructor(constructor, args);
+        }
         Err(Error::unsupported(format!("cannot call {f:?}")))
+    }
+
+    #[inline(never)]
+    fn converted(&self, args: Vec<Sequence>, types: &[SequenceType]) -> Result<Vec<Sequence>> {
+        args.into_iter().zip(types).map(|(a, t)| self.convert(a, t)).collect()
+    }
+
+    #[inline(never)]
+    fn call_builtin(&mut self, builtin: &BuiltinFunction, args: Vec<Sequence>) -> Result<Sequence> {
+        let values = self.convert_arguments(&builtin.function, args, &[])?;
+        let (stat, mut initial) = match builtin.origin.clone() {
+            Some(origin) => (origin.stat, origin.initial),
+            None => (Arc::clone(&self.stat), self.initial.clone()),
+        };
+        // The item for a function like `current` of the host language
+        // is not a part of the closure.
+        if builtin.function.is_of_host() {
+            initial = None;
+        }
+        let stat = std::mem::replace(&mut self.stat, stat);
+        let initial = std::mem::replace(&mut self.initial, initial);
+        let result = self.invoke_builtin(&builtin.function, &values, builtin.focus.as_ref());
+        self.stat = stat;
+        self.initial = initial;
+        result
+    }
+
+    #[inline(never)]
+    fn call_native(&mut self, native: &pegnix_functions::NativeClosure, args: Vec<Sequence>) -> Result<Sequence> {
+        let mut values = native.captured.clone();
+        values.extend(self.converted(args, &native.params)?);
+        let mut context = super::call::CallContext { eval: self, focus: None };
+        let result = (native.function)(&mut context, &values)?;
+        self.convert(result, &native.result)
+    }
+
+    #[inline(never)]
+    fn call_constructor(&mut self, constructor: &ConstructorFunction, args: Vec<Sequence>) -> Result<Sequence> {
+        let value = self.convert(args.into_iter().next().unwrap_or_default(), &constructor.parameter_types()[0])?;
+        let stat = std::mem::replace(&mut self.stat, Arc::clone(&constructor.stat));
+        let result = self.cast(value, &constructor.target, true);
+        self.stat = stat;
+        result
     }
 
     fn origin(&self) -> Origin {
         Origin { stat: Arc::clone(&self.stat), initial: self.initial.clone() }
     }
 
-    /// Runs a closure in a fresh variable frame with an absent focus.
-    fn call_closure(&mut self, closure: &Closure, args: Vec<Sequence>) -> Result<Sequence> {
+    /// The variables of a closure when it is called.
+    #[inline(never)]
+    fn closure_frame(&self, closure: &Closure, args: Vec<Sequence>) -> Result<Vec<Sequence>> {
         let def = &closure.def;
         let mut frame = vec![Sequence::empty(); def.slots.max(args.len())];
         for (i, (value, ty)) in args.into_iter().zip(&def.params).enumerate() {
@@ -336,6 +382,14 @@ impl Evaluator<'_> {
                 *cell = value.clone();
             }
         }
+        Ok(frame)
+    }
+
+    /// Runs a closure in a fresh variable frame with an absent focus.
+    #[inline(never)]
+    fn call_closure(&mut self, closure: &Closure, args: Vec<Sequence>) -> Result<Sequence> {
+        let def = &closure.def;
+        let frame = self.closure_frame(closure, args)?;
         let saved = std::mem::replace(&mut self.locals, frame);
         let stat = std::mem::replace(&mut self.stat, Arc::clone(&closure.stat));
         let initial = self.initial.take();
@@ -417,130 +471,120 @@ impl Evaluator<'_> {
     }
 
     /// Evaluates a function-related IR node.
-    pub(super) fn eval_function_kind(
-        &mut self,
-        ir: &crate::compile::ir::Ir,
-        focus: Option<&Focus>,
-    ) -> Result<Sequence> {
-        use crate::compile::ir::IrKind;
+    pub(super) fn eval_function_kind(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
         match &ir.kind {
-            IrKind::FocusFunctionRef { function, arity } => {
-                let item = BuiltinFunction {
-                    function: function.clone(),
-                    arity: *arity,
-                    focus: focus.cloned(),
-                    origin: Some(self.origin()),
-                };
-                Ok(Sequence::one(Item::Function(Arc::new(item))))
-            }
-            IrKind::InlineFunction { def, captures } => {
-                let mut captured = Vec::with_capacity(captures.len());
-                for (expr, slot) in captures {
-                    captured.push((*slot, self.eval(expr, focus)?));
-                }
-                Ok(Sequence::one(Item::Function(Arc::new(Closure {
-                    def: def.clone(),
-                    stat: Arc::clone(&self.stat),
-                    captured,
-                }))))
-            }
-            IrKind::DynamicCall { function, args } => {
-                let f = self.eval(function, focus)?;
-                let f = match f.as_slice() {
-                    [item] if item.is_function() => item.clone(),
-                    _ => {
-                        return Err(Error::new(
-                            "XPTY0004",
-                            format!("the target of a dynamic call must be a single function, got {} item(s)", f.len()),
-                        ));
-                    }
-                };
-                let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    values.push(match arg {
-                        Some(a) => Some(self.eval(a, focus)?),
-                        None => None,
-                    });
-                }
-                if values.iter().any(Option::is_none) {
-                    if arity(&f) != Some(values.len()) {
-                        return Err(Error::new(
-                            "XPTY0004",
-                            format!("{} cannot be partially applied to {} arguments", f.describe(), values.len()),
-                        ));
-                    }
-                    return Ok(Sequence::one(Item::Function(Arc::new(PartialFunction { base: f, bound: values }))));
-                }
-                self.call_item(&f, values.into_iter().flatten().collect())
-            }
-            IrKind::MapConstructor(entries) => {
-                let mut map = pegnix_xdm::XdmMap::new();
-                for (k, v) in entries {
-                    let key = self.eval(k, focus)?;
-                    let key = self.single_key(&key)?;
-                    let value = self.eval(v, focus)?;
-                    if !map.insert_new(key.clone(), value) {
-                        return Err(Error::new(
-                            "XQDY0137",
-                            format!("duplicate key {} in map constructor", key.string_value()),
-                        )
-                        .with_span(k.span));
-                    }
-                }
-                Ok(Sequence::one(Item::Map(map)))
-            }
-            IrKind::ArrayConstructor { square, members } => {
-                let members = if *square {
-                    members.iter().map(|m| self.eval(m, focus)).collect::<Result<Vec<_>>>()?
-                } else {
-                    let mut out = Vec::new();
-                    for m in members {
-                        let value = self.eval(m, focus)?;
-                        self.spend(value.len())?;
-                        out.extend(value.iter().cloned().map(Sequence::one));
-                        self.check_length(out.len())?;
-                    }
-                    out
-                };
-                self.check_length(members.len())?;
-                Ok(Sequence::one(Item::Array(pegnix_xdm::XdmArray::new(members))))
-            }
-            IrKind::Lookup { base, key } => {
-                let targets = match base {
-                    Some(b) => self.eval(b, focus)?,
-                    None => match focus {
-                        Some(f) => Sequence::one(f.item.clone()),
-                        None => return Err(Error::new("XPDY0002", "the context item for '?' is absent")),
-                    },
-                };
-                let keys = match key {
-                    crate::compile::ir::LookupKey::Expr(e) => {
-                        let value = self.eval(e, focus)?;
-                        Some(self.atomize(&value)?)
-                    }
-                    _ => None,
-                };
-                let mut out = Vec::new();
-                for target in targets.iter() {
-                    self.lookup(target, key, keys.as_deref(), &mut out)?;
-                }
-                Ok(Sequence::from_vec(out))
-            }
+            IrKind::FocusFunctionRef { function, arity } => Ok(self.function_reference(function, *arity, focus)),
+            IrKind::InlineFunction { def, captures } => self.inline_function(def, captures, focus),
+            IrKind::DynamicCall { function, args } => self.dynamic_call(function, args, focus),
+            IrKind::MapConstructor(entries) => self.map_constructor(entries, focus),
+            IrKind::ArrayConstructor { square, members } => self.array_constructor(*square, members, focus),
+            IrKind::Lookup { base, key } => self.lookup_expression(base.as_deref(), key, focus),
             _ => Err(Error::new("XPST0003", "internal error: not a function expression")),
         }
+    }
+
+    #[inline(never)]
+    fn function_reference(&self, function: &Arc<FunctionDefinition>, arity: usize, focus: Option<&Focus>) -> Sequence {
+        let item =
+            BuiltinFunction { function: function.clone(), arity, focus: focus.cloned(), origin: Some(self.origin()) };
+        Sequence::one(Item::Function(Arc::new(item)))
+    }
+
+    #[inline(never)]
+    fn inline_function(
+        &mut self,
+        def: &Arc<InlineFunctionDef>,
+        captures: &[(Ir, usize)],
+        focus: Option<&Focus>,
+    ) -> Result<Sequence> {
+        let mut captured = Vec::with_capacity(captures.len());
+        for (expr, slot) in captures {
+            captured.push((*slot, self.eval(expr, focus)?));
+        }
+        Ok(Sequence::one(Item::Function(Arc::new(Closure {
+            def: def.clone(),
+            stat: Arc::clone(&self.stat),
+            captured,
+        }))))
+    }
+
+    #[inline(never)]
+    fn dynamic_call(&mut self, function: &Ir, args: &[Option<Ir>], focus: Option<&Focus>) -> Result<Sequence> {
+        let f = self.eval(function, focus)?;
+        let f = called(&f)?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(match arg {
+                Some(a) => Some(self.eval(a, focus)?),
+                None => None,
+            });
+        }
+        if values.iter().any(Option::is_none) {
+            return partially_applied(f, values);
+        }
+        self.call_item(&f, values.into_iter().flatten().collect())
+    }
+
+    #[inline(never)]
+    fn map_constructor(&mut self, entries: &[(Ir, Ir)], focus: Option<&Focus>) -> Result<Sequence> {
+        let mut map = pegnix_xdm::XdmMap::new();
+        for (k, v) in entries {
+            let key = self.eval(k, focus)?;
+            let key = self.single_key(&key)?;
+            let value = self.eval(v, focus)?;
+            if !map.insert_new(key.clone(), value) {
+                return Err(Error::new("XQDY0137", format!("duplicate key {} in map constructor", key.string_value()))
+                    .with_span(k.span));
+            }
+        }
+        Ok(Sequence::one(Item::Map(map)))
+    }
+
+    #[inline(never)]
+    fn array_constructor(&mut self, square: bool, members: &[Ir], focus: Option<&Focus>) -> Result<Sequence> {
+        let members = if square {
+            members.iter().map(|m| self.eval(m, focus)).collect::<Result<Vec<_>>>()?
+        } else {
+            let mut out = Vec::new();
+            for m in members {
+                let value = self.eval(m, focus)?;
+                self.spend(value.len())?;
+                out.extend(value.iter().cloned().map(Sequence::one));
+                self.check_length(out.len())?;
+            }
+            out
+        };
+        self.check_length(members.len())?;
+        Ok(Sequence::one(Item::Array(pegnix_xdm::XdmArray::new(members))))
+    }
+
+    #[inline(never)]
+    fn lookup_expression(&mut self, base: Option<&Ir>, key: &LookupKey, focus: Option<&Focus>) -> Result<Sequence> {
+        let targets = match base {
+            Some(b) => self.eval(b, focus)?,
+            None => match focus {
+                Some(f) => Sequence::one(f.item.clone()),
+                None => return Err(Error::new("XPDY0002", "the context item for '?' is absent")),
+            },
+        };
+        let keys = match key {
+            LookupKey::Expr(e) => {
+                let value = self.eval(e, focus)?;
+                Some(self.atomize(&value)?)
+            }
+            _ => None,
+        };
+        let mut out = Vec::new();
+        for target in targets.iter() {
+            self.lookup(target, key, keys.as_deref(), &mut out)?;
+        }
+        Ok(Sequence::from_vec(out))
     }
 }
 
 impl Evaluator<'_> {
     /// One step of a lookup (§3.11.3.1) on a single map or array.
-    fn lookup(
-        &self,
-        target: &Item,
-        key: &crate::compile::ir::LookupKey,
-        keys: Option<&[AtomicValue]>,
-        out: &mut Vec<Item>,
-    ) -> Result<()> {
-        use crate::compile::ir::LookupKey;
+    fn lookup(&self, target: &Item, key: &LookupKey, keys: Option<&[AtomicValue]>, out: &mut Vec<Item>) -> Result<()> {
         match target {
             Item::Map(map) => match key {
                 LookupKey::Wildcard => {

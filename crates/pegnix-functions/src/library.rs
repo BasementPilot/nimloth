@@ -34,6 +34,7 @@ pub struct FunctionDefinition {
     context_dependent: bool,
     constant_time: bool,
     host: bool,
+    number: Option<usize>,
     looked_up: Option<Arc<FunctionDefinition>>,
     never_found: bool,
 }
@@ -53,6 +54,20 @@ impl FunctionDefinition {
     /// Whether this is a function of the host language.
     pub fn is_of_host(&self) -> bool {
         self.host
+    }
+
+    /// Gives the function a number by which the host knows it. The evaluator
+    /// can then leave it to the host to call the function if that is the last
+    /// step of an evaluation.
+    #[must_use]
+    pub fn numbered(mut self, number: usize) -> Self {
+        self.number = Some(number);
+        self
+    }
+
+    /// The number that the host gave to the function.
+    pub fn number(&self) -> Option<usize> {
+        self.number
     }
 
     /// What `fn:function-lookup` finds instead.
@@ -77,6 +92,7 @@ impl FunctionDefinition {
     fn with(signature: FunctionSignature, implementation: Implementation) -> Self {
         Self {
             host: false,
+            number: None,
             signature,
             implementation,
             focus_dependent: false,

@@ -62,6 +62,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    #[inline(never)]
     fn checked(&mut self, expr: &Ir, ty: &SequenceType, each: bool, focus: Option<&Focus>) -> Value {
         let value = self.eval(expr, focus)?;
         if each {
@@ -82,6 +83,7 @@ impl<'a> Evaluator<'a> {
         Err(Error::new("XPTY0004", format!("the value of a variable does not have its type {ty}")))
     }
 
+    #[inline(never)]
     fn switch(&mut self, operand: &Ir, cases: &[(Vec<Ir>, Ir)], default: &Ir, focus: Option<&Focus>) -> Value {
         let value = self.eval(operand, focus)?;
         let value = self.single_atomic(value, "switch")?;
@@ -113,6 +115,7 @@ impl<'a> Evaluator<'a> {
         Ok((a.is_nan() && b.is_nan()) || matches!(compare(a, b, self.env.implicit_timezone), Ok(Some(Ordering::Equal))))
     }
 
+    #[inline(never)]
     fn typeswitch(&mut self, operand: &Ir, cases: &[TypeCaseIr], focus: Option<&Focus>) -> Value {
         let value = self.eval(operand, focus)?;
         for case in cases {
@@ -132,6 +135,7 @@ impl<'a> Evaluator<'a> {
 
     /// `try` (§3.17). Exceeded limits and missing features are not caught:
     /// they say nothing about the query.
+    #[inline(never)]
     fn try_catch(&mut self, body: &Ir, catches: &[CatchIr], focus: Option<&Focus>) -> Value {
         let (depth, stat, initial) = (self.depth, Arc::clone(&self.stat), self.initial.clone());
         let error = match self.eval(body, focus) {
@@ -155,6 +159,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Sets the variables of `catch`.
+    #[inline(never)]
     fn bind_error(&mut self, slots: &[usize], error: Error) {
         let error = self.stat.locate(error);
         let text = |s: &str| Sequence::from(AtomicValue::string(s.to_owned()));
@@ -177,6 +182,7 @@ impl<'a> Evaluator<'a> {
 
     /// A FLWOR expression. Tuples run through the clauses one by one; only
     /// `group by` and `order by` collect them.
+    #[inline(never)]
     fn flwor(&mut self, clauses: &[ClauseIr], body: &Ir, focus: Option<&Focus>) -> Value {
         let mut counts = Counts::new();
         let mut out: Vec<Item> = Vec::new();
@@ -225,6 +231,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Runs the clauses between two that collect tuples.
+    #[inline(never)]
     fn stage(
         &mut self,
         tuples: Option<(Vec<usize>, Vec<Vec<Sequence>>)>,

@@ -37,6 +37,34 @@ fn deep_recursion_works() {
 }
 
 #[test]
+fn calls_at_the_end_of_templates() {
+    // They take no stack.
+    let count = "<xsl:call-template name='t'><xsl:with-param name='n' select='$n - 1'/><xsl:with-param name='s' select='$s + $n'/></xsl:call-template>";
+    let sheet = format!(
+        "<xsl:template match='/' name='t'><xsl:param name='n' select='100000'/><xsl:param name='s' select='0'/>\
+         <xsl:if test='$n mod 50000 = 0'>.</xsl:if>\
+         <xsl:choose><xsl:when test='$n = 0'>{{$s}}</xsl:when><xsl:otherwise>{count}</xsl:otherwise></xsl:choose></xsl:template>"
+    );
+    gives(&sheet, "<r/>", "...5000050000");
+    // Only where nothing follows, and the results stay where they belong.
+    gives(
+        "<xsl:template match='/'><a><xsl:call-template name='t'/></a><xsl:call-template name='t'/></xsl:template>\
+         <xsl:template name='t'><xsl:param name='n' select='2' tunnel='yes'/><b n='{$n}'/><xsl:if test='$n > 0'>\
+         <xsl:call-template name='t'><xsl:with-param name='n' select='$n - 1' tunnel='yes'/></xsl:call-template></xsl:if></xsl:template>",
+        "<r/>",
+        "<a><b n=\"2\"/><b n=\"1\"/><b n=\"0\"/></a><b n=\"2\"/><b n=\"1\"/><b n=\"0\"/>",
+    );
+    // The result has the type of the template that declares one.
+    let typed = "<xsl:template match='/' as='xs:integer'><xsl:call-template name='t'/></xsl:template>\
+                 <xsl:template name='t'><xsl:sequence select='\"x\"'/></xsl:template>";
+    common::fails(typed, "<r/>", "XTTE0505");
+    // Without end.
+    let endless = "<xsl:template match='/' name='t'><xsl:call-template name='t'/></xsl:template>";
+    let limits = EvaluationLimits { max_steps: 100_000, ..EvaluationLimits::default() };
+    assert_eq!(category(endless, limits), ErrorCategory::Limit);
+}
+
+#[test]
 fn steps() {
     let limits = || EvaluationLimits { max_steps: 10_000, ..EvaluationLimits::default() };
     for body in [

@@ -49,11 +49,17 @@ whose stack has 984 KiB, show how both grow:
 
 | Budget of the guards | Result |
 |---|---|
-| 1 MiB (default) | errors of Pegnix only, also with 700 KiB of native stack, and in Deno and Bun |
-| 1.4 MB | nested instructions of a stylesheet overflow the stack of the engine |
-| 2 to 3 MB | most recursive programs do |
+| 576 KiB (default) | errors of Pegnix only, also with 700 KiB of native stack, and in Deno and Bun |
+| 900 KiB | nested instructions of a stylesheet overflow the stack of the engine |
+| 1.4 MB | most recursive programs do |
 
-1 MiB is enough for about 300 nested calls of functions or templates. If the
+576 KiB is enough for 200 to 350 nested calls of functions or templates. Frames in linear
+memory were made smaller for this: large values (trees under construction, copies of
+the dynamic context, arguments being converted) are handled in functions of their own, which have returned
+before the next level begins (`#[inline(never)]`). That helps until the stack of the
+engine is the one that is full. Recursion at the end of a function or template does not
+take any: the runtimes of XQuery and XSLT get such calls back and go on with them in a
+loop (`CompiledExpression::evaluate_until_call`, `Flow::Call`). If the
 engine's stack is full before, it throws a `RangeError`, which becomes
 `PGNX0001` like a crash. Hosts with more stack can raise the budget (option `stack`).
 

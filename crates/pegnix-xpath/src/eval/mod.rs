@@ -373,6 +373,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    #[inline(never)]
     fn root(&self, focus: Option<&Focus>) -> Result<Sequence> {
         let focus = focus.ok_or_else(|| Error::new("XPDY0002", "the context item is absent"))?;
         let node =

@@ -8,7 +8,7 @@ use pegnix_xdm::node::Axis;
 use pegnix_xdm::{Error, Item, Node, NodeKind, Result, Sequence};
 
 use super::tree::Out;
-use super::{CurrentRule, Cx, Dynamic, Frame, Passed, Runtime};
+use super::{CurrentRule, Cx, Frame, Passed, Runtime};
 use crate::ir::*;
 
 /// Which rules are considered.
@@ -55,6 +55,7 @@ impl Runtime {
     }
 
     /// Applies templates to all items of a sequence.
+    #[inline(never)]
     pub fn apply(
         self: &Rc<Self>,
         items: &Sequence,
@@ -91,6 +92,7 @@ impl Runtime {
     }
 
     /// `typed` of `xsl:mode` (§6.6.3)
+    #[inline(never)]
     fn check_typed(&self, item: &Item, mode: usize) -> Result<()> {
         let typed = self.program.modes.get(mode).map_or(Typed::Unspecified, |m| m.typed);
         if typed == Typed::Unspecified {
@@ -115,6 +117,7 @@ impl Runtime {
     }
 
     /// The best rule for an item, as its place in the rules of the mode.
+    #[inline(never)]
     fn find_rule(self: &Rc<Self>, item: &Item, mode: usize, range: Range) -> Result<Option<usize>> {
         let program = Arc::clone(&self.program);
         let Some(mode) = program.modes.get(mode) else { return Ok(None) };
@@ -175,6 +178,7 @@ impl Runtime {
     }
 
     /// Executes a rule, or the built-in one.
+    #[inline(never)]
     fn run_rule(
         self: &Rc<Self>,
         rule: Option<usize>,
@@ -186,13 +190,11 @@ impl Runtime {
         let program = Arc::clone(&self.program);
         let Some(current) = program.modes.get(mode) else { return Ok(()) };
         let index = rule.unwrap_or(current.rules.len());
-        let dynamic = Dynamic {
-            rule: Some(CurrentRule { mode, index }),
-            mode: Some(mode),
-            tunnel: Rc::clone(&passed.tunnel),
-            ..(*cx.dynamic).clone()
-        };
-        let cx = cx.with(dynamic);
+        let cx = cx.with(|d| {
+            d.rule = Some(CurrentRule { mode, index });
+            d.mode = Some(mode);
+            d.tunnel = Rc::clone(&passed.tunnel);
+        });
         match rule.and_then(|r| current.rules.get(r)) {
             Some(rule) => self.call_template(rule.template, passed, &cx, out),
             None => self.built_in(current, mode, passed, &cx, out),
@@ -244,6 +246,7 @@ impl Runtime {
         }
     }
 
+    #[inline(never)]
     fn shallow_copy(self: &Rc<Self>, node: &Node, mode: usize, passed: &Passed, cx: &Cx, out: &mut Out) -> Result<()> {
         let content = |out: &mut Out| -> Result<()> {
             let attributes: Sequence = node.axis(Axis::Attribute).map(Item::Node).collect();

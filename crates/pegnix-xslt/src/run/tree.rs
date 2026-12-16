@@ -21,11 +21,19 @@ impl Out {
     }
 
     /// A document node under construction.
+    #[inline(never)]
     pub fn document(base: Option<&str>) -> Self {
         Out::Tree(Box::new(Tree::new(base, true, &XSLT)))
     }
 
+    /// A tree for an element under construction.
+    #[inline(never)]
+    pub fn element(base: Option<&str>) -> Self {
+        Out::Tree(Box::new(Tree::new(base, false, &XSLT)))
+    }
+
     /// The items written so far; those of a tree are its root.
+    #[inline(never)]
     pub fn finish(self) -> Result<Sequence> {
         match self {
             Out::Items(items) => Ok(Sequence::from_vec(items)),

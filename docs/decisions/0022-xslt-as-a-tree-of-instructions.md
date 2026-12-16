@@ -32,8 +32,8 @@ accumulators. The specification knows optional features, among them streaming.
   variables, `id()` and `key()` at the start of a pattern are evaluated.
 - **Own stack.** Compiling and transforming run on a thread with 256 MiB, whose use
   is measured as elsewhere. Recursion in stylesheets is common, and the stack of the
-  caller should not decide how deep it may go. Tail calls are not turned into loops;
-  `xsl:iterate` is the loop of the language.
+  caller should not decide how deep it may go. A call that is the last instruction of a
+  template without `as` is handed back to the caller (`Flow::Call`) and takes no stack.
 - **Errors in declarations** are found in the order of the stylesheet, never in that of
   a hash table, so that the same stylesheet always gives the same error. The fuzzer
   checks that.
