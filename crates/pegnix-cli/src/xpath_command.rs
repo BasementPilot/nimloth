@@ -9,7 +9,7 @@ use pegnix::{
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options, warn_skipped, working_directory};
+use crate::input::{Inclusion, load, load_schema, options, warn_skipped, working_directory};
 
 pub(crate) const HELP: &str = "\
 Evaluate an XPath 3.1 expression.
@@ -30,6 +30,10 @@ OPTIONS:
                                  DTDs in files below the directory DIR
         --skip-entities          Leave out references to entities that are not
                                  known, with a warning, instead of giving up
+        --xinclude               Replace xi:include elements in documents with
+                                 what they refer to in the directory DIR
+        --no-fixup               With --xinclude, do not give included elements
+                                 the attributes xml:base and xml:lang
         --language TAG           The default language, such as fr-CA: for number
                                  words, months and so on (by default en)
         --max-steps N            Give up if reading a document or schema,
@@ -65,6 +69,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--xinclude", aliases: &[], takes_value: false },
+    Spec { name: "--no-fixup", aliases: &[], takes_value: false },
     Spec { name: "--language", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--xml-version", aliases: &[], takes_value: true },
@@ -160,7 +166,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             Err(message) => return usage_error(stderr, &message),
         }
     }
-    let parsing = match options(entities, parsed.flags.iter().any(|f| f == "--skip-entities"), max_steps) {
+    let flag = |name: &str| parsed.flags.iter().any(|f| f == name);
+    let parsing = match options(entities, flag("--skip-entities"), Inclusion::chosen(flag), max_steps) {
         Ok(p) => p,
         Err(e) => return report(stderr, &e),
     };
@@ -229,6 +236,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
     resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
+    resources.set_xinclude(parsing.xinclude);
+    resources.set_xinclude_fixup(parsing.xinclude_fixup);
     if let Some((_, language)) = parsed.options.iter().rev().find(|(name, _)| name == "--language") {
         if let Err(message) = set_language(&mut resources, language) {
             return usage_error(stderr, &message);

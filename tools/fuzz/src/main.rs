@@ -4,14 +4,15 @@
 //!
 //! Usage: `cargo run --release -p pegnix-fuzz -- [ITERATIONS] [SEED]`, or
 //! `-- schema [ITERATIONS] [SEED]` for XML Schema only (a run without it
-//! spends a tenth of the iterations there), and `-- xslt` and `-- xquery` in the same
-//! way for stylesheets and queries. `-- steps` checks that a step
+//! spends a tenth of the iterations there), and `-- xinclude`, `-- xslt` and
+//! `-- xquery` in the same way for inclusions, stylesheets and queries. `-- steps` checks that a step
 //! limit bounds the time of expensive operations.
 
 #![forbid(unsafe_code)]
 
 mod schema;
 mod steps;
+mod xinclude;
 mod xquery;
 mod xslt;
 
@@ -425,17 +426,19 @@ fn main() {
         println!("{problems} problem(s) found");
         std::process::exit(i32::from(problems > 0));
     }
-    let only = first.clone().filter(|f| matches!(f.as_str(), "schema" | "xslt" | "xquery"));
+    let only = first.clone().filter(|f| matches!(f.as_str(), "schema" | "xinclude" | "xslt" | "xquery"));
     let mut args = first.filter(|_| only.is_none()).into_iter().chain(args);
     let iterations: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(200_000);
     let seed: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0x5EED_1234_ABCD);
     let work = move || match only.as_deref() {
         Some("schema") => schema::run(iterations, seed),
+        Some("xinclude") => xinclude::run(iterations, seed),
         Some("xslt") => xslt::run(iterations, seed),
         Some(_) => xquery::run(iterations, seed),
         None => {
             let part = iterations / 10;
-            run(iterations, seed) + schema::run(part, seed) + xslt::run(part, seed) + xquery::run(part, seed)
+            let others = [schema::run, xinclude::run, xslt::run, xquery::run];
+            run(iterations, seed) + others.iter().map(|run| run(part, seed)).sum::<usize>()
         }
     };
     let result = if HAS_THREADS {

@@ -171,6 +171,7 @@ impl Environment {
     fn document(&self, element: &Node, directory: &Path, base: &str) -> Result<(Document, Option<String>), String> {
         let file = attr(element, "file");
         let uri = attr(element, "uri").map(|u| absolute(&u, base));
+        let xinclude = is(element, "xinclude", "true");
         let document = match (&file, child(element, "content")) {
             (Some(file), _) => {
                 let path = directory.join(file.split('#').next().unwrap_or_default());
@@ -178,12 +179,14 @@ impl Environment {
                 let options = ParseOptions {
                     resolver: crate::catalog::resolver(),
                     document_uri: Some(uri.clone().unwrap_or(place)),
+                    xinclude,
                     ..ParseOptions::default()
                 };
                 read_large(&path, &options)
             }
             (None, Some(content)) => {
-                let options = ParseOptions { resolver: crate::catalog::resolver(), ..ParseOptions::default() };
+                let options =
+                    ParseOptions { resolver: crate::catalog::resolver(), xinclude, ..ParseOptions::default() };
                 let options = ParseOptions { document_uri: uri.clone(), ..options };
                 let options = ParseOptions { base_uri: Some(base.to_owned()), ..options };
                 Document::parse_with(content.string_value().trim_start(), &options)
@@ -209,9 +212,6 @@ impl Environment {
     }
 
     fn source(&mut self, element: &Node, directory: &Path, base: &str) -> Result<(), String> {
-        if is(element, "xinclude", "true") {
-            return Err("XInclude is not supported".to_owned());
-        }
         let is_context = is(element, "role", ".");
         // Files that cannot be parsed may be part of the test.
         let (document, uri) = match self.document(element, directory, base) {

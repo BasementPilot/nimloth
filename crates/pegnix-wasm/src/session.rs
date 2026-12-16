@@ -226,6 +226,8 @@ impl Session {
             max_steps: options.count("maxSteps")?.unwrap_or(u64::MAX),
             resolver: resources.parse_options().resolver,
             skip_unknown_entities: options.flag("skipUnknownEntities")?.unwrap_or(false),
+            xinclude: options.flag("xinclude")?.unwrap_or(false),
+            xinclude_fixup: options.flag("xincludeFixup")?.unwrap_or(true),
             ..ParseOptions::default()
         })
     }
@@ -314,6 +316,8 @@ impl Session {
             resources.set_default_language(language)?;
         }
         resources.set_skip_unknown_entities(options.flag("skipUnknownEntities")?.unwrap_or(false));
+        resources.set_xinclude(options.flag("xinclude")?.unwrap_or(false));
+        resources.set_xinclude_fixup(options.flag("xincludeFixup")?.unwrap_or(true));
         for (uri, content) in options.map("collections")? {
             let uri = Some(uri.as_str()).filter(|uri| !uri.is_empty());
             resources.add_collection(uri, self.sequence(content)?.to_vec());

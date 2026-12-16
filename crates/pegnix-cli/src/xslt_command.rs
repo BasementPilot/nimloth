@@ -12,7 +12,7 @@ use pegnix::{
 
 use crate::Status;
 use crate::args::{Parsed, Spec, parse};
-use crate::input::{load, load_schema, options, warn_skipped, working_directory};
+use crate::input::{Inclusion, load, load_schema, options, warn_skipped, working_directory};
 use crate::xpath_command::{parse_steps, parse_version, report, set_language, trace};
 
 pub(crate) const HELP: &str = "\
@@ -43,6 +43,10 @@ OPTIONS:
                                  DTDs in files below the directory DIR
         --skip-entities          Leave out references to entities that are not
                                  known, with a warning, instead of giving up
+        --xinclude               Replace xi:include elements in documents with
+                                 what they refer to in the directory DIR
+        --no-fixup               With --xinclude, do not give included elements
+                                 the attributes xml:base and xml:lang
         --language TAG           The default language, such as fr-CA: for number
                                  words, months and so on (by default en)
         --html-version VERSION   Version of HTML for results where the stylesheet
@@ -77,6 +81,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--xinclude", aliases: &[], takes_value: false },
+    Spec { name: "--no-fixup", aliases: &[], takes_value: false },
     Spec { name: "--language", aliases: &[], takes_value: true },
     Spec { name: "--html-version", aliases: &[], takes_value: true },
     Spec { name: "--unescaped", aliases: &[], takes_value: false },
@@ -197,7 +203,12 @@ fn transform(
         None => u64::MAX,
     };
     let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
-    let parsing = options(given.last("--entities"), given.has("--skip-entities"), max_steps)?;
+    let parsing = options(
+        given.last("--entities"),
+        given.has("--skip-entities"),
+        Inclusion::chosen(|name| given.has(name)),
+        max_steps,
+    )?;
     let mut parameters = Vec::new();
     for text in given.all("--param") {
         let (name, value) = pair("--param", text)?;
@@ -210,6 +221,8 @@ fn transform(
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
     resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
+    resources.set_xinclude(parsing.xinclude);
+    resources.set_xinclude_fixup(parsing.xinclude_fixup);
     if let Some(language) = given.last("--language") {
         set_language(&mut resources, language).map_err(Failure::Usage)?;
     }
@@ -218,14 +231,14 @@ fn transform(
         .xml_version(version)
         .allow_unescaped_output(given.has("--unescaped"));
     let mut transformer = TransformFunction::new();
-    let modules = ParseOptions { line_numbers: true, ..parsing.clone() };
+    let modules = ParseOptions { line_numbers: true, xinclude: false, ..parsing.clone() };
     for path in given.all("--package") {
         let package = load(path, &modules)?.root();
         builder = builder.package(package.clone());
         transformer = transformer.package(package);
     }
     for path in given.all("--schema") {
-        let schema = load(path, &parsing)?.root();
+        let schema = load(path, &modules)?.root();
         builder = builder.schema(&schema);
         transformer = transformer.schema(&schema);
     }

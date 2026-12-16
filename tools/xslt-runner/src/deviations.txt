@@ -122,3 +122,6 @@ error-0600a
 
 = XSLT 3.0 [ERR XTSE0085]: the code for a reserved namespace in extension-element-prefixes; XTSE0800 is that of XSLT 2.0.
 extension-functions-0105
+
+= The expected result has the base URI that Xerces gives, as a comment in the test says. With XInclude 1.1 §4.7.5, `xml:base` of an included element is replaced by its absolute base URI.
+base-uri-052

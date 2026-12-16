@@ -53,6 +53,66 @@ fn decode_declared(bytes: &[u8]) -> Result<String> {
     }
 }
 
+/// Why a text resource cannot be decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undecodable {
+    /// The bytes are no text in this encoding.
+    Invalid(String),
+    /// There is no support for this encoding.
+    Unsupported(String),
+}
+
+impl std::fmt::Display for Undecodable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(name) => write!(f, "the resource is not valid {name}"),
+            Self::Unsupported(name) => write!(f, "unsupported encoding {name}"),
+        }
+    }
+}
+
+impl std::error::Error for Undecodable {}
+
+/// Decodes a text that is no XML: with `encoding` if given, otherwise by its
+/// byte order mark, and as UTF-8 without one. The result has no mark, and
+/// comes with the name of the encoding. All characters are possible, also
+/// those that XML does not permit.
+///
+/// # Errors
+///
+/// The encoding is not supported, or the bytes do not conform to it.
+pub fn decode_text(bytes: &[u8], encoding: Option<&str>) -> std::result::Result<(String, String), Undecodable> {
+    let requested = encoding.map(|e| e.trim().to_ascii_uppercase().replace('_', "-"));
+    let utf16 = requested.as_deref().is_none_or(|e| e.starts_with("UTF-16"));
+    let utf8 = requested.as_deref().is_none_or(|e| matches!(e, "UTF-8" | "UTF8"));
+    let (bytes, name) = match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] if utf8 => (rest, "UTF-8".to_owned()),
+        [0xFF, 0xFE, rest @ ..] if utf16 => (rest, "UTF-16LE".to_owned()),
+        [0xFE, 0xFF, rest @ ..] if utf16 => (rest, "UTF-16BE".to_owned()),
+        _ => (bytes, requested.unwrap_or_else(|| "UTF-8".to_owned())),
+    };
+    let invalid = |name: &str| Undecodable::Invalid(name.to_owned());
+    let text = match name.as_str() {
+        "UTF-8" | "UTF8" => String::from_utf8(bytes.to_vec()).map_err(|_| invalid("UTF-8"))?,
+        "UTF-16" | "UTF-16BE" | "UTF-16LE" => {
+            utf16_text(bytes, !name.ends_with("LE")).ok_or_else(|| invalid("UTF-16"))?
+        }
+        "UTF-32" | "UTF-32BE" | "UTF-32LE" => {
+            let (bytes, big_endian) = match bytes {
+                [0x00, 0x00, 0xFE, 0xFF, rest @ ..] if name != "UTF-32LE" => (rest, true),
+                [0xFF, 0xFE, 0x00, 0x00, rest @ ..] if name != "UTF-32BE" => (rest, false),
+                _ => (bytes, name != "UTF-32LE"),
+            };
+            decode_utf32(bytes, big_endian).map_err(|_| invalid("UTF-32"))?
+        }
+        other => match decode_legacy(other, bytes) {
+            Some(text) => text.map_err(|_| invalid(other))?,
+            None => return Err(Undecodable::Unsupported(name)),
+        },
+    };
+    Ok((text, name))
+}
+
 fn utf32(bytes: &[u8], big_endian: bool) -> Result<String> {
     decode_utf32(bytes, big_endian).map_err(|i| malformed(format!("invalid UTF-32 at byte offset {i}")))
 }
@@ -63,13 +123,17 @@ fn utf8(bytes: &[u8]) -> Result<String> {
 }
 
 fn utf16(bytes: &[u8], big_endian: bool) -> Result<String> {
+    utf16_text(bytes, big_endian).ok_or_else(|| malformed("invalid or truncated UTF-16 input"))
+}
+
+fn utf16_text(bytes: &[u8], big_endian: bool) -> Option<String> {
     if bytes.len() % 2 != 0 {
-        return Err(malformed("truncated UTF-16 input"));
+        return None;
     }
     let units = bytes
         .chunks_exact(2)
         .map(|c| if big_endian { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) });
-    char::decode_utf16(units).collect::<Result<String, _>>().map_err(|_| malformed("invalid UTF-16 surrogate sequence"))
+    char::decode_utf16(units).collect::<std::result::Result<String, _>>().ok()
 }
 
 /// Reads the encoding pseudo-attribute of an ASCII-compatible XML

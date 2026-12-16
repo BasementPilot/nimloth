@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use pegnix::xquery::{Execution, ModuleFunction, Query};
 use pegnix::xslt::TransformFunction;
-use pegnix::{AtomicValue, Error, EvaluationLimits, Item, PegnixCode, QName, Sequence, XmlVersion};
+use pegnix::{AtomicValue, Error, EvaluationLimits, Item, ParseOptions, PegnixCode, QName, Sequence, XmlVersion};
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options, read, warn_skipped, working_directory};
+use crate::input::{Inclusion, load, load_schema, options, read, warn_skipped, working_directory};
 use crate::xpath_command::{parse_steps, parse_version, report, set_language, trace};
 use crate::xslt_command::{Failure, Given, pair, write};
 
@@ -43,6 +43,10 @@ OPTIONS:
                                  DTDs in files below the directory DIR
         --skip-entities          Leave out references to entities that are not
                                  known, with a warning, instead of giving up
+        --xinclude               Replace xi:include elements in documents with
+                                 what they refer to in the directory DIR
+        --no-fixup               With --xinclude, do not give included elements
+                                 the attributes xml:base and xml:lang
         --language TAG           The default language, such as fr-CA: for number
                                  words, months and so on (by default en)
         --max-steps N            Give up if reading a document, compiling or
@@ -70,6 +74,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--xinclude", aliases: &[], takes_value: false },
+    Spec { name: "--no-fixup", aliases: &[], takes_value: false },
     Spec { name: "--language", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--xml-version", aliases: &[], takes_value: true },
@@ -89,7 +95,14 @@ fn query(
         None => u64::MAX,
     };
     let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
-    let parsing = options(given.last("--entities"), given.has("--skip-entities"), max_steps)?;
+    let parsing = options(
+        given.last("--entities"),
+        given.has("--skip-entities"),
+        Inclusion::chosen(|name| given.has(name)),
+        max_steps,
+    )?;
+    // Only documents include others.
+    let modules = ParseOptions { xinclude: false, ..parsing.clone() };
     let mut variables: Vec<(QName, Sequence)> = Vec::new();
     for text in given.all("--var") {
         let (name, value) = pair("--var", text)?;
@@ -103,6 +116,8 @@ fn query(
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
     resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
+    resources.set_xinclude(parsing.xinclude);
+    resources.set_xinclude_fixup(parsing.xinclude_fixup);
     if let Some(language) = given.last("--language") {
         set_language(&mut resources, language).map_err(Failure::Usage)?;
     }
@@ -134,11 +149,11 @@ fn query(
         builder = builder.module(namespace, options.document_uri.as_deref(), &pegnix::xquery::decode(&bytes, version)?);
     }
     for path in given.all("--schema") {
-        builder = builder.schema(&load(path, &parsing)?.root());
+        builder = builder.schema(&load(path, &modules)?.root());
     }
     let mut transformer = TransformFunction::new();
     for path in given.all("--schema") {
-        transformer = transformer.schema(&load(path, &parsing)?.root());
+        transformer = transformer.schema(&load(path, &modules)?.root());
     }
     resources.set_transformer(Some(Arc::new(transformer)));
     resources.set_module_loader(Some(Arc::new(ModuleFunction::of(builder.clone()))));

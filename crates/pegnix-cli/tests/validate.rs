@@ -250,3 +250,39 @@ fn external_entities() {
     assert_ne!(files.run("validate -s s.xsd e.xml", "").0, 0);
     assert_eq!(files.run("validate -s s.xsd --entities parts e.xml", "").1, "e.xml: valid\n");
 }
+
+#[test]
+fn inclusions() {
+    let files = Files::new("cli-xinclude");
+    let parts = files.0.join("parts");
+    std::fs::create_dir_all(&parts).unwrap();
+    std::fs::write(parts.join("n.xml"), "<n>7</n>").unwrap();
+    std::fs::write(files.0.join("secret.txt"), "secret").unwrap();
+    let xi = |attributes: &str, fallback: &str| {
+        format!("<r xmlns:xi='http://www.w3.org/2001/XInclude'><xi:include {attributes}>{fallback}</xi:include></r>")
+    };
+    std::fs::write(files.0.join("i.xml"), xi("href='parts/n.xml'", "")).unwrap();
+    // Only on request.
+    assert_eq!(files.run("xpath --entities parts count(//n) i.xml", "").1.trim(), "0");
+    for (arguments, expected) in [
+        ("xpath --entities parts --xinclude count(//n) i.xml", "1"),
+        ("xpath --entities parts --xinclude string(doc('i.xml')) i.xml", "7"),
+        ("xquery --entities parts --xinclude -q doc('i.xml')//n/text()", "7"),
+        ("xquery --entities parts --xinclude -q //n/text() i.xml", "7"),
+        ("validate -s s.xsd --entities parts --xinclude --no-fixup --lax i.xml", "i.xml: valid"),
+    ] {
+        let (status, out, error) = files.run(arguments, "");
+        let out = out.trim_start_matches("<?xml version=\"1.0\" encoding=\"UTF-8\"?>").trim();
+        assert_eq!((status, out, error.as_str()), (0, expected, ""), "{arguments}");
+    }
+    // Only from the directory.
+    let outside = xi("href='parts/../secret.txt' parse='text'", "");
+    let (status, _, error) = files.run("xpath --entities parts --xinclude string(/) -", &outside);
+    assert!(status != 0 && error.contains("PGNX0004") && !error.contains("secret,"), "{error}");
+    let fallback = xi("href='secret.txt' parse='text'", "<xi:fallback>none</xi:fallback>");
+    assert_eq!(files.run("xpath --entities parts --xinclude string(/) -", &fallback).1.trim(), "none");
+    let (status, _, error) = files.run("xpath --entities parts --xinclude string(/) -", &xi("", ""));
+    assert!(status != 0 && error.contains("PGNX0009"), "{error}");
+    let (status, _, error) = files.run("xpath --xinclude 1", "");
+    assert!(status != 0 && error.contains("--entities"), "{error}");
+}

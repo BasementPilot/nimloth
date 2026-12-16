@@ -101,6 +101,8 @@ pub enum PegnixCode {
     InvalidDocument,
     /// `PGNX0008`: the host application cancelled the operation.
     Cancelled,
+    /// `PGNX0009`: the inclusions of a document (XInclude) are wrong.
+    InvalidInclusion,
 }
 
 impl PegnixCode {
@@ -115,6 +117,7 @@ impl PegnixCode {
             PegnixCode::InvalidSchema => "PGNX0006",
             PegnixCode::InvalidDocument => "PGNX0007",
             PegnixCode::Cancelled => "PGNX0008",
+            PegnixCode::InvalidInclusion => "PGNX0009",
         }
     }
 
@@ -122,7 +125,10 @@ impl PegnixCode {
         match self {
             PegnixCode::LimitExceeded | PegnixCode::Cancelled => ErrorCategory::Limit,
             PegnixCode::Unsupported => ErrorCategory::Unsupported,
-            PegnixCode::MalformedXml | PegnixCode::InvalidSchema | PegnixCode::InvalidDocument => ErrorCategory::Input,
+            PegnixCode::MalformedXml
+            | PegnixCode::InvalidSchema
+            | PegnixCode::InvalidDocument
+            | PegnixCode::InvalidInclusion => ErrorCategory::Input,
             PegnixCode::Resource | PegnixCode::InvalidArgument => ErrorCategory::Dynamic,
         }
     }

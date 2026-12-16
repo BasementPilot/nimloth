@@ -12,7 +12,8 @@
 //! attribute-value normalization; full well-formedness checking; document
 //! type declarations with general and parameter entities, conditional
 //! sections and attribute defaults; XML 1.0 and 1.1. [`validate_document`]
-//! also checks a document against its document type definition.
+//! also checks a document against its document type definition. On request,
+//! documents include others (XInclude 1.1).
 //!
 //! Security: external entities and external DTD subsets are only read through
 //! a [`ResourceResolver`] that the host supplies, entity expansion is bounded
@@ -30,9 +31,11 @@ mod parser;
 mod resolver;
 mod serialize;
 mod sink;
+mod xinclude;
 
 use pegnix_xdm::{Document, Result, WorkBudget};
 
+pub use decode::{Undecodable, decode_text};
 pub use dtd::{DtdValidation, validate_document, validate_document_within};
 pub use encodings::{decode_legacy, decode_utf32};
 pub use options::ParseOptions;
@@ -93,5 +96,10 @@ fn read(
     let (text, version) = decode::prepare(text, None)?;
     let mut sink = sink::TreeSink::new(options);
     let violations = parser::parse(&text, version, options, &mut sink, budget, max_violations)?;
-    Ok((sink.finish()?, violations))
+    let document = sink.finish()?;
+    let document = match options.xinclude {
+        true => xinclude::include(document, version, options, budget)?,
+        false => document,
+    };
+    Ok((document, violations))
 }

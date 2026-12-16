@@ -160,6 +160,21 @@ fn unknown_entities() {
 }
 
 #[test]
+fn inclusions() {
+    let files = Files::new("xslt-xinclude");
+    let include = "<xi:include href='n.xml' xmlns:xi='http://www.w3.org/2001/XInclude'/>";
+    std::fs::write(files.0.join("n.xml"), "<n>7</n>").unwrap();
+    std::fs::write(files.0.join("i.xml"), format!("<r>{include}</r>")).unwrap();
+    let body = format!(
+        "<xsl:template match='/'>{{.}}{{doc('i.xml')}}{{document('i.xml')}}<xsl:variable name='v'>{include}</xsl:variable>{{count($v//*:include)}}</xsl:template>"
+    );
+    std::fs::write(files.0.join("i.xsl"), sheet(&body)).unwrap();
+    // The stylesheet itself includes nothing.
+    files.gives("xslt --entities . --xinclude i.xsl i.xml", "7771");
+    files.gives("xslt --entities . i.xsl i.xml", "1");
+}
+
+#[test]
 fn choices_of_the_host() {
     let files = Files::new("xslt-choices");
     let raw = "<xsl:output method='html'/><xsl:template match='/'><html><xsl:text disable-output-escaping='yes'>&lt;</xsl:text>\

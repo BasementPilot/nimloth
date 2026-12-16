@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
 use pegnix_xdm::{Document, Error, Item, Result, Sequence, WorkBudget, XmlVersion};
-use pegnix_xml::{ParseOptions, ResourceResolver, decode_legacy, decode_utf32};
+use pegnix_xml::{ParseOptions, ResourceResolver};
 
 use crate::builtins::resources::must_pass;
 use crate::context::FunctionContext;
@@ -28,6 +28,8 @@ pub struct Resources {
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
     skip_unknown_entities: bool,
+    xinclude: bool,
+    without_xinclude_fixup: bool,
     default_language: Option<Box<str>>,
     transformer: Option<Arc<dyn Transformer>>,
     module_loader: Option<Arc<dyn ModuleLoader>>,
@@ -162,6 +164,26 @@ impl Resources {
         }
     }
 
+    /// Whether `xi:include` elements in the documents that `fn:doc`,
+    /// `fn:document` and `fn:collection` read are replaced by what they refer to
+    /// (see [`ParseOptions::xinclude`]). That comes from the resolver for
+    /// entities. Stylesheets, schemas, modules and what `fn:parse-xml` parses
+    /// stay as they are.
+    pub fn set_xinclude(&mut self, include: bool) {
+        self.xinclude = include;
+    }
+
+    /// Whether elements that were included get `xml:base` and `xml:lang` (see
+    /// [`ParseOptions::xinclude_fixup`]), as they do by default.
+    pub fn set_xinclude_fixup(&mut self, fixup: bool) {
+        self.without_xinclude_fixup = !fixup;
+    }
+
+    /// The options for the documents that expressions ask for.
+    pub fn source_options(&self) -> ParseOptions {
+        ParseOptions { xinclude: self.xinclude, xinclude_fixup: !self.without_xinclude_fixup, ..self.parse_options() }
+    }
+
     /// Sets the environment variables visible to
     /// `fn:environment-variable` (none by default).
     pub fn set_environment_variables(&mut self, variables: Vec<(String, String)>) {
@@ -221,7 +243,7 @@ impl Resources {
             let parsed = std::fs::read(format!("{dir}{name}"))
                 .map_err(|e| Error::new("FODC0002", format!("cannot read {name}: {e}")))
                 .and_then(|bytes| {
-                    let options = ParseOptions { document_uri: Some(file_uri), ..self.parse_options() };
+                    let options = ParseOptions { document_uri: Some(file_uri), ..self.source_options() };
                     pegnix_xml::parse_document_within(&bytes, &options, budget).map_err(|e| match must_pass(&e) {
                         true => e,
                         false => Error::new("FODC0002", format!("cannot parse {name}: {}", e.message())),
@@ -260,7 +282,7 @@ impl Resources {
 
 /// Decodes a text resource (F&O 3.1 §14.6.5): `encoding` is used if given;
 /// otherwise a byte order mark, then UTF-8. Supported encodings are UTF-8,
-/// UTF-16, UTF-32 and those of [`decode_legacy`]. Undecodable octets raise
+/// UTF-16, UTF-32 and those of [`decode_legacy`](pegnix_xml::decode_legacy). Undecodable octets raise
 /// `FOUT1190`, or `FOUT1200` when the encoding had to be assumed;
 /// characters that `version` of XML does not permit raise `FOUT1190`.
 ///
@@ -281,43 +303,8 @@ pub fn decode_text(bytes: &[u8], encoding: Option<&str>, version: XmlVersion) ->
 /// The same with all characters, as JSON can have more of them than XML.
 pub(crate) fn decode_any(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
     let code = if encoding.is_some() { "FOUT1190" } else { "FOUT1200" };
-    let bad = |m: &str| Error::new(code, m.to_owned());
-    let requested = encoding.map(|e| e.trim().to_ascii_uppercase());
-    let utf16 = requested.as_deref().is_none_or(|e| e.starts_with("UTF-16"));
-    let utf8 = requested.as_deref().is_none_or(|e| matches!(e, "UTF-8" | "UTF8"));
-    let (bytes, encoding) = match bytes {
-        [0xEF, 0xBB, 0xBF, rest @ ..] if utf8 => (rest, "UTF-8".to_owned()),
-        [0xFF, 0xFE, rest @ ..] if utf16 => (rest, "UTF-16LE".to_owned()),
-        [0xFE, 0xFF, rest @ ..] if utf16 => (rest, "UTF-16BE".to_owned()),
-        _ => (bytes, requested.unwrap_or_else(|| "UTF-8".to_owned())),
-    };
-    let text = match encoding.replace('_', "-").as_str() {
-        "UTF-8" | "UTF8" => String::from_utf8(bytes.to_vec()).map_err(|_| bad("the resource is not valid UTF-8"))?,
-        "UTF-16" | "UTF-16BE" | "UTF-16LE" => {
-            if bytes.len() % 2 != 0 {
-                return Err(bad("the resource is not valid UTF-16"));
-            }
-            let little = encoding.ends_with("LE");
-            let units: Vec<u16> = bytes
-                .chunks(2)
-                .map(|c| if little { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
-                .collect();
-            String::from_utf16(&units).map_err(|_| bad("the resource is not valid UTF-16"))?
-        }
-        name @ ("UTF-32" | "UTF-32BE" | "UTF-32LE") => {
-            let (bytes, big_endian) = match bytes {
-                [0x00, 0x00, 0xFE, 0xFF, rest @ ..] if name != "UTF-32LE" => (rest, true),
-                [0xFF, 0xFE, 0x00, 0x00, rest @ ..] if name != "UTF-32BE" => (rest, false),
-                _ => (bytes, name != "UTF-32LE"),
-            };
-            decode_utf32(bytes, big_endian).map_err(|_| bad("the resource is not valid UTF-32"))?
-        }
-        other => match decode_legacy(other, bytes) {
-            Some(text) => text.map_err(|_| bad(&format!("the resource is not valid {other}")))?,
-            None => return Err(bad(&format!("unsupported encoding {other}"))),
-        },
-    };
-    Ok(text)
+    let decoded = pegnix_xml::decode_text(bytes, encoding);
+    decoded.map(|(text, _)| text).map_err(|e| Error::new(code, e.to_string()))
 }
 
 #[cfg(test)]

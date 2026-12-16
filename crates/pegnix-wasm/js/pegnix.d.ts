@@ -201,6 +201,17 @@ export interface ParseOptions {
    * know that something is missing, but `Node.skippedEntities` tells it.
    */
   skipUnknownEntities?: boolean;
+  /**
+   * Whether `xi:include` elements are replaced by the documents, parts of
+   * documents and texts that they refer to (XInclude 1.1). These are `files` of
+   * `resources`, which need the option `entities`.
+   */
+  xinclude?: boolean;
+  /**
+   * Whether included elements get `xml:base` and `xml:lang` where these would
+   * otherwise mean something else (true by default). Schemas may not know them.
+   */
+  xincludeFixup?: boolean;
   maxSteps?: number;
 }
 
@@ -227,6 +238,10 @@ export interface ResourceOptions {
   defaultLanguage?: string;
   /** The option of `parse` for the documents that programs read. */
   skipUnknownEntities?: boolean;
+  /** The option of `parse` for the documents that programs read. */
+  xinclude?: boolean;
+  /** The option of `parse` for the documents that programs read. */
+  xincludeFixup?: boolean;
 }
 
 export class Resources implements Held {

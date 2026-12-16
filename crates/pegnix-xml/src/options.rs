@@ -45,6 +45,21 @@ pub struct ParseOptions {
     /// says which ones it lacks. Where a declaration is required, its absence
     /// stays an error.
     pub skip_unknown_entities: bool,
+    /// Whether `xi:include` elements are replaced by what they refer to
+    /// (XInclude 1.1), which `resolver` loads: other documents, parts of them
+    /// that `element()` pointers and IDs identify, and texts. A document
+    /// whose inclusions are wrong is the error `pgnx:PGNX0009`, and one that
+    /// lacks a resource without having a fallback `pgnx:PGNX0004`. The limits
+    /// for entities apply to inclusions, too. Where a document is checked
+    /// against its DTD, that happens before; events are those of the document
+    /// itself. The default is to leave the elements as they are.
+    pub xinclude: bool,
+    /// Whether elements that XInclude puts elsewhere get the attributes
+    /// `xml:base` and `xml:lang`, where they would otherwise mean something
+    /// else. That is so by default. Without it, [`base_uri`](pegnix_xdm::Node::base_uri)
+    /// gives the same, but the document can be valid against a schema that does
+    /// not know these attributes.
+    pub xinclude_fixup: bool,
 }
 
 impl Default for ParseOptions {
@@ -61,6 +76,8 @@ impl Default for ParseOptions {
             cancellation: None,
             line_numbers: false,
             skip_unknown_entities: false,
+            xinclude: false,
+            xinclude_fixup: true,
         }
     }
 }
@@ -84,6 +101,8 @@ impl fmt::Debug for ParseOptions {
             .field("resolver", &self.resolver.is_some())
             .field("max_steps", &self.max_steps)
             .field("skip_unknown_entities", &self.skip_unknown_entities)
+            .field("xinclude", &self.xinclude)
+            .field("xinclude_fixup", &self.xinclude_fixup)
             .finish()
     }
 }

@@ -75,7 +75,7 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
         d
     } else {
         let bytes = resources.bytes(&absolute).ok_or_else(not_found)?.map_err(|e| Error::new("FODC0002", e))?;
-        let options = ParseOptions { document_uri: Some(absolute.clone()), ..resources.parse_options() };
+        let options = ParseOptions { document_uri: Some(absolute.clone()), ..resources.source_options() };
         let document = pegnix_xml::parse_document_within(&bytes, &options, ctx.budget()).map_err(|e| {
             if must_pass(&e) {
                 e

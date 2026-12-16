@@ -280,6 +280,24 @@ export const tests = {
     equal([result.valid, result.document.text], [true, "from outside"]);
   },
 
+  "inclusions"({ pegnix }) {
+    const XI = `xmlns:xi="http://www.w3.org/2001/XInclude"`;
+    const xml = `<a ${XI}><xi:include href="b.xml" xpointer="i"/><xi:include href="t" parse="text"><xi:fallback>-</xi:fallback></xi:include></a>`;
+    const uri = "http://e/a.xml";
+    const files = { [uri]: xml, "http://e/b.xml": `<b><c xml:id="i">1</c></b>`, "http://e/t": "2" };
+    equal(pegnix.parse(xml, { uri, xinclude: true, resources: { files, entities: true } }).text, "12");
+    equal(pegnix.parse(xml, { uri, resources: { files, entities: true } }).text, "-");
+    equal(pegnix.xpath(`string(doc("${uri}"))`, { resources: { files, entities: true, xinclude: true } }), ["12"]);
+    equal(pegnix.xpath(`string(doc("${uri}"))`, { resources: { files, entities: true } }), ["-"]);
+    fails("PGNX0004", () => pegnix.parse(xml, { uri, xinclude: true, resources: { files } }));
+    const base = (options) => {
+      const c = pegnix.parse(xml, { uri, xinclude: true, resources: { files, entities: true }, ...options }).xpath("//c")[0];
+      return [c.attribute("base", "http://www.w3.org/XML/1998/namespace"), c.baseUri];
+    };
+    equal([base(), base({ xincludeFixup: false })], [["http://e/b.xml", "http://e/b.xml"], [null, "http://e/b.xml"]]);
+    fails("PGNX0009", () => pegnix.parse(`<xi:include ${XI}/>`, { xinclude: true }));
+  },
+
   "document type definitions"({ pegnix }) {
     const dtd = "<!DOCTYPE a [<!ELEMENT a (b+)><!ELEMENT b EMPTY>]>";
     equal(pegnix.validateDtd(`${dtd}<a><b/></a>`).valid, true);

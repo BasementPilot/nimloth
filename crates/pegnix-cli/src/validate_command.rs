@@ -6,7 +6,7 @@ use pegnix::{Document, ParseOptions, Result, RootMode, ValidationOptions};
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options as parse_options, read, warn_skipped, working_directory};
+use crate::input::{Inclusion, load, load_schema, options as parse_options, read, warn_skipped, working_directory};
 
 pub(crate) const HELP: &str = "\
 Validate documents against an XML Schema (XSD 1.1), or against their DTD.
@@ -32,6 +32,12 @@ OPTIONS:
                           and DTDs in files below the directory DIR
         --skip-entities   Leave out references to entities that are not known,
                           with a warning, instead of giving up. Not with --dtd
+        --xinclude        Replace xi:include elements in documents with what
+                          they refer to in the directory DIR, after the check
+                          with --dtd and before the one against a schema
+        --no-fixup        With --xinclude, do not give included elements the
+                          attributes xml:base and xml:lang, which the schema
+                          may not know
         --lax             Accept document elements that the schema does
                           not declare, and validate what it does declare
         --max-errors N    Stop after N violations per document (default 100)
@@ -54,6 +60,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
     Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--xinclude", aliases: &[], takes_value: false },
+    Spec { name: "--no-fixup", aliases: &[], takes_value: false },
     Spec { name: "--max-errors", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--use-locations", aliases: &[], takes_value: false },
@@ -130,10 +138,12 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     }
     // With locations, every document has a schema of its own.
     let shared =
-        parse_options(entities, flag("--skip-entities"), options.max_steps).and_then(|p| match use_locations || dtd {
-            true if dtd => Ok((None, p)),
-            true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
-            false => Ok((Some(load_schema(schemas.iter().copied(), None, &p)?), p)),
+        parse_options(entities, flag("--skip-entities"), Inclusion::chosen(flag), options.max_steps).and_then(|p| {
+            match use_locations || dtd {
+                true if dtd => Ok((None, p)),
+                true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
+                false => Ok((Some(load_schema(schemas.iter().copied(), None, &p)?), p)),
+            }
         });
     let (shared, parsing) = match shared {
         Ok(s) => s,
