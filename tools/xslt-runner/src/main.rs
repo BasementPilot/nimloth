@@ -258,6 +258,7 @@ impl Runner<'_> {
         let mut transformation = Transformation::new(&stylesheet)
             .resources(Arc::new(environment.resources()))
             .limits(limits)
+            .assertions(choices.assertions)
             .global_context_item(environment.item.clone());
         if choices.html_4 {
             transformation = transformation.default_html_version("4.01");

@@ -23,6 +23,22 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - XML Schema: a content model near the end of the step limit could be checked with fewer steps than it
   needs. Now the limit is the error.
 
+### Changed (assertions of stylesheets)
+
+- `xsl:assert` is ignored unless the host asks for it, as XSLT 3.0 §23.2 demands:
+  `Transformation::assertions(true)`, `--assertions` in the command line (in place of
+  `--no-assertions`), `assertions: true` in JavaScript. `fn:transform` already did so.
+
+### Added (rules of XSLT 3.0 and XQuery 3.1)
+
+- Tables with examples for the rules that say "must": `tests/rules.rs` of `pegnix-xslt` and
+  `pegnix-xquery`.
+
+### Fixed (rules of XSLT 3.0)
+
+- Two `xsl:on-empty` in one sequence constructor are an error (`XTSE0010`), and so are tunnel
+  parameters for `xsl:next-iteration` and `xsl:evaluate` (`XTSE0020`).
+
 ### Fixed (error codes of the specifications)
 - Serialization: `doctype-system` with both kinds of quotation marks and `doctype-public` with
   characters that public identifiers cannot have are the error `SEPM0016`; they gave text that

@@ -41,14 +41,15 @@ impl Compiler<'_, '_> {
                         }
                         Some(name @ ("on-empty" | "on-non-empty")) => {
                             check(child)?;
+                            if ended {
+                                return Err(child.error("XTSE0010", "is not permitted after xsl:on-empty"));
+                            }
                             conditional = true;
                             unit.tail = false;
                             let content = self.content(child, unit, "XTSE3185")?;
                             if name == "on-empty" {
                                 ended = true;
                                 parts.push(Conditional::OnEmpty(content));
-                            } else if ended {
-                                return Err(child.error("XTSE0010", "is not permitted after xsl:on-empty"));
                             } else {
                                 parts.push(Conditional::OnNonEmpty(content));
                             }
@@ -185,8 +186,12 @@ impl Compiler<'_, '_> {
             if out.iter().any(|p| p.name == name) {
                 return Err(child.error("XTSE0670", format!("${} is given twice", name.lexical())));
             }
+            let tunnel = child.flag("tunnel") == Some(true);
+            if tunnel && matches!(elem.xsl(), Some("next-iteration" | "evaluate")) {
+                return Err(child.error("XTSE0020", "only templates have tunnel parameters"));
+            }
             let value = self.value(child, unit, "XTTE0590")?;
-            out.push(WithParam { name, value, tunnel: child.flag("tunnel") == Some(true) });
+            out.push(WithParam { name, value, tunnel });
         }
         Ok(out)
     }

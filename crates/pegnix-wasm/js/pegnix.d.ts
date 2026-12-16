@@ -406,7 +406,7 @@ export interface TransformOptions extends RunOptions {
   htmlVersion?: string;
   /** Whether results are documents. By default the stylesheet says it. */
   buildTree?: boolean;
-  /** Whether `xsl:assert` counts; true by default. */
+  /** Whether `xsl:assert` counts; false by default. */
   assertions?: boolean;
   /** Whether `xsl:evaluate` is allowed; true by default. */
   allowEvaluate?: boolean;

@@ -249,13 +249,13 @@ fn messages() {
     let sheet = common::compile("<xsl:template match='/'><xsl:message>a<b/></xsl:message><xsl:message select='1' error-code='f:c'/><xsl:assert test='0' select='2'/></xsl:template>").unwrap();
     let source = common::document("in.xml", "<r/>");
     let new = || pegnix_xslt::Transformation::new(&sheet).source(source.root());
-    let outcome = new().run();
+    let outcome = new().assertions(true).run();
     assert_eq!(outcome.messages().len(), 3);
     assert_eq!(outcome.messages()[0].content().string_value(), "a");
     assert_eq!(outcome.messages()[1].code().unwrap().local_name(), "c");
     assert!(outcome.messages()[2].is_terminating() && !outcome.messages()[1].is_terminating());
     assert!(outcome.result().unwrap_err().is("XTMM9001"));
-    assert!(new().assertions(false).run().into_result().is_ok());
+    assert!(new().run().into_result().is_ok());
     refuses("<xsl:message terminate='yes'/>", "<r/>", "XTMM9000");
     refuses("<xsl:message terminate='{1+2}'/>", "<r/>", "XTDE0030");
 }

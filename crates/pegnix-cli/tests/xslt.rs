@@ -113,11 +113,11 @@ fn writing_files() {
 #[test]
 fn messages_and_errors() {
     let files = Files::new("xslt-messages");
-    let (status, output, error) = files.run("xslt says.xsl in.xml");
+    let (status, output, error) = files.run("xslt --assertions says.xsl in.xml");
     assert_eq!((status, output.as_str()), (1, ""));
     assert!(error.contains("message: hel<b/>lo\n") && error.contains("trace: l: (1)\n"), "{error}");
     assert!(error.contains("error: [XTMM9001]"), "{error}");
-    assert_eq!(files.run("xslt --no-assertions says.xsl in.xml").0, 0);
+    assert_eq!(files.run("xslt says.xsl in.xml").0, 0);
     let (status, _, error) = files.run("xslt bad.xsl in.xml");
     assert!(status == 1 && error.contains("[XTSE0010]") && error.contains("line 2 of file:"), "{error}");
     let (status, _, error) = files.run("xslt --max-steps 10000 loop.xsl in.xml");

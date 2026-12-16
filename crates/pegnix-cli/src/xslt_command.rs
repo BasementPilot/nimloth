@@ -57,7 +57,7 @@ OPTIONS:
                                  is written as it is, so that the result may not
                                  be well-formed. Without this option the
                                  attribute is ignored, with a warning
-        --no-assertions          Ignore xsl:assert
+        --assertions             Check xsl:assert, which is ignored otherwise
         --max-steps N            Give up if reading a document, compiling or
                                  transforming takes more than N steps (by
                                  default there is no limit)
@@ -91,7 +91,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--unescaped", aliases: &[], takes_value: false },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--xml-version", aliases: &[], takes_value: true },
-    Spec { name: "--no-assertions", aliases: &[], takes_value: false },
+    Spec { name: "--assertions", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
 
@@ -263,7 +263,7 @@ fn transform(
         .limits(limits)
         .resources(resources)
         .trace(trace)
-        .assertions(!given.has("--no-assertions"));
+        .assertions(given.has("--assertions"));
     for (name, value) in parameters {
         run = run.parameter(name, value);
     }

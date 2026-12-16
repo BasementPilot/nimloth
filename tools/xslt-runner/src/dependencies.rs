@@ -97,7 +97,7 @@ fn satisfied(node: &Node, streaming: bool) -> Result<bool, String> {
         "maximum_number_of_decimal_digits" => true,
         "default_output_encoding" => value.eq_ignore_ascii_case("UTF-8"),
         "unparsed_text_encoding" => matches!(value.to_ascii_lowercase().as_str(), "utf-8" | "iso-8859-1"),
-        "detect_accumulator_cycles" | "enable_assertions" | "recognize_id_as_uri_fragment" => true,
+        "detect_accumulator_cycles" | "recognize_id_as_uri_fragment" => true,
         "ignore_doc_failure" => false,
         "additional_normalization_form" => {
             value.split_whitespace().all(|v| matches!(v, "support" | "NFD" | "NFKC" | "NFKD"))
@@ -122,6 +122,8 @@ pub struct Choices {
     pub html_4: bool,
     /// Strings have the characters of XML 1.1.
     pub xml_11: bool,
+    /// `xsl:assert` is checked.
+    pub assertions: bool,
 }
 
 /// Whether the host has the choice about a dependency.
@@ -132,6 +134,7 @@ fn is_choice(dependency: &Node) -> bool {
         "feature" => value == "disabling_output_escaping" || value == "XML_1.1" && is_wanted(dependency),
         "package_version_resolution" => matches!(value.as_str(), "highest_version" | "lowest_version"),
         "default_html_version" => matches!(value.as_str(), "4" | "5"),
+        "enable_assertions" => true,
         _ => false,
     }
 }
@@ -142,6 +145,9 @@ impl Choices {
         let Some(dependencies) = child(node, "dependencies") else { return };
         for dependency in elements(&dependencies).filter(is_choice) {
             let wanted = is_wanted(&dependency);
+            if local_name(&dependency) == "enable_assertions" {
+                self.assertions = wanted;
+            }
             match attr(&dependency, "value").as_deref() {
                 Some("disabling_output_escaping") => self.unescaped_output = wanted,
                 Some("XML_1.1") => self.xml_11 = true,

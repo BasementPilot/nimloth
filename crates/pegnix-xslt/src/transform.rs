@@ -330,7 +330,7 @@ impl std::fmt::Debug for Transformation<'_> {
 
 impl<'s> Transformation<'s> {
     /// A transformation with the default settings: no resources, no limits,
-    /// assertions enabled.
+    /// and `xsl:assert` is ignored.
     pub fn new(stylesheet: &'s Stylesheet) -> Self {
         Self {
             stylesheet,
@@ -348,7 +348,7 @@ impl<'s> Transformation<'s> {
             output_change: None,
             html_version: None,
             evaluate_enabled: true,
-            assertions: true,
+            assertions: false,
             max_stack_bytes: PROGRAM_STACK,
         }
     }
@@ -521,7 +521,7 @@ impl<'s> Transformation<'s> {
         self
     }
 
-    /// Whether `xsl:assert` is executed (the default).
+    /// Whether `xsl:assert` is executed. By default it is not (§23.2).
     #[must_use]
     pub fn assertions(mut self, enabled: bool) -> Self {
         self.assertions = enabled;
