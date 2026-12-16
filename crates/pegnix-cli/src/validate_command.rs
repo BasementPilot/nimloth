@@ -6,7 +6,7 @@ use pegnix::{Document, ParseOptions, Result, RootMode, ValidationOptions};
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options as parse_options, read, working_directory};
+use crate::input::{load, load_schema, options as parse_options, read, warn_skipped, working_directory};
 
 pub(crate) const HELP: &str = "\
 Validate documents against an XML Schema (XSD 1.1), or against their DTD.
@@ -30,6 +30,8 @@ OPTIONS:
                           of a schema. An external one takes --entities
         --entities DIR    Let documents and schemas refer to external entities
                           and DTDs in files below the directory DIR
+        --skip-entities   Leave out references to entities that are not known,
+                          with a warning, instead of giving up. Not with --dtd
         --lax             Accept document elements that the schema does
                           not declare, and validate what it does declare
         --max-errors N    Stop after N violations per document (default 100)
@@ -51,6 +53,7 @@ EXIT STATUS:
 const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
+    Spec { name: "--skip-entities", aliases: &[], takes_value: false },
     Spec { name: "--max-errors", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--use-locations", aliases: &[], takes_value: false },
@@ -110,8 +113,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     }
     let use_locations = flag("--use-locations");
     let dtd = flag("--dtd");
-    if dtd && (use_locations || flag("--lax") || !schemas.is_empty()) {
-        return usage_error(stderr, "--dtd cannot be used with --schema, --use-locations or --lax");
+    if dtd && (use_locations || flag("--skip-entities") || flag("--lax") || !schemas.is_empty()) {
+        return usage_error(stderr, "--dtd cannot be used with --schema, --use-locations, --skip-entities or --lax");
     }
     if dtd && parsed.positionals.is_empty() {
         return usage_error(stderr, "--dtd needs a document");
@@ -126,11 +129,12 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         return usage_error(stderr, "standard input can only be read once");
     }
     // With locations, every document has a schema of its own.
-    let shared = parse_options(entities, options.max_steps).and_then(|p| match use_locations || dtd {
-        true if dtd => Ok((None, p)),
-        true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
-        false => Ok((Some(load_schema(schemas.iter().copied(), None, &p)?), p)),
-    });
+    let shared =
+        parse_options(entities, flag("--skip-entities"), options.max_steps).and_then(|p| match use_locations || dtd {
+            true if dtd => Ok((None, p)),
+            true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
+            false => Ok((Some(load_schema(schemas.iter().copied(), None, &p)?), p)),
+        });
     let (shared, parsing) = match shared {
         Ok(s) => s,
         Err(e) => {
@@ -138,8 +142,9 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             return Status::Input;
         }
     };
-    let against_schema = |path: &str| {
+    let against_schema = |path: &str, stderr: &mut dyn Write| {
         let document = load(path, &parsing)?;
+        warn_skipped(&document, stderr);
         let validation = match &shared {
             Some(schema) => schema.assess(&document, &options),
             None => load_schema(schemas.iter().copied(), Some(&document), &parsing)?.assess(&document, &options),
@@ -148,7 +153,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     };
     let mut status = Status::Success;
     for path in &parsed.positionals {
-        let result = if dtd { dtd_violations(path, &parsing, options.max_violations) } else { against_schema(path) };
+        let result =
+            if dtd { dtd_violations(path, &parsing, options.max_violations) } else { against_schema(path, stderr) };
         match result {
             Ok(violations) if violations.is_empty() => {
                 if !flag("--quiet") {

@@ -9,7 +9,7 @@ use pegnix::{
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options, working_directory};
+use crate::input::{load, load_schema, options, warn_skipped, working_directory};
 
 pub(crate) const HELP: &str = "\
 Evaluate an XPath 3.1 expression.
@@ -28,6 +28,10 @@ OPTIONS:
                                  types in the expression; may be repeated
         --entities DIR           Let documents refer to external entities and
                                  DTDs in files below the directory DIR
+        --skip-entities          Leave out references to entities that are not
+                                 known, with a warning, instead of giving up
+        --language TAG           The default language, such as fr-CA: for number
+                                 words, months and so on (by default en)
         --max-steps N            Give up if reading a document or schema,
                                  compiling or evaluating takes more than N
                                  steps (by default there is no limit)
@@ -60,6 +64,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "--var", aliases: &["-v"], takes_value: true },
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
+    Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--language", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--xml-version", aliases: &[], takes_value: true },
     Spec { name: "--encoding", aliases: &[], takes_value: true },
@@ -69,6 +75,10 @@ const SPECS: &[Spec] = &[
 ];
 
 /// The value of `--xml-version`.
+pub(crate) fn set_language(resources: &mut pegnix::Resources, tag: &str) -> Result<(), String> {
+    resources.set_default_language(tag).map_err(|_| format!("--language expects a tag such as de, got '{tag}'"))
+}
+
 pub(crate) fn parse_version(value: &str) -> Result<XmlVersion, String> {
     value.parse().map_err(|_| format!("--xml-version expects 1.0 or 1.1, got '{value}'"))
 }
@@ -150,7 +160,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             Err(message) => return usage_error(stderr, &message),
         }
     }
-    let parsing = match options(entities, max_steps) {
+    let parsing = match options(entities, parsed.flags.iter().any(|f| f == "--skip-entities"), max_steps) {
         Ok(p) => p,
         Err(e) => return report(stderr, &e),
     };
@@ -199,7 +209,10 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             Some(s) => s.validate(&d),
             None => Ok(d),
         }) {
-            Ok(d) => Some(d),
+            Ok(d) => {
+                warn_skipped(&d, stderr);
+                Some(d)
+            }
             Err(e) => return report(stderr, &e),
         },
     };
@@ -215,6 +228,12 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     resources.allow_file_access(true);
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
+    resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
+    if let Some((_, language)) = parsed.options.iter().rev().find(|(name, _)| name == "--language") {
+        if let Err(message) = set_language(&mut resources, language) {
+            return usage_error(stderr, &message);
+        }
+    }
     resources.set_transformer(Some(std::sync::Arc::new(pegnix::xslt::TransformFunction::new())));
     resources.set_module_loader(Some(std::sync::Arc::new(pegnix::xquery::ModuleFunction::new())));
     let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources)).trace(trace);

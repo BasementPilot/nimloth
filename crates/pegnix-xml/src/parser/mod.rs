@@ -437,26 +437,39 @@ impl Parser<'_> {
             }
             Some(EntityContent::Parsed(id)) => match self.load(&id)? {
                 Some(expansion) => self.enter(c, name, expansion),
-                None => Err(Error::unsupported(format!(
-                    "external entity '{name}' is not loaded: that takes a resolver that provides '{}'",
-                    id.uri
-                ))),
+                None => self.unknown(c, name, || {
+                    format!("external entity '{name}' is not loaded: that takes a resolver that provides '{}'", id.uri)
+                }),
             },
-            Some(EntityContent::Unknown) => Err(Error::unsupported(format!(
-                "the value of entity '{name}' refers to an external entity that is not loaded"
-            ))),
-            None if self.unread && !self.standalone => Err(Error::unsupported(format!(
-                "entity '{name}' is not declared, or in a part of the DTD that is not loaded: that takes a resolver"
-            ))),
+            Some(EntityContent::Unknown) => self.unknown(c, name, || {
+                format!("the value of entity '{name}' refers to an external entity that is not loaded")
+            }),
+            None if self.unread && !self.standalone => self.unknown(c, name, || {
+                format!(
+                    "entity '{name}' is not declared, or in a part of the DTD that is not loaded: that takes a resolver"
+                )
+            }),
             None if self.external_declarations && !self.standalone && self.validates() => {
                 self.violation(c, "Entity Declared", format!("the entity '{name}' is not declared"));
                 self.enter(c, name, Expansion { text: Rc::from(""), origin: Origin::Internal })
             }
-            None if self.external_declarations && !self.standalone => Err(Error::unsupported(format!(
-                "entity '{name}' is not declared: the document is not valid, and there is no text for the reference"
-            ))),
+            None if self.external_declarations && !self.standalone => self.unknown(c, name, || {
+                format!(
+                    "entity '{name}' is not declared: the document is not valid, and there is no text for the reference"
+                )
+            }),
             None => Err(self.error(c, format!("undeclared entity '{name}'"))),
         }
+    }
+
+    /// A reference that has no text, which is no error of the document
+    /// (§4.1, §4.4.3).
+    fn unknown(&mut self, c: &Cursor<'_>, name: &str, reason: impl FnOnce() -> String) -> Result<Expansion> {
+        if !self.options.skip_unknown_entities {
+            return Err(Error::unsupported(reason()));
+        }
+        self.sink.skipped_entity(name)?;
+        self.enter(c, name, Expansion { text: Rc::from(""), origin: Origin::Internal })
     }
 
     /// Records an entity expansion against the configured limits and

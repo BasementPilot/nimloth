@@ -115,7 +115,8 @@ impl Compiler<'_, '_> {
             check(&elem)?;
             let name = elem.required("name")?.trim().to_owned();
             let wanted = elem.attr("package-version").unwrap_or("*").trim();
-            let found = newest_package(self.shared.available, &name, wanted).map_err(|m| elem.error("XTSE0020", m))?;
+            let found = find_package(self.shared.available, &name, wanted, self.shared.lowest_packages);
+            let found = found.map_err(|m| elem.error("XTSE0020", m))?;
             let Some(element) = found else {
                 return Err(elem.error("XTSE3000", format!("there is no package '{name}' of version {wanted}")));
             };
@@ -724,19 +725,22 @@ impl Version {
     }
 }
 
-/// The package with the highest version in `wanted`. The error is a message.
-pub(crate) fn newest_package(
+/// The package with the highest version in `wanted`, or the `lowest`. The error
+/// is a message.
+pub(crate) fn find_package(
     available: &[super::Available],
     name: &str,
     wanted: &str,
+    lowest: bool,
 ) -> std::result::Result<Option<pegnix_xdm::Node>, String> {
     let ranges = VersionRange::parse_all(wanted).ok_or_else(|| format!("'{wanted}' is not a version range"))?;
     let mut found: Option<(Version, &super::Available)> = None;
+    let better = if lowest { Ordering::Less } else { Ordering::Greater };
     for candidate in available.iter().filter(|a| a.name == name) {
         let version =
             Version::parse(&candidate.version).ok_or_else(|| format!("'{}' is not a version", candidate.version))?;
         if ranges.iter().any(|r| r.contains(&version))
-            && found.as_ref().is_none_or(|(best, _)| version.compare(best) == Ordering::Greater)
+            && found.as_ref().is_none_or(|(best, _)| version.compare(best) == better)
         {
             found = Some((version, candidate));
         }

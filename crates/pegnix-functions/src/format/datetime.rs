@@ -594,12 +594,21 @@ fn at_place(value: &DateTime, kind: Kind, place: Option<&str>) -> Result<(DateTi
     }
 }
 
+/// The language of a date.
+#[derive(Clone, Copy)]
+pub(crate) struct Wanted<'a> {
+    /// What the argument says.
+    pub(crate) named: Option<&'a str>,
+    /// The default language.
+    pub(crate) default: &'a str,
+}
+
 /// Formats a date/time value with `picture`.
 pub(crate) fn format(
     value: &DateTime,
     kind: Kind,
     picture: &str,
-    language: Option<&str>,
+    language: Wanted<'_>,
     calendar: Option<&str>,
     place: Option<&str>,
 ) -> Result<String> {
@@ -613,12 +622,13 @@ pub(crate) fn format(
     // The calendar may not have the day.
     let days = day_number(&value);
     let day = calendar.and_then(|c| Some((c, c.fields(days)?)));
-    let language = match language.filter(|l| !l.is_empty()) {
+    let default = languages::default(language.default);
+    let language = match language.named {
         Some(requested) => languages::find(requested).unwrap_or_else(|| {
-            out.push_str("[Language: en]");
-            languages::english()
+            out.push_str(&format!("[Language: {}]", default.code));
+            default
         }),
-        None => languages::english(),
+        None => default,
     };
     let names = match day {
         Some((calendar, fields)) => Names { language, calendar, fields },
@@ -642,6 +652,8 @@ pub(crate) fn format(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ENGLISH: Wanted<'static> = Wanted { named: None, default: "en" };
     use pegnix_xdm::AtomicType;
 
     fn f(value: &str, kind: Kind, picture: &str) -> String {
@@ -650,7 +662,7 @@ mod tests {
             Kind::Date => AtomicType::Date,
             Kind::Time => AtomicType::Time,
         };
-        format(&DateTime::parse(value, t).unwrap(), kind, picture, None, None, None).unwrap()
+        format(&DateTime::parse(value, t).unwrap(), kind, picture, ENGLISH, None, None).unwrap()
     }
 
     #[test]
@@ -681,9 +693,9 @@ mod tests {
     #[test]
     fn errors() {
         let date = DateTime::parse("2002-12-31", AtomicType::Date).unwrap();
-        assert!(format(&date, Kind::Date, "[H]", None, None, None).unwrap_err().is("FOFD1350"));
-        assert!(format(&date, Kind::Date, "[Q]", None, None, None).unwrap_err().is("FOFD1340"));
-        assert!(format(&date, Kind::Date, "]", None, None, None).unwrap_err().is("FOFD1340"));
-        assert!(format(&date, Kind::Date, "[Y,3-2]", None, None, None).unwrap_err().is("FOFD1340"));
+        assert!(format(&date, Kind::Date, "[H]", ENGLISH, None, None).unwrap_err().is("FOFD1350"));
+        assert!(format(&date, Kind::Date, "[Q]", ENGLISH, None, None).unwrap_err().is("FOFD1340"));
+        assert!(format(&date, Kind::Date, "]", ENGLISH, None, None).unwrap_err().is("FOFD1340"));
+        assert!(format(&date, Kind::Date, "[Y,3-2]", ENGLISH, None, None).unwrap_err().is("FOFD1340"));
     }
 }

@@ -271,6 +271,10 @@ export const tests = {
       unread = error.code;
     }
     equal(unread === "from outside", false);
+    const partly = pegnix.parse(xml, { uri, skipUnknownEntities: true });
+    equal([partly.text, partly.skippedEntities, pegnix.parse("<a/>").skippedEntities], ["", ["e"], []]);
+    const lacking = { files: { [uri]: xml }, skipUnknownEntities: true };
+    equal(pegnix.xpath("string(doc('http://e/a.xml'))", { resources: lacking }), [""]);
     fails("PGNX0004", () => pegnix.parse(xml, { resources: { files, entities: true }, uri: "http://other/" }));
     const result = pegnix.validateDtd(xml, { uri, resources: { files, entities: true } });
     equal([result.valid, result.document.text], [true, "from outside"]);
@@ -335,6 +339,24 @@ export const tests = {
     fails("XTMM9000", () => pegnix.transform(XSL(`<xsl:template match="/"><xsl:message terminate="yes">m</xsl:message></xsl:template>`), "<a/>"));
     const error = fails("XTSE0010", () => pegnix.compileStylesheet(XSL("\n<xsl:none/>"), { uri: "http://e/s.xsl" }));
     equal([error.line, error.module], [2, "http://e/s.xsl"]);
+  },
+
+  "choices of the host for stylesheets"({ pegnix }) {
+    const raw = XSL(`<xsl:output method="html"/><xsl:template match="/">
+      <xsl:text disable-output-escaping="yes">&lt;b></xsl:text>&lt;&#x9f;</xsl:template>`);
+    equal(pegnix.transform(raw, "<a/>").text, "&lt;b&gt;&lt;&#x9F;");
+    const sheet = pegnix.compileStylesheet(raw, { unescapedOutput: true });
+    equal([sheet.warnings, sheet.transform("<a/>").text], [[], "<b>&lt;&#x9F;"]);
+    fails("SERE0014", () => sheet.transform("<a/>", { htmlVersion: "4.01" }).text);
+    const pack = (version) => `<xsl:package name="urn:p" package-version="${version}" version="3.0"
+      xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template name="t" visibility="public">${version}</xsl:template></xsl:package>`;
+    const uses = XSL(`<xsl:use-package name="urn:p"/><xsl:template match="/"><o><xsl:call-template name="t"/></o></xsl:template>`);
+    const found = (options) => pegnix.compileStylesheet(uses, { packages: [pack("1.10"), pack("1.9")], ...options }).transform("<a/>").text;
+    equal(found({}).endsWith("<o>1.10</o>"), true);
+    equal(found({ lowestPackageVersions: true }).endsWith("<o>1.9</o>"), true);
+    const french = { resources: { defaultLanguage: "fr-CA" } };
+    equal(pegnix.xpath("default-language(), format-integer(21, 'w')", french), ["fr-CA", "vingt-et-un"]);
+    fails("FORG0001", () => pegnix.xpath("1", { resources: { defaultLanguage: "?" } }));
   },
 
   "ways to start a transformation"({ pegnix }) {

@@ -153,6 +153,8 @@ pub(crate) struct Runtime {
     pub assertions: bool,
     /// Whether all results become trees, or none.
     pub build_trees: Option<bool>,
+    /// The version of HTML if the stylesheet does not say it.
+    pub html_version: Option<String>,
     /// For the principal result.
     pub output_change: Option<OutputChange>,
     pub transformer: Arc<crate::function::TransformFunction>,
@@ -226,6 +228,8 @@ pub(crate) struct Setup {
     pub evaluate_enabled: bool,
     pub assertions: bool,
     pub build_trees: Option<bool>,
+    /// The version of HTML if the stylesheet does not say it.
+    pub html_version: Option<String>,
     pub output_change: Option<OutputChange>,
     pub transformer: Arc<crate::function::TransformFunction>,
 }
@@ -243,6 +247,7 @@ impl Runtime {
             evaluate_enabled: setup.evaluate_enabled,
             assertions: setup.assertions,
             build_trees: setup.build_trees,
+            html_version: setup.html_version,
             output_change: setup.output_change,
             transformer: setup.transformer,
             current: RefCell::default(),

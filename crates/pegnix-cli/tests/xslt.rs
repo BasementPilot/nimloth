@@ -141,3 +141,38 @@ fn messages_and_errors() {
     }
     assert!(files.run("help xslt").1.contains("--initial-template"));
 }
+
+#[test]
+fn unknown_entities() {
+    let files = Files::new("xslt-entities");
+    std::fs::write(files.0.join("e.xml"), "<!DOCTYPE r SYSTEM 'none.dtd'><r>a&b;</r>").unwrap();
+    std::fs::write(files.0.join("text.xsl"), sheet("<xsl:template match='/'>{.}{doc('e.xml')}</xsl:template>"))
+        .unwrap();
+    let (status, _, errors) = files.run("xslt text.xsl e.xml");
+    assert!(status != 0 && errors.contains("PGNX0002"), "{errors}");
+    let warning = "warning: the entity 'b' is not known and was left out\n";
+    let expected = (0, "aa".to_owned(), warning.to_owned());
+    assert_eq!(files.run("xslt --skip-entities text.xsl e.xml"), expected);
+    let (status, _, errors) = files.run("validate --dtd --skip-entities e.xml");
+    assert!(status == 2 && errors.contains("--skip-entities"), "{errors}");
+    let (status, output, errors) = files.run("xpath --skip-entities string(doc('e.xml')/r) e.xml");
+    assert_eq!((status, output.trim(), errors.as_str()), (0, "a", warning));
+}
+
+#[test]
+fn choices_of_the_host() {
+    let files = Files::new("xslt-choices");
+    let raw = "<xsl:output method='html'/><xsl:template match='/'><html><xsl:text disable-output-escaping='yes'>&lt;</xsl:text>\
+               {default-language()}</html></xsl:template>";
+    std::fs::write(files.0.join("raw.xsl"), sheet(raw)).unwrap();
+    let (status, output, errors) = files.run("xslt raw.xsl in.xml");
+    assert_eq!(
+        (status, output.contains("&lt;en"), errors.contains("has no effect")),
+        (0, true, true),
+        "{output} {errors}"
+    );
+    files.gives("xslt --unescaped --html-version 4.01 --language fr-CA raw.xsl in.xml", "<html><fr-CA</html>");
+    assert_eq!(files.run("xslt --language ? raw.xsl in.xml").0, 2);
+    assert_eq!(files.run("xquery --language de -q default-language()").1, "de");
+    assert_eq!(files.run("xpath --language de default-language()").1.trim(), "de");
+}

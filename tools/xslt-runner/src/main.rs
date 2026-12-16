@@ -32,6 +32,7 @@ use pegnix::{Error, EvaluationLimits, Item, Node, NodeKind, Sequence};
 
 use assertions::{Verdict, Yield};
 use catalog::{attr, child, children, file_uri, is, qname, read};
+use dependencies::Choices;
 use environment::{Environment, parameter};
 
 /// Failures with a known reason; the file says how they are listed.
@@ -151,6 +152,8 @@ struct Runner<'a> {
     base: String,
     environments: HashMap<String, Environment>,
     report: Report,
+    /// What the test set needs.
+    choices: Choices,
     /// Whether the test set as a whole needs the streaming feature.
     for_streaming: bool,
 }
@@ -181,9 +184,12 @@ impl Runner<'_> {
     }
 
     /// Compiles the stylesheet of a test.
-    fn compile(&self, environment: &Environment) -> Result<Stylesheet, Error> {
+    fn compile(&self, environment: &Environment, choices: &Choices) -> Result<Stylesheet, Error> {
         let mut builder: StylesheetBuilder =
             Stylesheet::builder().resources(Arc::new(environment.resources())).max_steps(200_000_000);
+        builder = builder
+            .allow_unescaped_output(choices.unescaped_output)
+            .prefer_lowest_package_versions(choices.lowest_packages);
         for schema in &environment.schemas {
             builder = builder.schema(&schema.root());
         }
@@ -216,7 +222,7 @@ impl Runner<'_> {
         }
     }
 
-    fn run(&self, test: &Node, environment: &Environment) -> Result<Run, String> {
+    fn run(&self, test: &Node, environment: &Environment, choices: &Choices) -> Result<Run, String> {
         let output = child(test, "output");
         let file = output.as_ref().and_then(|o| attr(o, "file"));
         let output_uri = match file.as_deref() {
@@ -232,7 +238,7 @@ impl Runner<'_> {
             variable: output.as_ref().and_then(|o| attr(o, "result-var")),
             serialized,
         };
-        let stylesheet = match self.compile(environment) {
+        let stylesheet = match self.compile(environment, choices) {
             Ok(stylesheet) => stylesheet,
             Err(e) => {
                 run.outcome = Err(e);
@@ -250,6 +256,9 @@ impl Runner<'_> {
             .resources(Arc::new(environment.resources()))
             .limits(limits)
             .global_context_item(environment.item.clone());
+        if choices.html_4 {
+            transformation = transformation.default_html_version("4.01");
+        }
         if let Some(uri) = &run.output_uri {
             transformation = transformation.output_uri(uri);
         }
@@ -325,7 +334,9 @@ impl Runner<'_> {
         if let Some(reason) = environment.unsupported.take() {
             return Verdict::Unsupported(reason);
         }
-        let run = match self.run(&test, &environment) {
+        let mut choices = self.choices.clone();
+        choices.add(case);
+        let run = match self.run(&test, &environment, &choices) {
             Ok(run) => run,
             Err(reason) => return Verdict::Unsupported(reason),
         };
@@ -424,8 +435,10 @@ fn run_test_set(path: &Path, options: &Options) -> Result<Report, String> {
         directory: loaded.directory,
         environments: HashMap::new(),
         report: Report { set, ..Report::default() },
+        choices: Choices::default(),
         for_streaming: dependencies::check(&loaded.element, false).is_err(),
     };
+    runner.choices.add(&loaded.element);
     let cases: Vec<Node> = children(&loaded.element, "test-case").collect();
     if let Err(reason) = dependencies::check(&loaded.element, options.streaming) {
         runner.report.totals.not_applicable += cases.len();

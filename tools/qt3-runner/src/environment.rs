@@ -35,6 +35,8 @@ pub struct Environment {
     pub schema_documents: Vec<Document>,
     /// The version of XML that expressions follow.
     pub xml_version: pegnix::XmlVersion,
+    /// The default language, if the test needs a certain one.
+    pub default_language: Option<String>,
     /// Set when the environment needs a feature Pegnix lacks.
     pub unsupported: Option<String>,
 }

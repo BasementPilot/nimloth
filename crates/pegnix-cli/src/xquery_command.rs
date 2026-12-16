@@ -10,8 +10,8 @@ use pegnix::{AtomicValue, Error, EvaluationLimits, Item, PegnixCode, QName, Sequ
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options, read, working_directory};
-use crate::xpath_command::{parse_steps, parse_version, report, trace};
+use crate::input::{load, load_schema, options, read, warn_skipped, working_directory};
+use crate::xpath_command::{parse_steps, parse_version, report, set_language, trace};
 use crate::xslt_command::{Failure, Given, pair, write};
 
 pub(crate) const HELP: &str = "\
@@ -41,6 +41,10 @@ OPTIONS:
                                  available to 'import schema'; may be repeated
         --entities DIR           Let documents refer to external entities and
                                  DTDs in files below the directory DIR
+        --skip-entities          Leave out references to entities that are not
+                                 known, with a warning, instead of giving up
+        --language TAG           The default language, such as fr-CA: for number
+                                 words, months and so on (by default en)
         --max-steps N            Give up if reading a document, compiling or
                                  running takes more than N steps (by default
                                  there is no limit)
@@ -65,6 +69,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "--module", aliases: &["-m"], takes_value: true },
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
+    Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--language", aliases: &[], takes_value: true },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--xml-version", aliases: &[], takes_value: true },
     Spec { name: "--explain", aliases: &[], takes_value: false },
@@ -76,13 +82,14 @@ fn query(
     file: Option<&str>,
     source: Option<&str>,
     stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
 ) -> std::result::Result<(), Failure> {
     let max_steps = match given.last("--max-steps") {
         Some(text) => parse_steps(text).map_err(Failure::Usage)?,
         None => u64::MAX,
     };
     let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
-    let parsing = options(given.last("--entities"), max_steps)?;
+    let parsing = options(given.last("--entities"), given.has("--skip-entities"), max_steps)?;
     let mut variables: Vec<(QName, Sequence)> = Vec::new();
     for text in given.all("--var") {
         let (name, value) = pair("--var", text)?;
@@ -95,6 +102,10 @@ fn query(
     resources.allow_file_access(true);
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
+    resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
+    if let Some(language) = given.last("--language") {
+        set_language(&mut resources, language).map_err(Failure::Usage)?;
+    }
     let mut builder = Query::builder().max_steps(max_steps).xml_version(version);
     if let Some(directory) = working_directory() {
         builder = builder.base_uri(&directory);
@@ -149,6 +160,7 @@ fn query(
     }
     if let Some(path) = source {
         let mut document = load(path, &parsing)?;
+        warn_skipped(&document, stderr);
         let schemas: Vec<&str> = given.all("--schema").collect();
         if !schemas.is_empty() {
             document = load_schema(schemas, None, &parsing)?.validate(&document)?;
@@ -184,7 +196,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     if file == Some("-") && source == Some("-") {
         return usage_error(stderr, "standard input can only be read once");
     }
-    let result = Given::new(&parsed).and_then(|given| query(&given, file, source, stdout));
+    let result = Given::new(&parsed).and_then(|given| query(&given, file, source, stdout, stderr));
     match result {
         Ok(()) => Status::Success,
         Err(Failure::Usage(message)) => usage_error(stderr, &message),

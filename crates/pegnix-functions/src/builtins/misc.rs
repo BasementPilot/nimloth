@@ -70,8 +70,8 @@ pub(super) fn register(r: &mut Registrar<'_>) {
         Some(transformer) => transformer.transform(ctx, &a[0]),
         None => Err(Error::new("FOXT0004", "fn:transform is not enabled")),
     });
-    r.add("default-language", &[], "xs:language", |_, _| {
-        Ok(Sequence::from(Item::Atomic(AtomicValue::String("en".into(), AtomicType::Language))))
+    r.add_context("default-language", &[], "xs:language", |ctx, _| {
+        Ok(Sequence::from(Item::Atomic(AtomicValue::String(ctx.default_language().into(), AtomicType::Language))))
     });
 }
 

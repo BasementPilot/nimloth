@@ -118,6 +118,7 @@ impl Home {
             evaluate_enabled: self.evaluate_enabled,
             assertions: self.assertions,
             build_trees: None,
+            html_version: None,
             output_change: None,
             transformer: Arc::clone(&self.transformer),
         });

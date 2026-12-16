@@ -221,6 +221,10 @@ fn resources(env: &Environment) -> pegnix::Resources {
     let mut resources = pegnix::Resources::new();
     resources.allow_file_access(true);
     resources.set_entity_resolver(entities::resolver());
+    if let Some(language) = &env.default_language {
+        // Any other value would be an error of the catalog.
+        let _ = resources.set_default_language(language);
+    }
     resources.set_transformer(Some(Arc::new(pegnix::xslt::TransformFunction::new())));
     let base = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED");
     let absolute = |uri: &str| -> String {
@@ -316,6 +320,7 @@ impl Runner {
             env.static_base_uri.clone_from(&self.current_base);
         }
         env.xml_version = dependencies::xml_version(test_case);
+        env.default_language = dependencies::default_language(test_case);
         match dependencies::schema_awareness(test_case).or(set_awareness) {
             Some(true) if env.schema.is_none() => env.schema.clone_from(&self.empty_schema),
             Some(false) => env.schema = None,

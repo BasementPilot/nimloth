@@ -24,7 +24,7 @@ fn feature(value: &str, streaming: bool) -> Option<bool> {
         | "streaming-fallback"
         | "xsl-stylesheet-processing-instruction" => true,
         "streaming" => streaming,
-        "disabling_output_escaping" | "xquery_invocation" => false,
+        "xquery_invocation" => false,
         _ => return None,
     })
 }
@@ -91,12 +91,12 @@ fn satisfied(node: &Node, streaming: bool) -> Result<bool, String> {
         "supported_calendars_in_date_formatting_functions" => matches!(value.as_str(), "ISO" | "AD"),
         "default_calendar_in_date_formatting_functions" => matches!(value.as_str(), "ISO" | "AD"),
         "year_component_values" => true,
-        "package_version_resolution" => value == "highest_version",
+        // The host has the choice of the others.
+        "package_version_resolution" | "default_html_version" => false,
         "sweep_and_posture" => false,
         "maximum_number_of_decimal_digits" => true,
         "default_output_encoding" => value.eq_ignore_ascii_case("UTF-8"),
         "unparsed_text_encoding" => matches!(value.to_ascii_lowercase().as_str(), "utf-8" | "iso-8859-1"),
-        "default_html_version" => value == "5",
         "detect_accumulator_cycles" | "enable_assertions" | "recognize_id_as_uri_fragment" => true,
         "ignore_doc_failure" => false,
         "additional_normalization_form" => {
@@ -110,12 +110,57 @@ fn satisfied(node: &Node, streaming: bool) -> Result<bool, String> {
     })
 }
 
+/// What the specification leaves to processors, and Pegnix to the host: every
+/// test gets what it depends on, and Pegnix's default where it says nothing.
+#[derive(Clone, Default)]
+pub struct Choices {
+    /// `disable-output-escaping` has an effect.
+    pub unescaped_output: bool,
+    /// `xsl:use-package` gets the lowest version.
+    pub lowest_packages: bool,
+    /// HTML 4 is the default version.
+    pub html_4: bool,
+}
+
+/// Whether the host has the choice about a dependency.
+fn is_choice(dependency: &Node) -> bool {
+    let value = attr(dependency, "value").unwrap_or_default();
+    match local_name(dependency).as_str() {
+        "feature" => value == "disabling_output_escaping",
+        "package_version_resolution" => matches!(value.as_str(), "highest_version" | "lowest_version"),
+        "default_html_version" => matches!(value.as_str(), "4" | "5"),
+        _ => false,
+    }
+}
+
+impl Choices {
+    /// Adds what a test case or test set depends on.
+    pub fn add(&mut self, node: &Node) {
+        let Some(dependencies) = child(node, "dependencies") else { return };
+        for dependency in elements(&dependencies).filter(is_choice) {
+            let wanted = is_wanted(&dependency);
+            match attr(&dependency, "value").as_deref() {
+                Some("disabling_output_escaping") => self.unescaped_output = wanted,
+                Some(value @ ("highest_version" | "lowest_version")) => {
+                    self.lowest_packages = (value == "lowest_version") == wanted;
+                }
+                Some(value) => self.html_4 = (value == "4") == wanted,
+                None => {}
+            }
+        }
+    }
+}
+
+fn is_wanted(dependency: &Node) -> bool {
+    !attr(dependency, "satisfied").is_some_and(|s| matches!(s.trim(), "false" | "0"))
+}
+
 /// Checks the dependencies of a test case or test set.
 pub fn check(node: &Node, streaming: bool) -> Result<(), String> {
     let Some(dependencies) = child(node, "dependencies") else { return Ok(()) };
     for dependency in elements(&dependencies) {
-        let wanted = !attr(&dependency, "satisfied").is_some_and(|s| matches!(s.trim(), "false" | "0"));
-        if satisfied(&dependency, streaming)? != wanted {
+        let wanted = is_wanted(&dependency);
+        if !is_choice(&dependency) && satisfied(&dependency, streaming)? != wanted {
             let value = attr(&dependency, "value").unwrap_or_default();
             return Err(format!("{} {value} (satisfied={wanted})", local_name(&dependency)));
         }

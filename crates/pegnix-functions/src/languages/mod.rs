@@ -26,14 +26,14 @@ struct RuleSet {
 
 /// Names of a calendar, which has a code in F&O.
 pub(crate) struct CalendarNames {
-    code: &'static str,
+    pub(crate) code: &'static str,
     /// Empty for those of the Gregorian calendar.
     pub(crate) months: &'static [Name],
     pub(crate) eras: &'static [&'static str],
 }
 
 pub(crate) struct Language {
-    code: &'static str,
+    pub(crate) code: &'static str,
     /// From January.
     pub(crate) months: [Name; 12],
     /// From Monday.
@@ -68,7 +68,12 @@ pub(crate) fn find(tag: &str) -> Option<&'static Language> {
     LANGUAGES.binary_search_by(|l| l.code.cmp(code)).ok().map(|i| &LANGUAGES[i])
 }
 
-/// English, the default language.
+/// The language of the tag that the host chose as the default, or English.
+pub(crate) fn default(tag: &str) -> &'static Language {
+    find(tag).unwrap_or_else(english)
+}
+
+/// English, the default language unless the host chooses another one.
 pub(crate) fn english() -> &'static Language {
     find("en").unwrap_or(&LANGUAGES[0])
 }

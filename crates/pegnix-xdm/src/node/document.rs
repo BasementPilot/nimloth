@@ -94,6 +94,10 @@ pub(crate) struct DocumentData {
     pub parentless: bool,
     /// Names of the unparsed entities declared in the DTD.
     pub unparsed_entities: std::collections::BTreeMap<Box<str>, super::UnparsedEntity>,
+    /// Names of the entities whose references were left out.
+    pub skipped_entities: std::collections::BTreeSet<Box<str>>,
+    /// The parts of text nodes that serializers do not escape.
+    pub unescaped: std::collections::HashMap<u32, Box<[std::ops::Range<usize>]>>,
 }
 
 /// The type annotations of a validated document.
@@ -179,6 +183,12 @@ impl Document {
     /// The unparsed entity `name` declared in the DTD.
     pub fn unparsed_entity(&self, name: &str) -> Option<&super::UnparsedEntity> {
         self.data.unparsed_entities.get(name)
+    }
+
+    /// The names of the entities that the parser did not know and left out, if
+    /// it was told to do so. The document then lacks what they stand for.
+    pub fn skipped_entities(&self) -> impl Iterator<Item = &str> {
+        self.data.skipped_entities.iter().map(|n| &**n)
     }
 
     /// The document URI, if one was assigned.

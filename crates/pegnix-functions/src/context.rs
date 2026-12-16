@@ -102,6 +102,11 @@ pub trait FunctionContext {
         None
     }
 
+    /// The default language.
+    fn default_language(&self) -> &str {
+        self.resources().map_or("en", crate::Resources::default_language)
+    }
+
     /// The processor for `fn:transform`.
     fn transformer(&self) -> Option<std::sync::Arc<dyn crate::Transformer>> {
         self.resources().and_then(crate::Resources::transformer)

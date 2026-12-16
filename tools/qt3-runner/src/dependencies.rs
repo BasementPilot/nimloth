@@ -35,6 +35,13 @@ pub fn xml_version(node: &Node) -> XmlVersion {
     if versions.any(only_later) { XmlVersion::V1_1 } else { XmlVersion::V1_0 }
 }
 
+/// The default language that a test depends on.
+pub fn default_language(node: &Node) -> Option<String> {
+    children(node, "dependency")
+        .filter(|d| attr(d, "type").is_some_and(|t| t == "default-language"))
+        .find_map(|d| attr(&d, "value"))
+}
+
 /// Checks the dependencies of a test case or test set. `xquery` is whether
 /// the tests are run as queries.
 pub fn check(node: &Node, xquery: bool) -> Result<(), Reason> {
@@ -52,7 +59,8 @@ pub fn check(node: &Node, xquery: bool) -> Result<(), Reason> {
             "xml-version" => value.split_whitespace().any(|v| matches!(v, "1.0" | "1.0:5+" | "1.1")),
             "xsd-version" => value == "1.1",
             "language" => matches!(value.as_str(), "de" | "en" | "es" | "fr" | "it"),
-            "default-language" => value.starts_with("en"),
+            // The host says it.
+            "default-language" => true,
             "unicode-normalization-form" => {
                 matches!(value.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD" | "FULLY-NORMALIZED")
             }
@@ -60,7 +68,8 @@ pub fn check(node: &Node, xquery: bool) -> Result<(), Reason> {
             "unicode-version" => pegnix::UNICODE_VERSION.starts_with(&format!("{value}.")),
             // Sequences Pegnix provides (others fall back to decimal digits).
             "format-integer-sequence" => {
-                matches!(value.as_str(), "\u{661}" | "\u{2460}" | "\u{2474}" | "\u{2488}" | "\u{391}" | "\u{3B1}")
+                let mut tokens = "\u{661}\u{2460}\u{2474}\u{2488}\u{391}\u{3B1}\u{4E00}".chars();
+                tokens.any(|token| value.chars().eq([token]))
             }
             // Years before year 1.
             "limits" => value == "year_lt_0",

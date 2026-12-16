@@ -37,6 +37,14 @@ pub struct ParseOptions {
     pub cancellation: Option<CancellationToken>,
     /// Whether elements know their lines (see [`pegnix_xdm::Node::line`]).
     pub line_numbers: bool,
+    /// Whether references to entities that are not known are left out: those
+    /// that are in no declaration that was read, although there may be one, and
+    /// external ones that are not loaded. By default they are the error
+    /// `pgnx:PGNX0002`, since the document lacks something without them;
+    /// [`Document::skipped_entities`](pegnix_xdm::Document::skipped_entities)
+    /// says which ones it lacks. Where a declaration is required, its absence
+    /// stays an error.
+    pub skip_unknown_entities: bool,
 }
 
 impl Default for ParseOptions {
@@ -52,6 +60,7 @@ impl Default for ParseOptions {
             max_steps: u64::MAX,
             cancellation: None,
             line_numbers: false,
+            skip_unknown_entities: false,
         }
     }
 }
@@ -74,6 +83,7 @@ impl fmt::Debug for ParseOptions {
             .field("base_uri", &self.base_uri)
             .field("resolver", &self.resolver.is_some())
             .field("max_steps", &self.max_steps)
+            .field("skip_unknown_entities", &self.skip_unknown_entities)
             .finish()
     }
 }

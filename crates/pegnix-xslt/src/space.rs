@@ -52,6 +52,7 @@ pub(crate) fn strip(root: &Node, rules: &[SpaceRule], strip_types: bool, budget:
             builder.unparsed_entity(name, entity.clone());
         }
     }
+    document.skipped_entities().for_each(|name| builder.skipped_entity(name));
     let typed = document.is_typed() && !strip_types;
     let mut open: Vec<Open> = Vec::new();
     for node in root.axis_within(Axis::DescendantOrSelf, budget)? {
@@ -70,7 +71,7 @@ pub(crate) fn strip(root: &Node, rules: &[SpaceRule], strip_types: bool, budget:
                 budget.spend_text(text.len())?;
                 let removed = open.last().is_some_and(|o| o.strip && !o.preserve);
                 if !removed || !text.chars().all(is_xml_whitespace) {
-                    builder.text(&text);
+                    builder.copy_text(&node);
                 }
             }
             NodeKind::Comment => builder.comment(&node.string_value())?,

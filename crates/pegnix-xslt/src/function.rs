@@ -9,7 +9,7 @@ use pegnix_xdm::{
 use pegnix_xml::ParseOptions;
 use pegnix_xpath::{DynamicContext, Traces};
 
-use crate::compile::packages::newest_package;
+use crate::compile::packages::find_package;
 use crate::functions::property;
 use crate::loader::{document_element, read_document};
 use crate::output::{OutputChange, ResultTree};
@@ -214,7 +214,7 @@ fn principal_module(
         "package-name" => {
             let name = options.string(chosen)?.unwrap_or_default();
             let version = options.string("package-version")?.unwrap_or_else(|| "*".to_owned());
-            let found = newest_package(&builder.available(), &name, &version).map_err(wrong)?;
+            let found = find_package(&builder.available(), &name, &version, builder.lowest_packages).map_err(wrong)?;
             let found = found.ok_or_else(|| wrong(format!("there is no package '{name}' of version {version}")))?;
             Ok((found, base))
         }

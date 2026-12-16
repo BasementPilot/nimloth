@@ -49,6 +49,13 @@ pub trait Sink {
         let _ = (name, entity);
         Ok(())
     }
+    /// A reference to an entity that is not known was left out, since
+    /// [`ParseOptions::skip_unknown_entities`] is set. Those in the value of
+    /// an attribute come before its element.
+    fn skipped_entity(&mut self, name: &str) -> Result<()> {
+        let _ = name;
+        Ok(())
+    }
 }
 
 /// Builds an XDM document.
@@ -133,6 +140,11 @@ impl Sink for TreeSink {
 
     fn unparsed_entity(&mut self, name: &str, entity: UnparsedEntity) -> Result<()> {
         self.builder.unparsed_entity(name, entity);
+        Ok(())
+    }
+
+    fn skipped_entity(&mut self, name: &str) -> Result<()> {
+        self.builder.skipped_entity(name);
         Ok(())
     }
 }

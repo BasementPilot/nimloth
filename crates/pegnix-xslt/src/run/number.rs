@@ -271,6 +271,7 @@ impl Runtime {
         let get = |avt: &Option<Avt>| self.optional_avt(avt, cx, frame);
         let format = Format::parse(&get(&i.format)?.unwrap_or_else(|| Arc::from("1")));
         let lang = get(&i.lang)?.filter(|l| !l.is_empty());
+        let resources = &self.xpath.resources;
         if let Some(lang) = &lang {
             if pegnix_xdm::atomic::cast_from_str(lang, AtomicType::Language).is_err() {
                 return Err(Error::new("XTDE0030", format!("'{lang}' is not a language")));
@@ -293,6 +294,7 @@ impl Runtime {
             _ => None,
         };
         let grouping = separator.zip(size.filter(|s| *s > 0));
+        let language = lang.as_deref().unwrap_or_else(|| resources.default_language());
         let mut out = format.before.clone();
         for (index, place) in places.iter().enumerate() {
             let (before, token) = match format.tokens.get(index) {
@@ -315,7 +317,7 @@ impl Runtime {
                         Some(digits) => ("-", digits),
                         None => ("", digits.as_str()),
                     };
-                    let mut text = format_numeral(digits, token, lang.as_deref(), ordinal)?;
+                    let mut text = format_numeral(digits, token, language, ordinal)?;
                     if let Some((separator, size)) = &grouping {
                         text = grouped(&text, separator, *size);
                     }

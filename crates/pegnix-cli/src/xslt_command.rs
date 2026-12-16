@@ -12,8 +12,8 @@ use pegnix::{
 
 use crate::Status;
 use crate::args::{Parsed, Spec, parse};
-use crate::input::{load, load_schema, options, working_directory};
-use crate::xpath_command::{parse_steps, parse_version, report, trace};
+use crate::input::{load, load_schema, options, warn_skipped, working_directory};
+use crate::xpath_command::{parse_steps, parse_version, report, set_language, trace};
 
 pub(crate) const HELP: &str = "\
 Transform a document with an XSLT 3.0 stylesheet.
@@ -41,6 +41,16 @@ OPTIONS:
                                  repeated
         --entities DIR           Let documents refer to external entities and
                                  DTDs in files below the directory DIR
+        --skip-entities          Leave out references to entities that are not
+                                 known, with a warning, instead of giving up
+        --language TAG           The default language, such as fr-CA: for number
+                                 words, months and so on (by default en)
+        --html-version VERSION   Version of HTML for results where the stylesheet
+                                 does not say it (by default 5)
+        --unescaped              Do what disable-output-escaping says: such text
+                                 is written as it is, so that the result may not
+                                 be well-formed. Without this option the
+                                 attribute is ignored, with a warning
         --no-assertions          Ignore xsl:assert
         --max-steps N            Give up if reading a document, compiling or
                                  transforming takes more than N steps (by
@@ -66,6 +76,10 @@ const SPECS: &[Spec] = &[
     Spec { name: "--package", aliases: &[], takes_value: true },
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--entities", aliases: &[], takes_value: true },
+    Spec { name: "--skip-entities", aliases: &[], takes_value: false },
+    Spec { name: "--language", aliases: &[], takes_value: true },
+    Spec { name: "--html-version", aliases: &[], takes_value: true },
+    Spec { name: "--unescaped", aliases: &[], takes_value: false },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--xml-version", aliases: &[], takes_value: true },
     Spec { name: "--no-assertions", aliases: &[], takes_value: false },
@@ -183,7 +197,7 @@ fn transform(
         None => u64::MAX,
     };
     let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
-    let parsing = options(given.last("--entities"), max_steps)?;
+    let parsing = options(given.last("--entities"), given.has("--skip-entities"), max_steps)?;
     let mut parameters = Vec::new();
     for text in given.all("--param") {
         let (name, value) = pair("--param", text)?;
@@ -195,7 +209,14 @@ fn transform(
     resources.allow_file_access(true);
     resources.expose_process_environment();
     resources.set_entity_resolver(parsing.resolver.clone());
-    let mut builder = Stylesheet::builder().max_steps(max_steps).xml_version(version);
+    resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
+    if let Some(language) = given.last("--language") {
+        set_language(&mut resources, language).map_err(Failure::Usage)?;
+    }
+    let mut builder = Stylesheet::builder()
+        .max_steps(max_steps)
+        .xml_version(version)
+        .allow_unescaped_output(given.has("--unescaped"));
     let mut transformer = TransformFunction::new();
     let modules = ParseOptions { line_numbers: true, ..parsing.clone() };
     for path in given.all("--package") {
@@ -234,8 +255,12 @@ fn transform(
     for (name, value) in parameters {
         run = run.parameter(name, value);
     }
+    if let Some(version) = given.last("--html-version") {
+        run = run.default_html_version(version);
+    }
     if let Some(path) = source {
         let mut document = load(path, &parsing)?;
+        warn_skipped(&document, stderr);
         let schemas: Vec<&str> = given.all("--schema").collect();
         if !schemas.is_empty() {
             document = load_schema(schemas, None, &parsing)?.validate(&document)?;

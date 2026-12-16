@@ -566,3 +566,54 @@ fn versions_of_entities() {
     // An entity cannot have a later version than the document.
     assert_eq!(parse("1.0", &labelled("1.1", "x")).unwrap_err().code().local_name(), "PGNX0003");
 }
+
+fn skipping(text: &str, files: &[(&str, &str)]) -> Result<Document> {
+    parse_str(text, &ParseOptions { skip_unknown_entities: true, ..options(memory(files)) })
+}
+
+#[track_caller]
+fn skips(text: &str, files: &[(&str, &str)], expected: &str, names: &[&str]) {
+    assert_eq!(parse(text, files).map(|_| ()).unwrap_err().code().local_name(), "PGNX0002", "{text}");
+    let d = skipping(text, files).unwrap_or_else(|e| panic!("{text}: {e}"));
+    assert_eq!(serialize_node(&element(&d)), expected, "{text}");
+    assert_eq!(d.skipped_entities().collect::<Vec<_>>(), names, "{text}");
+}
+
+#[test]
+fn unknown_entities_can_be_left_out() {
+    // Not declared, where a declaration may be missing.
+    skips("<!DOCTYPE r SYSTEM 'x.dtd'><r>a&b;c<b/>&a;</r>", &[], "<r>ac<b/></r>", &["a", "b"]);
+    // External, but not loaded.
+    skips("<!DOCTYPE r [<!ENTITY a SYSTEM 'x'>]><r>&a;-&a;</r>", &[], "<r>-</r>", &["a"]);
+    // Everything was read, and there is no declaration.
+    let files = [("doc/r.dtd", "<!ELEMENT r ANY>")];
+    skips("<!DOCTYPE r SYSTEM 'r.dtd'><r x='1&a;2'>&b;</r>", &files, "<r x=\"12\"/>", &["a", "b"]);
+    // In the text of other entities.
+    let subset = "<!DOCTYPE r [<!ENTITY % p SYSTEM 'x'><!ENTITY a '(&b;)'>%p;]>";
+    skips(&format!("{subset}<r>&a;</r>"), &[], "<r>()</r>", &["b"]);
+}
+
+#[test]
+fn errors_that_unknown_entities_do_not_hide() {
+    let code = |text: &str| skipping(text, &[]).map(|_| ()).unwrap_err().code().local_name().to_owned();
+    // A declaration is required here (WFC: Entity Declared).
+    assert_eq!(code("<r>&a;</r>"), "PGNX0003");
+    assert_eq!(code("<!DOCTYPE r [<!ELEMENT r ANY>]><r>&a;</r>"), "PGNX0003");
+    assert_eq!(code("<?xml version='1.0' standalone='yes'?><!DOCTYPE r SYSTEM 'x'><r>&a;</r>"), "PGNX0003");
+    // External entities have no place in attributes.
+    assert_eq!(code("<!DOCTYPE r [<!ENTITY a SYSTEM 'x'>]><r x='&a;'/>"), "PGNX0003");
+    assert_eq!(code("<!DOCTYPE r SYSTEM 'x'><r>&a</r>"), "PGNX0003");
+    // What the resolver refuses is no unknown entity.
+    assert_eq!(code("<!DOCTYPE r [<!ENTITY a SYSTEM 'forbidden'>]><r>&a;</r>"), "PGNX0004");
+    // They count as expansions.
+    let options = ParseOptions { max_entity_expansions: 2, skip_unknown_entities: true, ..ParseOptions::default() };
+    let e = parse_str("<!DOCTYPE r SYSTEM 'x'><r>&a;&a;&a;</r>", &options).map(|_| ()).unwrap_err();
+    assert_eq!(e.category(), pegnix_xdm::ErrorCategory::Limit);
+}
+
+#[test]
+fn validation_does_not_leave_entities_out() {
+    let options = ParseOptions { skip_unknown_entities: true, ..options(memory(&[])) };
+    let e = pegnix_xml::validate_document("<!DOCTYPE r SYSTEM 'x.dtd'><r>&a;</r>".as_bytes(), &options, 10);
+    assert_eq!(e.map(|_| ()).unwrap_err().code().local_name(), "PGNX0002");
+}

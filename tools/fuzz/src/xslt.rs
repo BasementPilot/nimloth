@@ -39,6 +39,7 @@ const DECLARATIONS: &[&str] = &[
     "<xsl:include href='urn:s'/>",
     "<xsl:import href='urn:s'/>",
     "<xsl:use-package name='urn:p' package-version='1.*'><xsl:accept component='*' names='*' visibility='private'/><xsl:override><xsl:function name='f:o'><xsl:sequence select='xsl:original()'/></xsl:function></xsl:override></xsl:use-package>",
+    "<xsl:template match='b[2]'><u><xsl:text disable-output-escaping='yes'>&lt;x></xsl:text><xsl:try><xsl:value-of select='., \"&amp;\"' disable-output-escaping='yes'/><xsl:catch/></xsl:try>y</u></xsl:template>",
 ];
 
 const FRAGMENTS: &[&str] = &[
@@ -53,6 +54,7 @@ const FRAGMENTS: &[&str] = &[
     "</xsl:for-each>",
     "<xsl:copy-of select='/'/>",
     "<xsl:fallback/>",
+    "<xsl:text disable-output-escaping='yes'>&lt;</xsl:text>",
     "<xsl:break/>",
     "<xsl:sort/>",
     "<xsl:document/>",
@@ -140,6 +142,7 @@ type Compiled = Result<Stylesheet, pegnix::Error>;
 impl Setting {
     fn compile(&self, sheet: &Node, steps: u64) -> Compiled {
         let builder = Stylesheet::builder().package(self.package.clone()).resources(Arc::clone(&self.resources));
+        let builder = builder.allow_unescaped_output(true);
         builder.max_steps(steps).compile(sheet)
     }
 

@@ -384,9 +384,11 @@ pub(crate) struct SourceDocument {
 pub(crate) enum Instr {
     /// Where the next instruction is.
     At(Arc<Origin>),
-    /// A text node; `true` if its characters are not escaped.
     Text(Arc<str>),
     TextTemplate(Box<Avt>),
+    /// One of the two, or `ValueOf`, whose text is not escaped when it is
+    /// serialized (§26.2).
+    Unescaped(Box<Instr>),
     /// A zero-length string, the value of variables without content.
     EmptyString,
     ValueOf(Box<ValueOf>),

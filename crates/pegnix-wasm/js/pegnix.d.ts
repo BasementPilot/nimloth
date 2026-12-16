@@ -144,6 +144,11 @@ export class Node implements Held {
   readonly documentUri: string | null;
   /** The line in the document, for elements that `parse` has read. */
   readonly line: number | null;
+  /**
+   * The names of the entities that the document of the node lacks, after
+   * `parse` with the option `skipUnknownEntities`.
+   */
+  readonly skippedEntities: string[];
   /** The typed value, which depends on the schema that validated the node. */
   readonly typedValue: Item[];
   attribute(localName: string, namespace?: string | null): string | null;
@@ -189,6 +194,13 @@ export interface ParseOptions {
   uri?: string;
   baseUri?: string;
   resources?: Resources | ResourceOptions;
+  /**
+   * Whether references to entities that are not known are left out instead of
+   * being an error: to external ones that `resources` do not provide, and to
+   * those that a DTD may declare that they do not provide. Programs then do not
+   * know that something is missing, but `Node.skippedEntities` tells it.
+   */
+  skipUnknownEntities?: boolean;
   maxSteps?: number;
 }
 
@@ -208,6 +220,13 @@ export interface ResourceOptions {
    * document type definitions. Others are errors then.
    */
   entities?: boolean;
+  /**
+   * What `fn:default-language` gives, such as "fr-CA", "en" by default. It is
+   * also the language of number words, months and so on if programs name none.
+   */
+  defaultLanguage?: string;
+  /** The option of `parse` for the documents that programs read. */
+  skipUnknownEntities?: boolean;
 }
 
 export class Resources implements Held {
@@ -318,6 +337,13 @@ export interface StylesheetOptions extends CompileOptions {
   packages?: Source[];
   /** Schemas for `xsl:import-schema`. */
   schemas?: Source | Source[];
+  /**
+   * Whether `disable-output-escaping` has an effect. By default it is ignored,
+   * with a warning, so that results are well-formed.
+   */
+  unescapedOutput?: boolean;
+  /** Whether `xsl:use-package` gets the lowest version it permits, not the highest. */
+  lowestPackageVersions?: boolean;
   onWarning?: (warning: string) => void;
 }
 
@@ -346,6 +372,8 @@ export interface TransformOptions extends RunOptions {
   arguments?: Input[];
   /** The URI of the principal result, for `xsl:result-document`. */
   outputUri?: string;
+  /** The version of HTML if the stylesheet does not say it: "5" by default. */
+  htmlVersion?: string;
   /** Whether results are documents. By default the stylesheet says it. */
   buildTree?: boolean;
   /** Whether `xsl:assert` counts; true by default. */

@@ -74,6 +74,8 @@ pub struct StylesheetBuilder {
     cancellation: Option<CancellationToken>,
     base_uri: Option<String>,
     xml_version: XmlVersion,
+    unescaped_output: bool,
+    pub(crate) lowest_packages: bool,
 }
 
 impl StylesheetBuilder {
@@ -121,6 +123,47 @@ impl StylesheetBuilder {
     #[must_use]
     pub fn xml_version(mut self, version: XmlVersion) -> Self {
         self.xml_version = version;
+        self
+    }
+
+    /// Whether the attribute `disable-output-escaping` has an effect (XSLT 3.0
+    /// §26.2). By default it is ignored, with a warning: the results then are
+    /// always well-formed, but stylesheets written for other processors may
+    /// rely on it.
+    ///
+    /// The text is marked in the result tree, and every serialization of the
+    /// tree or of copies of it writes it as it is. Other uses see normal text.
+    /// Transformations by `fn:transform` ignore the attribute.
+    ///
+    /// ```
+    /// use pegnix_xslt::{Stylesheet, Transformation};
+    ///
+    /// let module = pegnix_xml::parse_str(
+    ///     "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>
+    ///        <xsl:output omit-xml-declaration='yes'/>
+    ///        <xsl:template name='xsl:initial-template'>
+    ///          <a>&lt;<xsl:text disable-output-escaping='yes'>&lt;br></xsl:text></a>
+    ///        </xsl:template>
+    ///      </xsl:stylesheet>",
+    ///     &Default::default(),
+    /// )?;
+    /// let stylesheet = Stylesheet::builder().allow_unescaped_output(true).compile(&module.root())?;
+    /// let results = Transformation::new(&stylesheet).run().into_result()?;
+    /// assert_eq!(results.principal().to_bytes()?, b"<a>&lt;<br></a>");
+    /// # Ok::<(), pegnix_xdm::Error>(())
+    /// ```
+    #[must_use]
+    pub fn allow_unescaped_output(mut self, allow: bool) -> Self {
+        self.unescaped_output = allow;
+        self
+    }
+
+    /// Whether `xsl:use-package` gets the lowest of several versions of a
+    /// package that it permits, which the specification leaves to processors
+    /// (XSLT 3.0 §3.5.2). By default it gets the highest one.
+    #[must_use]
+    pub fn prefer_lowest_package_versions(mut self, lowest: bool) -> Self {
+        self.lowest_packages = lowest;
         self
     }
 
@@ -182,6 +225,7 @@ impl StylesheetBuilder {
             packages: self.packages.clone(),
             schemas: self.schemas.clone(),
             xml_version: self.xml_version,
+            lowest_packages: self.lowest_packages,
             ..Self::default()
         })
     }
@@ -222,6 +266,8 @@ impl StylesheetBuilder {
             budget,
             base: self.base_uri.as_deref(),
             xml_version: self.xml_version,
+            unescaped_output: self.unescaped_output,
+            lowest_packages: self.lowest_packages,
             guard: StackGuard::new(stack),
             warnings: Vec::new(),
             open: Vec::new(),
@@ -270,6 +316,7 @@ pub struct Transformation<'s> {
     /// stylesheet does not say otherwise.
     function_trees: bool,
     output_change: Option<OutputChange>,
+    html_version: Option<String>,
     evaluate_enabled: bool,
     assertions: bool,
     max_stack_bytes: usize,
@@ -299,6 +346,7 @@ impl<'s> Transformation<'s> {
             build_trees: None,
             function_trees: false,
             output_change: None,
+            html_version: None,
             evaluate_enabled: true,
             assertions: true,
             max_stack_bytes: PROGRAM_STACK,
@@ -441,6 +489,15 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// Sets the version of HTML for results where the stylesheet does not say
+    /// it, 5 by default: for example `4.01`. Other versions are an error when
+    /// such a result is serialized as HTML or XHTML (`SESU0013`).
+    #[must_use]
+    pub fn default_html_version(mut self, version: &str) -> Self {
+        self.html_version = Some(version.to_owned());
+        self
+    }
+
     /// Sets the URI of the principal result; the URIs of others are
     /// relative to it.
     #[must_use]
@@ -499,6 +556,7 @@ impl<'s> Transformation<'s> {
             evaluate_enabled: self.evaluate_enabled,
             assertions: self.assertions,
             build_trees: self.build_trees,
+            html_version: self.html_version.clone(),
             output_change: self.output_change.clone(),
             transformer: Arc::clone(&self.stylesheet.transformer),
         });

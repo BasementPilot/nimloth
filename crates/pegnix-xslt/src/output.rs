@@ -321,6 +321,7 @@ impl Runtime {
         if self.build_trees.is_some() {
             format.build_tree = self.build_trees;
         }
+        format.params.default_html_version.clone_from(&self.html_version);
         format
     }
 

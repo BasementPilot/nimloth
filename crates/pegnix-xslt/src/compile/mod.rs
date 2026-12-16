@@ -48,6 +48,10 @@ pub(crate) struct Shared<'a> {
     /// The base URI of a stylesheet without one.
     pub base: Option<&'a str>,
     pub xml_version: XmlVersion,
+    /// Whether `disable-output-escaping` has an effect.
+    pub unescaped_output: bool,
+    /// Whether the lowest version of a package is chosen.
+    pub lowest_packages: bool,
     pub warnings: Vec<String>,
     /// The packages that are being compiled, by name.
     pub open: Vec<String>,

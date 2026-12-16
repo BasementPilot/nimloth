@@ -225,6 +225,7 @@ impl Session {
             base_uri: options.text("baseUri")?.map(str::to_owned),
             max_steps: options.count("maxSteps")?.unwrap_or(u64::MAX),
             resolver: resources.parse_options().resolver,
+            skip_unknown_entities: options.flag("skipUnknownEntities")?.unwrap_or(false),
             ..ParseOptions::default()
         })
     }
@@ -256,6 +257,11 @@ impl Session {
             "baseUri" => text_or_null(exporter, node.base_uri()),
             "documentUri" => text_or_null(exporter, node.document_uri().map(str::to_owned)),
             "line" => Ok(node.line().map_or(Value::Null, |line| Value::Number(f64::from(line)))),
+            "skippedEntities" => {
+                let document = node.document();
+                let names = document.skipped_entities();
+                Ok(Value::List(names.map(|n| exporter.text(n.to_owned())).collect::<Result<_>>()?))
+            }
             "value" => {
                 let values = node.typed_value()?.into_iter().map(Item::Atomic).collect();
                 exporter.sequence(&Sequence::from_vec(values))
@@ -304,6 +310,10 @@ impl Session {
         if options.flag("entities")?.unwrap_or(false) {
             resources.set_entity_resolver(Some(Arc::new(Files(files))));
         }
+        if let Some(language) = options.text("defaultLanguage")? {
+            resources.set_default_language(language)?;
+        }
+        resources.set_skip_unknown_entities(options.flag("skipUnknownEntities")?.unwrap_or(false));
         for (uri, content) in options.map("collections")? {
             let uri = Some(uri.as_str()).filter(|uri| !uri.is_empty());
             resources.add_collection(uri, self.sequence(content)?.to_vec());
@@ -493,6 +503,9 @@ impl Session {
         if let Some(uri) = uri {
             builder = builder.base_uri(uri);
         }
+        builder = builder
+            .allow_unescaped_output(options.flag("unescapedOutput")?.unwrap_or(false))
+            .prefer_lowest_package_versions(options.flag("lowestPackageVersions")?.unwrap_or(false));
         for package in options.list("packages")? {
             builder = builder.package(self.node(package, "packages", &others)?);
         }
@@ -538,6 +551,9 @@ impl Session {
         }
         if let Some(uri) = options.text("outputUri")? {
             run = run.output_uri(uri);
+        }
+        if let Some(version) = options.text("htmlVersion")? {
+            run = run.default_html_version(version);
         }
         if let Some(build) = options.flag("buildTree")? {
             run = run.build_tree(build);

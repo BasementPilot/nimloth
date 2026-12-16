@@ -27,6 +27,8 @@ pub struct Resources {
     file_access: bool,
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
+    skip_unknown_entities: bool,
+    default_language: Option<Box<str>>,
     transformer: Option<Arc<dyn Transformer>>,
     module_loader: Option<Arc<dyn ModuleLoader>>,
 }
@@ -91,6 +93,25 @@ impl Resources {
         self.module_loader.clone()
     }
 
+    /// Sets the language of `fn:default-language`, `en` by default: a tag such
+    /// as `fr-CA`. It is also that of number words, months and so on where the
+    /// expression does not name one; English takes the place of languages that
+    /// these functions do not know.
+    ///
+    /// # Errors
+    ///
+    /// `FORG0001` if this is no `xs:language`.
+    pub fn set_default_language(&mut self, tag: &str) -> Result<()> {
+        let tag = pegnix_xdm::atomic::cast_from_str(tag, pegnix_xdm::AtomicType::Language)?;
+        self.default_language = Some(Box::from(tag.string_value()));
+        Ok(())
+    }
+
+    /// The default language.
+    pub fn default_language(&self) -> &str {
+        self.default_language.as_deref().unwrap_or("en")
+    }
+
     /// Makes `document` available to `fn:doc` under the absolute `uri`.
     pub fn add_document(&mut self, uri: &str, document: Document) {
         self.documents.insert(uri.to_owned(), document);
@@ -125,9 +146,20 @@ impl Resources {
         self.entity_resolver = resolver;
     }
 
+    /// Whether these documents lack what entities stand for that are not
+    /// known, instead of being an error (see
+    /// [`ParseOptions::skip_unknown_entities`]).
+    pub fn set_skip_unknown_entities(&mut self, skip: bool) {
+        self.skip_unknown_entities = skip;
+    }
+
     /// The options for parsing a document.
     pub fn parse_options(&self) -> ParseOptions {
-        ParseOptions { resolver: self.entity_resolver.clone(), ..ParseOptions::default() }
+        ParseOptions {
+            resolver: self.entity_resolver.clone(),
+            skip_unknown_entities: self.skip_unknown_entities,
+            ..ParseOptions::default()
+        }
     }
 
     /// Sets the environment variables visible to

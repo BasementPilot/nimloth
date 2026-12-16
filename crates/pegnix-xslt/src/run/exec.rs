@@ -119,7 +119,11 @@ impl Runtime {
                 let text = self.avt(avt, cx, frame)?;
                 out.text(&text, None)
             }
-            Instr::ValueOf(i) => self.value_of(i, cx, frame, out),
+            Instr::ValueOf(i) => {
+                let text = self.value_of(i, cx, frame)?;
+                out.text(&text, None)
+            }
+            Instr::Unescaped(text) => self.unescaped(text, cx, frame, out),
             Instr::LiteralElement(i) => self.literal_element(i, cx, frame, out),
             Instr::Element(i) => self.element(i, cx, frame, out),
             Instr::Attribute(i) => self.attribute(i, cx, frame, out),
@@ -237,16 +241,31 @@ impl Runtime {
         self.simple(&value, separator.unwrap_or(default))
     }
 
-    fn value_of(self: &Rc<Self>, i: &ValueOf, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+    /// Text with `disable-output-escaping`, which has no effect in temporary
+    /// output state (§26.2).
+    fn unescaped(self: &Rc<Self>, text: &Instr, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        if cx.dynamic.temporary {
+            return match text {
+                Instr::Text(text) => out.text(text, None),
+                other => self.instruction(other, cx, frame, out),
+            };
+        }
+        match text {
+            Instr::Text(text) => out.unescaped_text(text),
+            Instr::TextTemplate(avt) => out.unescaped_text(&self.avt(avt, cx, frame)?),
+            Instr::ValueOf(i) => out.unescaped_text(&self.value_of(i, cx, frame)?),
+            _ => Ok(()),
+        }
+    }
+
+    fn value_of(self: &Rc<Self>, i: &ValueOf, cx: &Cx, frame: &mut Frame) -> Result<String> {
         let separator = self.optional_avt(&i.separator, cx, frame)?;
-        let text = if i.first && matches!(i.content, Content::Select(_)) {
+        if i.first && matches!(i.content, Content::Select(_)) {
             let value = self.content(&i.content, cx, frame)?;
             let atoms = self.atomize(&value.first().cloned().map(Sequence::one).unwrap_or_default())?;
-            atoms.first().map(AtomicValue::string_value).unwrap_or_default()
-        } else {
-            self.simple_content(&i.content, separator.as_deref(), cx, frame)?
-        };
-        out.text(&text, None)
+            return Ok(atoms.first().map(AtomicValue::string_value).unwrap_or_default());
+        }
+        self.simple_content(&i.content, separator.as_deref(), cx, frame)
     }
 
     /// Constructs an element: in the tree that is being written, or on its

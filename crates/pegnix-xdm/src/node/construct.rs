@@ -227,6 +227,17 @@ impl Tree {
         self.plain(text)
     }
 
+    /// Text that serializers write as it is (XSLT 3.0 §26.2).
+    pub fn unescaped_text(&mut self, text: &str) -> Result<()> {
+        self.atomic = false;
+        if !text.is_empty() {
+            self.flush()?;
+            self.builder.unescaped_text(text);
+            self.written = true;
+        }
+        Ok(())
+    }
+
     pub fn comment(&mut self, text: &str) -> Result<()> {
         self.atomic = false;
         self.flush()?;
@@ -523,9 +534,15 @@ impl Tree {
                 Ok(())
             }
             NodeKind::Text => {
-                let text = node.string_value();
-                budget.spend_text(text.len())?;
-                self.text(&text)
+                self.atomic = false;
+                let length = node.string_value().len();
+                budget.spend_text(length)?;
+                if length > 0 {
+                    self.flush()?;
+                    self.builder.copy_text(node);
+                    self.written = true;
+                }
+                Ok(())
             }
             NodeKind::Comment => self.comment(&node.string_value()),
             NodeKind::ProcessingInstruction => {

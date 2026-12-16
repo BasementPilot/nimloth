@@ -430,6 +430,13 @@ impl Node {
         lines.get(i).map(|(_, line)| *line)
     }
 
+    /// The parts of a text node that serializers write as they are, as byte
+    /// ranges of its string value (XSLT 3.0 §26.2). Only stylesheets make
+    /// such text, and only if the host lets them.
+    pub fn unescaped_parts(&self) -> &[std::ops::Range<usize>] {
+        self.doc.data.unescaped.get(&self.id).filter(|_| self.ns == 0).map_or(&[], |parts| parts)
+    }
+
     /// The document URI of a document node.
     pub fn document_uri(&self) -> Option<&str> {
         if self.kind() == NodeKind::Document { self.doc.document_uri() } else { None }

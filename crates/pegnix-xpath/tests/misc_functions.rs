@@ -109,3 +109,38 @@ fn node_functions() {
     assert_error("load-xquery-module('urn:x')", "FOQM0006");
     assert_error("transform(map{})", "FOXT0004");
 }
+
+#[test]
+fn language_of_the_host() {
+    let gives = |language: &str, expression: &str| {
+        let mut resources = pegnix_functions::Resources::new();
+        resources.set_default_language(language)?;
+        let mut context = DynamicContext::new();
+        context.set_resources(std::sync::Arc::new(resources));
+        let value = compile(expression, &StaticContext::new())?.evaluate(&context)?;
+        Ok::<_, pegnix_xdm::Error>(value.iter().map(|i| i.string_value().unwrap()).collect::<Vec<_>>().join("|"))
+    };
+    assert_eq!(gives("fr-CA", "default-language(), default-language() instance of xs:language").unwrap(), "fr-CA|true");
+    // Where no language is given, or none that is known. Constants do not
+    // become words when the expression is compiled.
+    let dates =
+        "let $d := xs:date('2026-03-02') return (format-date($d, '[MNn]'), format-date($d, '[MNn]', 'en', (), ()),
+                 format-date($d, '[MNn]', 'tlh', (), ()))";
+    assert_eq!(gives("de-AT", dates).unwrap(), "M\u{E4}rz|March|[Language: de]M\u{E4}rz");
+    let words = "format-integer(2, 'w'), format-integer(2, 'w', 'en'), format-integer(2, 'w', 'tlh'), format-integer(2, 'w', ())";
+    assert_eq!(gives("de", words).unwrap(), "zwei|two|zwei|zwei");
+    assert_eq!(gives("tlh", &format!("default-language(), {words}")).unwrap(), "tlh|two|two|two|two");
+    for wrong in ["", "de_AT", "toolonglanguage"] {
+        assert!(gives(wrong, "1").unwrap_err().is("FORG0001"), "{wrong}");
+    }
+}
+
+#[test]
+fn ideographic_numbers() {
+    assert_eval("format-integer(2025, '\u{4E00}')", "\u{4E8C}\u{5343}\u{4E8C}\u{5341}\u{4E94}");
+    assert_eval("format-integer(-1, '\u{4E00}')", "-\u{4E00}");
+    assert_eval(
+        "format-date(xs:date('2025-12-01'), '[Y\u{4E00}]/[M\u{4E00}]/[D\u{4E00}]')",
+        "\u{4E8C}\u{5343}\u{4E8C}\u{5341}\u{4E94}/\u{5341}\u{4E8C}/\u{4E00}",
+    );
+}

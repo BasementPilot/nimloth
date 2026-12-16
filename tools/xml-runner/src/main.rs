@@ -194,7 +194,10 @@ fn judge(test: &Node, base: &str, resolver: &Arc<dyn ResourceResolver>) -> (Stat
     };
     let Some(path) = file("URI") else { return (Status::Fail, "no file".to_owned()) };
     let not_well_formed = attribute(test, "TYPE").is_some_and(|t| t == "not-wf");
-    let options = ParseOptions { resolver: Some(Arc::clone(resolver)), ..ParseOptions::default() };
+    // A document can refer to entities that its DTD does not declare. That is
+    // only a violation of validity; processors leave them out.
+    let options =
+        ParseOptions { resolver: Some(Arc::clone(resolver)), skip_unknown_entities: true, ..ParseOptions::default() };
     let outcome = match (parse(&path, &options), not_well_formed) {
         (Parsed::Unsupported(e), _) => return (Status::Unsupported, e),
         (Parsed::Other(e), _) => (Status::Fail, e),

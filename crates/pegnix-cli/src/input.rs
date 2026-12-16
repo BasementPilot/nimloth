@@ -1,20 +1,21 @@
 //! Reading documents named on the command line.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::Arc;
 
 use pegnix::{Document, Error, FileResolver, ParseOptions, PegnixCode, ResourceResolver, Result};
 
 /// The options for parsing documents when external entities may be read from
-/// the directory `entities` (`--entities`).
+/// the directory `entities` (`--entities`). With `skip` (`--skip-entities`)
+/// those that are not known are left out.
 /// `max_steps` (`--max-steps`) limits the parsing of each document and, in
 /// [`load_schema`], also building the schema.
-pub(crate) fn options(entities: Option<&str>, max_steps: u64) -> Result<ParseOptions> {
+pub(crate) fn options(entities: Option<&str>, skip: bool, max_steps: u64) -> Result<ParseOptions> {
     let resolver: Option<Arc<dyn ResourceResolver>> = match entities {
         Some(directory) => Some(Arc::new(FileResolver::new(directory)?)),
         None => None,
     };
-    Ok(ParseOptions { resolver, max_steps, ..ParseOptions::default() })
+    Ok(ParseOptions { resolver, max_steps, skip_unknown_entities: skip, ..ParseOptions::default() })
 }
 
 /// The `file:` URI of the working directory, with a final slash.
@@ -46,6 +47,13 @@ pub(crate) fn read(path: &str, options: &ParseOptions) -> Result<(Vec<u8>, Parse
 pub(crate) fn load(path: &str, options: &ParseOptions) -> Result<Document> {
     let (bytes, options) = read(path, options)?;
     Document::parse_bytes(&bytes, &options)
+}
+
+/// Says which entities a document lacks.
+pub(crate) fn warn_skipped(document: &Document, stderr: &mut dyn Write) {
+    for name in document.skipped_entities() {
+        let _ = writeln!(stderr, "warning: the entity '{name}' is not known and was left out");
+    }
 }
 
 /// Reads the schema that the files `paths` make up, with the schema documents

@@ -43,6 +43,8 @@ pub(crate) enum Numbering {
         upper: bool,
     },
     Words(WordCase),
+    /// Chinese characters as in Japanese: `二千二十五`.
+    Ideographic,
 }
 
 /// Numbers from `.0` on, `.1` of them, have consecutive characters from `.2`
@@ -176,6 +178,7 @@ pub(crate) fn primary_token(token: &str) -> Result<Numbering> {
         "w" => Numbering::Words(WordCase::Lower),
         "W" => Numbering::Words(WordCase::Upper),
         "Ww" => Numbering::Words(WordCase::Title),
+        "一" => Numbering::Ideographic,
         _ => {
             let mut chars = token.chars();
             let one = chars.next().filter(|_| chars.next().is_none());
@@ -263,6 +266,36 @@ fn roman(mut n: u128, upper: bool) -> String {
         }
     }
     if upper { out.to_uppercase() } else { out }
+}
+
+/// A number in Chinese characters as they are used in Japanese, or `None` if
+/// it is too large. A one only stands before the powers of ten thousand.
+fn ideographic(n: u128) -> Option<String> {
+    const DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    const SCALES: [&str; 6] = ["", "万", "億", "兆", "京", "垓"];
+    if n == 0 {
+        return Some(DIGITS[0].to_string());
+    }
+    if n >= 10_u128.pow(24) {
+        return None;
+    }
+    let mut out = String::new();
+    for (i, scale) in SCALES.iter().enumerate().rev() {
+        let group = n / 10_000_u128.pow(i as u32) % 10_000;
+        for (power, sign) in [(1000, "千"), (100, "百"), (10, "十"), (1, "")] {
+            let digit = (group / power % 10) as usize;
+            if digit > 1 || digit == 1 && power == 1 {
+                out.push(DIGITS[digit]);
+            }
+            if digit > 0 {
+                out.push_str(sign);
+            }
+        }
+        if group > 0 {
+            out.push_str(scale);
+        }
+    }
+    Some(out)
 }
 
 const ONES: [&str; 20] = [
@@ -429,6 +462,7 @@ pub(crate) fn format_unsigned(digits: &str, numbering: &Numbering, style: Style<
             Some(v) if (1..5000).contains(&v) => roman(v, *upper),
             _ => fallback(),
         },
+        Numbering::Ideographic => value.and_then(ideographic).unwrap_or_else(fallback),
         Numbering::Words(case) => value.and_then(|v| style.words(v, *case)).unwrap_or_else(fallback),
     }
 }
@@ -522,6 +556,32 @@ mod tests {
         assert_eq!(styled("12", "1", "en", true, None), "12th");
         assert_eq!(styled("22", "1", "en", true, None), "22nd");
         assert_eq!(fmt("3", "\u{2460}"), "\u{2462}");
+    }
+
+    #[test]
+    fn ideographs() {
+        for (n, expected) in [
+            ("0", "〇"),
+            ("1", "一"),
+            ("10", "十"),
+            ("11", "十一"),
+            ("302", "三百二"),
+            ("1111", "千百十一"),
+            ("2025", "二千二十五"),
+            ("10000", "一万"),
+            ("12345", "一万二千三百四十五"),
+            ("10000000", "千万"),
+            ("100000001", "一億一"),
+            (
+                "999999999999999999999999",
+                "九千九百九十九垓九千九百九十九京九千九百九十九兆九千九百九十九億九千九百九十九万九千九百九十九",
+            ),
+            ("1000000000000000000000000", "1000000000000000000000000"),
+        ] {
+            assert_eq!(fmt(n, "一"), expected);
+        }
+        // Only the character for one is a token.
+        assert_eq!(fmt("2", "二"), "2");
     }
 
     #[test]

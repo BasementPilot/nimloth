@@ -62,6 +62,17 @@ impl Out {
         }
     }
 
+    /// A text node that is not escaped when it is serialized.
+    pub fn unescaped_text(&mut self, text: &str) -> Result<()> {
+        match self {
+            Out::Items(items) => {
+                items.push(Item::Node(DocumentBuilder::lone(LoneNode::UnescapedText(text), None)?));
+                Ok(())
+            }
+            Out::Tree(tree) => tree.unescaped_text(text),
+        }
+    }
+
     pub fn attribute(
         &mut self,
         name: &QName,

@@ -12,8 +12,9 @@ use crate::format::numbering::{Style, format_modifier, format_unsigned, primary_
 use crate::languages;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
-    r.add("format-integer", &["xs:integer?", "xs:string"], "xs:string", fn_format_integer);
-    r.add("format-integer", &["xs:integer?", "xs:string", "xs:string?"], "xs:string", fn_format_integer);
+    // The default language is part of the context.
+    r.add_context("format-integer", &["xs:integer?", "xs:string"], "xs:string", fn_format_integer);
+    r.add_context("format-integer", &["xs:integer?", "xs:string", "xs:string?"], "xs:string", fn_format_integer);
     r.add_context("format-number", &["xs:numeric?", "xs:string"], "xs:string", fn_format_number);
     r.add_context("format-number", &["xs:numeric?", "xs:string", "xs:string?"], "xs:string", fn_format_number);
     for (name, ty, kind) in [
@@ -26,8 +27,8 @@ pub(super) fn register(r: &mut Registrar<'_>) {
             Kind::Date => |c, a| fn_format_date_time(c, a, Kind::Date),
             Kind::Time => |c, a| fn_format_date_time(c, a, Kind::Time),
         };
-        r.add(name, &[ty, "xs:string"], "xs:string?", f);
-        r.add(name, &[ty, "xs:string", "xs:string?", "xs:string?", "xs:string?"], "xs:string?", f);
+        r.add_context(name, &[ty, "xs:string"], "xs:string?", f);
+        r.add_context(name, &[ty, "xs:string", "xs:string?", "xs:string?", "xs:string?"], "xs:string?", f);
     }
 }
 
@@ -41,7 +42,8 @@ fn fn_format_integer(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
     let numbering = primary_token(primary)?;
     let (ordinal, variant) = format_modifier(modifier)?;
     // The default language is used if the requested one is not supported.
-    let language = a.get(2).and_then(opt_string).and_then(|l| languages::find(&l)).unwrap_or_else(languages::english);
+    let language = a.get(2).and_then(opt_string).and_then(|l| languages::find(&l));
+    let language = language.unwrap_or_else(|| languages::default(ctx.default_language()));
     let Some(AtomicValue::Integer(value, _)) = opt_atomic(&a[0]) else {
         return string_result(ctx, String::new());
     };
@@ -97,12 +99,13 @@ fn fn_format_number(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seq
 
 fn fn_format_date_time(ctx: &mut dyn FunctionContext, a: &[Sequence], kind: Kind) -> Result<Sequence> {
     let picture = string_arg(&a[1]);
-    let language = a.get(2).and_then(opt_string);
+    let language = a.get(2).and_then(opt_string).filter(|l| !l.is_empty());
+    let language = datetime::Wanted { named: language.as_deref(), default: ctx.default_language() };
     let calendar = a.get(3).and_then(opt_string);
     let place = a.get(4).and_then(opt_string);
     let Some(AtomicValue::DateTime(value, _)) = opt_atomic(&a[0]) else {
         return Ok(Sequence::empty());
     };
-    let out = datetime::format(value, kind, &picture, language.as_deref(), calendar.as_deref(), place.as_deref())?;
+    let out = datetime::format(value, kind, &picture, language, calendar.as_deref(), place.as_deref())?;
     string_result(ctx, out)
 }

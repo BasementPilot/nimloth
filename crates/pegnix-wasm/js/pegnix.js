@@ -178,6 +178,10 @@ export class Node extends Held {
     return this.#ask("line");
   }
 
+  get skippedEntities() {
+    return this.#ask("skippedEntities");
+  }
+
   get typedValue() {
     return this.#ask("value");
   }

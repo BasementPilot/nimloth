@@ -102,3 +102,135 @@ fn raw_results() {
     assert!(results.principal().serialize().unwrap_err().is("SENR0001"));
     assert!(Transformation::new(&sheet).initial_template(local("t")).run().into_result().unwrap_err().is("XTDE0450"));
 }
+
+/// The result with `disable-output-escaping` in effect, and without.
+#[track_caller]
+fn unescaped(declarations: &str, with: &str, without: &str) {
+    for (allow, expected) in [(true, with), (false, without)] {
+        let builder = pegnix_xslt::Stylesheet::builder().allow_unescaped_output(allow);
+        let sheet = common::compile_with(builder, declarations).unwrap_or_else(|e| panic!("{e}\n{declarations}"));
+        assert_eq!(sheet.warnings().is_empty(), allow, "{declarations}");
+        let source = document("in.xml", "<r>&lt;</r>");
+        let results = Transformation::new(&sheet).source(source.root()).run().into_result().unwrap();
+        assert_eq!(results.principal().serialize().unwrap(), expected, "{declarations}");
+    }
+}
+
+/// A text node that is not escaped.
+const RAW: &str = "<xsl:text disable-output-escaping='yes'>&lt;b>&amp;</xsl:text>";
+
+#[test]
+fn output_without_escaping() {
+    let body = |content: &str, with: &str, without: &str| {
+        unescaped(&format!("<xsl:template match='/'>{content}</xsl:template>"), with, without);
+    };
+    let escaped = "&lt;b&gt;&amp;";
+    // Only these characters, also within one text node.
+    body(
+        &format!("<a>&lt;{RAW}&lt;{RAW}{RAW}></a>"),
+        "<a>&lt;<b>&&lt;<b>&<b>&&gt;</a>",
+        &format!("<a>&lt;{escaped}&lt;{escaped}{escaped}&gt;</a>"),
+    );
+    body("<a><xsl:value-of select='r' disable-output-escaping='yes'/></a>", "<a><</a>", "<a>&lt;</a>");
+    body("<a><xsl:text disable-output-escaping='yes'>{r}&lt;</xsl:text></a>", "<a><<</a>", "<a>&lt;&lt;</a>");
+    body(RAW, "<b>&", escaped);
+    // Through instructions and templates that write to the result.
+    let rule = format!("<xsl:template match='r' as='item()*'>{RAW}</xsl:template><xsl:template match='/'>");
+    let content = "<a><xsl:apply-templates/><xsl:try><xsl:apply-templates/><xsl:catch/></xsl:try>\
+                   <xsl:where-populated><c><xsl:apply-templates/></c></xsl:where-populated></a></xsl:template>";
+    unescaped(
+        &format!("{rule}{content}"),
+        "<a><b>&<b>&<c><b>&</c></a>",
+        &format!("<a>{escaped}{escaped}<c>{escaped}</c></a>"),
+    );
+    // Not in temporary output state, nor in what has no text nodes.
+    let ignored = format!(
+        "<a><xsl:variable name='v'>{RAW}</xsl:variable><xsl:copy-of select='$v'/><xsl:variable name='s' as='text()'>{RAW}</xsl:variable>\
+         <xsl:sequence select='$s'/><xsl:value-of>{RAW}</xsl:value-of></a>"
+    );
+    let expected = format!("<a>{escaped}{escaped}{escaped}</a>");
+    body(&ignored, &expected, &expected);
+    let attribute = format!("<a><xsl:attribute name='x'>{RAW}</xsl:attribute><xsl:comment>{RAW}</xsl:comment></a>");
+    body(&attribute, "<a x=\"&lt;b&gt;&amp;\"><!--<b>&--></a>", "<a x=\"&lt;b&gt;&amp;\"><!--<b>&--></a>");
+}
+
+#[test]
+fn output_without_escaping_and_parameters() {
+    let body = |output: &str, content: &str, with: &str, without: &str| {
+        unescaped(&format!("{output}<xsl:template match='/'>{content}</xsl:template>"), with, without);
+    };
+    // No CDATA sections (§26.2).
+    let content = format!("<t>x&lt;{RAW}y</t>");
+    body(
+        "<xsl:output cdata-section-elements='t'/>",
+        &content,
+        "<t><![CDATA[x<]]><b>&<![CDATA[y]]></t>",
+        "<t><![CDATA[x<<b>&y]]></t>",
+    );
+    // No character maps.
+    let map = "<xsl:character-map name='m'><xsl:output-character character='b' string='!'/></xsl:character-map>\
+               <xsl:output use-character-maps='m'/>";
+    body(map, &format!("<a>b{RAW}</a>"), "<a>!<b>&</a>", "<a>!&lt;!&gt;&amp;</a>");
+    // Characters that the encoding lacks stay references.
+    let content = "<a><xsl:text disable-output-escaping='yes'>&lt;&#x20AC;></xsl:text></a>";
+    body("<xsl:output encoding='us-ascii'/>", content, "<a><&#x20AC;></a>", "<a>&lt;&#x20AC;&gt;</a>");
+    body("<xsl:output method='html' version='5'/>", &format!("<p>{RAW}</p>"), "<p><b>&</p>", "<p>&lt;b&gt;&amp;</p>");
+    body("<xsl:output method='text'/>", RAW, "<b>&", "<b>&");
+    // Normalization does not reach over them.
+    let content = "<a>e<xsl:text disable-output-escaping='yes'>&lt;</xsl:text>e&#x301;</a>";
+    body("<xsl:output normalization-form='NFC'/>", content, "<a>e<\u{E9}</a>", "<a>e&lt;\u{E9}</a>");
+    invalid("<xsl:template match='/'><xsl:text disable-output-escaping='maybe'/></xsl:template>", "XTSE0020");
+}
+
+#[test]
+fn validated_output_without_escaping() {
+    let schema = "<xsl:import-schema><xs:schema><xs:element name='a'><xs:complexType mixed='true'><xs:sequence>\
+                  <xs:element name='s' type='xs:string'/><xs:element name='t' type='xs:token'/></xs:sequence></xs:complexType>\
+                  </xs:element></xs:schema></xsl:import-schema>";
+    let content = format!("<xsl:copy validation='strict'><a>{RAW}<s>x{RAW}</s><t>{RAW}</t></a></xsl:copy>");
+    let escaped = "&lt;b&gt;&amp;";
+    unescaped(
+        &format!("{schema}<xsl:template match='/'>{content}</xsl:template>"),
+        "<a><b>&<s>x<b>&</s><t><b>&</t></a>",
+        &format!("<a>{escaped}<s>x{escaped}</s><t>{escaped}</t></a>"),
+    );
+}
+
+#[test]
+fn default_version_of_html() {
+    let run = |output: &str, content: &str, version: &str| {
+        let text = format!("<xsl:output {output}/><xsl:template match='/'>{content}</xsl:template>");
+        let sheet = compile(&text).unwrap();
+        let source = document("in.xml", "<r/>");
+        let run = Transformation::new(&sheet).source(source.root()).default_html_version(version);
+        run.run().into_result().and_then(|r| r.principal().serialize())
+    };
+    assert_eq!(run("method='html'", "<html><br/></html>", "4.01").unwrap(), "<html><br></html>");
+    assert_eq!(run("method='html'", "<html><br/></html>", "5").unwrap(), "<!DOCTYPE html><html><br></html>");
+    // The stylesheet has the last word.
+    let html5 = "<!DOCTYPE html><html><br></html>";
+    assert_eq!(run("method='html' version='5'", "<html><br/></html>", "4.01").unwrap(), html5);
+    assert_eq!(run("method='html' html-version='5'", "<html><br/></html>", "4.01").unwrap(), html5);
+    assert!(run("method='html'", "<p>&#x9F;</p>", "4.01").unwrap_err().is("SERE0014"));
+    assert!(run("method='html'", "<p/>", "7").unwrap_err().is("SESU0013"));
+    assert_eq!(run("method='xml'", "<p/>", "7").unwrap(), "<p/>");
+    // For nodes in JSON as well, and the meta element for a `head` of XHTML.
+    let head =
+        "<xsl:map><xsl:map-entry key='1'><x:head xmlns:x='http://www.w3.org/1999/xhtml'/></xsl:map-entry></xsl:map>";
+    let json = run("method='json' json-node-output-method='html' build-tree='no'", head, "4.01").unwrap();
+    assert!(json.contains("charset=UTF-8\\\"><\\/x:meta><\\/x:head>"), "{json}");
+}
+
+#[test]
+fn default_language() {
+    let mut resources = pegnix_functions::Resources::new();
+    resources.set_default_language("fr-CA").unwrap();
+    let resources = std::sync::Arc::new(resources);
+    let content = "<xsl:template match='/'><xsl:number value='2' format='w'/>;<xsl:number value='2' format='w' lang='de'/> \
+                   {default-language()} {format-integer(3, 'w')} {format-date(xs:date('2026-02-01'), '[MNn]')}</xsl:template>";
+    let sheet = compile(content).unwrap();
+    let source = document("in.xml", "<r/>");
+    let run = Transformation::new(&sheet).resources(resources).source(source.root());
+    let text = run.run().into_result().unwrap().principal().serialize().unwrap();
+    assert_eq!(text, "deux;zwei fr-CA trois F\u{E9}vrier");
+}

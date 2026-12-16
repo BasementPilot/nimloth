@@ -113,12 +113,17 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// `disable-output-escaping` is ignored, which §26.2 permits.
-    fn unescaped(&mut self, elem: &Elem) {
-        if elem.flag("disable-output-escaping") == Some(true) {
-            let message = "disable-output-escaping has no effect";
-            self.shared.warnings.push(elem.error("XTSE0020", message).message().to_owned());
+    /// Follows `disable-output-escaping`, or ignores it, which §26.2 permits.
+    fn unescaped(&mut self, elem: &Elem, text: Instr) -> Instr {
+        if elem.flag("disable-output-escaping") != Some(true) {
+            return text;
         }
+        if self.shared.unescaped_output {
+            return Instr::Unescaped(Box::new(text));
+        }
+        let message = "disable-output-escaping has no effect";
+        self.shared.warnings.push(elem.error("XTSE0020", message).message().to_owned());
+        text
     }
 
     /// The value of a variable or parameter (§9.3).
@@ -291,8 +296,7 @@ impl Compiler<'_, '_> {
                 };
                 let separator = self.optional_avt(elem, unit, "separator")?;
                 let first = elem.scope.is_backwards() && separator.is_none();
-                self.unescaped(elem);
-                Ok(Instr::ValueOf(Box::new(ValueOf { content, separator, first })))
+                Ok(self.unescaped(elem, Instr::ValueOf(Box::new(ValueOf { content, separator, first }))))
             }
             "text" => {
                 let text: String = elem
@@ -303,8 +307,8 @@ impl Compiler<'_, '_> {
                         Child::Elem(_) => None,
                     })
                     .collect();
-                self.unescaped(elem);
-                self.text(elem, unit, &text)
+                let text = self.text(elem, unit, &text)?;
+                Ok(self.unescaped(elem, text))
             }
             "sequence" => match self.content(elem, unit, "XTSE3185")? {
                 Content::Select(select) => Ok(Instr::Sequence(select)),

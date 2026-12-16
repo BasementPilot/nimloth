@@ -272,3 +272,23 @@ fn schemas() {
         "[5]",
     );
 }
+
+#[test]
+fn lowest_version() {
+    let template = |text: &str| format!("<xsl:template name='t' visibility='public'>{text}</xsl:template>");
+    let packages = ["1.9", "1.10", "2.0"].map(|v| package("urn:p", &format!("package-version='{v}'"), &template(v)));
+    let found = |lowest: bool, wanted: &str| {
+        let mut builder = pegnix_xslt::Stylesheet::builder().prefer_lowest_package_versions(lowest);
+        for text in &packages {
+            builder = builder.package(common::document("p.xsl", text).root());
+        }
+        let main = format!(
+            "<xsl:use-package name='urn:p' package-version='{wanted}'/>\
+             <xsl:template name='xsl:initial-template'><xsl:call-template name='t'/></xsl:template>"
+        );
+        let sheet = common::compile_with(builder, &main).unwrap();
+        pegnix_xslt::Transformation::new(&sheet).run().into_result().unwrap().principal().serialize().unwrap()
+    };
+    assert_eq!([found(false, "*"), found(false, "1.*"), found(false, "1.9+")], ["2.0", "1.10", "2.0"]);
+    assert_eq!([found(true, "*"), found(true, "1.10+"), found(true, "2.0")], ["1.9", "1.10", "2.0"]);
+}

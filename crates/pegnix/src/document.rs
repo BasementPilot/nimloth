@@ -115,6 +115,25 @@ impl Document {
         pegnix_xml::serialize_node(&self.inner.root())
     }
 
+    /// The names of the entities that the parser left out because it does not
+    /// know them.
+    ///
+    /// ```
+    /// use pegnix::{Document, ParseOptions};
+    ///
+    /// let text = "<!DOCTYPE a SYSTEM 'a.dtd'><a>&amp;&nbsp;</a>";
+    /// assert!(Document::parse(text).is_err());
+    ///
+    /// let options = ParseOptions { skip_unknown_entities: true, ..ParseOptions::default() };
+    /// let document = Document::parse_with(text, &options)?;
+    /// assert_eq!(document.root().string_value(), "&");
+    /// assert_eq!(document.skipped_entities().collect::<Vec<_>>(), ["nbsp"]);
+    /// # Ok::<(), pegnix::Error>(())
+    /// ```
+    pub fn skipped_entities(&self) -> impl Iterator<Item = &str> {
+        self.inner.skipped_entities()
+    }
+
     /// The underlying XDM tree.
     pub fn as_xdm(&self) -> &pegnix_xdm::Document {
         &self.inner

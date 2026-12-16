@@ -328,6 +328,7 @@ pub(crate) fn validate_within(
     for name in document.unparsed_entities() {
         v.builder.unparsed_entity(name, document.unparsed_entity(name).cloned().unwrap_or_default());
     }
+    document.skipped_entities().for_each(|name| v.builder.skipped_entity(name));
     v.run()?;
     // Then the copy is not complete.
     let stopped = v.is_full();
@@ -378,7 +379,7 @@ impl Validator<'_> {
                     let frame = self.open(&node, Binding::Root, None)?;
                     stack.push(frame);
                 }
-                NodeKind::Text => self.builder.text(&node.string_value()),
+                NodeKind::Text => self.builder.copy_text(&node),
                 _ => self.copy_other(&node)?,
             }
             while let Some(frame) = stack.last_mut() {
@@ -425,7 +426,7 @@ impl Validator<'_> {
         match &frame.expect {
             Expect::Anything | Expect::Elements { mixed: true, .. } => {
                 frame.text.push_str(&text);
-                self.builder.text(&text);
+                self.builder.copy_text(child);
             }
             Expect::Text(_) => {
                 frame.text.push_str(&text);
@@ -1014,7 +1015,14 @@ impl Validator<'_> {
                             }
                         }
                         if divided.is_none() || default.is_some() {
-                            self.builder.text(&ty.normalize(&text, &context));
+                            let normalized = ty.normalize(&text, &context);
+                            if default.is_none() && normalized == text {
+                                // Without nodes between it, this is one node.
+                                let parts = node.children().filter(|c| c.kind() == NodeKind::Text);
+                                parts.for_each(|part| self.builder.copy_text(&part));
+                            } else {
+                                self.builder.text(&normalized);
+                            }
                         }
                         self.record_values(&values, handle, parent, &node);
                     }

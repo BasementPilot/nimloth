@@ -11,11 +11,12 @@ use crate::unicode::{NormalizationForm, normalize};
 
 /// Formats a number given by its decimal digits as `fn:format-integer`
 /// does with the primary format token `token`. An unknown token counts as
-/// `1`, and an unknown language as English. `ordinal` is the form of an
+/// `1`, and an unknown language as English, so give the default language
+/// where none is wanted. `ordinal` is the form of an
 /// ordinal number; `""` is the usual one.
-pub fn format_numeral(digits: &str, token: &str, language: Option<&str>, ordinal: Option<&str>) -> Result<String> {
+pub fn format_numeral(digits: &str, token: &str, language: &str, ordinal: Option<&str>) -> Result<String> {
     let numbering = primary_token(token)?;
-    let language = language.and_then(languages::find).unwrap_or_else(languages::english);
+    let language = languages::default(language);
     let variant = ordinal.filter(|o| !o.is_empty());
     Ok(format_unsigned(digits, &numbering, Style { language, ordinal: ordinal.is_some(), variant }))
 }

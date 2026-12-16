@@ -28,6 +28,8 @@ pub struct DocumentBuilder {
     namespaces: Vec<(Option<Arc<str>>, Arc<str>)>,
     stack: Vec<u32>,
     pending_text: String,
+    /// The parts of it that are not escaped.
+    pending_unescaped: Vec<std::ops::Range<usize>>,
     accepting_attributes: bool,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
@@ -41,6 +43,8 @@ pub struct DocumentBuilder {
     type_index: HashMap<usize, u32>,
     parentless: bool,
     unparsed_entities: std::collections::BTreeMap<Box<str>, UnparsedEntity>,
+    skipped_entities: std::collections::BTreeSet<Box<str>>,
+    unescaped: HashMap<u32, Box<[std::ops::Range<usize>]>>,
 }
 
 /// An unparsed entity of a DTD.
@@ -60,6 +64,8 @@ pub enum LoneNode<'a> {
     Attribute(&'a QName, &'a str),
     /// A text node, which may be empty.
     Text(&'a str),
+    /// A text node that serializers do not escape.
+    UnescapedText(&'a str),
     /// A comment.
     Comment(&'a str),
     /// A processing instruction with its target and data.
@@ -105,6 +111,7 @@ impl DocumentBuilder {
             namespaces: Vec::new(),
             stack: Vec::new(),
             pending_text: String::new(),
+            pending_unescaped: Vec::new(),
             accepting_attributes: false,
             document_uri: None,
             base_uri: None,
@@ -118,6 +125,8 @@ impl DocumentBuilder {
             type_index: HashMap::new(),
             parentless: false,
             unparsed_entities: std::collections::BTreeMap::new(),
+            skipped_entities: std::collections::BTreeSet::new(),
+            unescaped: HashMap::new(),
         };
         b.nodes.push(NodeData {
             kind: NodeKind::Document,
@@ -201,6 +210,10 @@ impl DocumentBuilder {
         let value = self.store_value(&text);
         let parent = self.current_parent();
         self.nodes.push(leaf(NodeKind::Text, parent, id, NONE, value));
+        if !self.pending_unescaped.is_empty() {
+            let parts = std::mem::take(&mut self.pending_unescaped);
+            self.unescaped.insert(id, parts.into_boxed_slice());
+        }
         Ok(())
     }
 
@@ -295,6 +308,31 @@ impl DocumentBuilder {
         self.pending_text.push_str(text);
     }
 
+    /// Like [`DocumentBuilder::text`], for text whose special characters
+    /// serializers write as they are (XSLT 3.0 §26.2).
+    pub fn unescaped_text(&mut self, text: &str) {
+        let start = self.pending_text.len();
+        self.text(text);
+        self.mark_unescaped(start..start + text.len());
+    }
+
+    /// Copies the text of a text node, with what is unescaped in it.
+    pub fn copy_text(&mut self, node: &super::Node) {
+        let start = self.pending_text.len();
+        self.text(&node.string_value());
+        for part in node.unescaped_parts() {
+            self.mark_unescaped(start + part.start..start + part.end);
+        }
+    }
+
+    fn mark_unescaped(&mut self, part: std::ops::Range<usize>) {
+        match self.pending_unescaped.last_mut() {
+            Some(last) if last.end == part.start => last.end = part.end,
+            _ if part.is_empty() => {}
+            _ => self.pending_unescaped.push(part),
+        }
+    }
+
     /// Appends a comment.
     pub fn comment(&mut self, text: &str) -> Result<()> {
         self.flush_text()?;
@@ -366,6 +404,14 @@ impl DocumentBuilder {
         self.unparsed_entities.entry(Box::from(name)).or_insert(entity);
     }
 
+    /// Records the name of an entity whose references were left out (see
+    /// [`Document::skipped_entities`]).
+    pub fn skipped_entity(&mut self, name: &str) {
+        if !self.skipped_entities.contains(name) {
+            self.skipped_entities.insert(Box::from(name));
+        }
+    }
+
     /// Makes the document element the root of the tree: the tree then has
     /// no document node (used for XSD assertions).
     pub fn parentless(&mut self) {
@@ -392,6 +438,12 @@ impl DocumentBuilder {
             LoneNode::Text(text) => {
                 let value = b.store_value(text);
                 b.nodes.push(leaf(NodeKind::Text, 0, 1, NONE, value));
+            }
+            LoneNode::UnescapedText(text) => {
+                let value = b.store_value(text);
+                b.nodes.push(leaf(NodeKind::Text, 0, 1, NONE, value));
+                let all = std::iter::once(0..text.len());
+                b.unescaped.insert(1, all.collect());
             }
             LoneNode::Comment(text) => b.comment(text)?,
             LoneNode::ProcessingInstruction(target, data) => b.processing_instruction(target, data)?,
@@ -462,6 +514,8 @@ impl DocumentBuilder {
             typed: self.typed,
             parentless: self.parentless && end > 1,
             unparsed_entities: self.unparsed_entities,
+            skipped_entities: self.skipped_entities,
+            unescaped: self.unescaped,
         }))
     }
 }

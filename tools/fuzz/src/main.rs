@@ -133,7 +133,19 @@ fn parse_with_entity(entity: &str, options: &ParseOptions) {
         "<!DOCTYPE a [<!ENTITY % n SYSTEM 'n'><!ENTITY f 'f'>%n;]><a x='&f;'>&e;</a>",
         "<!DOCTYPE a [<!ENTITY e SYSTEM 'e'><!ENTITY f 'f'>]><a>&e;</a>",
     ] {
-        let Ok(document) = Document::parse_with(document, &options) else { continue };
+        let skipping = ParseOptions { skip_unknown_entities: true, ..options.clone() };
+        let complete = Document::parse_with(document, &options);
+        // Leaving out entities only matters where some are not known.
+        let expected = match (&complete, Document::parse_with(document, &skipping)) {
+            (Ok(complete), Ok(skipping)) => {
+                skipping.skipped_entities().next().is_none() && complete.to_xml() == skipping.to_xml()
+            }
+            (Ok(_), Err(_)) => false,
+            (Err(e), Ok(_)) => e.code().local_name() == "PGNX0002",
+            (Err(_), Err(_)) => true,
+        };
+        assert!(expected, "different without unknown entities: {document}");
+        let Ok(document) = complete else { continue };
         // What was parsed can be written and read again.
         let text = pegnix::serialize_node(&document.root());
         assert!(Document::parse(&text).is_ok(), "{text}");

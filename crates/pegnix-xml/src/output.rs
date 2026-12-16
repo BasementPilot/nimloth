@@ -77,6 +77,10 @@ pub struct OutputParams {
     pub version: Option<String>,
     /// `html-version`
     pub html_version: Option<String>,
+    /// The version of HTML where neither `html_version` nor `version` says it;
+    /// `None` is 5. This is no parameter of the specification, which leaves the
+    /// default to implementations.
+    pub default_html_version: Option<String>,
     /// `encoding`
     pub encoding: String,
     /// `byte-order-mark`, for output as bytes. `None` writes one for UTF-16
@@ -126,6 +130,7 @@ impl Default for OutputParams {
             standalone: None,
             version: None,
             html_version: None,
+            default_html_version: None,
             encoding: "UTF-8".to_owned(),
             byte_order_mark: None,
             doctype_system: None,
@@ -213,7 +218,7 @@ impl OutputParams {
     /// xhtml it is the version of XML.
     fn is_html5(&self) -> bool {
         let version = self.version.as_deref().filter(|_| self.method == Method::Html);
-        let requested = self.html_version.as_deref().or(version);
+        let requested = self.html_version.as_deref().or(version).or(self.default_html_version.as_deref());
         requested.is_none_or(|v| v.trim().parse::<f64>().is_ok_and(|v| v >= 5.0))
     }
 
@@ -236,7 +241,8 @@ impl OutputParams {
                 }
             }
             Method::Html => {
-                let requested = self.html_version.as_deref().or(self.version.as_deref()).unwrap_or("5").trim();
+                let requested = self.html_version.as_deref().or(self.version.as_deref());
+                let requested = requested.or(self.default_html_version.as_deref()).unwrap_or("5").trim();
                 if !requested.parse::<f64>().is_ok_and(|v| (1.0..=5.0).contains(&v)) {
                     return Err(Error::new("SESU0013", format!("unsupported HTML version {requested}")));
                 }
@@ -645,6 +651,10 @@ fn is_unprefixed_namespace(uri: &str) -> bool {
     matches!(uri, namespaces::XHTML | namespaces::SVG | namespaces::MATHML)
 }
 
+fn is_xhtml(name: &QName) -> bool {
+    name.namespace() == Some(namespaces::XHTML)
+}
+
 /// Whether a child of `head` is `<meta http-equiv="Content-Type">`.
 fn is_content_type_meta(node: &Node) -> bool {
     node.kind() == NodeKind::Element
@@ -832,6 +842,21 @@ impl<'a> Writer<'a> {
                     out.push_str(&format!("&#x{:X};", u32::from(c)));
                 }
                 c => out.push(c),
+            }
+        }
+        Ok(())
+    }
+
+    /// Text of which XSLT demands that it is not escaped (XSLT 3.0 §26.2).
+    /// Character maps and CDATA sections are not for it either, only
+    /// characters that the encoding lacks still become references.
+    fn unescaped_text(&self, s: &str, out: &mut String) -> Result<()> {
+        for c in s.chars() {
+            if u32::from(c) > self.max_char {
+                out.push_str(&format!("&#x{:X};", u32::from(c)));
+            } else {
+                self.check_allowed(c, true)?;
+                out.push(c);
             }
         }
         Ok(())
@@ -1093,13 +1118,24 @@ impl<'a> Writer<'a> {
                     // islands, i.e. outside HTML elements (§7.4.4).
                     let in_html =
                         self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));
-                    if cdata && self.params.method != Method::Text && !in_html {
-                        self.cdata_text(&text, out)?;
-                    } else if self.raw_from.is_some() {
-                        self.raw_text(&text, out)?;
-                    } else {
-                        self.text(&text, out)?;
+                    let write = |writer: &mut Self, text: &str, out: &mut String| {
+                        if cdata && writer.params.method != Method::Text && !in_html {
+                            writer.cdata_text(text, out)
+                        } else if writer.raw_from.is_some() {
+                            writer.raw_text(text, out)
+                        } else {
+                            writer.text(text, out)
+                        }
+                    };
+                    let unescaped = if self.params.method == Method::Text { &[] } else { node.unescaped_parts() };
+                    let mut end = 0;
+                    for part in unescaped {
+                        write(self, text.get(end..part.start).unwrap_or_default(), out)?;
+                        self.flush(out)?;
+                        self.unescaped_text(text.get(part.clone()).unwrap_or_default(), out)?;
+                        end = part.end;
                     }
+                    write(self, text.get(end..).unwrap_or_default(), out)?;
                 }
                 NodeKind::Comment if self.params.method != Method::Text => {
                     out.push_str("<!--");
@@ -1192,7 +1228,10 @@ impl<'a> Writer<'a> {
         let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
         self.attributes(node, html, &local, out)?;
         let mut children: Vec<Node> = node.children().collect();
-        let meta = self.params.include_content_type && html && local == "head";
+        // Before HTML 5, elements of XHTML are unknown ones for the html method
+        // (§7.1), but the rule for the head speaks of every `head` (§7.4.13).
+        let foreign = !html && self.params.method == Method::Html && node.name().is_some_and(is_xhtml);
+        let meta = self.params.include_content_type && (html || foreign) && local == "head";
         if meta {
             // The generated meta element replaces existing ones (§7.4.13).
             children.retain(|c| !is_content_type_meta(c));
@@ -1235,7 +1274,13 @@ impl<'a> Writer<'a> {
             out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
             let media = self.params.media_type.as_deref().unwrap_or("text/html");
             self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out)?;
-            out.push_str(if self.params.method == Method::Html { "\">" } else { "\" />" });
+            out.push_str(match self.params.method {
+                Method::Html => "\">",
+                _ => "\" />",
+            });
+            if foreign {
+                out.push_str(&format!("</{prefix}meta>"));
+            }
         }
         stack.push(Step::Close(name, depth, indented && !children.is_empty()));
         for c in children.into_iter().rev() {
@@ -1345,6 +1390,7 @@ fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut
                     method: params.json_node_output_method,
                     max_length: params.max_length,
                     normalize_nfc: params.normalize_nfc,
+                    default_html_version: params.default_html_version.clone(),
                     ..OutputParams::default()
                 };
                 let text = markup(&[Item::Node(n.clone())], &node_params, budget)?;
