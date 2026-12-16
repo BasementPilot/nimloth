@@ -8,8 +8,8 @@
 //! (see `tests/conformance/README.md`). Every test receives exactly one of
 //! the statuses pass, fail, known, unsupported or not-applicable; nothing is
 //! counted as passed unless its assertions were evaluated and held. Tests
-//! for the optional streaming feature do not apply. With `--streaming` they
-//! are run without streaming, to find other errors.
+//! for the optional streaming feature do not apply. With `--streaming` only
+//! they are run, with their documents in memory, to find other errors.
 
 #![forbid(unsafe_code)]
 
@@ -36,6 +36,12 @@ use environment::{Environment, parameter};
 
 /// Failures with a known reason; the file says how they are listed.
 const DEVIATIONS: &str = include_str!("deviations.txt");
+
+/// The same for tests that only run with `--streaming`.
+const STREAMING_DEVIATIONS: &str = include_str!("streaming.txt");
+
+/// Why tests fail that expect the error for stylesheets that are not streamable.
+const NOT_ANALYSED: &str = "Pegnix does not check whether a stylesheet is streamable (XTSE3430).";
 
 #[derive(Default, Clone, Copy)]
 struct Totals {
@@ -72,6 +78,8 @@ struct Options {
     threads: usize,
 }
 
+const REPORT: &str = "tests/conformance/reports/xslt-report.txt";
+const STREAMING_REPORT: &str = "tests/conformance/reports/xslt-streaming-report.txt";
 const USAGE: &str = "usage: xslt-runner [SUITE_DIR] [--filter PREFIX] [--exclude PREFIX] [--report FILE] [--streaming] [--threads N] [--verbose]";
 
 fn parse_args() -> Result<Options, String> {
@@ -79,7 +87,7 @@ fn parse_args() -> Result<Options, String> {
         root: PathBuf::from("tests/conformance/xslt30-test"),
         filter: None,
         exclude: None,
-        report: PathBuf::from("tests/conformance/reports/xslt-report.txt"),
+        report: PathBuf::from(REPORT),
         verbose: false,
         streaming: false,
         threads: std::thread::available_parallelism().map_or(4, usize::from).min(16),
@@ -100,12 +108,16 @@ fn parse_args() -> Result<Options, String> {
             other => options.root = PathBuf::from(other),
         }
     }
+    if options.streaming && options.report == Path::new(REPORT) {
+        options.report = PathBuf::from(STREAMING_REPORT);
+    }
     Ok(options)
 }
 
-fn deviation(test: &str) -> Option<&'static str> {
+fn deviation(test: &str, streaming: bool) -> Option<&'static str> {
     let mut reason = "";
-    for line in DEVIATIONS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    let list = if streaming { STREAMING_DEVIATIONS } else { DEVIATIONS };
+    for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         if let Some(text) = line.strip_prefix('=') {
             reason = text.trim();
             continue;
@@ -139,6 +151,8 @@ struct Runner<'a> {
     base: String,
     environments: HashMap<String, Environment>,
     report: Report,
+    /// Whether the test set as a whole needs the streaming feature.
+    for_streaming: bool,
 }
 
 /// How a test is run and what it yields.
@@ -337,7 +351,12 @@ impl Runner<'_> {
         if self.options.filter.as_ref().is_some_and(|f| !name.starts_with(f) && !self.report.set.starts_with(f)) {
             return;
         }
-        if let Err(reason) = dependencies::check(case, self.options.streaming) {
+        let mut applies = dependencies::check(case, self.options.streaming);
+        // Only what does not run otherwise.
+        if self.options.streaming && !self.for_streaming && dependencies::check(case, false).is_ok() {
+            applies = Err("not for streaming".to_owned());
+        }
+        if let Err(reason) = applies {
             self.report.totals.not_applicable += 1;
             *self.report.not_applicable.entry(reason).or_default() += 1;
             return;
@@ -352,7 +371,15 @@ impl Runner<'_> {
             println!("end {name} {}", start.elapsed().as_millis());
         }
         let report = &mut self.report;
-        match (verdict, deviation(&name)) {
+        let reason = match &verdict {
+            Verdict::Fail(message)
+                if self.options.streaming && message.starts_with("expected error XTSE3430, got ") =>
+            {
+                Some(NOT_ANALYSED)
+            }
+            _ => deviation(&name, self.options.streaming),
+        };
+        match (verdict, reason) {
             (Verdict::Pass, Some(_)) => {
                 report.totals.fail += 1;
                 report.failures.push(format!("FAIL {}/{name}: passes although a deviation is listed", report.set));
@@ -397,6 +424,7 @@ fn run_test_set(path: &Path, options: &Options) -> Result<Report, String> {
         directory: loaded.directory,
         environments: HashMap::new(),
         report: Report { set, ..Report::default() },
+        for_streaming: dependencies::check(&loaded.element, false).is_err(),
     };
     let cases: Vec<Node> = children(&loaded.element, "test-case").collect();
     if let Err(reason) = dependencies::check(&loaded.element, options.streaming) {
@@ -505,7 +533,7 @@ fn run(options: &Options) -> Result<(), String> {
          not applicable:  {}\n\
          pass rate (of applicable): {:.1}%\n\
          test sets that failed to load: {broken}\n",
-        if options.streaming { " (streaming tests run without streaming)" } else { "" },
+        if options.streaming { ", tests for streaming, in memory" } else { "" },
         grand.total(),
         grand.pass,
         grand.fail,

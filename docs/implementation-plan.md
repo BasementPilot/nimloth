@@ -5,7 +5,7 @@ Actionable next steps, in order. Update as work lands.
 ## Next task (start here)
 
 Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
-decision of the maintainer. Groups A to F are done; the queue goes on with G.
+decision of the maintainer. Groups A to G are done; the queue goes on with H.
 
 ## Plan for the known limitations
 
@@ -70,18 +70,14 @@ language should look at the words, as the CLDR has mistakes.
 
 Measured on 2026-12-16 by running tests that the runners leave out as not applicable.
 Numbers of tests are from that experiment; its changes to the runners are not in the
-repository. Sizes: S, M, L, XL. Order: G to K, then a decision about L.
+repository. Sizes: S, M, L, XL. Order: H to K, then a decision about L.
 
 ### G. Run what is left out without need
 
-| | Item | Found | Size |
-|---|---|---|---|
-| G1 | QT3: switch on `infoset-dtd`, `limits=year_lt_0` and other dependencies that Pegnix meets | All tests of `infoset-dtd` (27 and 32) and `year_lt_0` pass already | S |
-| G2 | XSLT: run the streaming tests in memory in the weekly workflow, as a result of its own | About 2,700 of 2,897 pass; 152 only miss `XTSE3430` (group L), about 36 need a look | S |
-| G3 | Sort out those 36: whitespace of the expected result, or a mistake of Pegnix | Candidates: untyped copies without schema awareness (`si-copy-023`), `merge-082`, `XTTE1512` in `streamable-021`, accumulators through function items (`accumulator-061`) | M |
-
-The numbers in CONFORMANCE.md stay separate: tests that need streaming do not count as
-passes while Pegnix does not stream.
+All done: G1 (QT3 tests for `infoset-dtd` and years before year 1: 29 and 34 more
+passes), G2 (`xslt-runner -- --streaming` runs only the tests for streaming, also in the
+weekly workflow) and G3 (36 failures there; all are explained in
+`tools/xslt-runner/src/streaming.txt`, none is a mistake of Pegnix).
 
 ### H. XML 1.1 in values and queries
 

@@ -8,8 +8,7 @@ use crate::catalog::{attr, children};
 pub type Reason = String;
 
 /// Optional features Pegnix does not provide (QT3 feature names).
-const UNSUPPORTED_FEATURES: &[&str] =
-    &["staticTyping", "xpath-1.0-compatibility", "infoset-dtd", "remote_http", "olderSchemaVersion"];
+const UNSUPPORTED_FEATURES: &[&str] = &["staticTyping", "xpath-1.0-compatibility", "remote_http", "olderSchemaVersion"];
 
 /// Features Pegnix provides when an expression is compiled with a schema.
 /// Without one it behaves as a processor that is not schema-aware, so both
@@ -52,7 +51,9 @@ pub fn check(node: &Node, xquery: bool) -> Result<(), Reason> {
             "format-integer-sequence" => {
                 matches!(value.as_str(), "\u{661}" | "\u{2460}" | "\u{2474}" | "\u{2488}" | "\u{391}" | "\u{3B1}")
             }
-            "limits" | "calendar" | "collection-stability" | "directory-as-collection-uri" | "sax-dtd" => false,
+            // Years before year 1.
+            "limits" => value == "year_lt_0",
+            "calendar" | "collection-stability" | "directory-as-collection-uri" | "sax-dtd" => false,
             _ => true,
         };
         if supported != satisfied {

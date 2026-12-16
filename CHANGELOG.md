@@ -4,6 +4,10 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Changed (conformance)
+- `xslt-runner -- --streaming` runs only the tests for streaming, with a report and known
+  reasons of its own. `qt3-runner` runs those for DTDs and for years before year 1.
+
 ### Added (WebAssembly)
 - `pegnix-wasm`: a WebAssembly module and an API for JavaScript with XPath, XML Schema, XSLT,
   XQuery and validation against DTDs, for browsers, Node.js, Deno and Bun.

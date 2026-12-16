@@ -10,15 +10,15 @@ Run on 2026-12-16 against a shallow clone of `w3c/qt3tests` (master) with
 
 | Status | XPath | XQuery |
 |---|---|---|
-| Passed | 22,336 | 31,333 |
+| Passed | 22,365 | 31,367 |
 | Failed | 0 | 0 |
 | Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 0 | 0 |
-| Not applicable (other language, optional features, other spec versions) | 9,485 | 488 |
+| Not applicable (other language, optional features, other spec versions) | 9,456 | 454 |
 | **Total in catalog** | **31,821** | **31,821** |
 
 Pass rate over applicable tests (pass + fail + unsupported): 100.0 % for both.
 
-Of the 488 tests that do not apply to XQuery, most are for earlier versions of XQuery or
+Of the 454 tests that do not apply to XQuery, most are for earlier versions of XQuery or
 for XPath, 75 for the Static Typing Feature, and 70 for XSD 1.0 or XML 1.1 as the only
 version. Others require that a feature is absent which Pegnix has. The report of the
 runner lists all reasons.
@@ -223,6 +223,19 @@ streaming (2,897), for categories of characters in Unicode 6.0 and 9.0 (1,580), 
 XSLT 1.0 or 2.0 only, and for properties that Pegnix does not have or cannot switch
 off.
 
+### Tests for streaming
+
+Pegnix does not stream, so the 2,897 tests for that feature do not count above. With
+`cargo run --release -p xslt-runner -- --streaming` they run with their documents in
+memory, as a check of everything else in them (2026-12-16):
+
+| Status | Tests |
+|---|---|
+| Passed | 2,709 |
+| Expect `XTSE3430`, as the stylesheet is not streamable, which Pegnix does not check | 152 |
+| Failed for another known reason (`tools/xslt-runner/src/streaming.txt`) | 36 |
+| Failed without a known reason | 0 |
+
 | Spec section | Feature | Status | Notes |
 |---|---|---|---|
 | §3.5 | Packages: `use-package`, `accept`, `expose`, `override`, visibility, versions | Done | The host gives the packages (`StylesheetBuilder::package`); of several versions the highest one that fits |
@@ -330,8 +343,8 @@ the same versions as above:
 
 | Suite | Passed | Native | Why not the same |
 |---|---|---|---|
-| QT3, XPath 3.1 | 22,336 | 22,336 | |
-| QT3, XQuery 3.1 | 31,328 | 31,333 | 5 tests recurse deeper than the stack allows |
+| QT3, XPath 3.1 | 22,365 | 22,365 | |
+| QT3, XQuery 3.1 | 31,362 | 31,367 | 5 tests recurse deeper than the stack allows |
 | XML Schema 1.1 | 41,378 | 41,378 | |
 | XML 1.0 and 1.1 | 2,221 | 2,221 | |
 | XSLT 3.0 | 8,821 | 8,826 | 5 tests recurse deeper than the stack allows |

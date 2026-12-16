@@ -1,0 +1,62 @@
+# Failures of tests for the streaming feature with a known reason, when they
+# are run in memory (--streaming), in the format of deviations.txt. Tests that
+# expect XTSE3430 are not listed: Pegnix does not check whether a stylesheet is
+# streamable, and the runner says so.
+
+= The expected result has other whitespace than the stylesheet produces; the suite was recorded with a comparison that ignores it.
+stream-210
+sf-snapshot-0201
+sf-snapshot-0202
+sf-snapshot-0203
+sf-snapshot-0204
+sf-snapshot-0205
+sf-snapshot-0206
+sf-snapshot-0207
+sf-snapshot-0208
+sf-snapshot-0209
+si-copy-of-801
+si-for-each-807
+su-absorbing-201
+su-absorbing-204
+
+= XSLT 3.0 §25.4: with validation="preserve", as in the built-in shallow copy (§6.7.3), and for elements without a declaration with "lax", a schema-aware processor gives elements the type xs:anyType. The tests expect xs:untyped, as of one that is not schema-aware.
+stream-013
+non-stream-013
+si-apply-templates-013
+si-copy-023
+si-element-023
+si-lre-023
+si-result-document-024
+
+= XSLT 3.0 [ERR XTTE1512]: the schema only belongs to the environment of the test; the stylesheet does not import it.
+streamable-021
+streamable-042
+streamable-043
+
+= XSLT 3.0 §5.3.3.1: only for a streamed document there is no global context item. Documents are in memory, so it is the document node.
+accumulator-061
+streamable-116
+
+= Pegnix does not stream, and system-property('xsl:supports-streaming') says so.
+system-property-012
+
+= XSLT 3.0 [ERR XTDE2220]: the first input is not in the order of its keys: the stylesheet lacks the translate() that the others for this file have. The source name that does not exist is only used later.
+merge-077
+
+= XSLT 3.0 [ERR XTSE3195]: use-accumulators needs for-each-source, but the second source has for-each-item.
+merge-082
+
+= F&O 3.1 §14.6.3: which collections there are is implementation-defined. The URI has a query in the format of another processor.
+merge-097s
+merge-097sf
+
+= XPath 3.1 §3.3.3: reverse(E)/@id is a path expression, whose nodes are in document order.
+sf-reverse-001
+
+= XSLT 3.0 [ERR XTTE1540]: the code for a value that is not valid against the type attribute.
+si-copy-117
+si-copy-of-117
+
+= XPath 3.1 [ERR XQDY0137]: the code for duplicate keys in a map constructor. XTDE3365 is that of xsl:map, and of map constructors for processors with XPath 3.0.
+si-fork-814
+sx-MapExpr-007

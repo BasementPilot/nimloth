@@ -70,7 +70,7 @@ After each meaningful increment:
    (after schema changes `cargo run --release -p xsd-runner`, which must
    report no failure without a known reason; the same for changes of the XML
    parser and `cargo run --release -p xml-runner`, and for everything that
-   stylesheets use `cargo run --release -p xslt-runner`)
+   stylesheets use `cargo run --release -p xslt-runner`, also with `-- --streaming`)
    and the fuzzer after parser/evaluator changes:
    `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
    after schema changes also `-- schema 60000 <seed>`, after XSLT changes `-- xslt 100000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after new functions or
