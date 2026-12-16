@@ -397,7 +397,7 @@ impl Compiler<'_, '_> {
     }
 
     /// Finds the variables of a compiled expression.
-    fn placed(&self, elem: &Elem, unit: &Unit, compiled: Result<CompiledExpression>) -> Result<Xp> {
+    fn placed(&mut self, elem: &Elem, unit: &Unit, compiled: Result<CompiledExpression>) -> Result<Xp> {
         match compiled {
             Ok(compiled) => {
                 let variables = compiled
@@ -409,6 +409,7 @@ impl Compiler<'_, '_> {
                         })
                     })
                     .collect::<Result<_>>()?;
+                self.shared.program.uses_size |= compiled.reads_size();
                 Ok(Xp::Expression(Arc::new(compiled), variables, self.index))
             }
             Err(e) if self.is_deferred(elem, &e) => {

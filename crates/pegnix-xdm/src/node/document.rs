@@ -98,6 +98,8 @@ pub(crate) struct DocumentData {
     pub skipped_entities: std::collections::BTreeSet<Box<str>>,
     /// The parts of text nodes that serializers do not escape.
     pub unescaped: std::collections::HashMap<u32, Box<[std::ops::Range<usize>]>>,
+    /// What a part of a document has that is read piece by piece.
+    pub part: Option<Box<super::stream::Part>>,
 }
 
 /// The type annotations of a validated document.
@@ -124,10 +126,26 @@ pub struct Document {
     pub(crate) data: Arc<DocumentData>,
 }
 
+/// Tells whether a [`Document`] still exists, without keeping it.
+#[derive(Clone, Debug)]
+pub struct WeakDocument(std::sync::Weak<DocumentData>);
+
+impl WeakDocument {
+    /// Whether somebody has the document.
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
 impl Document {
     /// A number that no other document of the process has.
     pub fn id(&self) -> u64 {
         self.data.id
+    }
+
+    /// A reference that does not keep the document.
+    pub fn downgrade(&self) -> WeakDocument {
+        WeakDocument(Arc::downgrade(&self.data))
     }
 
     pub(crate) fn from_data(data: DocumentData) -> Self {
@@ -136,7 +154,21 @@ impl Document {
 
     /// The root node of the tree (a document node for parsed documents).
     pub fn root(&self) -> Node {
+        let mut root = self.root_of_part();
+        while let Some(above) = root.document().above() {
+            root = above.document().root_of_part();
+        }
+        root
+    }
+
+    /// The root, or the top of this part of a document that is being read.
+    pub(crate) fn root_of_part(&self) -> Node {
         Node::new(self.clone(), u32::from(self.data.parentless))
+    }
+
+    /// The parent of the top of this part of a document that is being read.
+    pub(crate) fn above(&self) -> Option<&Node> {
+        self.data.part.as_ref()?.above.as_ref()
     }
 
     /// The node for a handle of the builder that built this document.
@@ -208,7 +240,8 @@ impl Document {
 
     /// Whether two handles refer to the same tree.
     pub fn ptr_eq(&self, other: &Document) -> bool {
-        Arc::ptr_eq(&self.data, &other.data)
+        // Two parts of a streamed document are the same tree without and with its content.
+        Arc::ptr_eq(&self.data, &other.data) || self.data.id == other.data.id
     }
 }
 

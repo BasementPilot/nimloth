@@ -116,7 +116,8 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] `fn:transform`; facade (`pegnix::xslt`), `pegnix xslt`
 - [x] W3C XSLT 3.0 test suite (`tools/xslt-runner`), all failures explained; fuzzer
 - [x] Check of streamability on request (ADR 0030)
-- [ ] Streaming (optional feature; such stylesheets run in memory)
+- [x] Streaming: documents and results larger than the memory (ADR 0031)
+- [ ] `xsl:fork` and maps without their content in memory, which the streaming feature needs
 
 ## Milestone 11 — XQuery 3.1
 - [x] Expressions of XQuery in the XPath engine (ADR 0023): FLWOR with windows and

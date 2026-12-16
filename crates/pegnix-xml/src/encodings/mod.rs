@@ -260,6 +260,14 @@ const TABLES: &[(&[&str], &str)] = &[
          ЁёЄєЇїЎў°∙·√№¤■\u{A0}"),
 ];
 
+/// Whether every byte is a character of its own in an encoding that
+/// [`decode_legacy`] knows.
+pub fn is_single_byte(encoding: &str) -> bool {
+    let name = encoding.to_ascii_uppercase().replace('_', "-");
+    matches!(name.as_str(), "ISO-8859-1" | "LATIN1" | "ISO-LATIN-1" | "L1" | "US-ASCII" | "ASCII")
+        || TABLES.iter().any(|(names, _)| names.contains(&name.as_str()))
+}
+
 /// Decodes bytes in an encoding other than those of Unicode, or gives the offset
 /// of bytes that have no character. `None` if the encoding is not known.
 pub fn decode_legacy(encoding: &str, bytes: &[u8]) -> Option<Result<String, usize>> {

@@ -28,7 +28,7 @@ All crates forbid `unsafe` and have no third-party dependencies.
 | Documents and texts of `xi:include` | elements stay as they are | `ParseOptions::xinclude`, `Resources::set_xinclude`, `--xinclude`; they come from the resolver for entities |
 | `fn:transform` | `FOXT0004` | `Resources::set_transformer` |
 | Modules, schemas and packages of stylesheets | nothing can be read | `StylesheetBuilder::resources`, `package`, `schema` |
-| Writing result documents | never: results are values | the host; `pegnix xslt --output` |
+| Writing result documents | never: results are values | the host; `Transformation::write_results`; `pegnix xslt --output` and `--stream`, only below the directory of the principal result |
 | `fn:load-xquery-module` | `FOQM0006` | `Resources::set_module_loader` |
 | Modules, schemas and parameter documents of queries | nothing can be read | `QueryBuilder::resources`, `module`, `schema` |
 

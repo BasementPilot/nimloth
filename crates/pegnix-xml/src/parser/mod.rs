@@ -8,10 +8,11 @@ mod content;
 mod content_model;
 mod cursor;
 mod dtd;
+mod pull;
 mod validity;
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use pegnix_xdm::chars::{is_xml_char, is_xml_whitespace, is_xml11_char};
 use pegnix_xdm::{AttributeType, Error, Location, PegnixCode, Result, WorkBudget, namespaces};
@@ -20,6 +21,7 @@ use crate::decode::{self, Version};
 use crate::options::ParseOptions;
 use crate::sink::Sink;
 use cursor::{Cursor, Origin};
+pub use pull::DocumentReader;
 pub use validity::DtdViolation;
 use validity::Validity;
 
@@ -34,7 +36,7 @@ pub(crate) struct Entity {
 
 #[derive(Clone)]
 pub(crate) enum EntityContent {
-    Internal(Rc<str>),
+    Internal(Arc<str>),
     Parsed(ExternalId),
     Unparsed,
     /// The value refers to a parameter entity that was not read.
@@ -45,14 +47,14 @@ pub(crate) enum EntityContent {
 #[derive(Clone)]
 pub(crate) struct ExternalId {
     /// The system identifier, resolved if possible.
-    uri: Rc<str>,
-    public: Option<Rc<str>>,
+    uri: Arc<str>,
+    public: Option<Arc<str>>,
 }
 
 /// The replacement text of an entity.
 #[derive(Clone)]
 pub(crate) struct Expansion {
-    text: Rc<str>,
+    text: Arc<str>,
     origin: Origin,
 }
 
@@ -62,9 +64,9 @@ impl Expansion {
     }
 
     /// The URI if this is an external entity.
-    fn uri(&self) -> Option<Rc<str>> {
+    fn uri(&self) -> Option<Arc<str>> {
         match &self.origin {
-            Origin::External { uri, .. } => Some(Rc::clone(uri)),
+            Origin::External { uri, .. } => Some(Arc::clone(uri)),
             _ => None,
         }
     }
@@ -74,7 +76,7 @@ impl Expansion {
 #[derive(Clone)]
 pub(crate) struct Place {
     /// The URI that relative system identifiers are resolved against.
-    base: Option<Rc<str>>,
+    base: Option<Arc<str>>,
     /// Whether this is the external DTD subset or an external parameter
     /// entity (also within internal ones that these refer to).
     external_markup: bool,
@@ -140,13 +142,23 @@ pub(crate) struct Parser<'a> {
     options: &'a ParseOptions,
     sink: &'a mut dyn Sink,
     budget: &'a WorkBudget,
+    /// The text of the document, or the piece of it that is in memory.
     main_text: &'a str,
+    /// Where that starts.
+    main_start: Location,
+    s: &'a mut State,
+}
+
+/// What the parser knows between two items of the text.
+pub(crate) struct State {
+    /// The size of what was parsed and is not in memory any more.
+    parsed: usize,
     /// The version of the document, whose rules count for all entities.
     version: Version,
     entities: HashMap<String, Entity>,
     parameter_entities: HashMap<String, Entity>,
     /// External entities by URI; `None` for those that stay unread.
-    loaded: HashMap<Rc<str>, Option<Expansion>>,
+    loaded: HashMap<Arc<str>, Option<Expansion>>,
     place: Place,
     standalone: bool,
     /// The declared attributes of each element type.
@@ -200,44 +212,63 @@ pub(crate) fn parse(
     budget: &WorkBudget,
     max_violations: Option<usize>,
 ) -> Result<Vec<DtdViolation>> {
-    let mut parser = Parser {
-        options,
-        sink,
-        budget,
-        main_text: text,
-        version,
-        entities: HashMap::new(),
-        parameter_entities: HashMap::new(),
-        loaded: HashMap::new(),
-        place: Place {
-            base: options.base_uri.as_deref().or(options.document_uri.as_deref()).map(Rc::from),
-            external_markup: false,
-            entity_floor: None,
-        },
-        standalone: false,
-        attributes: HashMap::new(),
-        declared_attributes: std::collections::HashSet::new(),
-        scopes: Vec::new(),
-        bindings: HashMap::new(),
-        external_declarations: false,
-        unread: false,
-        ignoring: false,
-        open: Vec::new(),
-        floor: 0,
-        entity_stack: Vec::new(),
-        expansions: 0,
-        expanded_bytes: 0,
-        defaulted_bytes: 0,
-        reference_position: None,
-        line: (0, 1),
-        validity: max_violations.map(Validity::new),
-        element_content: HashMap::new(),
-        pending_space: String::new(),
-        in_text: false,
-    };
+    let mut state = State { version, validity: max_violations.map(Validity::new), ..State::new(options) };
+    let main_start = Location { line: 1, column: 1 };
+    let mut parser = Parser { options, sink, budget, main_text: text, main_start, s: &mut state };
     let mut c = Cursor::new(text, Origin::Main);
-    parser.document(&mut c)?;
+    parser.prolog(&mut c)?;
+    parser.element_tree(&mut c)?;
+    parser.epilog(&mut c)?;
     Ok(parser.finish_validation())
+}
+
+impl State {
+    pub(crate) fn new(options: &ParseOptions) -> Self {
+        Self {
+            parsed: 0,
+            version: Version::V1_0,
+            entities: HashMap::new(),
+            parameter_entities: HashMap::new(),
+            loaded: HashMap::new(),
+            place: Place {
+                base: options.base_uri.as_deref().or(options.document_uri.as_deref()).map(Arc::from),
+                external_markup: false,
+                entity_floor: None,
+            },
+            standalone: false,
+            attributes: HashMap::new(),
+            declared_attributes: std::collections::HashSet::new(),
+            scopes: Vec::new(),
+            bindings: HashMap::new(),
+            external_declarations: false,
+            unread: false,
+            ignoring: false,
+            open: Vec::new(),
+            floor: 0,
+            entity_stack: Vec::new(),
+            expansions: 0,
+            expanded_bytes: 0,
+            defaulted_bytes: 0,
+            reference_position: None,
+            line: (0, 1),
+            validity: None,
+            element_content: HashMap::new(),
+            pending_space: String::new(),
+            in_text: false,
+        }
+    }
+
+    /// Whether no element is open.
+    pub(crate) fn is_outside(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// So much of the text is not in memory any more. `line` is that where the
+    /// rest starts.
+    pub(crate) fn move_by(&mut self, length: usize, line: u32) {
+        self.parsed = self.parsed.saturating_add(length);
+        self.line = (0, line);
+    }
 }
 
 impl Parser<'_> {
@@ -248,7 +279,7 @@ impl Parser<'_> {
     }
 
     pub(crate) fn error(&self, c: &Cursor<'_>, message: impl Into<String>) -> Error {
-        let position = if c.is_main() { Some(c.pos) } else { self.reference_position };
+        let position = if c.is_main() { Some(c.pos) } else { self.s.reference_position };
         let mut message = message.into();
         match &c.origin {
             Origin::External { uri, skipped_lines } => {
@@ -263,14 +294,15 @@ impl Parser<'_> {
             Some(p) => {
                 let span = pegnix_xdm::Span::new(p, p);
                 let Location { line, column } = span.location(self.main_text);
-                error.with_location(Location { line, column })
+                let before = if line == 1 { self.main_start.column - 1 } else { 0 };
+                error.with_location(Location { line: line + self.main_start.line - 1, column: column + before })
             }
             None => error,
         }
     }
 
-    /// `document ::= prolog element Misc*`
-    fn document(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+    /// The part of `document ::= prolog element Misc*` before the element.
+    fn prolog(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         if c.starts_with("<?xml") && c.rest()[5..].starts_with(|ch: char| ch.is_ascii_whitespace()) {
             self.xml_declaration(c, false)?;
         }
@@ -284,7 +316,11 @@ impl Parser<'_> {
         if !c.starts_with("<") || c.starts_with("</") || c.starts_with("<!") || c.starts_with("<?") {
             return Err(self.error(c, "expected the document element"));
         }
-        self.element_tree(c)?;
+        Ok(())
+    }
+
+    /// The part after the element.
+    fn epilog(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         self.misc(c)?;
         if !c.at_end() {
             return Err(self.error(c, "unexpected content after the document element"));
@@ -355,7 +391,7 @@ impl Parser<'_> {
                         && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
                 ),
                 "standalone" if !text_declaration => {
-                    self.standalone = value == "yes";
+                    self.s.standalone = value == "yes";
                     (2, value == "yes" || value == "no")
                 }
                 _ => return Err(self.error(c, format!("unexpected '{name}' in the XML declaration"))),
@@ -408,7 +444,7 @@ impl Parser<'_> {
 
     /// Whether a character may be in the document, as a reference at least.
     fn allows(&self, ch: char) -> bool {
-        match self.version {
+        match self.s.version {
             Version::V1_0 => is_xml_char(ch),
             Version::V1_1 => is_xml11_char(ch),
         }
@@ -438,7 +474,7 @@ impl Parser<'_> {
 
     /// Starts the expansion of a general entity.
     pub(crate) fn begin_expansion(&mut self, c: &Cursor<'_>, name: &str, in_attribute: bool) -> Result<Expansion> {
-        let declaration = self.entities.get(name).filter(|e| !(self.standalone && e.external_markup)).cloned();
+        let declaration = self.s.entities.get(name).filter(|e| !(self.s.standalone && e.external_markup)).cloned();
         match declaration.map(|e| e.content) {
             Some(EntityContent::Internal(text)) => self.enter(c, name, Expansion { text, origin: Origin::Internal }),
             Some(EntityContent::Unparsed) => Err(self.error(c, format!("reference to unparsed entity '{name}'"))),
@@ -454,16 +490,16 @@ impl Parser<'_> {
             Some(EntityContent::Unknown) => self.unknown(c, name, || {
                 format!("the value of entity '{name}' refers to an external entity that is not loaded")
             }),
-            None if self.unread && !self.standalone => self.unknown(c, name, || {
+            None if self.s.unread && !self.s.standalone => self.unknown(c, name, || {
                 format!(
                     "entity '{name}' is not declared, or in a part of the DTD that is not loaded: that takes a resolver"
                 )
             }),
-            None if self.external_declarations && !self.standalone && self.validates() => {
+            None if self.s.external_declarations && !self.s.standalone && self.validates() => {
                 self.violation(c, "Entity Declared", format!("the entity '{name}' is not declared"));
-                self.enter(c, name, Expansion { text: Rc::from(""), origin: Origin::Internal })
+                self.enter(c, name, Expansion { text: Arc::from(""), origin: Origin::Internal })
             }
-            None if self.external_declarations && !self.standalone => self.unknown(c, name, || {
+            None if self.s.external_declarations && !self.s.standalone => self.unknown(c, name, || {
                 format!(
                     "entity '{name}' is not declared: the document is not valid, and there is no text for the reference"
                 )
@@ -479,30 +515,31 @@ impl Parser<'_> {
             return Err(Error::unsupported(reason()));
         }
         self.sink.skipped_entity(name)?;
-        self.enter(c, name, Expansion { text: Rc::from(""), origin: Origin::Internal })
+        self.enter(c, name, Expansion { text: Arc::from(""), origin: Origin::Internal })
     }
 
     /// Records an entity expansion against the configured limits and
     /// checks for recursion.
     pub(crate) fn enter(&mut self, c: &Cursor<'_>, name: &str, expansion: Expansion) -> Result<Expansion> {
-        if self.entity_stack.iter().any(|e| e == name) {
+        if self.s.entity_stack.iter().any(|e| e == name) {
             return Err(self.error(c, format!("recursive reference to entity '{name}'")));
         }
-        if self.entity_stack.len() >= self.options.max_entity_nesting {
+        if self.s.entity_stack.len() >= self.options.max_entity_nesting {
             return Err(Error::limit("entity references are nested too deeply"));
         }
         self.budget.spend(1)?;
         self.budget.spend_text(expansion.text.len())?;
-        self.expansions += 1;
-        self.expanded_bytes += expansion.text.len();
-        if self.expansions > self.options.max_entity_expansions || self.expanded_bytes > self.options.max_expanded_bytes
+        self.s.expansions += 1;
+        self.s.expanded_bytes += expansion.text.len();
+        if self.s.expansions > self.options.max_entity_expansions
+            || self.s.expanded_bytes > self.options.max_expanded_bytes
         {
             return Err(Error::limit("entity expansion limit exceeded"));
         }
         if c.is_main() {
-            self.reference_position = Some(c.pos);
+            self.s.reference_position = Some(c.pos);
         }
-        self.entity_stack.push(name.to_owned());
+        self.s.entity_stack.push(name.to_owned());
         Ok(expansion)
     }
 
@@ -519,7 +556,7 @@ impl Parser<'_> {
 
     fn load_if_available(&mut self, id: &ExternalId) -> Result<Option<Expansion>> {
         let Some(resolver) = &self.options.resolver else { return Ok(None) };
-        if let Some(known) = self.loaded.get(&id.uri) {
+        if let Some(known) = self.s.loaded.get(&id.uri) {
             return Ok(known.clone());
         }
         let loaded = match resolver.load(&id.uri, id.public.as_deref())? {
@@ -532,13 +569,13 @@ impl Parser<'_> {
             }
             None => None,
         };
-        self.loaded.insert(Rc::clone(&id.uri), loaded.clone());
+        self.s.loaded.insert(Arc::clone(&id.uri), loaded.clone());
         Ok(loaded)
     }
 
     /// `extParsedEnt ::= TextDecl? content` (§4.3.2); the same for DTDs.
-    fn external_text(&mut self, bytes: &[u8], uri: &Rc<str>) -> Result<Expansion> {
-        let prepared = decode::decode(bytes).and_then(|t| decode::prepare(&t, Some(self.version)));
+    fn external_text(&mut self, bytes: &[u8], uri: &Arc<str>) -> Result<Expansion> {
+        let prepared = decode::decode(bytes).and_then(|t| decode::prepare(&t, Some(self.s.version)));
         let (text, _) = prepared.map_err(|e| {
             let position = e.location().map(|l| format!(", line {}, column {}", l.line, l.column)).unwrap_or_default();
             let message = format!("{} (in '{uri}'{position})", e.message());
@@ -547,18 +584,18 @@ impl Parser<'_> {
                 _ => Error::pegnix(PegnixCode::MalformedXml, message),
             }
         })?;
-        let mut c = Cursor::new(&text, Origin::External { uri: Rc::clone(uri), skipped_lines: 0 });
+        let mut c = Cursor::new(&text, Origin::External { uri: Arc::clone(uri), skipped_lines: 0 });
         if c.starts_with("<?xml") && c.rest()[5..].starts_with(is_xml_whitespace) {
             self.xml_declaration(&mut c, true)?;
         }
         let skipped_lines = text[..c.pos].matches('\n').count();
-        Ok(Expansion { text: Rc::from(c.rest()), origin: Origin::External { uri: Rc::clone(uri), skipped_lines } })
+        Ok(Expansion { text: Arc::from(c.rest()), origin: Origin::External { uri: Arc::clone(uri), skipped_lines } })
     }
 
     pub(crate) fn end_expansion(&mut self) {
-        self.entity_stack.pop();
-        if self.entity_stack.is_empty() {
-            self.reference_position = None;
+        self.s.entity_stack.pop();
+        if self.s.entity_stack.is_empty() {
+            self.s.reference_position = None;
         }
     }
 
@@ -567,23 +604,23 @@ impl Parser<'_> {
         if prefix == Some("xml") {
             return Some(namespaces::XML);
         }
-        self.bindings.get(&prefix.map(str::to_owned)).and_then(|stack| stack.last()).map(String::as_str)
+        self.s.bindings.get(&prefix.map(str::to_owned)).and_then(|stack| stack.last()).map(String::as_str)
     }
 
     /// Opens a namespace scope with the given declarations.
     pub(crate) fn push_scope(&mut self, declarations: &[(Option<String>, String)]) {
         let mut prefixes = Vec::with_capacity(declarations.len());
         for (prefix, uri) in declarations {
-            self.bindings.entry(prefix.clone()).or_default().push(uri.clone());
+            self.s.bindings.entry(prefix.clone()).or_default().push(uri.clone());
             prefixes.push(prefix.clone());
         }
-        self.scopes.push(prefixes);
+        self.s.scopes.push(prefixes);
     }
 
     /// Closes the innermost namespace scope.
     pub(crate) fn pop_scope(&mut self) {
-        for prefix in self.scopes.pop().unwrap_or_default() {
-            if let Some(stack) = self.bindings.get_mut(&prefix) {
+        for prefix in self.s.scopes.pop().unwrap_or_default() {
+            if let Some(stack) = self.s.bindings.get_mut(&prefix) {
                 stack.pop();
             }
         }

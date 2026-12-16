@@ -463,7 +463,7 @@ fn copy_of(ctx: Context<'_>, value: &[Item]) -> Result<Sequence> {
         Item::Node(node) => {
             check_copy(node, &CopyMode::default(), &XSLT, ctx.budget())?;
             let copy = copy_alone(node, &CopyMode::default(), None, ctx.budget())?;
-            rt.accumulators.borrow_mut().keep(node, &copy);
+            rt.keep_accumulators(&[(node.clone(), copy.clone())]);
             Ok(Item::Node(copy))
         }
         other => Ok(other.clone()),
@@ -492,7 +492,7 @@ fn snapshot(rt: &Rc<Runtime>, node: &Node, budget: &WorkBudget) -> Result<Node> 
     ancestors.reverse();
     let Some(root) = ancestors.first().cloned() else {
         let copy = copy_alone(node, &CopyMode::default(), None, budget)?;
-        rt.accumulators.borrow_mut().keep(node, &copy);
+        rt.keep_accumulators(&[(node.clone(), copy.clone())]);
         return Ok(copy);
     };
     let mut tree = Tree::new(root.base_uri().as_deref(), root.kind() == NodeKind::Document, &XSLT);
@@ -526,7 +526,7 @@ fn snapshot(rt: &Rc<Runtime>, node: &Node, budget: &WorkBudget) -> Result<Node> 
     if !is_part {
         pairs.push((node.clone(), found.clone()));
     }
-    rt.accumulators.borrow_mut().keep_all(&pairs);
+    rt.keep_accumulators(&pairs);
     Ok(found)
 }
 

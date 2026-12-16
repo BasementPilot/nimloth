@@ -1,6 +1,6 @@
 //! Environments: the documents, schemas, packages and parameters of a test.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pegnix::{
@@ -24,6 +24,10 @@ pub struct Environment {
     pub defines_stylesheet: bool,
     pub parameters: Vec<Parameter>,
     pub documents: Vec<(String, Document)>,
+    /// Those of them that can be read while they are processed, by URI.
+    pub files: Vec<(String, PathBuf)>,
+    /// The URI of the source, if it is one of these.
+    pub source_uri: Option<String>,
     pub texts: Vec<(String, Vec<u8>)>,
     pub collections: Vec<(Option<String>, Vec<Item>)>,
     pub unsupported: Option<String>,
@@ -224,6 +228,16 @@ impl Environment {
             Err(_) if !is_context => return Ok(()),
             Err(e) => return Err(e),
         };
+        let path = attr(element, "file").filter(|f| !f.contains('#')).map(|f| directory.join(f));
+        let as_it_is = !is(element, "xinclude", "true") && !document.as_xdm().is_typed();
+        let path = path.filter(|_| as_it_is);
+        if let Some(path) = &path {
+            let uri = uri.clone().unwrap_or_else(|| file_uri(path));
+            if is_context && attr(element, "select").is_none() {
+                self.source_uri = Some(uri.clone());
+            }
+            self.files.push((uri, path.clone()));
+        }
         if is_context {
             self.defines_stylesheet = is(element, "defines-stylesheet", "true");
             let item = Item::Node(document.root());
@@ -241,13 +255,18 @@ impl Environment {
     }
 
     /// What stylesheets and transformations can read.
-    pub fn resources(&self) -> Resources {
+    pub fn resources(&self, streaming: bool) -> Resources {
         let mut resources = Resources::new();
         resources.allow_file_access(true);
         // The results of the suite are those without this white space (§4.4.2).
         resources.set_skip_element_whitespace(true);
         resources.set_entity_resolver(crate::catalog::resolver());
-        for (uri, document) in &self.documents {
+        for (uri, path) in self.files.iter().filter(|_| streaming) {
+            let path = path.clone();
+            resources.add_reader(uri, move || Ok(Box::new(std::fs::File::open(&path)?)));
+        }
+        let streamed = |uri: &String| streaming && self.files.iter().any(|(u, _)| u == uri);
+        for (uri, document) in self.documents.iter().filter(|(uri, _)| !streamed(uri)) {
             resources.add_document(uri, document.as_xdm().clone());
         }
         for (uri, text) in &self.texts {

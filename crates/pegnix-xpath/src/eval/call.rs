@@ -6,6 +6,7 @@ use std::sync::Arc;
 use pegnix_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, strip_annotations};
 use pegnix_xdm::{Error, Item, QName, Result, Sequence, WorkBudget};
 
+use super::reading::takes_atoms;
 use super::{Evaluator, Focus};
 use crate::compile::ir::{Ir, IrKind};
 use crate::expression::Evaluated;
@@ -234,8 +235,10 @@ impl Evaluator<'_> {
         focus: Option<&Focus>,
     ) -> Result<Vec<Sequence>> {
         let mut values = Vec::with_capacity(args.len());
-        for arg in args {
-            values.push(self.eval(arg, focus)?);
+        let may_read = self.may_read();
+        for (i, arg) in args.iter().enumerate() {
+            let only_atoms = may_read && takes_atoms(function, i);
+            values.push(if only_atoms { self.eval_atoms(arg, focus)? } else { self.eval(arg, focus)? });
         }
         let spans: Vec<_> = args.iter().map(|a| a.span).collect();
         self.convert_arguments(function, values, &spans)

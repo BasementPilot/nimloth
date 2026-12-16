@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{Error, Item, Node, NodeKind, Result, Sequence};
+use pegnix_xpath::Focus;
 
 use super::tree::Out;
 use super::{CurrentRule, Cx, Frame, Passed, Runtime};
@@ -34,17 +35,42 @@ impl Runtime {
             ModeRef::Named(mode) => mode,
             ModeRef::Current => self.current_mode(cx),
         };
+        if i.sort.is_empty() && self.may_read() {
+            return self.apply_to_read(i, mode, cx, frame, out);
+        }
         let value = match &i.select {
-            Some(select) => self.eval(select, cx, frame)?,
-            None => match cx.item() {
-                Some(Item::Node(node)) => node.children().map(Item::Node).collect(),
-                Some(_) => return Err(Error::new("XTTE0510", "the context item is not a node")),
-                None => return Err(Error::new("XTTE0510", "there is no context item")),
-            },
+            Some(select) => self.sorted(select, &i.sort, cx, frame)?,
+            None => self.sorted_children(&i.sort, cx, frame)?,
         };
-        let value = self.sort(value, &i.sort, cx, frame)?;
         let passed = self.passed(&i.params, cx, frame)?;
         self.apply(&value, mode, &passed, &cx.for_call(i.streamable), out)
+    }
+
+    #[inline(never)]
+    fn sorted_children(self: &Rc<Self>, sort: &[SortKey], cx: &Cx, frame: &mut Frame) -> Result<Sequence> {
+        let children = context_node(cx)?.children().map(Item::Node).collect();
+        self.sort(children, sort, cx, frame)
+    }
+
+    /// Applies templates to nodes that may be read one by one.
+    #[inline(never)]
+    fn apply_to_read(
+        self: &Rc<Self>,
+        i: &ApplyTemplates,
+        mode: usize,
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<()> {
+        let passed = self.passed(&i.params, cx, frame)?;
+        let inner = cx.for_call(i.streamable);
+        let Some(select) = &i.select else {
+            return self.apply_to_children(context_node(cx)?, mode, &passed, &inner, out);
+        };
+        self.each(select, cx, frame, &mut |item, position, size, _| {
+            self.apply_to(Focus { item, position, size }, mode, &passed, &inner, out).map(|()| false)
+        })?;
+        Ok(())
     }
 
     fn current_mode(&self, cx: &Cx) -> usize {
@@ -74,6 +100,31 @@ impl Runtime {
             self.run_rule(rule, mode, passed.clone(), &cx, out)?;
         }
         Ok(())
+    }
+
+    /// Applies templates to one item.
+    #[inline(never)]
+    fn apply_to(self: &Rc<Self>, focus: Focus, mode: usize, passed: &Passed, cx: &Cx, out: &mut Out) -> Result<()> {
+        self.check_typed(&focus.item, mode)?;
+        let rule = self.find_rule(&focus.item, mode, Range::All)?;
+        let cx = Cx { focus: Some(focus), dynamic: Rc::clone(&cx.dynamic) };
+        self.run_rule(rule, mode, passed.clone(), &cx, out)
+    }
+
+    /// Applies templates to the children of a node.
+    #[inline(never)]
+    fn apply_to_children(
+        self: &Rc<Self>,
+        node: &Node,
+        mode: usize,
+        passed: &Passed,
+        cx: &Cx,
+        out: &mut Out,
+    ) -> Result<()> {
+        self.check_stack()?;
+        self.each_child(node, &mut |item, position, size| {
+            self.apply_to(Focus { item, position, size }, mode, passed, cx, out)
+        })
     }
 
     /// `xsl:next-match` and `xsl:apply-imports`
@@ -119,6 +170,11 @@ impl Runtime {
     /// The best rule for an item, as its place in the rules of the mode.
     #[inline(never)]
     fn find_rule(self: &Rc<Self>, item: &Item, mode: usize, range: Range) -> Result<Option<usize>> {
+        self.xpath.documents.without_reading(|| self.best_rule(item, mode, range))
+    }
+
+    #[inline(never)]
+    fn best_rule(self: &Rc<Self>, item: &Item, mode: usize, range: Range) -> Result<Option<usize>> {
         let program = Arc::clone(&self.program);
         let Some(mode) = program.modes.get(mode) else { return Ok(None) };
         let named: &[usize] = match item {
@@ -208,7 +264,6 @@ impl Runtime {
         if declared.warn_no_match {
             self.warn(format!("no rule matches {}", item.describe()));
         }
-        let children = |node: &Node| -> Sequence { node.children().map(Item::Node).collect() };
         match (declared.no_match, &item) {
             (NoMatch::Fail, _) => {
                 let name = declared.name.as_ref().map(|n| n.lexical()).unwrap_or_else(|| "#unnamed".to_owned());
@@ -219,7 +274,7 @@ impl Runtime {
             (NoMatch::ShallowCopy, Item::Node(node)) => self.shallow_copy(node, mode, &passed, cx, out),
             (NoMatch::ShallowCopy, _) => out.item(&item, self.budget()),
             (NoMatch::DeepSkip, Item::Node(node)) if node.kind() == NodeKind::Document => {
-                self.apply(&children(node), mode, &passed, cx, out)
+                self.apply_to_children(node, mode, &passed, cx, out)
             }
             (NoMatch::DeepSkip, _) => Ok(()),
             (how, Item::Node(node)) => match node.kind() {
@@ -228,7 +283,7 @@ impl Runtime {
                         let attributes: Sequence = node.axis(Axis::Attribute).map(Item::Node).collect();
                         self.apply(&attributes, mode, &passed, cx, out)?;
                     }
-                    self.apply(&children(node), mode, &passed, cx, out)
+                    self.apply_to_children(node, mode, &passed, cx, out)
                 }
                 NodeKind::Text | NodeKind::Attribute if how == NoMatch::TextOnlyCopy => {
                     out.text(&node.string_value(), None)
@@ -251,8 +306,7 @@ impl Runtime {
         let content = |out: &mut Out| -> Result<()> {
             let attributes: Sequence = node.axis(Axis::Attribute).map(Item::Node).collect();
             self.apply(&attributes, mode, passed, cx, out)?;
-            let children: Sequence = node.children().map(Item::Node).collect();
-            self.apply(&children, mode, passed, cx, out)
+            self.apply_to_children(node, mode, passed, cx, out)
         };
         match node.kind() {
             NodeKind::Element => {
@@ -275,6 +329,15 @@ impl Runtime {
             }
             _ => self.copy_node(node, true, true, &PRESERVE, None, out),
         }
+    }
+}
+
+/// The context item, which must be a node.
+fn context_node(cx: &Cx) -> Result<&Node> {
+    match cx.item() {
+        Some(Item::Node(node)) => Ok(node),
+        Some(_) => Err(Error::new("XTTE0510", "the context item is not a node")),
+        None => Err(Error::new("XTTE0510", "there is no context item")),
     }
 }
 

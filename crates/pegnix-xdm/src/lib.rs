@@ -41,7 +41,10 @@ pub use error::{Error, ErrorCategory, Location, Origin, PegnixCode, Result, Span
 pub use function::{FunctionItem, drop_items, same_key};
 pub use item::Item;
 pub use map::XdmMap;
-pub use node::{AttributeType, Document, DocumentBuilder, LoneNode, Node, NodeHandle, NodeKind, UnparsedEntity};
+pub use node::{
+    AttributeType, Document, DocumentBuilder, LoneNode, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, StartEvent,
+    StreamedDocument, UnparsedEntity,
+};
 pub use qname::QName;
 pub use schema::{SchemaComponents, SchemaType};
 pub use sequence::{Sequence, SequenceIdentity};

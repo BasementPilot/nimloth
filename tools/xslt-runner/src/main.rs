@@ -8,8 +8,9 @@
 //! (see `tests/conformance/README.md`). Every test receives exactly one of
 //! the statuses pass, fail, known, unsupported or not-applicable; nothing is
 //! counted as passed unless its assertions were evaluated and held. Tests
-//! for the optional streaming feature do not apply. With `--streaming` only
-//! they are run, with their documents in memory, to find other errors.
+//! for the optional streaming feature do not apply, as Pegnix does not claim it.
+//! With `--streaming` only they are run, and documents are processed while they
+//! are read. Results are also written in parts and compared with the whole.
 
 #![forbid(unsafe_code)]
 
@@ -26,9 +27,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use pegnix::xslt::{Outcome, Stylesheet, StylesheetBuilder, Transformation};
-use pegnix::{Error, EvaluationLimits, Item, Node, NodeKind, Sequence, XmlVersion};
+use pegnix::{DateTime, Decimal, Error, EvaluationLimits, Item, Node, NodeKind, Sequence, XmlVersion};
 
 use assertions::{Verdict, Yield};
 use catalog::{attr, child, children, file_uri, is, qname, read};
@@ -153,6 +155,8 @@ struct Runner<'a> {
     choices: Choices,
     /// Whether the test set as a whole needs the streaming feature.
     for_streaming: bool,
+    /// How many tests read documents while they processed them.
+    streamed: &'a AtomicUsize,
 }
 
 /// How a test is run and what it yields.
@@ -162,6 +166,8 @@ struct Run {
     output_uri: Option<String>,
     variable: Option<String>,
     serialized: bool,
+    /// What is different when the results are written in parts.
+    deviation: Option<String>,
 }
 
 impl Runner<'_> {
@@ -183,7 +189,7 @@ impl Runner<'_> {
     /// Compiles the stylesheet of a test.
     fn compile(&self, environment: &Environment, choices: &Choices) -> Result<Stylesheet, Error> {
         let mut builder: StylesheetBuilder =
-            Stylesheet::builder().resources(Arc::new(environment.resources())).max_steps(200_000_000);
+            Stylesheet::builder().resources(Arc::new(environment.resources(false))).max_steps(200_000_000);
         builder = builder
             .allow_unescaped_output(choices.unescaped_output)
             .check_streamability(self.options.streaming && !choices.streaming_fallback)
@@ -238,6 +244,7 @@ impl Runner<'_> {
             output_uri,
             variable: output.as_ref().and_then(|o| attr(o, "result-var")),
             serialized,
+            deviation: None,
         };
         let stylesheet = match self.compile(environment, choices) {
             Ok(stylesheet) => stylesheet,
@@ -254,7 +261,8 @@ impl Runner<'_> {
             ..EvaluationLimits::default()
         };
         let mut transformation = Transformation::new(&stylesheet)
-            .resources(Arc::new(environment.resources()))
+            .current_date_time(now()?)
+            .resources(Arc::new(environment.resources(self.options.streaming)))
             .limits(limits)
             .assertions(choices.assertions)
             .global_context_item(environment.item.clone());
@@ -273,6 +281,15 @@ impl Runner<'_> {
             transformation = transformation.parameter(p.name.clone(), p.value.clone());
         }
         let mut selection = environment.item.clone().map(Sequence::one);
+        if let Some(uri) = environment.source_uri.as_deref().filter(|_| self.options.streaming) {
+            // It is read while it is processed, if its mode is streamable.
+            let selects = child(test, "initial-mode").is_some_and(|m| attr(&m, "select").is_some());
+            let starts_elsewhere = child(test, "initial-template").or(child(test, "initial-function")).is_some();
+            if !selects && !starts_elsewhere {
+                transformation = transformation.source_uri(uri);
+                selection = None;
+            }
+        }
         let passed = |transformation: Transformation<'_>, node: &Node| -> Result<Vec<environment::Parameter>, String> {
             let _ = &transformation;
             children(node, "param").map(|p| parameter(&p, &self.base)).collect()
@@ -320,7 +337,13 @@ impl Runner<'_> {
         if let Some(selection) = selection {
             transformation = transformation.selection(selection);
         }
-        run.outcome = Ok(transformation.run());
+        let again = transformation.clone();
+        let outcome = transformation.run();
+        if let Ok(results) = outcome.result() {
+            run.deviation = compare_written(again, results).err();
+        }
+        self.streamed.fetch_add(usize::from(outcome.streamed_documents() > 0), Ordering::Relaxed);
+        run.outcome = Ok(outcome);
         Ok(run)
     }
 
@@ -356,7 +379,10 @@ impl Runner<'_> {
                 })
                 .flatten(),
         };
-        assertions::evaluate(&assertion, &results)
+        match (assertions::evaluate(&assertion, &results), run.deviation) {
+            (Verdict::Pass, Some(deviation)) => Verdict::Fail(deviation),
+            (verdict, _) => verdict,
+        }
     }
 
     fn run_case(&mut self, case: &Node) {
@@ -421,7 +447,80 @@ fn associated(source: &Node) -> Option<(Node, String)> {
     Some((source.clone(), href.to_owned()))
 }
 
-fn run_test_set(path: &Path, options: &Options) -> Result<Report, String> {
+/// The time, which all runs of a transformation are to have.
+fn now() -> Result<DateTime, String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?;
+    let seconds = i64::try_from(now.as_secs()).map_err(|e| e.to_string())?;
+    DateTime::from_unix_seconds(&Decimal::from_parts(i128::from(seconds), 0), 0).map_err(|e| e.to_string())
+}
+
+/// Text without the numbers of documents in the results of `fn:generate-id`,
+/// which are others each time.
+fn without_ids(text: &str) -> String {
+    let mut parts = text.split('d');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let rest = part.trim_start_matches(|c: char| c.is_ascii_digit());
+        out.push('d');
+        out.push_str(if rest.len() < part.len() && rest.starts_with('n') { rest } else { part });
+    }
+    out
+}
+
+/// Runs a transformation once more, and writes its results in parts. They must
+/// be the same.
+fn compare_written(transformation: Transformation<'_>, results: &pegnix::xslt::Results) -> Result<(), String> {
+    /// The bytes of a result.
+    struct Written(Arc<Mutex<BTreeMap<Option<String>, Vec<u8>>>>, Option<String>);
+
+    impl Write for Written {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if let Ok(mut all) = self.0.lock() {
+                all.entry(self.1.clone()).or_default().extend_from_slice(bytes);
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut expected = BTreeMap::new();
+    let principal = (!results.principal_is_absent()).then_some(results.principal());
+    for result in principal.into_iter().chain(results.secondary()) {
+        match result.to_bytes() {
+            Ok(bytes) => expected.insert(result.uri().map(str::to_owned), bytes),
+            Err(_) => return Ok(()),
+        };
+    }
+    let written = Arc::new(Mutex::new(BTreeMap::new()));
+    let shared = Arc::clone(&written);
+    let open = move |uri: Option<&str>| {
+        let uri = uri.map(str::to_owned);
+        if let Ok(mut all) = shared.lock() {
+            all.insert(uri.clone(), Vec::new());
+        }
+        Ok(Box::new(Written(Arc::clone(&shared), uri)) as Box<dyn Write>)
+    };
+    if let Err(e) = transformation.write_results(open).result_part_size(1).run().into_result() {
+        return Err(format!("an error when the results are written: {e}"));
+    }
+    let Ok(written) = written.lock() else { return Ok(()) };
+    for (uri, bytes) in &expected {
+        let found = written.get(uri).map(|b| without_ids(&String::from_utf8_lossy(b)));
+        let wanted = without_ids(&String::from_utf8_lossy(bytes));
+        if found.as_ref() != Some(&wanted) {
+            let name = uri.as_deref().unwrap_or_default();
+            return Err(format!(
+                "the result {name} is not the same when it is written: {found:?} instead of {wanted:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn run_test_set(path: &Path, options: &Options, streamed: &AtomicUsize) -> Result<Report, String> {
     let loaded = catalog::load(path)?;
     let set = attr(&loaded.element, "name").unwrap_or_default();
     let mut runner = Runner {
@@ -432,6 +531,7 @@ fn run_test_set(path: &Path, options: &Options) -> Result<Report, String> {
         report: Report { set, ..Report::default() },
         choices: Choices::default(),
         for_streaming: dependencies::check(&loaded.element, false).is_err(),
+        streamed,
     };
     runner.choices.add(&loaded.element);
     let cases: Vec<Node> = children(&loaded.element, "test-case").collect();
@@ -481,12 +581,13 @@ fn run(options: &Options) -> Result<(), String> {
         .map(|file| loaded.directory.join(file))
         .collect();
     let next = AtomicUsize::new(0);
+    let streamed = AtomicUsize::new(0);
     let reports: Mutex<Vec<(usize, Result<Report, String>)>> = Mutex::new(Vec::new());
     let work = || {
         loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
             let Some(file) = files.get(index) else { break };
-            let report = run_test_set(file, options);
+            let report = run_test_set(file, options, &streamed);
             if let Ok(mut reports) = reports.lock() {
                 reports.push((index, report));
             }
@@ -541,7 +642,7 @@ fn run(options: &Options) -> Result<(), String> {
          not applicable:  {}\n\
          pass rate (of applicable): {:.1}%\n\
          test sets that failed to load: {broken}\n",
-        if options.streaming { ", tests for streaming, in memory" } else { "" },
+        if options.streaming { ", tests for streaming" } else { "" },
         grand.total(),
         grand.pass,
         grand.fail,
@@ -550,6 +651,10 @@ fn run(options: &Options) -> Result<(), String> {
         grand.not_applicable,
         if applicable == 0 { 0.0 } else { grand.pass as f64 * 100.0 / applicable as f64 },
     );
+    let summary = match options.streaming {
+        true => format!("{summary}tests that read a document while it was processed: {}\n", streamed.into_inner()),
+        false => summary,
+    };
     println!("{summary}");
     let mut text = format!("{summary}\nPer test set:\n{lines}");
     write_map(&mut text, "Unsupported reasons", &unsupported);

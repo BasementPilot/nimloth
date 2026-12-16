@@ -1,7 +1,7 @@
 //! Content models of element type declarations (XML 1.0 §3.2).
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use pegnix_xdm::{Result, WorkBudget};
 
@@ -107,7 +107,7 @@ impl ModelBuilder {
 
 /// A set of states of the automaton.
 struct Set {
-    states: Rc<[u32]>,
+    states: Arc<[u32]>,
     next: HashMap<String, Position>,
 }
 
@@ -119,7 +119,7 @@ pub(crate) enum Position {
     Nowhere,
     Known(usize),
     /// Beyond the limit for known sets.
-    Other(Rc<[u32]>),
+    Other(Arc<[u32]>),
 }
 
 pub(crate) struct Model {
@@ -127,7 +127,7 @@ pub(crate) struct Model {
     whole: Fragment,
     /// The sets of states that occurred so far.
     sets: Vec<Set>,
-    known: HashMap<Rc<[u32]>, usize>,
+    known: HashMap<Arc<[u32]>, usize>,
 }
 
 impl Model {
@@ -157,23 +157,23 @@ impl Model {
             return Ok(Position::Nowhere);
         }
         found.sort_unstable();
-        let states: Rc<[u32]> = Rc::from(found);
+        let states: Arc<[u32]> = Arc::from(found);
         if let Some(known) = self.known.get(&states) {
             return Ok(Position::Known(*known));
         }
         if self.sets.len() >= Self::MAX_KNOWN {
             return Ok(Position::Other(states));
         }
-        self.known.insert(Rc::clone(&states), self.sets.len());
+        self.known.insert(Arc::clone(&states), self.sets.len());
         self.sets.push(Set { states, next: HashMap::new() });
         Ok(Position::Known(self.sets.len() - 1))
     }
 
-    fn states_at(&self, position: &Position) -> Rc<[u32]> {
+    fn states_at(&self, position: &Position) -> Arc<[u32]> {
         match position {
-            Position::Nowhere => Rc::from([]),
-            Position::Known(i) => self.sets.get(*i).map_or_else(|| Rc::from([]), |s| Rc::clone(&s.states)),
-            Position::Other(states) => Rc::clone(states),
+            Position::Nowhere => Arc::from([]),
+            Position::Known(i) => self.sets.get(*i).map_or_else(|| Arc::from([]), |s| Arc::clone(&s.states)),
+            Position::Other(states) => Arc::clone(states),
         }
     }
 

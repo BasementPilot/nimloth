@@ -196,3 +196,47 @@ fn choices_of_the_host() {
     assert_eq!(files.run("xquery --language de -q default-language()").1, "de");
     assert_eq!(files.run("xpath --language de default-language()").1.trim(), "de");
 }
+
+#[test]
+fn streaming() {
+    let files = Files::new("xslt-stream");
+    let write = |name: &str, text: &str| std::fs::write(files.0.join(name), text).unwrap();
+    let content = |name: &str| std::fs::read_to_string(files.0.join(name)).unwrap();
+    let mode = "<xsl:mode streamable='yes' on-no-match='shallow-copy'/>";
+    write("copy.xsl", &sheet(&format!("{mode}<xsl:template match='n'/>")));
+    let parts = "<xsl:template match='r'><s><xsl:for-each select='n'><xsl:result-document href='parts/{position()}.xml'><p>{.}</p></xsl:result-document></xsl:for-each></s></xsl:template>";
+    write("parts.xsl", &sheet(&format!("{mode}{parts}")));
+    write("still.xsl", &sheet("<xsl:template match='/'>{count(//n)}</xsl:template>"));
+    write("fails.xsl", &sheet(&format!("{mode}<xsl:template match='n'>{{1 idiv 0}}</xsl:template>")));
+    let copy = (0, "<r x=\"y\"/>".to_owned(), String::new());
+    assert_eq!(files.run("xslt --stream copy.xsl in.xml"), copy);
+    let (status, output, errors) = files.bytes("xslt --stream copy.xsl -", "<r x='y'><n>1</n></r>");
+    assert_eq!((status, String::from_utf8(output).unwrap(), errors), copy);
+    assert_eq!(files.run("xslt --stream -o new/out.xml copy.xsl in.xml"), (0, String::new(), String::new()));
+    assert_eq!(content("new/out.xml"), "<r x=\"y\"/>");
+    assert_eq!(files.run("xslt --stream -o new/main.xml parts.xsl in.xml"), (0, String::new(), String::new()));
+    assert_eq!((content("new/main.xml").as_str(), content("new/parts/1.xml").as_str()), ("<s/>", "<p>1</p>"));
+    // Other results need a directory, and cannot leave it.
+    let (status, _, errors) = files.run("xslt --stream parts.xsl in.xml");
+    assert!(status != 0 && errors.contains("--output"), "{errors}");
+    write("leaves.xsl", &sheet(&format!("{mode}{}", parts.replace("parts/{position()}", "../../x"))));
+    let (status, _, errors) = files.run("xslt --stream -o new/main.xml leaves.xsl in.xml");
+    assert!(status != 0 && errors.contains("not in the directory"), "{errors}");
+    assert!(!files.0.join("../x.xml").exists());
+    // A stylesheet that needs the whole document gets it.
+    for arguments in ["xslt --stream still.xsl in.xml", "xslt --stream --entities . --xinclude copy.xsl in.xml"] {
+        let (status, _, errors) = files.run(arguments);
+        assert!(status == 0 && errors.contains("read into memory"), "{arguments}: {errors}");
+    }
+    let (status, _, errors) = files.run("xslt --stream fails.xsl in.xml");
+    assert!(status == 1 && errors.contains("FOAR0001"), "{errors}");
+    let (status, _, errors) = files.run("xslt --stream copy.xsl none.xml");
+    assert!(status != 0 && errors.contains("FODC0002"), "{errors}");
+    // The result must not replace what is being read.
+    let (status, _, errors) = files.run("xslt --stream -o in.xml copy.xsl in.xml");
+    assert!(status == 1 && errors.contains("XTDE1500"), "{errors}");
+    assert_eq!(content("in.xml"), "<r x='y'><n>1</n></r>");
+    for arguments in ["--stream --initial-template t main.xsl", "--stream --schema s.xsd copy.xsl in.xml"] {
+        assert_eq!(files.run(&format!("xslt {arguments}")).0, 2, "{arguments}");
+    }
+}

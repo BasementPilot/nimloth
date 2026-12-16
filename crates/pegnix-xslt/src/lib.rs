@@ -36,5 +36,5 @@ mod transform;
 mod tree;
 
 pub use function::TransformFunction;
-pub use output::ResultTree;
+pub use output::{ResultOpener, ResultTree};
 pub use transform::{Message, Outcome, Results, Stylesheet, StylesheetBuilder, Transformation};

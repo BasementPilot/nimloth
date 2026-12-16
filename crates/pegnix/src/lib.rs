@@ -116,9 +116,10 @@ pub use pegnix_xdm::{
 };
 pub use pegnix_xdm::{CancellationToken, WorkBudget, XmlVersion};
 pub use pegnix_xdm::{FunctionItem, XdmArray, XdmMap};
+pub use pegnix_xdm::{NodeEvent, NodeSource, StartEvent, StreamedDocument};
 pub use pegnix_xml::{
-    DtdViolation, FileResolver, Method, OutputParams, ParseOptions, ResourceResolver, serialize_adaptive,
-    serialize_node, serialize_sequence, serialize_to_bytes,
+    DocumentReader, DtdViolation, FileResolver, Method, OutputParams, ParseOptions, ResourceResolver,
+    serialize_adaptive, serialize_node, serialize_sequence, serialize_to_bytes,
 };
 pub use pegnix_xpath::EvaluationLimits;
 pub use pegnix_xsd::{Annotation, ComponentKind, RootMode, ValidationOptions, Violation};

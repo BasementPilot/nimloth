@@ -32,3 +32,4 @@
 | [0028](0028-sequences-and-arrays-share-memory.md) | Parts of sequences and versions of arrays share memory |
 | [0029](0029-indexes-for-comparisons.md) | Indexes for comparisons and steps |
 | [0030](0030-streamability-on-request.md) | Streamability is checked on request |
+| [0031](0031-streaming.md) | Nodes that are read when they are needed |

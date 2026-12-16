@@ -1,0 +1,844 @@
+//! Expressions over documents that are read piece by piece (ADR 0031).
+//!
+//! Steps down from a node whose content is still to be read go through its
+//! descendants as they are read, and nothing stays of those that the
+//! expression does not select. That is possible once for each node, which the
+//! analysis of streamability guarantees for the program as a whole; where the
+//! evaluation looks at a node more often than that, such as in predicates, it
+//! does not [read](Documents::without_reading), and the content is kept.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use pegnix_functions::FunctionDefinition;
+use pegnix_xdm::node::{Axis, Children};
+use pegnix_xdm::types::ItemType;
+use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
+
+use super::path::{document_order, matches, selected_position};
+use super::{Documents, Evaluator, Focus};
+use crate::ast::NodeTest;
+use crate::compile::infer::{position_independent, reads_size};
+use crate::compile::ir::{Ir, IrKind, SetOp};
+
+/// How many alternative paths are followed at the same time.
+const MAX_PATHS: usize = 64;
+
+/// How many values are aggregated at once.
+const CHUNK: usize = 4096;
+
+/// Whether expressions read streamed documents.
+#[derive(Debug, Default)]
+pub(super) struct Reading {
+    /// How many documents are open.
+    open: Cell<usize>,
+    off: Cell<bool>,
+}
+
+impl Documents {
+    /// Runs a program with a streamed document.
+    pub fn with_stream<T>(&self, work: impl FnOnce() -> T) -> T {
+        let open = self.reading.open.get();
+        self.reading.open.set(open + 1);
+        let off = self.reading.off.replace(false);
+        let result = work();
+        self.reading.open.set(open);
+        self.reading.off.set(off);
+        result
+    }
+
+    /// Whether there is a streamed document.
+    pub fn is_streaming(&self) -> bool {
+        self.reading.open.get() > 0
+    }
+
+    /// Whether expressions may go through the content of streamed documents
+    /// without keeping it.
+    pub fn may_read(&self) -> bool {
+        self.reading.open.get() > 0 && !self.reading.off.get()
+    }
+
+    /// Evaluates something that is not the only one to use the nodes that it
+    /// sees: their content is kept in memory if it is needed.
+    pub fn without_reading<T>(&self, work: impl FnOnce() -> T) -> T {
+        let before = self.reading.off.replace(true);
+        let result = work();
+        self.reading.off.set(before);
+        result
+    }
+}
+
+struct Step<'i> {
+    axis: Axis,
+    test: &'i NodeTest,
+    predicates: Vec<&'i Ir>,
+    /// Whether the predicates depend on positions.
+    positional: bool,
+}
+
+impl Step<'_> {
+    /// Whether no other node can pass, after those that were counted: there is
+    /// only one at the position that a predicate asks for.
+    fn is_over(&self, counts: Option<&Counts>) -> bool {
+        let Some(counts) = counts else { return false };
+        let counts = counts.borrow();
+        self.predicates.iter().zip(counts.iter()).any(|(predicate, count)| {
+            let position = predicate.as_const().and_then(selected_position);
+            position.is_some_and(|position| position.is_none_or(|p| p <= *count))
+        })
+    }
+}
+
+/// How many nodes each predicate has seen, if positions matter.
+type Counts = Rc<RefCell<Vec<usize>>>;
+
+/// Steps from one place: that of an expression, or the context item.
+#[derive(Clone)]
+struct Path<'i> {
+    head: Option<&'i Ir>,
+    steps: Vec<Rc<Step<'i>>>,
+}
+
+/// What is selected of the nodes that paths reach.
+enum Select {
+    /// Those of any of the paths with the bits.
+    Any(u64),
+    Set(SetOp, Box<Select>, Box<Select>),
+}
+
+impl Select {
+    fn selects(&self, reached: u64) -> bool {
+        match self {
+            Select::Any(bits) => reached & bits != 0,
+            Select::Set(SetOp::Union, a, b) => a.selects(reached) || b.selects(reached),
+            Select::Set(SetOp::Intersect, a, b) => a.selects(reached) && b.selects(reached),
+            Select::Set(SetOp::Except, a, b) => a.selects(reached) && !b.selects(reached),
+        }
+    }
+}
+
+struct Plan<'i> {
+    paths: Vec<Path<'i>>,
+    select: Select,
+    /// Whether nodes inside of those that are selected do not count.
+    outermost: bool,
+    /// Whether nodes are used later than when they are passed on.
+    keeps: bool,
+}
+
+impl<'i> Plan<'i> {
+    /// `None` for expressions that are not made of steps down.
+    fn of(ir: &'i Ir) -> Option<Self> {
+        let (ir, outermost) = match &ir.kind {
+            IrKind::Call { function, args } if is_standard(function, &["outermost"]) => (args.first()?, true),
+            _ => (ir, false),
+        };
+        let mut plan = Plan { paths: Vec::new(), select: Select::Any(0), outermost, keeps: false };
+        plan.select = plan.add(ir)?;
+        Some(plan)
+    }
+
+    fn add(&mut self, ir: &'i Ir) -> Option<Select> {
+        if let IrKind::Set(op, a, b) = &ir.kind {
+            return Some(Select::Set(*op, Box::new(self.add(a)?), Box::new(self.add(b)?)));
+        }
+        let first = self.paths.len();
+        self.paths.extend(alternatives(ir, 0)?);
+        let bits = (first..self.paths.len()).try_fold(0, |bits, i| Some(bits | 1_u64.checked_shl(i as u32)?))?;
+        (self.paths.len() <= MAX_PATHS).then_some(Select::Any(bits))
+    }
+}
+
+/// The paths that an expression stands for.
+fn alternatives(ir: &Ir, depth: usize) -> Option<Vec<Path<'_>>> {
+    if depth > MAX_PATHS {
+        return None;
+    }
+    match &ir.kind {
+        IrKind::ContextItem => Some(vec![Path { head: None, steps: Vec::new() }]),
+        IrKind::Root | IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => {
+            Some(vec![Path { head: Some(ir), steps: Vec::new() }])
+        }
+        IrKind::Step { axis, test, predicates, .. } => {
+            let goes_down = matches!(
+                axis,
+                Axis::Child
+                    | Axis::Descendant
+                    | Axis::DescendantOrSelf
+                    | Axis::SelfAxis
+                    | Axis::Attribute
+                    | Axis::Namespace
+            );
+            let positional = !predicates.iter().all(position_independent);
+            if !goes_down || positional && predicates.iter().any(reads_size) {
+                return None;
+            }
+            let step = Step { axis: *axis, test, predicates: predicates.iter().collect(), positional };
+            Some(vec![Path { head: None, steps: vec![Rc::new(step)] }])
+        }
+        IrKind::Set(SetOp::Union, a, b) => {
+            let mut paths = alternatives(a, depth + 1)?;
+            paths.extend(alternatives(b, depth + 1)?);
+            (paths.len() <= MAX_PATHS).then_some(paths)
+        }
+        IrKind::Filter { base, predicate } if position_independent(predicate) => {
+            let mut paths = alternatives(base, depth + 1)?;
+            for path in &mut paths {
+                let last = path.steps.pop()?;
+                let mut predicates = last.predicates.clone();
+                predicates.push(predicate);
+                path.steps.push(Rc::new(Step { predicates, ..*last }));
+            }
+            Some(paths)
+        }
+        IrKind::Path { lhs, rhs } => {
+            let (before, after) = (alternatives(lhs, depth + 1)?, alternatives(rhs, depth + 1)?);
+            let ends =
+                |p: &Path<'_>| p.steps.last().is_some_and(|s| matches!(s.axis, Axis::Attribute | Axis::Namespace));
+            let connected = after.iter().all(|p| p.head.is_none()) && !before.iter().any(ends);
+            if !connected || before.len() * after.len() > MAX_PATHS {
+                return None;
+            }
+            let mut paths = Vec::with_capacity(before.len() * after.len());
+            for first in &before {
+                for second in &after {
+                    let steps = first.steps.iter().chain(&second.steps).cloned().collect();
+                    paths.push(Path { head: first.head, steps });
+                }
+            }
+            Some(paths)
+        }
+        _ => None,
+    }
+}
+
+/// A step that is to be tried on the children of a node.
+#[derive(Clone)]
+struct Active {
+    path: usize,
+    step: usize,
+    counts: Option<Counts>,
+}
+
+/// What a node is for the paths.
+#[derive(Default)]
+struct Arrival {
+    /// The paths that end here.
+    reached: u64,
+    /// The steps for its children, and for further descendants if so.
+    active: Vec<Active>,
+    /// The steps for attributes and namespaces.
+    attributes: Vec<(usize, usize)>,
+}
+
+/// An open element, or the document, with the steps for its children.
+type Level = (Children, Vec<Active>);
+
+/// The nodes that an expression selects in a document that is being read. They
+/// are read when they are asked for, so that several documents can be read at
+/// the same time.
+pub struct PathReader<'i> {
+    plan: Plan<'i>,
+    open: Vec<Level>,
+    ready: VecDeque<Node>,
+}
+
+impl<'i> PathReader<'i> {
+    pub(crate) fn new(evaluator: &mut Evaluator<'_>, ir: &'i Ir, focus: Option<&Focus>) -> Result<Option<Self>> {
+        let Some((mut plan, origin)) = evaluator.plan(ir, focus)? else { return Ok(None) };
+        plan.keeps = true;
+        let mut reader = PathReader { plan, open: Vec::new(), ready: VecDeque::new() };
+        let ready = &mut reader.ready;
+        evaluator.read_first(&reader.plan, &origin, &mut reader.open, &mut |_, node| {
+            ready.push_back(node.clone());
+            Ok(false)
+        })?;
+        Ok(Some(reader))
+    }
+
+    pub(crate) fn next(&mut self, evaluator: &mut Evaluator<'_>) -> Result<Option<Node>> {
+        let ready = &mut self.ready;
+        while ready.is_empty() && !self.open.is_empty() {
+            evaluator.read_next(&self.plan, &mut self.open, &mut |_, node| {
+                ready.push_back(node.clone());
+                Ok(false)
+            })?;
+        }
+        Ok(ready.pop_front())
+    }
+}
+
+/// Receives nodes, and returns whether that is enough.
+type Stop<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, &Node) -> Result<bool>;
+
+impl<'a> Evaluator<'a> {
+    /// Whether expressions read streamed documents now.
+    pub(super) fn may_read(&self) -> bool {
+        self.env.documents.may_read()
+    }
+
+    /// Evaluates something whose nodes are used again later.
+    pub(super) fn without_reading<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let documents = self.env.documents;
+        documents.without_reading(|| work(self))
+    }
+
+    /// Whether an expression starts at a node whose content is still to be read.
+    pub(super) fn reads(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<bool> {
+        if !self.may_read() {
+            return Ok(false);
+        }
+        let mut open = vec![ir];
+        while let Some(ir) = open.pop() {
+            match &ir.kind {
+                IrKind::Path { lhs: first, .. }
+                | IrKind::SimpleMap { lhs: first, .. }
+                | IrKind::Filter { base: first, .. }
+                | IrKind::For { input: first, .. } => open.push(first),
+                IrKind::Set(_, a, b) => open.extend([&**a, &**b]),
+                IrKind::Call { function, args } if goes_through(function) => open.extend(args.first()),
+                IrKind::Step { .. } if is_unread(focus) => return Ok(true),
+                _ if self.start(ir, focus)?.is_some_and(|n| n.is_unread()) => return Ok(true),
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    /// The node where a path starts that has this expression in front.
+    fn start(&mut self, head: &Ir, focus: Option<&Focus>) -> Result<Option<Node>> {
+        Ok(match &head.kind {
+            IrKind::ContextItem => focus.and_then(|f| f.item.as_node()).cloned(),
+            IrKind::Root => focus.and_then(|f| f.item.as_node()).map(Node::root),
+            IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => match self.eval(head, focus)?.as_slice() {
+                [Item::Node(node)] => Some(node.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Visits the nodes that an expression selects in the content of a node
+    /// that is still to be read, in document order. Returns whether `stop` ended
+    /// it, or `None` if the expression is not of this kind.
+    #[inline(never)]
+    pub(super) fn read_path(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<Option<bool>> {
+        match self.plan(ir, focus)? {
+            Some((plan, origin)) => self.read_from(&plan, &origin, stop).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The steps of an expression of this kind, and the node that they start at.
+    fn plan<'i>(&mut self, ir: &'i Ir, focus: Option<&Focus>) -> Result<Option<(Plan<'i>, Node)>> {
+        if !self.reads(ir, focus)? {
+            return Ok(None);
+        }
+        let Some(plan) = Plan::of(ir) else { return Ok(None) };
+        if plan.paths.iter().all(|p| p.steps.is_empty()) {
+            return Ok(None);
+        }
+        // All paths must start at the same node.
+        let mut origin: Option<Node> = None;
+        for path in &plan.paths {
+            let node = match path.head {
+                Some(head) => self.start(head, focus)?,
+                None => focus.and_then(|f| f.item.as_node()).cloned(),
+            };
+            let Some(node) = node else { return Ok(None) };
+            if origin.get_or_insert_with(|| node.clone()) != &node {
+                return Ok(None);
+            }
+        }
+        Ok(origin.filter(Node::is_unread).map(|origin| (plan, origin)))
+    }
+
+    /// Calls what the language wants to know about every node.
+    fn watch(&self) -> impl FnMut(&Node, bool) -> Result<()> + use<'a> {
+        let host = self.env.host;
+        move |node, left| host.map_or(Ok(()), |h| Rc::clone(h).watch(node, left))
+    }
+
+    fn read_from(&mut self, plan: &Plan<'_>, origin: &Node, stop: Stop<'_, 'a>) -> Result<bool> {
+        let mut open = Vec::new();
+        if self.read_first(plan, origin, &mut open, stop)? {
+            return Ok(true);
+        }
+        while !open.is_empty() {
+            if self.read_next(plan, &mut open, stop)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Visits the node where the paths start, and gets ready for the others.
+    fn read_first(
+        &mut self,
+        plan: &Plan<'_>,
+        origin: &Node,
+        open: &mut Vec<Level>,
+        stop: Stop<'_, 'a>,
+    ) -> Result<bool> {
+        let mut arrival = Arrival::default();
+        for path in 0..plan.paths.len() {
+            self.arrive(plan, origin, path, 0, &mut arrival)?;
+        }
+        let holders = origin.holders();
+        if self.emit(plan, origin, &arrival, stop)? {
+            return Ok(true);
+        }
+        if !arrival.active.is_empty() && !(plan.outermost && plan.select.selects(arrival.reached)) {
+            // If somebody has the node now, it needs all of its content.
+            if origin.holders() > holders {
+                origin.keep();
+            }
+            open.push((origin.read_children(), arrival.active));
+        }
+        Ok(false)
+    }
+
+    /// Visits the next node.
+    fn read_next(&mut self, plan: &Plan<'_>, open: &mut Vec<Level>, stop: Stop<'_, 'a>) -> Result<bool> {
+        let Some((children, active)) = open.last_mut() else { return Ok(false) };
+        self.spend(1 + active.len())?;
+        let Some(node) = children.next(&mut self.watch())? else {
+            open.pop();
+            return Ok(false);
+        };
+        let arrival = self.arrival(plan, &node, active)?;
+        if active.is_empty() {
+            open.pop();
+        }
+        if self.emit(plan, &node, &arrival, stop)? {
+            return Ok(true);
+        }
+        if plan.outermost && plan.select.selects(arrival.reached) {
+            return Ok(false);
+        }
+        if !arrival.active.is_empty() && node.kind() == NodeKind::Element {
+            // If somebody has the node, it needs all of its content.
+            node.keep_if_shared();
+            open.push((node.read_children(), arrival.active));
+        }
+        Ok(false)
+    }
+
+    /// Passes on a node and its attributes, as far as they are selected.
+    fn emit(&mut self, plan: &Plan<'_>, node: &Node, arrival: &Arrival, stop: Stop<'_, 'a>) -> Result<bool> {
+        if plan.select.selects(arrival.reached) {
+            // The content can be read once. If other nodes are looked for in it,
+            // what is done with this one has to find it in memory.
+            let done = if arrival.active.is_empty() || plan.outermost {
+                stop(self, node)?
+            } else if plan.keeps {
+                node.keep();
+                stop(self, node)?
+            } else {
+                self.without_reading(|ev| stop(ev, node))?
+            };
+            if done {
+                return Ok(true);
+            }
+            if plan.outermost {
+                return Ok(false);
+            }
+        }
+        if arrival.attributes.is_empty() {
+            return Ok(false);
+        }
+        let mut reached: Vec<(Node, u64)> = Vec::new();
+        for (path, step) in &arrival.attributes {
+            let Some(step) = plan.paths.get(*path).and_then(|p| p.steps.get(*step)) else { continue };
+            let counts = counts_for(step);
+            for attribute in node.axis_within(step.axis, self.env.budget)? {
+                self.spend(1)?;
+                if !self.passes(step, &attribute, counts.as_ref())? {
+                    continue;
+                }
+                let bit = 1_u64 << path;
+                match reached.iter_mut().find(|(known, _)| *known == attribute) {
+                    Some((_, bits)) => *bits |= bit,
+                    None => reached.push((attribute, bit)),
+                }
+            }
+        }
+        reached.sort_by(|(a, _), (b, _)| a.cmp(b));
+        for (attribute, bits) in reached {
+            if plan.select.selects(bits) && stop(self, &attribute)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Tries the steps on a node. Those that are over are removed.
+    fn arrival(&mut self, plan: &Plan<'_>, node: &Node, active: &mut Vec<Active>) -> Result<Arrival> {
+        let mut arrival = Arrival::default();
+        for a in active.iter() {
+            let Some(step) = plan.paths.get(a.path).and_then(|p| p.steps.get(a.step)) else { continue };
+            if self.passes(step, node, a.counts.as_ref())? {
+                self.arrive(plan, node, a.path, a.step + 1, &mut arrival)?;
+            }
+            if step.axis != Axis::Child && !step.is_over(a.counts.as_ref()) {
+                activate(&mut arrival.active, a.clone());
+            }
+        }
+        active.retain(|a| {
+            let step = plan.paths.get(a.path).and_then(|p| p.steps.get(a.step));
+            step.is_some_and(|step| !step.is_over(a.counts.as_ref()))
+        });
+        Ok(arrival)
+    }
+
+    /// The node is where a step of a path starts.
+    fn arrive(&mut self, plan: &Plan<'_>, node: &Node, path: usize, step: usize, arrival: &mut Arrival) -> Result<()> {
+        let Some(steps) = plan.paths.get(path).map(|p| &p.steps) else { return Ok(()) };
+        // Steps that stay where they are.
+        let mut step = step;
+        loop {
+            let Some(next) = steps.get(step) else {
+                arrival.reached |= 1_u64 << path;
+                return Ok(());
+            };
+            match next.axis {
+                Axis::Attribute | Axis::Namespace => {
+                    arrival.attributes.push((path, step));
+                    return Ok(());
+                }
+                Axis::SelfAxis => {
+                    if !self.passes(next, node, counts_for(next).as_ref())? {
+                        return Ok(());
+                    }
+                }
+                Axis::DescendantOrSelf => {
+                    let counts = counts_for(next);
+                    let passes = self.passes(next, node, counts.as_ref())?;
+                    if !next.is_over(counts.as_ref()) {
+                        activate(&mut arrival.active, Active { path, step, counts });
+                    }
+                    if !passes {
+                        return Ok(());
+                    }
+                }
+                _ => {
+                    activate(&mut arrival.active, Active { path, step, counts: counts_for(next) });
+                    return Ok(());
+                }
+            }
+            step += 1;
+        }
+    }
+
+    /// Whether a step selects a node on its axis.
+    fn passes(&mut self, step: &Step<'_>, node: &Node, counts: Option<&Counts>) -> Result<bool> {
+        if !matches(step.test, step.axis, node) {
+            return Ok(false);
+        }
+        for (i, predicate) in step.predicates.iter().enumerate() {
+            let position = counts.map_or(1, |counts| {
+                counts.borrow_mut().get_mut(i).map_or(1, |count| {
+                    *count += 1;
+                    *count
+                })
+            });
+            let focus = Focus { item: Item::Node(node.clone()), position, size: position };
+            let holds = self.without_reading(|ev| match step.positional {
+                true => Self::predicate_truth(&ev.eval(predicate, Some(&focus))?, position),
+                false => ev.ebv(predicate, Some(&focus)),
+            })?;
+            if !holds {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The value of a step, path or set operation, where the content of nodes may
+    /// be read.
+    #[inline(never)]
+    pub(super) fn eval_or_read(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
+        let mut out = Vec::new();
+        let read = self.read_path(ir, focus, &mut |ev, node| {
+            out.push(Item::Node(node.clone()));
+            ev.check_length(out.len()).map(|()| false)
+        })?;
+        if read.is_some() {
+            return Ok(Sequence::from_vec(out));
+        }
+        let reads = self.reads(ir, focus)?;
+        match &ir.kind {
+            IrKind::Path { lhs, rhs } if reads && !reads_size(rhs) => self.map_nodes(lhs, rhs, focus),
+            IrKind::Path { lhs, rhs } => self.path(lhs, rhs, focus),
+            IrKind::Step { axis, test, predicates, key } => self.step(*axis, test, predicates, key.as_ref(), focus),
+            // Both operands may need the same content.
+            IrKind::Set(op, a, b) if reads => self.without_reading(|ev| ev.set(*op, a, b, focus)),
+            IrKind::Set(op, a, b) => self.set(*op, a, b, focus),
+            _ => self.eval(ir, focus),
+        }
+    }
+
+    /// The value of `E1/E2`, where `E1` reads.
+    fn map_nodes(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
+        let (mut nodes, mut others) = (Vec::new(), Vec::new());
+        self.visit_nodes(lhs, focus, &mut |ev, f| {
+            let value = ev.eval(rhs, Some(&f))?;
+            ev.spend(value.len())?;
+            for item in value.iter() {
+                match item {
+                    Item::Node(n) => nodes.push(n.clone()),
+                    other => others.push(other.clone()),
+                }
+            }
+            ev.check_length(nodes.len() + others.len()).map(|()| false)
+        })?;
+        match (nodes.is_empty(), others.is_empty()) {
+            (_, true) => Ok(Sequence::from_vec(document_order(nodes))),
+            (true, false) => Ok(Sequence::from_vec(others)),
+            (false, false) => Err(mixed()),
+        }
+    }
+
+    /// Visits the nodes on the left of a `/`, whose content is read, with the
+    /// focus for the right.
+    fn visit_nodes(
+        &mut self,
+        lhs: &Ir,
+        focus: Option<&Focus>,
+        visit: &mut dyn FnMut(&mut Self, Focus) -> Result<bool>,
+    ) -> Result<bool> {
+        let mut position = 0;
+        self.visit_items(lhs, focus, &mut |ev, item| {
+            if item.as_node().is_none() {
+                return Err(Error::new("XPTY0019", "the left-hand side of '/' must contain only nodes"));
+            }
+            position += 1;
+            visit(ev, Focus { item, position, size: position })
+        })
+    }
+
+    /// Visits the items of steps, of paths that start with them and of functions
+    /// of them, whose nodes are read. `None` if the expression is another one.
+    #[inline(never)]
+    pub(super) fn visit_reading(
+        &mut self,
+        ir: &Ir,
+        focus: Option<&Focus>,
+        stop: &mut dyn FnMut(&mut Self, Item) -> Result<bool>,
+    ) -> Result<Option<bool>> {
+        if !self.reads(ir, focus)? {
+            return Ok(None);
+        }
+        let outer = std::mem::replace(&mut self.passing, true);
+        let result = self.visit_passing(ir, focus, stop);
+        self.passing = outer;
+        result
+    }
+
+    fn visit_passing(
+        &mut self,
+        ir: &Ir,
+        focus: Option<&Focus>,
+        stop: &mut dyn FnMut(&mut Self, Item) -> Result<bool>,
+    ) -> Result<Option<bool>> {
+        let read = self.read_path(ir, focus, &mut |ev, node| stop(ev, Item::Node(node.clone())))?;
+        if read.is_some() {
+            return Ok(read);
+        }
+        match &ir.kind {
+            IrKind::Call { function, args } if is_itemwise(function) => {
+                let [arg] = args.as_slice() else { return Ok(None) };
+                let visited = self.visit_items(arg, focus, &mut |ev, item| {
+                    let values = ev.convert_arguments(function, vec![Sequence::one(item)], &[arg.span])?;
+                    for item in ev.invoke_builtin(function, &values, focus)?.iter() {
+                        if stop(ev, item.clone())? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                });
+                visited.map(Some)
+            }
+            IrKind::Path { lhs, rhs } if !reads_size(rhs) && stays_in_order(rhs) => {
+                let mut last: Option<(u64, u32, u32)> = None;
+                let mut atomic = false;
+                let visited = self.visit_nodes(lhs, focus, &mut |ev, f| {
+                    ev.visit_items(rhs, Some(&f), &mut |ev, item| {
+                        if let Some(node) = item.as_node() {
+                            // The node itself must not stay.
+                            let place = node.identity();
+                            if last == Some(place) {
+                                return Ok(false);
+                            }
+                            if last.is_some_and(|last| last > place) {
+                                let message = "the nodes of a streamed path are not in document order";
+                                return Err(Error::unsupported(message));
+                            }
+                            last = Some(place);
+                        }
+                        atomic |= item.as_node().is_none();
+                        if atomic && last.is_some() {
+                            return Err(mixed());
+                        }
+                        stop(ev, item)
+                    })
+                });
+                visited.map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The atomized value of an expression that reads: nodes do not stay.
+    #[inline(never)]
+    pub(super) fn eval_atoms(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
+        let mut out = Vec::new();
+        self.visit_items(ir, focus, &mut |ev, item| {
+            for atom in ev.atomize(&Sequence::one(item))? {
+                out.push(Item::Atomic(atom));
+            }
+            ev.check_length(out.len()).map(|()| false)
+        })?;
+        Ok(Sequence::from_vec(out))
+    }
+
+    /// Whether something holds for a part of the atomized items of an expression
+    /// that reads. What follows is not read then.
+    #[inline(never)]
+    pub(super) fn compare_reading(
+        &mut self,
+        ir: &Ir,
+        focus: Option<&Focus>,
+        holds: &mut dyn FnMut(&mut Self, &Sequence) -> Result<bool>,
+    ) -> Result<bool> {
+        let mut values: Vec<Item> = Vec::new();
+        let found = self.visit_items(ir, focus, &mut |ev, item| {
+            values.extend(ev.atomize(&Sequence::one(item))?.into_iter().map(Item::Atomic));
+            Ok(values.len() >= CHUNK && holds(ev, &Sequence::from_vec(std::mem::take(&mut values)))?)
+        })?;
+        Ok(found || !values.is_empty() && holds(self, &Sequence::from_vec(values))?)
+    }
+
+    /// The value for an operand or argument that is atomized.
+    pub(super) fn eval_operand(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
+        if self.may_read() { self.eval_atoms(ir, focus) } else { self.eval(ir, focus) }
+    }
+
+    /// The value of `fn:sum`, `fn:min`, `fn:max` or `fn:avg` of an expression
+    /// that reads, without having all the values at the same time.
+    #[inline(never)]
+    pub(super) fn aggregate(
+        &mut self,
+        function: &Arc<FunctionDefinition>,
+        arg: &Ir,
+        focus: Option<&Focus>,
+    ) -> Result<Option<Sequence>> {
+        let averages = match function.name().local_name() {
+            "sum" | "min" | "max" => false,
+            "avg" => true,
+            _ => return Ok(None),
+        };
+        let function = match averages {
+            false => Arc::clone(function),
+            true => match self.builtin("sum", 1) {
+                Some(sum) => sum,
+                None => return Ok(None),
+            },
+        };
+        let mut values: Vec<Item> = Vec::new();
+        let mut count = 0_usize;
+        let fold = |ev: &mut Self, values: &mut Vec<Item>| -> Result<Sequence> {
+            let value = Sequence::from_vec(std::mem::take(values));
+            let converted = ev.convert_arguments(&function, vec![value], &[arg.span])?;
+            ev.invoke_builtin(&function, &converted, focus)
+        };
+        self.visit_items(arg, focus, &mut |ev, item| {
+            for atom in ev.atomize(&Sequence::one(item))? {
+                count += 1;
+                values.push(Item::Atomic(atom));
+            }
+            if values.len() >= CHUNK {
+                let part = fold(ev, &mut values)?;
+                values.extend(part.iter().cloned());
+            }
+            Ok(false)
+        })?;
+        if !averages {
+            return fold(self, &mut values).map(Some);
+        }
+        if count == 0 {
+            return Ok(Some(Sequence::empty()));
+        }
+        let sum = fold(self, &mut values)?;
+        let Some(sum) = self.single_atomic(sum, "fn:avg")? else { return Ok(Some(Sequence::empty())) };
+        let timezone = self.env.implicit_timezone;
+        let divide = pegnix_xdm::atomic::ArithmeticOp::Divide;
+        pegnix_xdm::atomic::arithmetic(divide, &sum, &AtomicValue::from(count), timezone).map(|v| Some(v.into()))
+    }
+
+    fn builtin(&self, name: &str, arity: usize) -> Option<Arc<FunctionDefinition>> {
+        let name = pegnix_xdm::QName::new(Some(pegnix_xdm::namespaces::FN), name);
+        self.stat.functions.lookup(&name, arity)
+    }
+}
+
+fn is_unread(focus: Option<&Focus>) -> bool {
+    focus.and_then(|f| f.item.as_node()).is_some_and(Node::is_unread)
+}
+
+fn is_standard(function: &FunctionDefinition, names: &[&str]) -> bool {
+    let name = function.name();
+    name.namespace() == Some(pegnix_xdm::namespaces::FN) && names.contains(&name.local_name())
+}
+
+/// Functions that can be called for each item of their argument.
+fn is_itemwise(function: &FunctionDefinition) -> bool {
+    is_standard(function, &["copy-of", "snapshot", "data"])
+}
+
+/// Functions whose result comes from their first argument item by item.
+fn goes_through(function: &FunctionDefinition) -> bool {
+    is_itemwise(function) || is_standard(function, &["outermost"])
+}
+
+/// Whether an argument is atomized, so that nodes need not stay.
+pub(super) fn takes_atoms(function: &FunctionDefinition, index: usize) -> bool {
+    let ty = function.signature().param_type(index).and_then(|ty| ty.item.as_ref());
+    matches!(ty, Some(ItemType::Atomic(_) | ItemType::Numeric)) || is_standard(function, &["data"])
+}
+
+/// Whether the results of `E1/E2` are in order if those of `E1` are, as far as
+/// that can be known: nodes below those of `E1`, copies and atomic values.
+fn stays_in_order(rhs: &Ir) -> bool {
+    use crate::compile::types::ItemKind;
+    if matches!(rhs.ty.item, ItemKind::Atomic(_) | ItemKind::Numeric | ItemKind::AnyAtomic) {
+        return true;
+    }
+    match &rhs.kind {
+        IrKind::ContextItem => true,
+        IrKind::Step { axis, .. } => {
+            matches!(axis, Axis::Child | Axis::Descendant | Axis::DescendantOrSelf | Axis::SelfAxis | Axis::Attribute)
+        }
+        IrKind::Filter { base, .. } => stays_in_order(base),
+        IrKind::Path { lhs, rhs } => stays_in_order(lhs) && stays_in_order(rhs),
+        IrKind::Call { function, .. } => is_itemwise(function),
+        _ => false,
+    }
+}
+
+fn mixed() -> Error {
+    Error::new("XPTY0018", "the result of a path step mixes nodes and atomic values")
+}
+
+fn counts_for(step: &Step<'_>) -> Option<Counts> {
+    step.positional.then(|| Rc::new(RefCell::new(vec![0; step.predicates.len()])))
+}
+
+/// Adds a step, once unless positions matter.
+fn activate(active: &mut Vec<Active>, new: Active) {
+    if new.counts.is_some() || !active.iter().any(|a| (a.path, a.step) == (new.path, new.step)) {
+        active.push(new);
+    }
+}

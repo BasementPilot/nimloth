@@ -66,6 +66,7 @@ impl Evaluator<'_> {
 
     /// `fn:count`, `fn:empty`, `fn:exists` and `fn:subsequence` applied
     /// directly to a range expression.
+    #[inline(never)]
     pub(super) fn call_on_range(
         &mut self,
         function: &FunctionDefinition,

@@ -6,6 +6,7 @@ use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, Result, Se
 
 use super::{Evaluator, Focus, compare, index, path};
 use crate::ast::CastTarget;
+use crate::compile::infer::reads_size;
 use crate::compile::ir::{Compatibility, Ir, IrKind, NodeComparison, SetOp};
 
 type Value = Result<Sequence>;
@@ -41,30 +42,46 @@ impl Evaluator<'_> {
         if let Some(result) = self.call_on_range(function, args, focus)? {
             return Ok(result);
         }
-        // exists/empty stop at the first item, boolean/not over a path at the
-        // first node.
-        let name = function.name();
-        if name.namespace() == Some(pegnix_xdm::namespaces::FN) && args.len() == 1 {
-            let known = match name.local_name() {
-                "exists" => self.nonempty(&args[0], focus)?,
-                "empty" => self.nonempty(&args[0], focus)?.map(|b| !b),
-                "boolean" => self.nonempty_path(&args[0], focus)?,
-                "not" => self.nonempty_path(&args[0], focus)?.map(|b| !b),
-                "count" => match self.count_nodes(&args[0], focus)? {
-                    Some(count) => return Ok(Sequence::from(AtomicValue::from(count))),
-                    None => None,
-                },
-                "head" => match self.first_items(&args[0], focus, 1)? {
-                    Some(items) => return Ok(Sequence::from_vec(items)),
-                    None => None,
-                },
-                _ => None,
-            };
-            if let Some(known) = known {
-                return Ok(Sequence::from(known));
+        if let ([arg], Some(pegnix_xdm::namespaces::FN)) = (args, function.name().namespace()) {
+            if let Some(result) = self.call_without_all(function, arg, focus)? {
+                return Ok(result);
             }
         }
         self.call(function, args, focus)
+    }
+
+    /// The results of functions that do not need all items of their argument at
+    /// the same time. It is apart from the above, so that nested calls of
+    /// functions need less of the stack.
+    #[inline(never)]
+    fn call_without_all(
+        &mut self,
+        function: &std::sync::Arc<pegnix_functions::FunctionDefinition>,
+        arg: &Ir,
+        focus: Option<&Focus>,
+    ) -> Result<Option<Sequence>> {
+        // exists/empty stop at the first item, boolean/not over a path at the
+        // first node.
+        let known = match function.name().local_name() {
+            "exists" => self.nonempty(arg, focus)?,
+            "empty" => self.nonempty(arg, focus)?.map(|b| !b),
+            "boolean" => self.nonempty_path(arg, focus)?,
+            "not" => self.nonempty_path(arg, focus)?.map(|b| !b),
+            "count" => match self.count_nodes(arg, focus)? {
+                Some(count) => return Ok(Some(Sequence::from(AtomicValue::from(count)))),
+                None => None,
+            },
+            "head" => match self.first_items(arg, focus, 1)? {
+                Some(items) => return Ok(Some(Sequence::from_vec(items))),
+                None => None,
+            },
+            _ => None,
+        };
+        match known {
+            Some(known) => Ok(Some(Sequence::from(known))),
+            None if self.reads(arg, focus)? => self.aggregate(function, arg, focus),
+            None => Ok(None),
+        }
     }
 
     #[inline(never)]
@@ -111,7 +128,13 @@ impl Evaluator<'_> {
             Ok(false)
         })?;
         if visited.is_none() {
-            return Ok(None);
+            if !self.reads(ir, focus)? {
+                return Ok(None);
+            }
+            self.visit_items(ir, focus, &mut |_, _| {
+                count += 1;
+                Ok(false)
+            })?;
         }
         self.check_length(count)?;
         Ok(Some(count))
@@ -143,7 +166,8 @@ impl Evaluator<'_> {
     #[inline(never)]
     pub(super) fn simple_map(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Value {
         let mut out = Vec::new();
-        self.visit_focused(lhs, focus, true, &mut |ev, f| {
+        let needs_size = !self.may_read() || reads_size(rhs);
+        self.visit_focused(lhs, focus, needs_size, &mut |ev, f| {
             let value = ev.eval(rhs, Some(&f))?;
             ev.append(&mut out, &value).map(|()| false)
         })?;
@@ -177,25 +201,37 @@ impl Evaluator<'_> {
         if let Some(result) = self.compare_with_range(op, a, b, focus)? {
             return Ok(Sequence::from(result));
         }
-        let l = self.eval(a, focus)?;
+        if self.reads(a, focus)? {
+            let r = self.eval(b, focus)?;
+            return self.compare_reading(a, focus, &mut |ev, l| ev.compare_all(op, l, &r)).map(Sequence::from);
+        }
+        let l = self.eval_operand(a, focus)?;
         if l.is_empty() {
             return Ok(Sequence::from(false));
         }
-        let r = self.eval(b, focus)?;
+        if self.reads(b, focus)? {
+            return self.compare_reading(b, focus, &mut |ev, r| ev.compare_all(op, &l, r)).map(Sequence::from);
+        }
+        let r = self.eval_operand(b, focus)?;
         if op == ComparisonOp::Eq && self.stat.collation.is_none() {
             if let Some(result) = self.look_up(&l, &r)? {
                 return Ok(Sequence::from(result));
             }
         }
-        Ok(Sequence::from(compare::general(
+        self.compare_all(op, &l, &r).map(Sequence::from)
+    }
+
+    /// Whether a comparison holds for any pair of items.
+    fn compare_all(&self, op: ComparisonOp, l: &Sequence, r: &Sequence) -> Result<bool> {
+        compare::general(
             op,
-            &l,
-            &r,
+            l,
+            r,
             self.env.implicit_timezone,
             self.stat.collation.as_ref(),
             self.comparison_limits(),
             &|prefix| self.namespace(prefix),
-        )?))
+        )
     }
 
     /// `=` for a short and a long operand, if there is an index for the long one.
@@ -265,8 +301,8 @@ impl Evaluator<'_> {
 
     #[inline(never)]
     pub(super) fn value_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
-        let l = self.eval(a, focus)?;
-        let r = self.eval(b, focus)?;
+        let l = self.eval_operand(a, focus)?;
+        let r = self.eval_operand(b, focus)?;
         compare::value(op, &l, &r, self.env.implicit_timezone, self.stat.collation.as_ref(), self.comparison_limits())
     }
 
@@ -281,7 +317,7 @@ impl Evaluator<'_> {
     pub(super) fn concat(&mut self, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let mut s = String::new();
         for operand in [a, b] {
-            let value = self.eval(operand, focus)?;
+            let value = self.eval_operand(operand, focus)?;
             if let Some(v) = self.single_atomic(value, "the || operator")? {
                 s.push_str(&v.string_value());
             }
@@ -298,11 +334,11 @@ impl Evaluator<'_> {
 
     #[inline(never)]
     pub(super) fn arithmetic(&mut self, op: ArithmeticOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
-        let l = self.eval(a, focus)?;
+        let l = self.eval_operand(a, focus)?;
         // The operand is atomized before the other one is evaluated, for the
         // order of errors.
         let l = self.operand(l)?;
-        let r = self.eval(b, focus)?;
+        let r = self.eval_operand(b, focus)?;
         self.calculate(op, &l, r)
     }
 
@@ -332,7 +368,7 @@ impl Evaluator<'_> {
 
     #[inline(never)]
     pub(super) fn unary(&mut self, minus: bool, operand: &Ir, focus: Option<&Focus>) -> Value {
-        let value = self.eval(operand, focus)?;
+        let value = self.eval_operand(operand, focus)?;
         let Some(v) = self.single_atomic(value, "a unary operator")? else {
             return Ok(Sequence::empty());
         };
@@ -363,8 +399,16 @@ impl Evaluator<'_> {
         if let Some(bounds) = self.range_of(input, focus)? {
             return self.for_over_range(slot, bounds, body, focus);
         }
-        let input = self.eval(input, focus)?;
         let mut out = Vec::new();
+        if self.reads(input, focus)? {
+            self.visit_items(input, focus, &mut |ev, item| {
+                ev.set_local(slot, Sequence::one(item));
+                let value = ev.eval(body, focus)?;
+                ev.append(&mut out, &value).map(|()| false)
+            })?;
+            return Ok(Sequence::from_vec(out));
+        }
+        let input = self.eval(input, focus)?;
         for item in input.iter() {
             self.set_local(slot, Sequence::one(item.clone()));
             let value = self.eval(body, focus)?;
@@ -430,13 +474,13 @@ impl Evaluator<'_> {
         optional: bool,
         focus: Option<&Focus>,
     ) -> Value {
-        let v = self.eval(expr, focus)?;
+        let v = self.eval_operand(expr, focus)?;
         self.cast(v, target, optional)
     }
 
     #[inline(never)]
     pub(super) fn castable(&mut self, expr: &Ir, target: &CastTarget, optional: bool, focus: Option<&Focus>) -> Value {
-        let v = self.eval(expr, focus)?;
+        let v = self.eval_operand(expr, focus)?;
         // Errors of the operand, atomization included, are not caught.
         let v: Sequence = self.atomize(&v)?.into_iter().map(Item::Atomic).collect();
         match self.cast(v, target, optional) {

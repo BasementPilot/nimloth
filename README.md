@@ -14,9 +14,10 @@ WebAssembly for JavaScript.
 > F&O 3.1 function library are implemented; every applicable QT3 test passes,
 > also those for the optional namespace axis. XML Schema 1.1 is implemented
 > and passes 99.4 % of the applicable tests of the W3C XSD test suite; the
-> reason for every other result is documented. XSLT 3.0 is implemented without
-> streaming and passes 99.1 % of the applicable tests of the W3C XSLT suite; the
-> others are explained as well. XQuery 3.1 is implemented with all optional features
+> reason for every other result is documented. XSLT 3.0 is implemented and
+> passes 99.3 % of the applicable tests of the W3C XSLT suite; the others are
+> explained as well. Documents can be larger than the memory, with a few constructs
+> that still keep content. XQuery 3.1 is implemented with all optional features
 > except static typing, and every applicable QT3 test passes. Unsupported features fail
 > with the explicit error `pgnx:PGNX0002`. Pegnix does **not** claim
 > compliance with any of them. See [CONFORMANCE.md](CONFORMANCE.md).
@@ -101,6 +102,7 @@ pegnix validate --dtd --entities . books.xml
 pegnix xpath --xinclude --entities . "count(//chapter)" book.xml
 pegnix xslt books.xsl books.xml
 pegnix xslt --param year=2026 --output out/index.html books.xsl books.xml
+pegnix xslt --stream --output out.xml filter.xsl larger-than-memory.xml
 pegnix xquery books.xq books.xml
 pegnix xquery --query "<n>{count(//book)}</n>" books.xml
 cat books.xml | pegnix xpath "//title" -

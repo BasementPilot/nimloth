@@ -7,8 +7,10 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use pegnix_xdm::chars::{is_public_id_char, is_xml_char, is_xml11_restricted_char};
+use pegnix_xdm::node::construct::TreePart;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, WorkBudget, namespaces};
 
 /// An output method.
@@ -412,7 +414,7 @@ fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<
 }
 
 fn write_markup(items: &[Item], mut writer: Writer<'_>, budget: &WorkBudget) -> Result<String> {
-    let params = writer.params;
+    let params = writer.params.clone();
     // Flatten arrays.
     let mut flat: Vec<Item> = Vec::new();
     let mut work: Vec<Item> = items.iter().rev().cloned().collect();
@@ -437,23 +439,10 @@ fn write_markup(items: &[Item], mut writer: Writer<'_>, budget: &WorkBudget) -> 
             "doctype-system and standalone require a document with a single element and no text",
         ));
     }
-    if !params.omit_xml_declaration && matches!(params.method, Method::Xml | Method::Xhtml) {
-        out.push_str("<?xml version=\"");
-        out.push_str(params.version.as_deref().unwrap_or("1.0"));
-        out.push_str("\" encoding=\"");
-        out.push_str(&params.encoding);
-        out.push('"');
-        if let Some(s) = params.standalone {
-            out.push_str(if s { " standalone=\"yes\"" } else { " standalone=\"no\"" });
-        }
-        out.push_str("?>");
-        if params.indent {
-            out.push('\n');
-        }
-    }
+    declaration(&params, &mut out);
     let mut previous_atomic = false;
     for (i, item) in flat.iter().enumerate() {
-        check_length(&out, params)?;
+        check_length(&out, &params)?;
         if i > 0 {
             if let Some(sep) = &params.item_separator {
                 writer.text(sep, &mut out)?;
@@ -482,6 +471,101 @@ fn write_markup(items: &[Item], mut writer: Writer<'_>, budget: &WorkBudget) -> 
     }
     writer.flush(&mut out)?;
     Ok(out)
+}
+
+/// Writes the XML declaration, if there is to be one.
+fn declaration(params: &OutputParams, out: &mut String) {
+    if !params.omit_xml_declaration && matches!(params.method, Method::Xml | Method::Xhtml) {
+        out.push_str("<?xml version=\"");
+        out.push_str(params.version.as_deref().unwrap_or("1.0"));
+        out.push_str("\" encoding=\"");
+        out.push_str(&params.encoding);
+        out.push('"');
+        if let Some(s) = params.standalone {
+            out.push_str(if s { " standalone=\"yes\"" } else { " standalone=\"no\"" });
+        }
+        out.push_str("?>");
+        if params.indent {
+            out.push('\n');
+        }
+    }
+}
+
+/// Writes a document that comes in parts, as [`serialize_to_bytes`] would as a
+/// whole.
+pub struct PartWriter {
+    writer: Writer<'static>,
+    /// Whether nothing was written yet.
+    first: bool,
+}
+
+impl fmt::Debug for PartWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PartWriter").field("params", &self.writer.params).finish_non_exhaustive()
+    }
+}
+
+impl PartWriter {
+    /// `None` if these parameters need the document as a whole. That is so for
+    /// all methods but `xml` and `text`, for indentation, and for document type
+    /// declarations.
+    ///
+    /// # Errors
+    ///
+    /// The errors of parameters that [`serialize_to_bytes`] raises.
+    pub fn new(params: OutputParams) -> Result<Option<Self>> {
+        let divisible = match params.method {
+            Method::Text => true,
+            Method::Xml => !params.indent && params.doctype_system.is_none() && params.standalone.is_none(),
+            _ => false,
+        };
+        if !divisible || params.item_separator.is_some() {
+            return Ok(None);
+        }
+        params.max_char()?;
+        params.check_markup()?;
+        Ok(Some(Self { writer: Writer::of(Cow::Owned(params)), first: true }))
+    }
+
+    /// Whether a text node can be in several parts.
+    pub fn divides_text(&self) -> bool {
+        self.writer.cdata.is_empty() || self.writer.params.method == Method::Text
+    }
+
+    /// The bytes for the next part.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`serialize_to_bytes`].
+    pub fn write(&mut self, part: &TreePart, budget: &WorkBudget) -> Result<Vec<u8>> {
+        let mut out = String::new();
+        if self.first {
+            declaration(&self.writer.params, &mut out);
+        }
+        self.writer.part(part, budget, &mut out)?;
+        self.encode(&out)
+    }
+
+    /// The bytes that are still left after the last part.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`serialize_to_bytes`].
+    pub fn finish(mut self) -> Result<Vec<u8>> {
+        let mut out = String::new();
+        self.writer.flush(&mut out)?;
+        self.encode(&out)
+    }
+
+    fn encode(&mut self, text: &str) -> Result<Vec<u8>> {
+        let mut bytes = self.writer.params.encode(text)?;
+        if !std::mem::replace(&mut self.first, false) {
+            // There is only one byte order mark.
+            let mark = self.writer.params.encode("")?.len();
+            bytes.drain(..mark);
+        }
+        Ok(bytes)
+    }
 }
 
 /// A node as the adaptive method writes it (§10), with all parameters that it
@@ -631,7 +715,7 @@ enum Step {
 }
 
 struct Writer<'a> {
-    params: &'a OutputParams,
+    params: Cow<'a, OutputParams>,
     max_char: u32,
     /// Whether names and comments with characters that the encoding lacks
     /// are written with references, although these mean nothing there.
@@ -677,8 +761,11 @@ fn key(q: &QName) -> (Option<String>, String) {
 
 impl<'a> Writer<'a> {
     fn new(params: &'a OutputParams) -> Self {
+        Self::of(Cow::Borrowed(params))
+    }
+
+    fn of(params: Cow<'a, OutputParams>) -> Self {
         Writer {
-            params,
             max_char: params.max_char().unwrap_or(0x10FFFF),
             lenient: false,
             doctype_written: false,
@@ -688,6 +775,7 @@ impl<'a> Writer<'a> {
             bindings: HashMap::new(),
             written: Vec::new(),
             pending: String::new(),
+            params,
         }
     }
 
@@ -813,7 +901,7 @@ impl<'a> Writer<'a> {
             return self.expanded_text(s, out);
         }
         self.pending.push_str(s);
-        check_length(&self.pending, self.params)
+        check_length(&self.pending, &self.params)
     }
 
     /// Writes the pending text, before markup or at the end.
@@ -1072,10 +1160,67 @@ impl<'a> Writer<'a> {
         children.iter().all(|c| c.kind() != NodeKind::Text || c.string_value().trim().is_empty())
     }
 
+    /// Writes a part of a document for the methods `xml` and `text`, without
+    /// indentation.
+    fn part(&mut self, part: &TreePart, budget: &WorkBudget, out: &mut String) -> Result<()> {
+        /// What is left to do: a node with its depth, and whether it started
+        /// before and goes on later; or the end of an element.
+        enum Left {
+            Node(Node, usize, bool, bool),
+            End(Node),
+        }
+        let is_text = self.params.method == Method::Text;
+        let mut stack = vec![Left::Node(part.root.clone(), 0, true, true)];
+        while let Some(left) = stack.pop() {
+            let (node, depth, started, open) = match left {
+                Left::Node(node, depth, started, open) => (node, depth, started, open),
+                Left::End(node) => {
+                    self.flush(out)?;
+                    out.push_str("</");
+                    out.push_str(&self.element_name(&node));
+                    out.push('>');
+                    continue;
+                }
+            };
+            budget.spend(1)?;
+            let is_whole = !started && !open;
+            if is_whole {
+                // The document has the depth 0, its children as well.
+                self.node_at(&node, depth - 1, budget, out)?;
+                continue;
+            }
+            let children: Vec<Node> = node.children().collect();
+            if node.kind() == NodeKind::Element && !is_text {
+                if !started {
+                    if children.is_empty() {
+                        continue;
+                    }
+                    self.flush(out)?;
+                    self.start_tag(&node, depth - 1, out)?;
+                    out.push('>');
+                }
+                if !open {
+                    stack.push(Left::End(node));
+                }
+            }
+            let count = children.len();
+            for (i, child) in children.into_iter().enumerate().rev() {
+                let started = started && i == 0 && depth < part.started;
+                let open = open && i + 1 == count && depth < part.open;
+                stack.push(Left::Node(child, depth + 1, started, open));
+            }
+        }
+        Ok(())
+    }
+
     fn node(&mut self, root: &Node, budget: &WorkBudget, out: &mut String) -> Result<()> {
-        let mut stack = vec![Step::Visit(root.clone(), 0, false)];
+        self.node_at(root, 0, budget, out)
+    }
+
+    fn node_at(&mut self, root: &Node, depth: usize, budget: &WorkBudget, out: &mut String) -> Result<()> {
+        let mut stack = vec![Step::Visit(root.clone(), depth, false)];
         while let Some(step) = stack.pop() {
-            check_length(out, self.params)?;
+            check_length(out, &self.params)?;
             budget.spend(1)?;
             // Documents are only their children here, and the text method
             // makes one text of everything (§4).
@@ -1199,22 +1344,8 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn element(
-        &mut self,
-        node: &Node,
-        depth: usize,
-        preserve: bool,
-        stack: &mut Vec<Step>,
-        out: &mut String,
-    ) -> Result<()> {
-        if self.params.method == Method::Text {
-            let children: Vec<Node> = node.children().collect();
-            stack.extend(children.into_iter().rev().map(|c| Step::Visit(c, depth + 1, preserve)));
-            return Ok(());
-        }
-        if depth == 0 || node.parent().is_none_or(|p| p.kind() == NodeKind::Document) {
-            self.doctype(node, out);
-        }
+    /// Writes the start tag of an element up to its attributes.
+    fn start_tag(&mut self, node: &Node, depth: usize, out: &mut String) -> Result<()> {
         let name = self.element_name(node);
         out.push('<');
         self.name(&name, out)?;
@@ -1232,7 +1363,29 @@ impl<'a> Writer<'a> {
         }
         let html = self.is_html_element(node);
         let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
-        self.attributes(node, html, &local, out)?;
+        self.attributes(node, html, &local, out)
+    }
+
+    fn element(
+        &mut self,
+        node: &Node,
+        depth: usize,
+        preserve: bool,
+        stack: &mut Vec<Step>,
+        out: &mut String,
+    ) -> Result<()> {
+        if self.params.method == Method::Text {
+            let children: Vec<Node> = node.children().collect();
+            stack.extend(children.into_iter().rev().map(|c| Step::Visit(c, depth + 1, preserve)));
+            return Ok(());
+        }
+        if depth == 0 || node.parent().is_none_or(|p| p.kind() == NodeKind::Document) {
+            self.doctype(node, out);
+        }
+        self.start_tag(node, depth, out)?;
+        let name = self.element_name(node);
+        let html = self.is_html_element(node);
+        let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
         let mut children: Vec<Node> = node.children().collect();
         // Before HTML 5, elements of XHTML are unknown ones for the html method
         // (§7.1), but the rule for the head speaks of every `head` (§7.4.13).

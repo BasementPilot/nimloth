@@ -119,6 +119,7 @@ impl Home {
             assertions: self.assertions,
             build_trees: None,
             html_version: None,
+            destination: None,
             output_change: None,
             transformer: Arc::clone(&self.transformer),
         });

@@ -4,14 +4,16 @@
 //!
 //! Usage: `cargo run --release -p pegnix-fuzz -- [ITERATIONS] [SEED]`, or
 //! `-- schema [ITERATIONS] [SEED]` for XML Schema only (a run without it
-//! spends a tenth of the iterations there), and `-- xinclude`, `-- xslt` and
-//! `-- xquery` in the same way for inclusions, stylesheets and queries. `-- steps` checks that a step
+//! spends a tenth of the iterations there), and `-- xinclude`, `-- xslt`,
+//! `-- streaming` and `-- xquery` in the same way for inclusions, stylesheets,
+//! documents that are processed while they are read, and queries. `-- steps` checks that a step
 //! limit bounds the time of expensive operations.
 
 #![forbid(unsafe_code)]
 
 mod schema;
 mod steps;
+mod streaming;
 mod xinclude;
 mod xquery;
 mod xslt;
@@ -22,8 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pegnix::{
-    Axis, Document, Error, ErrorCategory, Evaluation, EvaluationLimits, NodeKind, ParseOptions, ResourceResolver,
-    Sequence, WorkBudget, XPath, XmlVersion, serialize_adaptive,
+    Axis, Document, DocumentReader, Error, ErrorCategory, Evaluation, EvaluationLimits, NodeKind, ParseOptions,
+    ResourceResolver, Sequence, StreamedDocument, WorkBudget, XPath, XmlVersion, serialize_adaptive,
 };
 
 /// xorshift64* pseudo-random generator.
@@ -123,6 +125,20 @@ fn check_validation(text: &str, options: &ParseOptions) {
         (Ok(_), Err(e)) => assert!(e.code().local_name() == "PGNX0002", "{e}: {text}"),
         (Err(_), Err(_)) => {}
     }
+}
+
+/// Reading a document in pieces must have the same result.
+fn check_reader(text: &str, options: &ParseOptions) {
+    let read = || {
+        let input = std::io::Cursor::new(text.as_bytes().to_vec());
+        let reader = DocumentReader::new(Box::new(input), options)?;
+        let document = StreamedDocument::open(Box::new(reader), None, None)?;
+        document.root().keep();
+        document.check()?;
+        Ok::<_, Error>(pegnix::serialize_node(document.root()))
+    };
+    let whole = Document::parse_bytes(text.as_bytes(), options).map(|d| d.to_xml()).map_err(|e| e.to_string());
+    assert!(read().map_err(|e| e.to_string()) == whole, "another result in pieces: {text}");
 }
 
 /// Leaving out white space in element content changes nothing else.
@@ -447,7 +463,7 @@ fn main() {
         println!("{problems} problem(s) found");
         std::process::exit(i32::from(problems > 0));
     }
-    let only = first.clone().filter(|f| matches!(f.as_str(), "schema" | "xinclude" | "xslt" | "xquery"));
+    let only = first.clone().filter(|f| matches!(f.as_str(), "schema" | "xinclude" | "xslt" | "streaming" | "xquery"));
     let mut args = first.filter(|_| only.is_none()).into_iter().chain(args);
     let iterations: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(200_000);
     let seed: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0x5EED_1234_ABCD);
@@ -455,10 +471,11 @@ fn main() {
         Some("schema") => schema::run(iterations, seed),
         Some("xinclude") => xinclude::run(iterations, seed),
         Some("xslt") => xslt::run(iterations, seed),
+        Some("streaming") => streaming::run(iterations, seed),
         Some(_) => xquery::run(iterations, seed),
         None => {
             let part = iterations / 10;
-            let others = [schema::run, xinclude::run, xslt::run, xquery::run];
+            let others = [schema::run, xinclude::run, xslt::run, streaming::run, xquery::run];
             run(iterations, seed) + others.iter().map(|run| run(part, seed)).sum::<usize>()
         }
     };
@@ -582,6 +599,7 @@ fn run(iterations: usize, seed: u64) -> usize {
             if kind == "xml" {
                 check_validation(&input, &options);
                 check_element_whitespace(&input, &options);
+                check_reader(&input, &options);
                 let position = rng.next();
                 check_budget(
                     |budget| {

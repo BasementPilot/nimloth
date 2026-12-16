@@ -7,7 +7,7 @@ use pegnix_xdm::{Error, Location, PegnixCode, Result};
 
 use crate::encodings::{decode_legacy, decode_utf32};
 
-fn malformed(message: impl Into<String>) -> Error {
+pub(crate) fn malformed(message: impl Into<String>) -> Error {
     Error::pegnix(PegnixCode::MalformedXml, message)
 }
 
@@ -29,12 +29,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
         [0x3C, 0x00, 0x3F, 0x00, ..] => (utf16(bytes, false)?, &["UTF-16", "UTF-16LE", "ISO-10646-UCS-2"]),
         _ => return decode_declared(bytes),
     };
-    // §4.3.3: another encoding than the declared one is a fatal error.
+    check_declared(&text, names)?;
+    Ok(text)
+}
+
+/// Compares the declared encoding with the names of the one that the document
+/// has (§4.3.3: another one is a fatal error).
+pub(crate) fn check_declared(text: &str, names: &[&str]) -> Result<()> {
     match declared_encoding(text.as_bytes())? {
         Some(name) if !names.contains(&name.as_str()) => {
-            Err(malformed(format!("the declared encoding '{name}' is not that of the document ({})", names[0])))
+            let actual = names.first().copied().unwrap_or_default();
+            Err(malformed(format!("the declared encoding '{name}' is not that of the document ({actual})")))
         }
-        _ => Ok(text),
+        _ => Ok(()),
     }
 }
 
@@ -138,7 +145,7 @@ fn utf16_text(bytes: &[u8], big_endian: bool) -> Option<String> {
 
 /// Reads the encoding pseudo-attribute of an ASCII-compatible XML
 /// declaration, upper-cased.
-fn declared_encoding(bytes: &[u8]) -> Result<Option<String>> {
+pub(crate) fn declared_encoding(bytes: &[u8]) -> Result<Option<String>> {
     let Some(name) = encoding_attribute(bytes) else { return Ok(None) };
     // `EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')*`
     let valid = name.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -169,7 +176,7 @@ fn declaration(text: &str) -> Option<&str> {
 
 /// The version that the text claims. Others than 1.1 are treated as 1.0
 /// (XML 1.0 §2.8).
-fn declared_version(text: &str) -> Version {
+pub(crate) fn declared_version(text: &str) -> Version {
     let is_1_1 = declaration(text).is_some_and(|d| {
         let value = d.trim_start_matches(is_xml_whitespace).strip_prefix("version");
         let value = value.and_then(|v| v.trim_start_matches(is_xml_whitespace).strip_prefix('='));
@@ -194,35 +201,61 @@ pub(crate) fn prepare(text: &str, document: Option<Version>) -> Result<(String, 
         return Err(malformed("an XML 1.0 document cannot refer to an XML 1.1 entity"));
     }
     let version = document.unwrap_or(declared);
-    let later = version == Version::V1_1;
-    // There, the new line ends are a fatal error (XML 1.1 §2.11).
-    let head = if later { declaration(text).map_or(0, |d| d.len() + "<?xml".len()) } else { 0 };
-    let is_line_end = |c: char| later && matches!(c, '\u{85}' | '\u{2028}');
-    let mut line = 1;
-    let mut column = 1;
+    let mut at = Location { line: 1, column: 1 };
+    if !verify(text, version, head_length(text, version), &mut at)? {
+        return Ok((text.to_owned(), version));
+    }
+    let mut out = String::with_capacity(text.len());
+    convert(text, version, &mut out);
+    Ok((out, version))
+}
+
+/// How much of the text of a document must not have the line ends that are new
+/// in XML 1.1: there, they are a fatal error (XML 1.1 §2.11).
+pub(crate) fn head_length(text: &str, version: Version) -> usize {
+    if version != Version::V1_1 {
+        return 0;
+    }
+    declaration(text).map_or(0, |d| d.len() + "<?xml".len())
+}
+
+/// Whether a character is a line end only in XML 1.1.
+fn is_later_line_end(c: char, version: Version) -> bool {
+    version == Version::V1_1 && matches!(c, '\u{85}' | '\u{2028}')
+}
+
+/// Checks the characters of a text that starts at `at`, and goes on from there.
+/// The result is whether there are line ends to be converted. `head` is that of
+/// [`head_length`].
+pub(crate) fn verify(text: &str, version: Version, head: usize, at: &mut Location) -> Result<bool> {
+    let Location { mut line, mut column } = *at;
     let mut convert = false;
     for (i, c) in text.char_indices() {
+        let is_line_end = is_later_line_end(c, version);
         let allowed = match version {
             Version::V1_0 => is_xml_char(c),
-            Version::V1_1 => is_xml11_char(c) && !is_xml11_restricted_char(c) && (i >= head || !is_line_end(c)),
+            Version::V1_1 => is_xml11_char(c) && !is_xml11_restricted_char(c) && (i >= head || !is_line_end),
         };
         if !allowed {
             return Err(
                 malformed(format!("illegal character U+{:04X}", u32::from(c))).with_location(Location { line, column })
             );
         }
-        convert |= c == '\r' || is_line_end(c);
-        if c == '\n' || is_line_end(c) {
+        convert |= c == '\r' || is_line_end;
+        if c == '\n' || is_line_end {
             line += 1;
             column = 1;
         } else {
             column += 1;
         }
     }
-    if !convert {
-        return Ok((text.to_owned(), version));
-    }
-    let mut out = String::with_capacity(text.len());
+    *at = Location { line, column };
+    Ok(convert)
+}
+
+/// Adds a text with normalized line ends.
+pub(crate) fn convert(text: &str, version: Version, out: &mut String) {
+    let later = version == Version::V1_1;
     let mut characters = text.chars().peekable();
     while let Some(c) = characters.next() {
         if c == '\r' {
@@ -231,10 +264,9 @@ pub(crate) fn prepare(text: &str, document: Option<Version>) -> Result<(String, 
             }
             out.push('\n');
         } else {
-            out.push(if is_line_end(c) { '\n' } else { c });
+            out.push(if is_later_line_end(c, version) { '\n' } else { c });
         }
     }
-    Ok((out, version))
 }
 
 #[cfg(test)]

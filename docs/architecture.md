@@ -134,6 +134,10 @@ Expressions run in the XPath evaluator with a `Host`, through which the function
 XSLT (`current-group()`, `key()`, functions of the stylesheet) reach the `Runtime`.
 Compiling and running happen on a thread with a stack of 256 MiB.
 
+Documents of streamable constructs are read while instructions run (ADR 0031): their nodes are
+those of the data model, with content that a `DocumentReader` provides when somebody wants it.
+Results can be written in the same way, part by part.
+
 ## XQuery
 
 The expressions of XQuery are part of the pipeline above (ADR 0023): the parser in its

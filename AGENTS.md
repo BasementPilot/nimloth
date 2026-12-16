@@ -73,7 +73,7 @@ After each meaningful increment:
    stylesheets use `cargo run --release -p xslt-runner`, also with `-- --streaming`)
    and the fuzzer after parser/evaluator changes:
    `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
-   after schema changes also `-- schema 60000 <seed>`, after XInclude changes `-- xinclude 200000 <seed>`, after XSLT changes `-- xslt 100000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after new functions or
+   after schema changes also `-- schema 60000 <seed>`, after XInclude changes `-- xinclude 200000 <seed>`, after XSLT changes `-- xslt 100000 <seed>` and `-- streaming 200000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after new functions or
    operators add them to `tools/fuzz/src/steps.rs` and run `-- steps`
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
    After changes of `crates/pegnix-wasm`, the stack or anything that uses threads, files or
@@ -117,7 +117,8 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
 - Built-in functions: `crates/pegnix-functions/src/builtins/` (register in `mod.rs`;
   list of all spec function names in `known.rs`)
 - XPath grammar: `crates/pegnix-xpath/src/parser/`; IR/compiler: `src/compile/`;
-  evaluator: `src/eval/` (first items without the rest: `stream.rs`, ADR 0021; indexes:
+  evaluator: `src/eval/` (first items without the rest: `stream.rs`, ADR 0021; streamed documents:
+  `reading.rs`, ADR 0031; indexes:
   `index.rs` and `src/compile/keys.rs`, ADR 0029; functions that cannot see the focus are listed there)
 - Regex engine: `crates/pegnix-functions/src/regex/`; Unicode tables:
   `crates/pegnix-functions/src/unicode/` (regenerate with `tools/unicode-gen`)
@@ -143,6 +144,11 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   modules and the API in `crates/pegnix-xquery/src/`: `query.rs` (API), `compile.rs`
   (modules, imports), `run.rs` (variables, functions), `options.rs` (serialization),
   `schemas.rs`, `function.rs` (`fn:load-xquery-module`), `home.rs`
+- Streaming (ADR 0031): nodes `crates/pegnix-xdm/src/node/stream.rs`; reading `crates/pegnix-xml/src/feed.rs`
+  and `src/parser/pull.rs`; paths `crates/pegnix-xpath/src/eval/reading.rs`; instructions and accumulators
+  `crates/pegnix-xslt/src/run/stream.rs`; writing in parts `TreeSink` in `node/construct.rs`, `PartWriter` in
+  `crates/pegnix-xml/src/output.rs`. Content can be read once: evaluate what looks at nodes twice with
+  `without_reading`
 - Maps: `crates/pegnix-xdm/src/map.rs` (ADR 0024); arrays: `src/array.rs` (ADR 0028); construction of trees for XSLT and
   XQuery: `crates/pegnix-xdm/src/node/construct.rs`
 - WebAssembly (ADR 0025): `crates/pegnix-wasm/`: `src/session.rs` (requests), `src/convert.rs`

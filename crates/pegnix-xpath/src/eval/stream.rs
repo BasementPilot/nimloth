@@ -9,7 +9,7 @@ use pegnix_xdm::{Error, Item, Result, Sequence};
 
 use super::range::integer;
 use super::{Evaluator, Focus, path};
-use crate::compile::infer::reads_position;
+use crate::compile::infer::{reads_position, reads_size};
 use crate::compile::ir::{Ir, IrKind};
 
 /// Receives items in order, and returns whether that is enough.
@@ -39,7 +39,7 @@ impl<'a> Evaluator<'a> {
         if let Some(nodes) = self.first_nodes(ir, focus, limit)? {
             return Ok(Some(nodes));
         }
-        if !streams(ir) {
+        if !streams(ir) && !self.reads(ir, focus)? {
             return Ok(None);
         }
         let mut out = Vec::new();
@@ -55,14 +55,16 @@ impl<'a> Evaluator<'a> {
     /// [`Evaluator::first_items`].
     pub(super) fn nonempty(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<bool>> {
         match self.nonempty_path(ir, focus)? {
-            None if streams(ir) => self.visit_items(ir, focus, &mut |_, _| Ok(true)).map(Some),
+            None if streams(ir) || self.reads(ir, focus)? => {
+                self.visit_items(ir, focus, &mut |_, _| Ok(true)).map(Some)
+            }
             known => Ok(known),
         }
     }
 
     /// Calls `stop` with the items of an expression until it returns true.
     /// Returns whether it did.
-    pub(super) fn visit_items(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<bool> {
+    pub(crate) fn visit_items(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<bool> {
         self.enter(ir)?;
         let result = self.env.budget.spend(1).and_then(|()| self.visit_streamed(ir, focus, stop));
         self.depth -= 1;
@@ -70,6 +72,9 @@ impl<'a> Evaluator<'a> {
     }
 
     fn visit_streamed(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<bool> {
+        if let Some(stopped) = self.visit_reading(ir, focus, stop)? {
+            return Ok(stopped);
+        }
         match &ir.kind {
             IrKind::Range(..) => self.visit_focused(ir, focus, false, &mut |ev, f| stop(ev, f.item)),
             IrKind::Sequence(parts) => {
@@ -94,7 +99,7 @@ impl<'a> Evaluator<'a> {
                 self.visit_items(branch, focus, stop)
             }
             IrKind::SimpleMap { lhs, rhs } => {
-                self.visit_focused(lhs, focus, reads_position(rhs), &mut |ev, f| ev.visit_items(rhs, Some(&f), stop))
+                self.visit_focused(lhs, focus, self.needs_size(rhs), &mut |ev, f| ev.visit_items(rhs, Some(&f), stop))
             }
             IrKind::Filter { base, predicate } if !path::selects_position(predicate) => {
                 self.visit_filtered(base, predicate, focus, stop)
@@ -111,6 +116,11 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Whether the focus for an expression needs a size, which takes all items.
+    fn needs_size(&self, ir: &Ir) -> bool {
+        if self.may_read() { reads_size(ir) } else { reads_position(ir) }
+    }
+
     /// Visits the items of `base` that satisfy a predicate.
     pub(super) fn visit_filtered(
         &mut self,
@@ -119,7 +129,7 @@ impl<'a> Evaluator<'a> {
         focus: Option<&Focus>,
         stop: Stop<'_, 'a>,
     ) -> Result<bool> {
-        self.visit_focused(base, focus, reads_position(predicate), &mut |ev, f| {
+        self.visit_focused(base, focus, self.needs_size(predicate), &mut |ev, f| {
             let value = ev.eval(predicate, Some(&f))?;
             Ok(Self::predicate_truth(&value, f.position)? && stop(ev, f.item)?)
         })

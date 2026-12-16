@@ -29,7 +29,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use pegnix::{Axis, Document, Error, FileResolver, Node, NodeKind, ParseOptions, ResourceResolver};
+use pegnix::{
+    Axis, Document, DocumentReader, Error, FileResolver, Node, NodeKind, ParseOptions, ResourceResolver,
+    StreamedDocument,
+};
 
 /// Failures with a known reason: lines starting with `#` give the reason
 /// for the test IDs that follow.
@@ -149,12 +152,38 @@ enum Parsed {
     Other(String),
 }
 
+/// Reading a document in pieces must have the same result.
+fn compare_with_reader(path: &Path, options: &ParseOptions) -> Result<(), String> {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let uri = pegnix::uri::file_path_to_uri(&absolute.display().to_string());
+    let options = ParseOptions { document_uri: Some(uri.clone()), skip_unknown_entities: false, ..options.clone() };
+    let whole = Document::from_file_with(path, &options);
+    let read = || -> Result<String, Error> {
+        let file = std::fs::File::open(path).map_err(|e| Error::new("FODC0002", e.to_string()))?;
+        let reader = DocumentReader::new(Box::new(file), &options)?;
+        let document = StreamedDocument::open(Box::new(reader), Some(&uri), None)?;
+        document.root().keep();
+        document.check()?;
+        Ok(pegnix::serialize_node(document.root()))
+    };
+    let result = catch_unwind(AssertUnwindSafe(read)).map_err(|_| "reading in pieces: panic".to_owned())?;
+    match (whole, result) {
+        (Ok(whole), Ok(text)) if whole.to_xml() == text => Ok(()),
+        (Err(whole), Err(error)) if whole.to_string() == error.to_string() => Ok(()),
+        (_, Ok(_)) => Err("reading in pieces: another result".to_owned()),
+        (_, Err(error)) => Err(format!("reading in pieces: {error}")),
+    }
+}
+
 fn parse(path: &Path, options: &ParseOptions) -> Parsed {
     let result: Result<Document, Error> =
         match catch_unwind(AssertUnwindSafe(|| Document::from_file_with(path, options))) {
             Ok(r) => r,
             Err(_) => return Parsed::Other("panic".to_owned()),
         };
+    if let Err(message) = compare_with_reader(path, options) {
+        return Parsed::Other(message);
+    }
     match result {
         Ok(d) => Parsed::Accepted(d),
         Err(e) => match e.code().local_name() {

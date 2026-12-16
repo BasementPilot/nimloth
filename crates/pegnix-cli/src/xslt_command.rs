@@ -1,11 +1,12 @@
 //! `pegnix xslt`.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use pegnix::xslt::{Outcome, ResultTree, Results, Stylesheet, TransformFunction, Transformation};
+use pegnix::xslt::{Outcome, Results, Stylesheet, TransformFunction, Transformation};
 use pegnix::{
     AtomicValue, Error, EvaluationLimits, Item, ParseOptions, PegnixCode, QName, Result, Sequence, XmlVersion, uri,
 };
@@ -57,9 +58,16 @@ OPTIONS:
                                  is written as it is, so that the result may not
                                  be well-formed. Without this option the
                                  attribute is ignored, with a warning
+        --stream                 Process FILE while it is read, so that it can be
+                                 larger than the memory, and write the results
+                                 while they are made. This needs an initial mode
+                                 with streamable=\"yes\"; otherwise FILE is read
+                                 into memory, with a warning. If the
+                                 transformation fails, parts of the results may
+                                 have been written
         --check-streamability    Fail if something is not streamable that the
-                                 stylesheet declares to be (XTSE3430). Documents
-                                 are read into memory in any case
+                                 stylesheet declares to be (XTSE3430). Without
+                                 this option, documents are read into memory then
         --assertions             Check xsl:assert, which is ignored otherwise
         --max-steps N            Give up if reading a document, compiling or
                                  transforming takes more than N steps (by
@@ -94,6 +102,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--unescaped", aliases: &[], takes_value: false },
     Spec { name: "--max-steps", aliases: &[], takes_value: true },
     Spec { name: "--xml-version", aliases: &[], takes_value: true },
+    Spec { name: "--stream", aliases: &[], takes_value: false },
     Spec { name: "--check-streamability", aliases: &[], takes_value: false },
     Spec { name: "--assertions", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
@@ -158,13 +167,32 @@ pub(crate) fn pair<'a>(option: &str, text: &'a str) -> std::result::Result<(&'a 
 
 /// The file of a result of `xsl:result-document`, which must be in the
 /// directory of the principal result or below it.
-fn place(result: &ResultTree, directory: &Path) -> Result<PathBuf> {
-    let uri = result.uri().unwrap_or_default();
+fn place(uri: &str, directory: &Path) -> std::result::Result<PathBuf, String> {
     let path = uri::file_uri_to_path(uri).map(PathBuf::from).filter(|path| {
         path.starts_with(directory) && !path.components().any(|part| matches!(part, Component::ParentDir))
     });
-    let message = || format!("the result {uri} is not in the directory of the principal result");
-    path.ok_or_else(|| Error::pegnix(PegnixCode::Resource, message()))
+    path.ok_or_else(|| format!("the result {uri} is not in the directory of the principal result"))
+}
+
+fn without_output(uri: &str) -> String {
+    format!("the result {uri} needs the option --output")
+}
+
+/// Opens the file for a result that is written while it is made. `principal` is
+/// the URI of the principal result.
+fn open(uri: Option<&str>, principal: Option<&str>, output: Option<&Path>) -> std::io::Result<Box<dyn Write>> {
+    let path = match (uri, output) {
+        (uri, None) if uri == principal => return Ok(Box::new(BufWriter::new(std::io::stdout()))),
+        (uri, None) => return Err(std::io::Error::other(without_output(uri.unwrap_or_default()))),
+        (uri, Some(output)) if uri == principal => output.to_owned(),
+        (uri, Some(output)) => {
+            place(uri.unwrap_or_default(), output.parent().unwrap_or(output)).map_err(std::io::Error::other)?
+        }
+    };
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    Ok(Box::new(BufWriter::new(std::fs::File::create(path)?)))
 }
 
 pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -180,8 +208,7 @@ fn deliver(results: &Results, output: Option<&Path>, stdout: &mut dyn Write) -> 
     let principal = results.principal().to_bytes()?;
     let Some(output) = output else {
         if let Some(other) = results.secondary().first() {
-            let message = format!("the result {} needs the option --output", other.uri().unwrap_or_default());
-            return Err(Error::pegnix(PegnixCode::Resource, message));
+            return Err(Error::pegnix(PegnixCode::Resource, without_output(other.uri().unwrap_or_default())));
         }
         return stdout
             .write_all(&principal)
@@ -193,7 +220,8 @@ fn deliver(results: &Results, output: Option<&Path>, stdout: &mut dyn Write) -> 
         files.push((output.to_owned(), principal));
     }
     for result in results.secondary() {
-        files.push((place(result, directory)?, result.to_bytes()?));
+        let path = place(result.uri().unwrap_or_default(), directory);
+        files.push((path.map_err(|e| Error::pegnix(PegnixCode::Resource, e))?, result.to_bytes()?));
     }
     files.iter().try_for_each(|(path, bytes)| write(path, bytes))
 }
@@ -210,6 +238,15 @@ fn transform(
         None => u64::MAX,
     };
     let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
+    let streams = given.has("--stream");
+    if streams && source.is_none() {
+        return Err(Failure::Usage("--stream needs a FILE".to_owned()));
+    }
+    for option in ["--schema", "--initial-template"] {
+        if streams && given.last(option).is_some() {
+            return Err(Failure::Usage(format!("{option} and --stream exclude each other")));
+        }
+    }
     let parsing = options(given.last("--entities"), |name| given.has(name), max_steps)?;
     let mut parameters = Vec::new();
     for text in given.all("--param") {
@@ -248,6 +285,23 @@ fn transform(
     }
     resources.set_transformer(Some(Arc::new(transformer)));
     resources.set_module_loader(Some(Arc::new(pegnix::xquery::ModuleFunction::new())));
+    let source_uri = match source.filter(|_| streams) {
+        Some("-") => {
+            // It has no name, and can be read only once.
+            let uri = format!("{}-", working_directory().unwrap_or_default());
+            let used = AtomicBool::new(false);
+            resources.add_reader(&uri, move || match used.swap(true, Ordering::Relaxed) {
+                false => Ok(Box::new(std::io::stdin())),
+                true => Err(std::io::Error::other("standard input can only be read once")),
+            });
+            Some(uri)
+        }
+        Some(path) => {
+            let absolute = std::path::absolute(path).unwrap_or_else(|_| path.into());
+            Some(uri::file_path_to_uri(&absolute.display().to_string()))
+        }
+        None => None,
+    };
     let resources = Arc::new(resources);
     builder = builder.resources(Arc::clone(&resources));
     if let Some(directory) = working_directory() {
@@ -275,7 +329,9 @@ fn transform(
     if let Some(version) = given.last("--html-version") {
         run = run.default_html_version(version);
     }
-    if let Some(path) = source {
+    if let Some(uri) = &source_uri {
+        run = run.source_uri(uri);
+    } else if let Some(path) = source {
         let mut document = load(path, &parsing)?;
         warn_skipped(&document, stderr);
         let schemas: Vec<&str> = given.all("--schema").collect();
@@ -295,12 +351,26 @@ fn transform(
     }
     let output = given.last("--output").map(|path| std::path::absolute(path).unwrap_or_else(|_| path.into()));
     let target = output.as_ref().map(|path| uri::file_path_to_uri(&path.display().to_string()));
-    if let Some(target) = target.or_else(working_directory) {
-        run = run.output_uri(&target);
+    let target = target.or_else(working_directory);
+    if let Some(target) = &target {
+        run = run.output_uri(target);
+    }
+    if streams {
+        let output = output.clone();
+        run = run.write_results(move |uri| open(uri, target.as_deref(), output.as_deref()));
     }
     let outcome = run.run();
     tell(&outcome, stderr);
-    Ok(deliver(&outcome.into_result()?, output.as_deref(), stdout)?)
+    let in_memory = streams && outcome.streamed_documents() == 0;
+    let results = outcome.into_result()?;
+    if in_memory {
+        let reason = "the stylesheet or the options do not permit to process it while it is read";
+        let _ = writeln!(stderr, "warning: the document was read into memory: {reason}");
+    }
+    if !streams {
+        deliver(&results, output.as_deref(), stdout)?;
+    }
+    Ok(())
 }
 
 /// Prints messages and warnings.

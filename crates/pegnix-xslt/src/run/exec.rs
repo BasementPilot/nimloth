@@ -81,6 +81,7 @@ impl Runtime {
                 Instr::At(origin) => *place = Some(origin),
                 Instr::Text(text) => out.text(text, None)?,
                 Instr::EmptyString => out.item(&Item::Atomic(AtomicValue::string("")), self.budget())?,
+                Instr::Sequence(xp) if self.may_read() => self.write_each(xp, cx, frame, out)?,
                 Instr::Sequence(xp) => {
                     let value = self.eval(xp, cx, frame)?;
                     out.sequence(&value, self.budget())?;
@@ -185,6 +186,7 @@ impl Runtime {
             Instr::ForEach(i) => self.for_each(i, cx, frame, out),
             Instr::ForEachGroup(i) => self.for_each_group(i, cx, frame, out),
             Instr::Iterate(i) => self.iterate(i, cx, frame, out),
+            Instr::Fork(body) => self.fork(body, cx, frame, out),
             Instr::Number(i) => self.number(i, cx, frame, out),
             Instr::PerformSort(i) => self.perform_sort(&i.0, &i.1, cx, frame, out),
             Instr::AnalyzeString(i) => self.analyze_string(i, cx, frame, out),
@@ -199,7 +201,14 @@ impl Runtime {
             Instr::Evaluate(i) => self.evaluate(i, cx, frame, out),
             Instr::SourceDocument(i) => self.source_document(i, cx, frame, out),
             Instr::Merge(i) => self.merge(i, cx, frame, out),
-            Instr::Map(body) => self.map(body, cx, frame, out),
+            Instr::Map(body) => {
+                // The entries may need the same content.
+                let several = body.iter().filter(|i| !matches!(i, Instr::At(_))).count() > 1;
+                match several && self.may_read() {
+                    true => self.xpath.documents.without_reading(|| self.map(body, cx, frame, out)),
+                    false => self.map(body, cx, frame, out),
+                }
+            }
             Instr::MapEntry(i) => self.map_entry(&i.0, &i.1, cx, frame, out),
             Instr::WherePopulated(body) => self.where_populated(body, cx, frame, out),
             Instr::Conditional(parts) => self.conditional(parts, cx, frame, out),
@@ -261,39 +270,50 @@ impl Runtime {
     /// The string for a node with simple content (§5.7.2).
     #[inline(never)]
     pub fn simple(self: &Rc<Self>, value: &Sequence, separator: &str) -> Result<String> {
-        let mut out = String::new();
-        let mut first = true;
-        // Adjacent text nodes are one.
-        let mut after_text = false;
+        let mut text = Simple::default();
         for item in value.iter() {
-            if let Item::Node(node) = item {
-                if node.kind() == NodeKind::Text {
-                    let text = node.string_value_within(self.budget())?;
-                    if text.is_empty() {
-                        continue;
-                    }
-                    if !after_text && !first {
-                        out.push_str(separator);
-                    }
-                    out.push_str(&text);
-                    after_text = true;
-                    first = false;
-                    continue;
+            self.add_simple(&mut text, item, separator)?;
+        }
+        Ok(text.finish())
+    }
+
+    /// Adds an item to the string for a node with simple content.
+    pub(super) fn add_simple(&self, text: &mut Simple, item: &Item, separator: &str) -> Result<()> {
+        if let Item::Node(node) = item {
+            if node.kind() == NodeKind::Text {
+                let content = node.string_value_within(self.budget())?;
+                if content.is_empty() {
+                    return Ok(());
                 }
-            }
-            after_text = false;
-            for atom in self.atomize(&Sequence::one(item.clone()))? {
-                if !first {
-                    out.push_str(separator);
+                if !text.after_text {
+                    text.separate(separator);
                 }
-                first = false;
-                let text = atom.string_value();
-                self.budget().spend_text(text.len())?;
-                out.push_str(&text);
+                text.out.push_str(&content);
+                text.after_text = true;
+                text.started = true;
+                return self.xpath.limits.check_string_length(text.out.len());
             }
         }
-        self.xpath.limits.check_string_length(out.len())?;
-        Ok(out)
+        text.after_text = false;
+        for atom in self.atomize(&Sequence::one(item.clone()))? {
+            text.separate(separator);
+            text.started = true;
+            let content = atom.string_value();
+            self.budget().spend_text(content.len())?;
+            text.out.push_str(&content);
+        }
+        self.xpath.limits.check_string_length(text.out.len())
+    }
+
+    /// Writes the items of an expression one by one.
+    #[inline(never)]
+    fn write_each(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        self.each(xp, cx, frame, &mut |item, _, _, _| {
+            self.budget().spend(1)?;
+            out.item(&item, self.budget())?;
+            self.settle().map(|()| false)
+        })?;
+        Ok(())
     }
 
     /// The string of `select` or of a sequence constructor; the items of
@@ -307,8 +327,7 @@ impl Runtime {
         frame: &mut Frame,
     ) -> Result<String> {
         let default = if matches!(content, Content::Select(_)) { " " } else { "" };
-        let value = self.content(content, cx, frame)?;
-        self.simple(&value, separator.unwrap_or(default))
+        self.simple_select(content, separator.unwrap_or(default), cx, frame)
     }
 
     /// Text with `disable-output-escaping`, which has no effect in temporary
@@ -340,6 +359,12 @@ impl Runtime {
         self.simple_content(&i.content, separator.as_deref(), cx, frame)
     }
 
+    /// The branches may need the same content.
+    #[inline(never)]
+    fn fork(self: &Rc<Self>, body: &[Instr], cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        self.xpath.documents.without_reading(|| self.exec(body, cx, frame, out).map(|_| ()))
+    }
+
     /// Constructs an element: in the tree that is being written, or on its
     /// own if it is an item or has to be validated.
     pub(super) fn construct(
@@ -363,9 +388,26 @@ impl Runtime {
             }
             return Ok(());
         }
+        self.construct_apart(name, inherit, validate, base, out, content)
+    }
+
+    /// Constructs an element that is not a part of the tree that is being
+    /// written.
+    #[inline(never)]
+    fn construct_apart(
+        self: &Rc<Self>,
+        name: &QName,
+        inherit: bool,
+        validate: &Validate,
+        base: Option<&str>,
+        out: &mut Out,
+        content: &mut dyn FnMut(&mut Out) -> Result<()>,
+    ) -> Result<()> {
+        let keeps_types = !matches!(validate.how, Validation::Strip);
+        let validates = keeps_types && !matches!(validate.how, Validation::Preserve);
         let mut own = Out::element(base);
         if let Out::Tree(tree) = &mut own {
-            tree.start(name, inherit, preserve || !direct)?;
+            tree.start(name, inherit, keeps_types)?;
         }
         content(&mut own)?;
         if let Out::Tree(tree) = &mut own {
@@ -373,7 +415,9 @@ impl Runtime {
         }
         for item in own.finish()?.iter() {
             match item {
-                Item::Node(node) if !direct => out.item(&Item::Node(self.validate(node, validate)?), self.budget())?,
+                Item::Node(node) if validates => {
+                    out.item(&Item::Node(self.validate(node, validate)?), self.budget())?
+                }
                 item => out.item(item, self.budget())?,
             }
         }
@@ -680,20 +724,25 @@ impl Runtime {
 
     #[inline(never)]
     fn copy_of(self: &Rc<Self>, i: &CopyOf, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        let value = self.eval(&i.select, cx, frame)?;
-        self.budget().spend_items(value.len())?;
-        for item in value.iter() {
-            let Item::Node(node) = item else {
-                out.item(item, self.budget())?;
-                continue;
-            };
-            let before = if let Out::Items(items) = out { items.len() } else { 0 };
-            self.copy_node(node, i.namespaces, true, &i.validate, i.base.as_deref(), out)?;
-            if i.accumulators {
-                if let Out::Items(items) = out {
-                    for copy in items.iter().skip(before).filter_map(Item::as_node) {
-                        self.accumulators.borrow_mut().keep(node, copy);
-                    }
+        self.each(&i.select, cx, frame, &mut |item, _, _, _| {
+            self.budget().spend(1)?;
+            self.copy_item(i, &item, out)?;
+            if item.as_node().is_some_and(Node::is_streamed) {
+                self.settle()?;
+            }
+            Ok(false)
+        })?;
+        Ok(())
+    }
+
+    fn copy_item(self: &Rc<Self>, i: &CopyOf, item: &Item, out: &mut Out) -> Result<()> {
+        let Item::Node(node) = item else { return out.item(item, self.budget()) };
+        let before = if let Out::Items(items) = out { items.len() } else { 0 };
+        self.copy_node(node, i.namespaces, true, &i.validate, i.base.as_deref(), out)?;
+        if i.accumulators {
+            if let Out::Items(items) = out {
+                for copy in items.iter().skip(before).filter_map(Item::as_node) {
+                    self.keep_accumulators(&[(node.clone(), copy.clone())]);
                 }
             }
         }
@@ -702,8 +751,10 @@ impl Runtime {
 
     #[inline(never)]
     fn for_each(self: &Rc<Self>, i: &ForEach, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        let value = self.eval(&i.select, cx, frame)?;
-        let value = self.sort(value, &i.sort, cx, frame)?;
+        if i.sort.is_empty() && self.may_read() {
+            return self.for_each_read(i, cx, frame, out);
+        }
+        let value = self.sorted(&i.select, &i.sort, cx, frame)?;
         let mut cx = cx.without_rule();
         let size = value.len();
         for (index, item) in value.iter().enumerate() {
@@ -713,41 +764,67 @@ impl Runtime {
         Ok(())
     }
 
+    /// The items of an expression in the order of sort keys.
+    #[inline(never)]
+    pub(super) fn sorted(
+        self: &Rc<Self>,
+        select: &Xp,
+        sort: &[SortKey],
+        cx: &Cx,
+        frame: &mut Frame,
+    ) -> Result<Sequence> {
+        let value = self.eval(select, cx, frame)?;
+        self.sort(value, sort, cx, frame)
+    }
+
+    #[inline(never)]
+    fn for_each_read(self: &Rc<Self>, i: &ForEach, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        let inner = cx.without_rule();
+        self.each(&i.select, cx, frame, &mut |item, position, size, frame| {
+            self.exec(&i.body, &inner.focused(item, position, size), frame, out).map(|_| false)
+        })?;
+        Ok(())
+    }
+
     #[inline(never)]
     fn iterate(self: &Rc<Self>, i: &Iterate, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        let value = self.eval(&i.select, cx, frame)?;
         for param in &i.params {
             let default = self.value(&param.value, cx, frame)?;
             if let Some(place) = frame.get_mut(param.slot) {
                 *place = default;
             }
         }
-        let mut inner = cx.without_rule();
-        let size = value.len();
-        for (index, item) in value.iter().enumerate() {
-            inner = inner.focused(item.clone(), index + 1, size);
-            let given = match self.exec(&i.body, &inner, frame, out)? {
-                Flow::Normal => continue,
-                Flow::Break | Flow::Call(_) => return Ok(()),
-                Flow::Next(given) => given,
-            };
-            for (name, value) in given {
-                let Some(param) = i.params.iter().find(|p| p.name == name) else { continue };
-                let value = match &param.ty {
-                    Some(ty) => self.convert(value, ty, "XTTE0590")?,
-                    None => value,
-                };
-                if let Some(place) = frame.get_mut(param.slot) {
-                    *place = value;
-                }
-            }
-        }
-        if let Some(completion) = &i.completion {
+        let inner = cx.without_rule();
+        let ended = self.each(&i.select, cx, frame, &mut |item, position, size, frame| {
+            self.iteration(i, &inner.focused(item, position, size), frame, out)
+        })?;
+        if let (Some(completion), false) = (&i.completion, ended) {
             let outer = Cx { focus: None, dynamic: Rc::clone(&inner.dynamic) };
             let value = self.content(completion, &outer, frame)?;
             out.sequence(&value, self.budget())?;
         }
         Ok(())
+    }
+
+    /// Executes `xsl:iterate` for an item. Returns whether that was the last one.
+    #[inline(never)]
+    fn iteration(self: &Rc<Self>, i: &Iterate, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<bool> {
+        let given = match self.exec(&i.body, cx, frame, out)? {
+            Flow::Normal => return Ok(false),
+            Flow::Break | Flow::Call(_) => return Ok(true),
+            Flow::Next(given) => given,
+        };
+        for (name, value) in given {
+            let Some(param) = i.params.iter().find(|p| p.name == name) else { continue };
+            let value = match &param.ty {
+                Some(ty) => self.convert(value, ty, "XTTE0590")?,
+                None => value,
+            };
+            if let Some(place) = frame.get_mut(param.slot) {
+                *place = value;
+            }
+        }
+        Ok(false)
     }
 
     #[inline(never)]
@@ -866,12 +943,14 @@ impl Runtime {
     ) -> Result<Flow> {
         let results = self.results.borrow().len();
         let mut own = Out::items();
+        self.attempts.set(self.attempts.get() + 1);
         let attempt = match &i.content {
             Content::Select(xp) => {
                 self.eval(xp, cx, frame).and_then(|v| own.sequence(&v, self.budget())).map(|()| Flow::Normal)
             }
             Content::Body(body) => self.exec(body, cx, frame, &mut own),
         };
+        self.attempts.set(self.attempts.get().saturating_sub(1));
         let error = match attempt {
             Ok(flow) => {
                 out.sequence(&own.finish()?, self.budget())?;
@@ -1027,6 +1106,20 @@ impl Runtime {
     #[inline(never)]
     fn source_document(self: &Rc<Self>, i: &SourceDocument, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         let href = self.avt(&i.href, cx, frame)?;
+        if i.streamable && !matches!(i.validate.how, Validation::Strict | Validation::Lax | Validation::Type(_)) {
+            let (uri, fragment) = absolute(&href, i.base.as_deref())?;
+            let options = self.xpath.resources.parse_options();
+            let stream = match fragment.filter(|f| !f.is_empty()) {
+                Some(_) => None,
+                None => self.open_stream(&uri, i.package, &i.accumulators, options)?,
+            };
+            if let Some(stream) = stream {
+                return self.with_stream(&stream, |root| {
+                    let cx = cx.without_rule().focused(Item::Node(root), 1, 1);
+                    self.exec(&i.body, &cx, frame, out).map(|_| ())
+                });
+            }
+        }
         let node = self.read_document(&href, i.base.as_deref(), i.package, &i.validate)?;
         self.accumulators.borrow_mut().restrict(&node, &i.accumulators);
         let cx = cx.without_rule().focused(Item::Node(node), 1, 1);
@@ -1041,19 +1134,7 @@ impl Runtime {
         package: usize,
         validate: &Validate,
     ) -> Result<Node> {
-        let href = trim_xml_whitespace(href);
-        if !pegnix_xdm::uri::is_valid_reference(href) {
-            return Err(Error::new("FODC0005", format!("'{href}' is not a valid URI reference")));
-        }
-        let absolute = match base {
-            Some(base) if !pegnix_xdm::uri::is_absolute(href) => pegnix_xdm::uri::resolve(base, href)
-                .ok_or_else(|| Error::new("FODC0002", format!("'{href}' cannot be resolved")))?,
-            _ => href.to_owned(),
-        };
-        let (uri, fragment) = match absolute.split_once('#') {
-            Some((uri, fragment)) => (uri.to_owned(), Some(fragment.to_owned())),
-            None => (absolute, None),
-        };
+        let (uri, fragment) = absolute(href, base)?;
         let node = crate::loader::read_document(&self.xpath.resources, &uri, self.budget())?;
         let node = match validate.how {
             Validation::Strict | Validation::Lax | Validation::Type(_) => self.validate(&node, validate)?,
@@ -1065,6 +1146,44 @@ impl Runtime {
                 .ok_or_else(|| Error::new("XTDE1160", format!("there is no element '{pointer}'")))?,
             _ => node,
         })
+    }
+}
+
+/// The absolute URI for a reference to a document, and its fragment.
+pub(super) fn absolute(href: &str, base: Option<&str>) -> Result<(String, Option<String>)> {
+    let href = trim_xml_whitespace(href);
+    if !pegnix_xdm::uri::is_valid_reference(href) {
+        return Err(Error::new("FODC0005", format!("'{href}' is not a valid URI reference")));
+    }
+    let absolute = match base {
+        Some(base) if !pegnix_xdm::uri::is_absolute(href) => pegnix_xdm::uri::resolve(base, href)
+            .ok_or_else(|| Error::new("FODC0002", format!("'{href}' cannot be resolved")))?,
+        _ => href.to_owned(),
+    };
+    Ok(match absolute.split_once('#') {
+        Some((uri, fragment)) => (uri.to_owned(), Some(fragment.to_owned())),
+        None => (absolute, None),
+    })
+}
+
+/// The string for a node with simple content while it is put together.
+#[derive(Default)]
+pub(super) struct Simple {
+    out: String,
+    started: bool,
+    /// Adjacent text nodes are one.
+    after_text: bool,
+}
+
+impl Simple {
+    fn separate(&mut self, separator: &str) {
+        if self.started {
+            self.out.push_str(separator);
+        }
+    }
+
+    pub fn finish(self) -> String {
+        self.out
     }
 }
 

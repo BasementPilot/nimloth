@@ -9,14 +9,19 @@
 //! Namespace nodes are not stored: the in-scope namespaces of an element are
 //! computed from the declarations on it and its ancestors. The handle of a
 //! namespace node consists of its element and the number of the declaration.
+//!
+//! The nodes of documents that are read piece by piece are in many small trees
+//! (see `stream.rs`).
 
 mod axes;
 mod builder;
 pub mod construct;
 mod document;
 mod handle;
+mod stream;
 
 pub use axes::{Axis, AxisIter};
 pub use builder::{AttributeType, DocumentBuilder, LoneNode, NodeHandle, UnparsedEntity};
-pub use document::{Document, NodeKind};
+pub use document::{Document, NodeKind, WeakDocument};
 pub use handle::Node;
+pub use stream::{Children, NodeEvent, NodeSource, StartEvent, StreamedDocument, Watch};

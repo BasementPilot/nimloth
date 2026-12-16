@@ -4,11 +4,23 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (streaming)
+
+- XSLT: documents larger than the memory. Streamable modes, `xsl:source-document` and `xsl:merge` process
+  documents while they are read, if these come from a file or from `Resources::add_reader`
+  (ADR 0031). `Transformation::source_uri` does that for the principal source, and
+  `Outcome::streamed_documents` says whether it happened.
+- `Transformation::write_results` and `result_part_size`: results with the methods `xml` and `text` are
+  written while they are constructed.
+- `pegnix xslt --stream` does both for a file or standard input.
+- `DocumentReader` and `StreamedDocument`: documents as nodes that are read when they are needed.
+- `pegnix-fuzz -- streaming` compares streamed transformations with those in memory.
+
 ### Added (check of streamability)
 
 - `StylesheetBuilder::check_streamability`, `--check-streamability` and `checkStreamability`: the
   error `XTSE3430` for what a stylesheet declares to be streamable and is not by the rules of XSLT 3.0
-  §19 (ADR 0030). The check is off by default, as documents are read into memory in any case.
+  §19 (ADR 0030). The check is off by default: without it, such documents are read into memory.
 
 ### Fixed (overriding components of packages)
 

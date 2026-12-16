@@ -84,8 +84,13 @@ impl Compiler<'_, '_> {
         self.accumulators(&declarations)?;
         self.compile_overrides(&overrides)?;
         self.finish()?;
-        if self.shared.check_streamability {
-            self.streamability(&declarations, &bodies, &overrides)?;
+        if self.shared.check_streamability || self.shared.program.streams {
+            match self.streamability(&declarations, &bodies, &overrides) {
+                Err(e) if self.shared.check_streamability || crate::loader::is_limit(&e) => return Err(e),
+                // Then the documents are read into memory.
+                Err(_) => self.shared.program.not_streamable = true,
+                Ok(()) => {}
+            }
         }
         Ok(())
     }
@@ -535,6 +540,7 @@ impl Compiler<'_, '_> {
                 });
             }
         }
+        let mut streams = false;
         for ((name, property), (value, elem)) in winners(properties)? {
             let Some(mode) = self.package.modes.get(&name).and_then(|i| self.shared.program.modes.get_mut(*i)) else {
                 continue;
@@ -550,7 +556,10 @@ impl Compiler<'_, '_> {
                         _ => NoMatch::TextOnlyCopy,
                     };
                 }
-                "streamable" => mode.streamable = value == "true",
+                "streamable" => {
+                    mode.streamable = value == "true";
+                    streams |= mode.streamable;
+                }
                 "on-multiple-match" => mode.fail_on_multiple = value == "fail",
                 "warning-on-no-match" => mode.warn_no_match = value == "true",
                 "warning-on-multiple-match" => mode.warn_multiple = value == "true",
@@ -573,6 +582,7 @@ impl Compiler<'_, '_> {
                 _ => {}
             }
         }
+        self.shared.program.streams |= streams;
         let default = &self.package.default_mode;
         if self.declared_modes && default.is_some() && !self.package.modes.contains_key(default) {
             return Err(error("XTSE3085", "the default mode is not declared"));

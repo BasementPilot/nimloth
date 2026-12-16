@@ -9,11 +9,12 @@ use pegnix_functions::{EvaluationLimits, FunctionContext};
 use pegnix_xdm::atomic::DateTime;
 use pegnix_xdm::stack::StackGuard;
 use pegnix_xdm::types::SequenceType;
-use pegnix_xdm::{CancellationToken, Error, Item, PegnixCode, QName, Result, Sequence, WorkBudget};
+use pegnix_xdm::{CancellationToken, Error, Item, Node, PegnixCode, QName, Result, Sequence, WorkBudget};
 
 use crate::ast::Expr;
 use crate::compile::Scope;
 use crate::compile::{self, ir::Ir};
+use crate::eval::reading::PathReader;
 use crate::eval::{Documents, Environment, Evaluator, Focus, Host, StaticPart};
 use crate::parser;
 use crate::static_context::StaticContext;
@@ -374,17 +375,7 @@ impl CompiledExpression {
         variables: &dyn Fn(usize) -> Result<Sequence>,
         leave_call: bool,
     ) -> Result<Evaluated> {
-        let env = Environment {
-            externals: variables,
-            limits: &program.limits,
-            budget: &program.budget,
-            implicit_timezone: program.implicit_timezone,
-            current_date_time: &program.now,
-            resources: Some(&program.resources),
-            trace: program.trace.as_deref(),
-            documents: &program.documents,
-            host: Some(host),
-        };
+        let env = program.environment(host, variables);
         let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
         evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
@@ -392,10 +383,95 @@ impl CompiledExpression {
             true => evaluator.eval_until_call(&self.ir, focus),
             false => evaluator.eval(&self.ir, focus).map(Evaluated::Value),
         };
-        result.map_err(|e| match &self.stat.module {
-            Some(_) => self.stat.locate(e),
-            None => e.locate(&self.source),
-        })
+        result.map_err(|e| self.locate(e))
+    }
+
+    /// Like [`evaluate_hosted`](CompiledExpression::evaluate_hosted), but passes
+    /// the items one by one to `visit`, until that returns true. Where the
+    /// expression goes through a streamed document, nothing else of it is in
+    /// memory then, and `visit` gets `true` with the item: nobody knows how many
+    /// there will be. Returns whether `visit` ended it.
+    ///
+    /// # Errors
+    ///
+    /// Type errors, dynamic errors, and those of `visit`.
+    pub fn visit_hosted(
+        &self,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        focus: Option<&Focus>,
+        initial: Option<&Item>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+        visit: &mut dyn FnMut(Item, bool) -> Result<bool>,
+    ) -> Result<bool> {
+        let env = program.environment(host, variables);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.guard = program.guard;
+        evaluator.initial = initial.cloned();
+        // Errors of `visit` are not those of this expression.
+        let mut outer = None;
+        let result = evaluator.visit_items(&self.ir, focus, &mut |ev, item| match visit(item, ev.passing) {
+            Ok(stop) => Ok(stop),
+            Err(e) => {
+                outer = Some(e);
+                Ok(true)
+            }
+        });
+        match outer {
+            Some(e) => Err(e),
+            None => result.map_err(|e| self.locate(e)),
+        }
+    }
+
+    /// The nodes that the expression selects in a document that is being read,
+    /// one by one with [`read_node`](Self::read_node). `None` if it is not made
+    /// of steps down from a node whose content is still to be read.
+    ///
+    /// # Errors
+    ///
+    /// Type errors and dynamic errors.
+    pub fn path_reader(
+        &self,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        focus: Option<&Focus>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+    ) -> Result<Option<PathReader<'_>>> {
+        let env = program.environment(host, variables);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.guard = program.guard;
+        PathReader::new(&mut evaluator, &self.ir, focus).map_err(|e| self.locate(e))
+    }
+
+    /// The next node of a [`PathReader`] of this expression. The one before must
+    /// not be used any more, or its content is read into memory.
+    ///
+    /// # Errors
+    ///
+    /// Type errors, dynamic errors and those of the document.
+    pub fn read_node(
+        &self,
+        reader: &mut PathReader<'_>,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+    ) -> Result<Option<Node>> {
+        let env = program.environment(host, variables);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.guard = program.guard;
+        reader.next(&mut evaluator).map_err(|e| self.locate(e))
+    }
+
+    /// Whether the expression may depend on the size of its focus.
+    pub fn reads_size(&self) -> bool {
+        compile::infer::reads_size(&self.ir) || compile::infer::may_refer_to_size(&self.ir)
+    }
+
+    fn locate(&self, error: Error) -> Error {
+        match &self.stat.module {
+            Some(_) => self.stat.locate(error),
+            None => error.locate(&self.source),
+        }
     }
 
     /// Whether, as a predicate, it selects items regardless of their
@@ -480,14 +556,9 @@ pub struct ProgramContext {
 }
 
 impl ProgramContext {
-    /// Calls a function item.
-    ///
-    /// # Errors
-    ///
-    /// Those of the function.
-    pub fn call(&self, host: &Rc<dyn Host>, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {
-        let env = Environment {
-            externals: &|_| Ok(Sequence::empty()),
+    fn environment<'a>(&'a self, host: &'a Rc<dyn Host>, externals: &'a crate::eval::Externals<'a>) -> Environment<'a> {
+        Environment {
+            externals,
             limits: &self.limits,
             budget: &self.budget,
             implicit_timezone: self.implicit_timezone,
@@ -496,7 +567,16 @@ impl ProgramContext {
             trace: self.trace.as_deref(),
             documents: &self.documents,
             host: Some(host),
-        };
+        }
+    }
+
+    /// Calls a function item.
+    ///
+    /// # Errors
+    ///
+    /// Those of the function.
+    pub fn call(&self, host: &Rc<dyn Host>, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {
+        let env = self.environment(host, &|_| Ok(Sequence::empty()));
         let mut evaluator = Evaluator::new(&env, Arc::new(StaticPart::new(&StaticContext::new())), 0);
         evaluator.guard = self.guard;
         evaluator.call_item(function, args)

@@ -1,15 +1,23 @@
 //! Removing whitespace and types from source documents (§4.4).
 
+use std::sync::Arc;
+
 use pegnix_xdm::chars::is_xml_whitespace;
 use pegnix_xdm::node::Axis;
-use pegnix_xdm::{DocumentBuilder, Node, NodeHandle, NodeKind, Result, WorkBudget, namespaces};
+use pegnix_xdm::{
+    DocumentBuilder, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, QName, Result, UnparsedEntity, WorkBudget,
+    namespaces,
+};
 
-use crate::ir::SpaceRule;
+use crate::ir::{Program, SpaceRule};
 
 /// Whether whitespace in an element is removed. Without a matching rule it
 /// is kept.
 fn strips(element: &Node, rules: &[SpaceRule]) -> bool {
-    let Some(name) = element.name() else { return false };
+    element.name().is_some_and(|name| strips_in(name, rules))
+}
+
+fn strips_in(name: &QName, rules: &[SpaceRule]) -> bool {
     let matching = rules.iter().filter(|r| r.test.matches(name));
     matching.max_by_key(|r| (r.precedence, r.test.priority())).is_some_and(|r| r.strip)
 }
@@ -109,7 +117,7 @@ fn copy_element(
     typed: bool,
     budget: &WorkBudget,
 ) -> Result<Open> {
-    let name = node.name().cloned().unwrap_or_else(|| pegnix_xdm::QName::local(""));
+    let name = node.name().cloned().unwrap_or_else(|| QName::local(""));
     builder.start_element(name, &node.namespace_declarations())?;
     let handle = builder.last_node();
     let entity = node.entity_base_uri().map(str::to_owned);
@@ -148,6 +156,61 @@ fn copy_element(
         _ => outer.is_some_and(|o| o.preserve),
     };
     Ok(Open { node, handle, strip: false, preserve, asserted: false, entity })
+}
+
+/// Leaves out the same whitespace while a document is read.
+pub(crate) struct Stripping {
+    source: Box<dyn NodeSource>,
+    program: Arc<Program>,
+    package: usize,
+    /// For each open element whether it loses whitespace, and whether it and
+    /// those in it keep that because of `xml:space`.
+    open: Vec<(bool, bool)>,
+}
+
+impl Stripping {
+    pub fn new(source: Box<dyn NodeSource>, program: Arc<Program>, package: usize) -> Self {
+        Self { source, program, package, open: Vec::new() }
+    }
+}
+
+impl NodeSource for Stripping {
+    fn next_event(&mut self) -> Result<Option<NodeEvent>> {
+        loop {
+            let event = self.source.next_event()?;
+            match &event {
+                Some(NodeEvent::Start(start)) => {
+                    let rules = self.program.packages.get(self.package).map(|p| p.spaces.as_slice());
+                    let strip = strips_in(&start.name, rules.unwrap_or_default());
+                    let space = start.attributes.iter().find(|(n, ..)| n.is(Some(namespaces::XML), "space"));
+                    let preserve = match space.map(|(_, value, _)| value.as_str()) {
+                        Some("preserve") => true,
+                        Some("default") => false,
+                        _ => self.open.last().is_some_and(|(_, preserve)| *preserve),
+                    };
+                    self.open.push((strip, preserve));
+                }
+                Some(NodeEvent::End) => {
+                    self.open.pop();
+                }
+                Some(NodeEvent::Text(text))
+                    if self.open.last() == Some(&(true, false)) && text.chars().all(is_xml_whitespace) =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
+            return Ok(event);
+        }
+    }
+
+    fn unparsed_entities(&self) -> Vec<(String, UnparsedEntity)> {
+        self.source.unparsed_entities()
+    }
+
+    fn spent(&self) -> u64 {
+        self.source.spent()
+    }
 }
 
 /// The node in `copy`, the result of [`strip`], that stands for `node`.

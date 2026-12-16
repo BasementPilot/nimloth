@@ -8,6 +8,7 @@
 //! are visible only when the host supplies them.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::Arc;
 
 use pegnix_xdm::uri::file_uri_to_path;
@@ -24,6 +25,7 @@ pub struct Resources {
     texts: HashMap<String, Vec<u8>>,
     collections: HashMap<Option<String>, Vec<Item>>,
     uri_collections: HashMap<Option<String>, Vec<String>>,
+    readers: HashMap<String, Arc<Opener>>,
     file_access: bool,
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
@@ -35,6 +37,9 @@ pub struct Resources {
     transformer: Option<Arc<dyn Transformer>>,
     module_loader: Option<Arc<dyn ModuleLoader>>,
 }
+
+/// Starts reading something from its beginning.
+pub type Opener = dyn Fn() -> std::io::Result<Box<dyn Read + Send>> + Send + Sync;
 
 /// An XQuery processor for `fn:load-xquery-module`.
 pub trait ModuleLoader: Send + Sync {
@@ -125,6 +130,17 @@ impl Resources {
     /// demand by `fn:doc`.
     pub fn add_text(&mut self, uri: &str, bytes: Vec<u8>) {
         self.texts.insert(uri.to_owned(), bytes);
+    }
+
+    /// Makes a document or text available under the absolute `uri` that is only
+    /// read when it is needed, each time from the start. Stylesheets that can
+    /// [stream](Self::reader) it do not need all of it in memory.
+    pub fn add_reader(
+        &mut self,
+        uri: &str,
+        open: impl Fn() -> std::io::Result<Box<dyn Read + Send>> + Send + Sync + 'static,
+    ) {
+        self.readers.insert(uri.to_owned(), Arc::new(open));
     }
 
     /// Defines a collection (`None` for the default collection).
@@ -226,12 +242,34 @@ impl Resources {
         if let Some(b) = self.texts.get(uri) {
             return Some(Ok(b.clone()));
         }
+        if let Some(open) = self.readers.get(uri) {
+            let mut bytes = Vec::new();
+            let read = open().and_then(|mut input| input.read_to_end(&mut bytes));
+            return Some(read.map(|_| bytes).map_err(|e| format!("cannot read {uri}: {e}")));
+        }
         if self.file_access {
             if let Some(path) = file_uri_to_path(uri) {
                 return Some(std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}")));
             }
         }
         None
+    }
+
+    /// The same resources as for [`Self::bytes`], to be read piece by piece.
+    /// `None` also for a registered document.
+    pub fn reader(&self, uri: &str) -> Option<std::result::Result<Box<dyn Read + Send>, String>> {
+        if self.document(uri).is_some() {
+            return None;
+        }
+        if let Some(bytes) = self.texts.get(uri) {
+            return Some(Ok(Box::new(std::io::Cursor::new(bytes.clone()))));
+        }
+        if let Some(open) = self.readers.get(uri) {
+            return Some(open().map_err(|e| format!("cannot read {uri}: {e}")));
+        }
+        let path = if self.file_access { file_uri_to_path(uri)? } else { return None };
+        let file = std::fs::File::open(&path).map_err(|e| format!("cannot read {path}: {e}"));
+        Some(file.map(|f| Box::new(f) as Box<dyn Read + Send>))
     }
 
     /// A collection: a registered one or, with file access, a directory

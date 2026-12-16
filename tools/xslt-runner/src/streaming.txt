@@ -1,6 +1,6 @@
 # Failures of tests for the streaming feature with a known reason, when they
-# are run in memory (--streaming), in the format of deviations.txt. With this
-# option, the runner also has the rules for streamable constructs checked.
+# are run (--streaming), in the format of deviations.txt. With this option,
+# the runner also has the rules for streamable constructs checked.
 
 = The expected result has other whitespace than the stylesheet produces; the suite was recorded with a comparison that ignores it.
 stream-210
@@ -32,15 +32,8 @@ streamable-021
 streamable-042
 streamable-043
 
-= XSLT 3.0 §5.3.3.1: only for a streamed document there is no global context item. Documents are in memory, so it is the document node.
-accumulator-061
-streamable-116
-
-= Pegnix does not stream, and system-property('xsl:supports-streaming') says so.
+= XSLT 3.0 §19.10, §27.5: Pegnix keeps the content for several branches of xsl:fork in memory, so it does not claim the feature, and system-property('xsl:supports-streaming') says so.
 system-property-012
-
-= XSLT 3.0 [ERR XTDE2220]: the first input is not in the order of its keys: the stylesheet lacks the translate() that the others for this file have. The source name that does not exist is only used later.
-merge-077
 
 = XSLT 3.0 [ERR XTSE3195]: use-accumulators needs for-each-source, but the second source has for-each-item.
 merge-082

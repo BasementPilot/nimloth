@@ -474,8 +474,98 @@ impl DocumentBuilder {
         Ok(b.finish()?.root())
     }
 
+    /// Goes on with a tree whose top, an element or a document, has no content
+    /// yet.
+    pub(crate) fn resume(tree: &DocumentData) -> Self {
+        let mut b = Self::new();
+        b.nodes.clone_from(&tree.nodes);
+        for name in &tree.names {
+            b.intern(name.clone());
+        }
+        b.values.clone_from(&tree.values);
+        b.namespaces.clone_from(&tree.namespaces);
+        b.entity_bases.clone_from(&tree.entity_bases);
+        b.lines.clone_from(&tree.lines);
+        b.ids.clone_from(&tree.ids);
+        b.idrefs.clone_from(&tree.idrefs);
+        b.id_attributes.clone_from(&tree.id_attributes);
+        b.unparsed_entities.clone_from(&tree.unparsed_entities);
+        b.parentless = tree.parentless;
+        if tree.parentless {
+            b.stack.push(1);
+        }
+        b
+    }
+
+    /// How much there is in the tree.
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// The bytes of the text node that is being written.
+    pub(crate) fn text_len(&self) -> usize {
+        self.pending_text.len()
+    }
+
+    /// The first element in the document, and whether there is nothing but
+    /// white space as text before it.
+    pub(crate) fn first_element(&self) -> Option<(&QName, bool)> {
+        let mut blank = true;
+        for node in self.nodes.iter().skip(1) {
+            match node.kind {
+                NodeKind::Element => return Some((self.names.get(node.name as usize)?, blank)),
+                NodeKind::Text => {
+                    let text = self.values.get(node.value as usize);
+                    blank &= text.is_none_or(|t| t.chars().all(crate::chars::is_xml_whitespace));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Takes the tree out, with the open elements ended, and goes on with one
+    /// that has nothing but these, without content. Their handles are returned.
+    /// The last value says whether the innermost one had content.
+    pub(crate) fn detach(&mut self) -> Result<(Document, Vec<NodeHandle>, bool)> {
+        self.flush_text()?;
+        let mut rest = Self::new();
+        rest.base_uri.clone_from(&self.base_uri);
+        rest.document_uri.clone_from(&self.document_uri);
+        let mut handles = Vec::new();
+        let mut has_content = self.nodes.len() > 1;
+        for id in self.stack.iter().skip(1).map(|id| *id as usize) {
+            let Some(element) = self.nodes.get(id) else { continue };
+            let name = self.names.get(element.name as usize).cloned();
+            let (start, count) = (element.ns_start as usize, element.ns_count as usize);
+            let namespaces: Vec<(Option<&str>, &str)> =
+                self.namespaces.iter().skip(start).take(count).map(|(p, u)| (p.as_deref(), &**u)).collect();
+            rest.start_element(name.ok_or_else(|| misuse("an element without name"))?, &namespaces)?;
+            handles.push(rest.last_node());
+            let attributes = element.attr_count as usize;
+            for attribute in self.nodes.iter().skip(id + 1).take(attributes) {
+                let name = self.names.get(attribute.name as usize).cloned();
+                let value = self.values.get(attribute.value as usize);
+                if let (Some(name), Some(value)) = (name, value) {
+                    rest.attribute(name, value)?;
+                }
+            }
+            has_content = self.nodes.len() > id + 1 + attributes;
+        }
+        rest.accepting_attributes = false;
+        let mut whole = std::mem::replace(self, rest);
+        while whole.stack.len() > 1 {
+            whole.end_element()?;
+        }
+        Ok((whole.finish()?, handles, has_content))
+    }
+
     /// Finishes the tree.
-    pub fn finish(mut self) -> Result<Document> {
+    pub fn finish(self) -> Result<Document> {
+        self.finish_data().map(Document::from_data)
+    }
+
+    pub(crate) fn finish_data(mut self) -> Result<DocumentData> {
         self.flush_text()?;
         if self.stack.len() != 1 {
             return Err(misuse("unclosed elements remain"));
@@ -484,6 +574,11 @@ impl DocumentBuilder {
         if let Some(root) = self.nodes.first_mut() {
             root.end = end;
         }
+        Ok(self.into_data())
+    }
+
+    pub(crate) fn into_data(mut self) -> DocumentData {
+        let end = self.nodes.len() as u32;
         // Elements are recognized as ID references when they end.
         self.idrefs.sort_unstable();
         self.entity_bases.sort_by_key(|(node, _)| *node);
@@ -496,7 +591,7 @@ impl DocumentBuilder {
             prefix_names.push(name);
         }
         drop(known);
-        Ok(Document::from_data(DocumentData {
+        DocumentData {
             id: next_document_id(),
             nodes: self.nodes,
             names: self.names,
@@ -516,7 +611,8 @@ impl DocumentBuilder {
             unparsed_entities: self.unparsed_entities,
             skipped_entities: self.skipped_entities,
             unescaped: self.unescaped,
-        }))
+            part: None,
+        }
     }
 }
 

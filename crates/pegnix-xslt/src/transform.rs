@@ -16,9 +16,9 @@ use pegnix_xpath::{DynamicContext, EvaluationLimits, Focus, ProgramContext};
 use crate::compile::packages::check_executable;
 use crate::compile::{Available, Shared};
 use crate::function::TransformFunction;
-use crate::ir::{Program, Usage, Visibility};
+use crate::ir::{Mode, Program, Usage, Visibility};
 use crate::loader::document_element;
-use crate::output::{OutputChange, ResultTree};
+use crate::output::{Destination, OutputChange, ResultOpener, ResultTree};
 use crate::run::tree::Out;
 use crate::run::{Cx, Dynamic, MessageRecord, Passed, Runtime, Setup};
 use crate::space::counterpart;
@@ -339,6 +339,10 @@ pub struct Transformation<'s> {
     start: Start,
     selection: Option<Sequence>,
     global_item: Option<Item>,
+    /// The URI of the source, if it is still to be read.
+    source_uri: Option<String>,
+    destination: Option<Arc<ResultOpener>>,
+    part_size: usize,
     parameters: HashMap<QName, Sequence>,
     passed: Vec<(QName, Sequence)>,
     tunnel: HashMap<QName, Sequence>,
@@ -371,6 +375,9 @@ impl<'s> Transformation<'s> {
             start: Start::Default,
             selection: None,
             global_item: None,
+            source_uri: None,
+            destination: None,
+            part_size: 1024,
             parameters: HashMap::new(),
             passed: Vec::new(),
             tunnel: HashMap::new(),
@@ -467,6 +474,22 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// Transforms the document at an absolute URI of the
+    /// [resources](Self::resources), for example one of
+    /// [`Resources::add_reader`].
+    ///
+    /// If the initial mode is declared to be streamable, the document is
+    /// processed while it is read, so that it can be larger than the memory
+    /// (see [`Outcome::streamed_documents`]). There is no global context item
+    /// then. Otherwise this is the same as [`Transformation::source`].
+    #[must_use]
+    pub fn source_uri(mut self, uri: &str) -> Self {
+        self.source_uri = Some(uri.to_owned());
+        self.selection = None;
+        self.global_item = None;
+        self
+    }
+
     /// Sets the initial match selection.
     #[must_use]
     pub fn selection(mut self, items: Sequence) -> Self {
@@ -531,6 +554,35 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// Writes the results in their encoding to where `open` says for their URIs;
+    /// that of the principal result is the one of
+    /// [`output_uri`](Self::output_uri). [`ResultTree::is_written`] is true for
+    /// them afterwards, and they are not in memory.
+    ///
+    /// Results with the methods `xml` and `text` are written while they are
+    /// constructed, so that they can be larger than the memory. Those with
+    /// indentation, a document type declaration, `standalone`, an item separator
+    /// or validation are written when they are complete, and so are those of
+    /// other methods and of instructions within `xsl:try`.
+    ///
+    /// If the transformation fails, a part of the results may have been written.
+    #[must_use]
+    pub fn write_results(
+        mut self,
+        open: impl Fn(Option<&str>) -> std::io::Result<Box<dyn std::io::Write>> + Send + Sync + 'static,
+    ) -> Self {
+        self.destination = Some(Arc::new(open));
+        self
+    }
+
+    /// How many nodes of a result are in memory, at least, before
+    /// [`write_results`](Self::write_results) writes them; 1024 by default.
+    #[must_use]
+    pub fn result_part_size(mut self, nodes: usize) -> Self {
+        self.part_size = nodes;
+        self
+    }
+
     /// Sets the URI of the principal result; the URIs of others are
     /// relative to it.
     #[must_use]
@@ -571,13 +623,13 @@ impl<'s> Transformation<'s> {
     /// Runs the transformation.
     pub fn run(&self) -> Outcome {
         let outcome = with_stack(self.max_stack_bytes, |stack| self.run_here(stack));
-        outcome.unwrap_or_else(|e| Outcome { result: Err(e), messages: Vec::new(), warnings: Vec::new(), steps: 0 })
+        outcome.unwrap_or_else(Outcome::failed)
     }
 
     fn run_here(&self, stack: usize) -> Outcome {
         let mut xpath = match ProgramContext::new(&self.context) {
             Ok(xpath) => xpath,
-            Err(e) => return Outcome { result: Err(e), messages: Vec::new(), warnings: Vec::new(), steps: 0 },
+            Err(e) => return Outcome::failed(e),
         };
         xpath.guard = StackGuard::new(stack);
         let rt = Runtime::new(Setup {
@@ -591,18 +643,23 @@ impl<'s> Transformation<'s> {
             build_trees: self.build_trees,
             html_version: self.html_version.clone(),
             output_change: self.output_change.clone(),
+            destination: self.destination.clone().map(|open| Destination { open, size: self.part_size }),
             transformer: Arc::clone(&self.stylesheet.transformer),
         });
         let result = self.execute(&rt);
         let messages = rt.messages.borrow_mut().drain(..).map(Message::from).collect();
         let warnings = rt.warnings.borrow_mut().drain(..).collect();
-        Outcome { result, messages, warnings, steps: rt.budget().spent() }
+        let streamed = rt.streamed.get();
+        Outcome { result, messages, warnings, steps: rt.budget().spent(), streamed }
     }
 
     /// An item of the source, without the whitespace that the stylesheet
     /// does not want.
     fn prepared(&self, rt: &Rc<Runtime>, item: &Item) -> Result<Option<Item>> {
         let Item::Node(node) = item else { return Ok(Some(item.clone())) };
+        if node.is_streamed() {
+            return Ok(Some(item.clone()));
+        }
         let root = node.root();
         if let Some(uri) = root.document_uri() {
             rt.read.borrow_mut().insert(uri.to_owned());
@@ -618,12 +675,46 @@ impl<'s> Transformation<'s> {
     }
 
     fn execute(&self, rt: &Rc<Runtime>) -> Result<Results> {
-        if let Some(item) = &self.global_item {
+        let Some(uri) = &self.source_uri else {
+            return self.execute_with(rt, self.global_item.as_ref(), self.selection.as_ref());
+        };
+        rt.read.borrow_mut().insert(uri.clone());
+        let options = rt.xpath.resources.source_options();
+        let mode = self.initial_mode_of(&rt.program, rt.main).filter(|m| m.streamable);
+        if let Some(mode) = mode {
+            if let Some(stream) = rt.open_stream(uri, rt.main, &mode.accumulators, options.clone())? {
+                return rt
+                    .with_stream(&stream, |root| self.execute_with(rt, None, Some(&Sequence::one(Item::Node(root)))));
+            }
+        }
+        let options = ParseOptions { document_uri: Some(uri.clone()), line_numbers: true, ..options };
+        let source = Item::Node(crate::loader::read_document_with(&rt.xpath.resources, uri, &options, rt.budget())?);
+        self.execute_with(rt, mode.is_none().then_some(&source), Some(&Sequence::one(source.clone())))
+    }
+
+    /// The mode for the source, unless something else than a mode is executed.
+    fn initial_mode_of<'p>(&self, program: &'p Program, main: usize) -> Option<&'p Mode> {
+        let package = program.packages.get(main)?;
+        let name = match &self.start {
+            Start::Default => &package.default_mode,
+            Start::Mode(name) => name,
+            Start::Template(_) | Start::Function(..) => return None,
+        };
+        program.modes.get(*package.modes.get(name)?)
+    }
+
+    fn execute_with(
+        &self,
+        rt: &Rc<Runtime>,
+        global_item: Option<&Item>,
+        selection: Option<&Sequence>,
+    ) -> Result<Results> {
+        if let Some(item) = global_item {
             let item = self.prepared(rt, item)?;
             rt.global_item.replace(item);
         }
         self.check_global_item(rt)?;
-        let selection = match &self.selection {
+        let selection = match selection {
             Some(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items.iter() {
@@ -638,14 +729,17 @@ impl<'s> Transformation<'s> {
         let is_function = matches!(self.start, Start::Function(..));
         let builds_tree = self.build_tree.unwrap_or((!is_function || self.function_trees) && format.builds_tree());
         let mut out = format.out(builds_tree, self.output_uri.as_deref());
+        rt.write_in_parts(&mut out, self.output_uri.as_deref(), &format);
         self.begin(rt, selection, &mut out)?;
         let empty = match &out {
             Out::Items(items) => items.is_empty(),
             Out::Tree(tree) => tree.is_empty(),
         };
+        let written = matches!(&out, Out::Tree(tree) if tree.is_written());
         let value = format.finish(out, builds_tree, self.output_uri.as_deref(), rt.budget())?;
         let mut is_absent = empty;
-        let mut principal = ResultTree { uri: self.output_uri.clone(), value, format, principal: true, complete: true };
+        let uri = self.output_uri.clone();
+        let mut principal = ResultTree { uri, value, format, principal: true, complete: true, written };
         let mut others: Vec<ResultTree> = rt.results.borrow_mut().drain(..).collect();
         if let Some(index) = others.iter().position(|r| r.principal) {
             if !empty {
@@ -658,6 +752,9 @@ impl<'s> Transformation<'s> {
             is_absent = false;
         }
         is_absent &= !others.is_empty();
+        if let Some(destination) = rt.destination.as_ref().filter(|_| !is_absent) {
+            principal.write_to(destination, rt)?;
+        }
         for result in others.iter_mut().chain([&mut principal]) {
             result.value = rt.export(std::mem::take(&mut result.value))?;
         }
@@ -770,7 +867,7 @@ impl<'s> Transformation<'s> {
                 })?;
                 // §18.2.2: the mode says which accumulators the documents have.
                 if let Some(mode) = program.modes.get(mode) {
-                    for node in selection.iter().filter_map(Item::as_node) {
+                    for node in selection.iter().filter_map(Item::as_node).filter(|n| !n.is_streamed()) {
                         rt.accumulators.borrow_mut().restrict(node, &mode.accumulators);
                     }
                 }
@@ -787,9 +884,22 @@ pub struct Outcome {
     messages: Vec<Message>,
     warnings: Vec<String>,
     steps: u64,
+    streamed: usize,
 }
 
 impl Outcome {
+    fn failed(error: Error) -> Self {
+        Self { result: Err(error), messages: Vec::new(), warnings: Vec::new(), steps: 0, streamed: 0 }
+    }
+
+    /// How many documents were processed while they were read, without having
+    /// all of them in memory. Those of constructs that are declared to be
+    /// streamable are, if the analysis of the stylesheet finds that all of these
+    /// constructs are guaranteed to be (XSLT 3.0 §19).
+    pub fn streamed_documents(&self) -> usize {
+        self.streamed
+    }
+
     /// The steps that it took (see [`WorkBudget`]).
     pub fn steps(&self) -> u64 {
         self.steps

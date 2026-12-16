@@ -7,7 +7,7 @@
 //! the resolver of the options; what it does not provide stays unread, and
 //! then the rules of §5.1 for non-validating processors apply.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use pegnix_xdm::chars::{
     is_name_char, is_name_start_char, is_ncname, is_nmtoken, is_public_id_char, is_xml_whitespace, trim_xml_whitespace,
@@ -34,7 +34,7 @@ impl Parser<'_> {
         let mut subset = None;
         if had_ws && (c.starts_with("SYSTEM") || c.starts_with("PUBLIC")) {
             subset = Some(self.external_id(c)?);
-            self.external_declarations = true;
+            self.s.external_declarations = true;
             c.skip_ws();
         }
         if c.eat("[") {
@@ -65,7 +65,7 @@ impl Parser<'_> {
                 result
             }
             None => {
-                self.unread = true;
+                self.s.unread = true;
                 Ok(())
             }
         }
@@ -75,7 +75,7 @@ impl Parser<'_> {
     fn included_declarations(&mut self, expansion: &Expansion) -> Result<()> {
         let saved = self.enter_markup(expansion);
         let result = self.declarations(&mut expansion.cursor());
-        self.place = saved;
+        self.s.place = saved;
         result
     }
 
@@ -83,22 +83,22 @@ impl Parser<'_> {
     fn enter_markup(&mut self, expansion: &Expansion) -> Place {
         let place = match expansion.uri() {
             Some(uri) => Place { base: Some(uri), external_markup: true, entity_floor: None },
-            None => self.place.clone(),
+            None => self.s.place.clone(),
         };
-        std::mem::replace(&mut self.place, place)
+        std::mem::replace(&mut self.s.place, place)
     }
 
     /// Starts the expansion of a parameter entity after `%`. `None` if it
     /// stays unread; then later declarations do not count.
     fn parameter_reference(&mut self, c: &mut Cursor<'_>) -> Result<Option<Expansion>> {
         let name = self.entity_name(c)?;
-        self.external_declarations = true;
-        if self.validates() && !self.parameter_entities.contains_key(name) {
+        self.s.external_declarations = true;
+        if self.validates() && !self.s.parameter_entities.contains_key(name) {
             self.violation(c, "Entity Declared", format!("the parameter entity '{name}' is not declared"));
-            let nothing = Expansion { text: Rc::from(""), origin: Origin::Internal };
+            let nothing = Expansion { text: Arc::from(""), origin: Origin::Internal };
             return self.enter(c, &format!("%{name}"), nothing).map(Some);
         }
-        let expansion = match self.parameter_entities.get(name).map(|e| e.content.clone()) {
+        let expansion = match self.s.parameter_entities.get(name).map(|e| e.content.clone()) {
             Some(EntityContent::Internal(text)) => Some(Expansion { text, origin: Origin::Internal }),
             Some(EntityContent::Parsed(id)) => self.load(&id)?,
             // Missing declarations are not a well-formedness error (VC:
@@ -109,8 +109,8 @@ impl Parser<'_> {
             // `%` separates the names from those of general entities.
             Some(e) => self.enter(c, &format!("%{name}"), e).map(Some),
             None => {
-                self.unread = true;
-                self.ignoring = !self.standalone;
+                self.s.unread = true;
+                self.s.ignoring = !self.s.standalone;
                 Ok(None)
             }
         }
@@ -134,18 +134,18 @@ impl Parser<'_> {
             public_id = Some(id);
         }
         let system = self.quoted(c)?;
-        let resolved = self.place.base.as_deref().and_then(|base| pegnix_xdm::uri::resolve(base, system));
-        Ok(ExternalId { uri: resolved.map_or_else(|| Rc::from(system), Rc::from), public: public_id })
+        let resolved = self.s.place.base.as_deref().and_then(|base| pegnix_xdm::uri::resolve(base, system));
+        Ok(ExternalId { uri: resolved.map_or_else(|| Arc::from(system), Arc::from), public: public_id })
     }
 
     /// `PubidLiteral`, with normalized white space (§4.2.2).
-    fn public_id(&mut self, c: &mut Cursor<'_>) -> Result<Rc<str>> {
+    fn public_id(&mut self, c: &mut Cursor<'_>) -> Result<Arc<str>> {
         let id = self.quoted(c)?;
         if !id.chars().all(is_public_id_char) {
             return Err(self.error(c, "invalid character in public identifier"));
         }
         let words: Vec<&str> = id.split_ascii_whitespace().collect();
-        Ok(Rc::from(words.join(" ")))
+        Ok(Arc::from(words.join(" ")))
     }
 
     /// A name without colon, as Namespaces in XML §7 requires for entities
@@ -206,13 +206,13 @@ impl Parser<'_> {
             self.comment(c)?;
         } else if c.starts_with("<?") {
             self.processing_instruction(c)?;
-        } else if c.starts_with("<![") && self.place.external_markup {
+        } else if c.starts_with("<![") && self.s.place.external_markup {
             c.eat("<![");
-            m.begin(State::Section, entity, &self.place);
+            m.begin(State::Section, entity, &self.s.place);
             self.expand(c, m, entity)?;
         } else if ["<!ENTITY", "<!ATTLIST", "<!ELEMENT", "<!NOTATION"].iter().any(|d| c.starts_with(d)) {
-            if self.place.external_markup && !is_whole_declaration(c) {
-                m.begin(State::Declaration, entity, &self.place);
+            if self.s.place.external_markup && !is_whole_declaration(c) {
+                m.begin(State::Declaration, entity, &self.s.place);
                 self.expand(c, m, entity)?;
             } else {
                 self.declaration(c)?;
@@ -304,7 +304,7 @@ impl Parser<'_> {
         let saved = self.enter_markup(&expansion);
         m.entities += 1;
         let result = self.expand_entity(&mut expansion.cursor(), m, m.entities);
-        self.place = saved;
+        self.s.place = saved;
         self.end_expansion();
         result?;
         if m.begun == begun && m.state == State::Declaration {
@@ -373,13 +373,13 @@ impl Parser<'_> {
         // Otherwise it depends on an unread entity.
         if let Some(place) = m.place.take().filter(|_| m.complete) {
             let origin = match &place.base {
-                Some(uri) => Origin::Expanded(Rc::clone(uri)),
+                Some(uri) => Origin::Expanded(Arc::clone(uri)),
                 None => Origin::Internal,
             };
-            let saved = std::mem::replace(&mut self.place, place);
+            let saved = std::mem::replace(&mut self.s.place, place);
             let mut expanded = Cursor::new(&m.text, origin);
             self.declaration(&mut expanded)?;
-            self.place = saved;
+            self.s.place = saved;
             expanded.skip_ws();
             if !expanded.at_end() {
                 return Err(self.error(&expanded, "unexpected text in a declaration"));
@@ -395,7 +395,7 @@ impl Parser<'_> {
     /// `EntityDecl ::= GEDecl | PEDecl`
     fn entity_declaration(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         c.eat("<!ENTITY");
-        let ignored = self.ignoring;
+        let ignored = self.s.ignoring;
         self.require_ws(c)?;
         let parameter = c.eat("%");
         if parameter {
@@ -434,14 +434,14 @@ impl Parser<'_> {
         }
         // The first declaration is binding (§4.2); predefined entities keep
         // their built-in meaning.
-        let entity = Entity { content, external_markup: self.place.external_markup };
+        let entity = Entity { content, external_markup: self.s.place.external_markup };
         if parameter {
-            self.parameter_entities.entry(name).or_insert(entity);
-        } else if predefined_entity(&name).is_none() && !self.entities.contains_key(&name) {
+            self.s.parameter_entities.entry(name).or_insert(entity);
+        } else if predefined_entity(&name).is_none() && !self.s.entities.contains_key(&name) {
             if let Some(unparsed) = unparsed {
                 self.sink.unparsed_entity(&name, unparsed)?;
             }
-            self.entities.insert(name, entity);
+            self.s.entities.insert(name, entity);
         }
         Ok(())
     }
@@ -453,7 +453,7 @@ impl Parser<'_> {
         let quote = c.bump();
         let mut value = String::new();
         let complete = self.entity_text(c, &mut value, quote)?;
-        Ok(if complete { EntityContent::Internal(Rc::from(value)) } else { EntityContent::Unknown })
+        Ok(if complete { EntityContent::Internal(Arc::from(value)) } else { EntityContent::Unknown })
     }
 
     /// Reads up to `quote` or, in a parameter entity within the value, up
@@ -465,7 +465,7 @@ impl Parser<'_> {
             match c.bump() {
                 ch if ch == quote => return Ok(complete),
                 None => return Err(self.error(c, "unterminated entity value")),
-                Some('%') if !self.place.external_markup => {
+                Some('%') if !self.s.place.external_markup => {
                     let message = "'%' is not allowed in entity values of the internal subset";
                     return Err(self.error(c, message));
                 }
@@ -473,7 +473,7 @@ impl Parser<'_> {
                     Some(expansion) => {
                         let saved = self.enter_markup(&expansion);
                         let result = self.entity_text(&mut expansion.cursor(), value, None);
-                        self.place = saved;
+                        self.s.place = saved;
                         self.end_expansion();
                         complete &= result?;
                     }
@@ -522,11 +522,11 @@ impl Parser<'_> {
                 Presence::Default(self.attribute_value(c)?)
             };
             // The first declaration of an attribute is binding (XML §3.3).
-            if !self.ignoring && self.declared_attributes.insert((element.clone(), name.clone())) {
-                let external = self.place.external_markup;
+            if !self.s.ignoring && self.s.declared_attributes.insert((element.clone(), name.clone())) {
+                let external = self.s.place.external_markup;
                 let declaration = AttributeDeclaration { name, kind, presence, external };
                 self.check_attribute_declaration(c, &element, &declaration);
-                self.attributes.entry(element.clone()).or_default().push(declaration);
+                self.s.attributes.entry(element.clone()).or_default().push(declaration);
             }
         }
     }
@@ -604,9 +604,9 @@ impl Parser<'_> {
             return Err(self.error(c, "expected EMPTY, ANY or a content model"));
         };
         self.end_declaration(c)?;
-        if self.options.skip_element_whitespace && !self.ignoring {
+        if self.options.skip_element_whitespace && !self.s.ignoring {
             let only_elements = matches!(content, Content::Children(_));
-            self.element_content.entry(name.to_owned()).or_insert(only_elements);
+            self.s.element_content.entry(name.to_owned()).or_insert(only_elements);
         }
         self.declare_element(c, name, content);
         Ok(())

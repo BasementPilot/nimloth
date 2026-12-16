@@ -13,6 +13,7 @@ mod ops;
 pub(crate) mod path;
 mod query;
 mod range;
+pub(crate) mod reading;
 mod stream;
 
 use std::collections::HashMap;
@@ -130,6 +131,7 @@ pub struct Documents {
     indexes: index::Indexes,
     steps: index::Steps,
     counted: index::Counted,
+    reading: reading::Reading,
 }
 
 /// A language that evaluates XPath expressions as parts of its programs.
@@ -186,6 +188,16 @@ pub trait Host: 'static {
         let _ = (node, how, schema);
         Err(Error::new("XQST0075", "there is no validation"))
     }
+    /// A node of a streamed document starts, or with `left` it was passed. Only
+    /// for those documents where the program wants to know this.
+    ///
+    /// # Errors
+    ///
+    /// Any error ends the evaluation.
+    fn watch(self: Rc<Self>, node: &pegnix_xdm::Node, left: bool) -> Result<()> {
+        let _ = (node, left);
+        Ok(())
+    }
     /// Clears what the language adds to the dynamic context for the call of a
     /// function item, and returns it for [`Host::end_call`].
     fn begin_call(&self) -> Rc<dyn std::any::Any> {
@@ -209,6 +221,9 @@ pub(crate) struct Evaluator<'a> {
     /// nodes: later visits that could fail the same way are not tried, so
     /// nested predicates cannot multiply the repeated work.
     pub(crate) nested_contexts: bool,
+    /// Set while items are visited that come from a document that is being
+    /// read, so that their number is not known.
+    pub(crate) passing: bool,
     pub(crate) guard: pegnix_xdm::stack::StackGuard,
 }
 
@@ -243,6 +258,7 @@ impl<'a> Evaluator<'a> {
             locals: vec![Sequence::empty(); slots],
             depth: 0,
             nested_contexts: false,
+            passing: false,
             guard,
         }
     }
@@ -339,6 +355,10 @@ impl<'a> Evaluator<'a> {
     fn eval_inner(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
         use IrKind::*;
         match &ir.kind {
+            // The entries may need the same content.
+            MapConstructor(entries) if entries.len() > 1 && self.may_read() => {
+                self.without_reading(|ev| ev.eval_function_kind(ir, focus))
+            }
             FocusFunctionRef { .. }
             | InlineFunction { .. }
             | DynamicCall { .. }
@@ -355,6 +375,7 @@ impl<'a> Evaluator<'a> {
             Root => self.root(focus),
             Sequence(items) => self.sequence(items, focus),
             Call { function, args } => self.call_expression(function, args, focus),
+            Step { .. } | Path { .. } | Set(..) if self.may_read() => self.eval_or_read(ir, focus),
             Filter { base, predicate } => self.filter(base, predicate, focus),
             Step { axis, test, predicates, key } => self.step(*axis, test, predicates, key.as_ref(), focus),
             Path { lhs, rhs } => self.path(lhs, rhs, focus),
@@ -396,7 +417,7 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn range_bound(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<pegnix_xdm::Integer>> {
-        let value = self.eval(ir, focus)?;
+        let value = self.eval_operand(ir, focus)?;
         let Some(v) = self.single_atomic(value, "a range expression")? else {
             return Ok(None);
         };

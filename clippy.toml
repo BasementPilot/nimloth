@@ -1,3 +1,6 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+# A node is equal to another, hashed and ordered by its identity only, which
+# reading the content of a streamed document does not change.
+ignore-interior-mutability = ["pegnix_xdm::node::handle::Node"]

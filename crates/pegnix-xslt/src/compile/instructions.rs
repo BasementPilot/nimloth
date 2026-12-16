@@ -487,7 +487,10 @@ impl Compiler<'_, '_> {
                 unit.streamable |= elem.flag("streamable") == Some(true);
                 let body = self.constructor(elem, unit, 0);
                 unit.streamable = streamable;
+                let streamable = elem.flag("streamable") == Some(true);
+                self.shared.program.streams |= streamable;
                 let source = SourceDocument {
+                    streamable,
                     href: self.avt(elem, unit, elem.required("href")?)?,
                     validate: self.validate(elem, Validation::Strip)?,
                     accumulators,
@@ -511,7 +514,7 @@ impl Compiler<'_, '_> {
                 if groups > 1 || groups == 1 && sequences > 0 {
                     return Err(elem.error("XTSE0010", "there can only be one xsl:for-each-group"));
                 }
-                Ok(Instr::Block(self.constructor(elem, unit, 0)?))
+                Ok(Instr::Fork(self.constructor(elem, unit, 0)?))
             }
             _ => Err(elem.error("XTSE0010", "is not permitted here")),
         }
@@ -869,6 +872,7 @@ impl Compiler<'_, '_> {
             if sources.first().is_some_and(|s| s.keys.len() != keys.len()) {
                 return Err(child.error("XTSE2200", "the sources differ in the number of their keys"));
             }
+            self.shared.program.streams |= child.flag("streamable") == Some(true);
             sources.push(MergeSource {
                 name,
                 for_each_item: self.optional(child, unit, "for-each-item")?,

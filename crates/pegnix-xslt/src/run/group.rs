@@ -43,9 +43,27 @@ pub(super) fn collation(uri: &str, base: Option<&str>, code: &str) -> Result<Col
     Collation::from_uri(&absolute).map_err(|_| Error::new(code, format!("there is no collation '{uri}'")))
 }
 
+/// The collation of `xsl:for-each-group`.
+pub(super) fn collation_of(rt: &Rc<Runtime>, i: &ForEachGroup, cx: &Cx, frame: &Frame) -> Result<Collation> {
+    let uri = rt.optional_avt(&i.collation, cx, frame)?;
+    match (&uri, &i.default_collation) {
+        (Some(uri), _) => collation(uri, i.base.as_deref(), "XTDE1110"),
+        (None, Some(uri)) => collation(uri, None, "XTDE1110"),
+        (None, None) => Ok(Collation::Codepoint),
+    }
+}
+
+/// Whether an item can have this key if adjacent items are grouped.
+pub(super) fn check_adjacent(i: &ForEachGroup, key: &[AtomicValue]) -> Result<()> {
+    if i.composite || key.len() == 1 {
+        return Ok(());
+    }
+    Err(Error::new("XTTE1100", format!("the key of an item has {} values, not one", key.len())))
+}
+
 /// The context for a group.
 #[inline(never)]
-fn within_group(group: &Group, position: usize, size: usize, outer: &Cx) -> Cx {
+pub(super) fn within_group(group: &Group, position: usize, size: usize, outer: &Cx) -> Cx {
     let cx = outer.with(|d| {
         d.group = Some(group.items.iter().cloned().collect());
         d.group_key = group.key.clone();
@@ -235,6 +253,10 @@ impl Runtime {
         frame: &mut Frame,
         out: &mut Out,
     ) -> Result<()> {
+        let follows = !matches!(i.by, GroupBy::Key(_)) && i.sort.is_empty();
+        if follows && self.may_read() && !self.program.uses_size {
+            return self.streamed_groups(i, cx, frame, out);
+        }
         let outer = cx.without_rule();
         let groups = self.sorted_groups(i, cx, &outer, frame)?;
         let size = groups.len();
@@ -287,13 +309,7 @@ impl Runtime {
         cx: &Cx,
         frame: &mut Frame,
     ) -> Result<Vec<Group>> {
-        let uri = self.optional_avt(&i.collation, cx, frame)?;
-        let collation = match (&uri, &i.default_collation) {
-            (Some(uri), _) => collation(uri, i.base.as_deref(), "XTDE1110")?,
-            (None, Some(uri)) => collation(uri, None, "XTDE1110")?,
-            (None, None) => Collation::Codepoint,
-        };
-        let mut interner = Interner::new(collation, self.xpath.implicit_timezone);
+        let mut interner = Interner::new(collation_of(self, i, cx, frame)?, self.xpath.implicit_timezone);
         let mut groups: Vec<Group> = Vec::new();
         let mut places: HashMap<Vec<u32>, usize> = HashMap::new();
         let mut last: Option<Vec<u32>> = None;
@@ -302,8 +318,8 @@ impl Runtime {
         for (index, item) in value.iter().enumerate() {
             let cx = outer.focused(item.clone(), index + 1, size);
             let atoms = self.atomize(&self.eval(key, &cx, frame)?)?;
-            if adjacent && !i.composite && atoms.len() != 1 {
-                return Err(Error::new("XTTE1100", format!("the key of an item has {} values, not one", atoms.len())));
+            if adjacent {
+                check_adjacent(i, &atoms)?;
             }
             self.budget().spend_items(atoms.len())?;
             let atoms: Vec<AtomicValue> = atoms.into_iter().collect();
@@ -365,7 +381,7 @@ impl Runtime {
 }
 
 /// A group of `xsl:for-each-group`.
-struct Group {
-    items: Vec<Item>,
-    key: Option<Sequence>,
+pub(super) struct Group {
+    pub items: Vec<Item>,
+    pub key: Option<Sequence>,
 }

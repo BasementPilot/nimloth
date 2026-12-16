@@ -14,16 +14,21 @@ use crate::sink::Attribute;
 impl Parser<'_> {
     /// Parses one element including its content.
     pub(super) fn element_tree(&mut self, c: &mut Cursor<'_>) -> Result<()> {
-        let base = self.open.len();
+        let base = self.s.open.len();
         self.start_tag(c)?;
-        while self.open.len() > base {
-            if c.at_end() {
-                let name = self.open.last().cloned().unwrap_or_default();
-                return Err(self.error(c, format!("element <{name}> is not closed")));
-            }
-            self.content_item(c)?;
+        while self.s.open.len() > base {
+            self.item_in_element(c)?;
         }
         Ok(())
+    }
+
+    /// Parses one item of the content of the document element.
+    pub(super) fn item_in_element(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+        if c.at_end() {
+            let name = self.s.open.last().cloned().unwrap_or_default();
+            return Err(self.error(c, format!("element <{name}> is not closed")));
+        }
+        self.content_item(c)
     }
 
     /// Parses one item of element content.
@@ -35,8 +40,8 @@ impl Parser<'_> {
 
     fn parse_item(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         if c.starts_with("<") && !c.starts_with("<![CDATA[") {
-            self.pending_space.clear();
-            self.in_text = false;
+            self.s.pending_space.clear();
+            self.s.in_text = false;
         }
         if c.starts_with("</") {
             self.end_tag(c)
@@ -69,8 +74,8 @@ impl Parser<'_> {
     /// Tells the sink the base URI of a node at the top of an external
     /// entity.
     fn announce_entity(&mut self) -> Result<()> {
-        match &self.place.base {
-            Some(uri) if self.place.entity_floor == Some(self.open.len()) => self.sink.entity_base_uri(uri),
+        match &self.s.place.base {
+            Some(uri) if self.s.place.entity_floor == Some(self.s.open.len()) => self.sink.entity_base_uri(uri),
             _ => Ok(()),
         }
     }
@@ -81,11 +86,11 @@ impl Parser<'_> {
             return;
         }
         // Positions only grow.
-        if let Some(position) = start.or(self.reference_position) {
-            let (last, line) = self.line;
+        if let Some(position) = start.or(self.s.reference_position) {
+            let (last, line) = self.s.line;
             let passed = self.main_text.get(last..position).unwrap_or_default();
             let line = line + passed.bytes().filter(|b| *b == b'\n').count() as u32;
-            self.line = (position.max(last), line);
+            self.s.line = (position.max(last), line);
             self.sink.line(line);
         }
     }
@@ -100,12 +105,12 @@ impl Parser<'_> {
         }
         self.validate_item(c, Item::Text, text);
         c.pos += end;
-        if !self.in_text
+        if !self.s.in_text
             && text.chars().all(is_xml_whitespace)
-            && self.open.last().is_some_and(|name| self.element_content.get(name) == Some(&true))
+            && self.s.open.last().is_some_and(|name| self.s.element_content.get(name) == Some(&true))
         {
             // A text node is left out only as a whole.
-            self.pending_space.push_str(text);
+            self.s.pending_space.push_str(text);
             return Ok(());
         }
         self.text(text)
@@ -113,9 +118,9 @@ impl Parser<'_> {
 
     /// Passes on text, with the white space before it.
     fn text(&mut self, text: &str) -> Result<()> {
-        self.in_text = true;
-        if !self.pending_space.is_empty() {
-            let space = std::mem::take(&mut self.pending_space);
+        self.s.in_text = true;
+        if !self.s.pending_space.is_empty() {
+            let space = std::mem::take(&mut self.s.pending_space);
             self.sink.text(&space)?;
         }
         self.sink.text(text)
@@ -136,25 +141,25 @@ impl Parser<'_> {
         }
         self.validate_item(c, Item::Other, "");
         let expansion = self.begin_expansion(c, name, false)?;
-        let saved_floor = self.floor;
-        self.floor = self.open.len();
+        let saved_floor = self.s.floor;
+        self.s.floor = self.s.open.len();
         let saved_place = expansion.uri().map(|uri| {
-            let place = Place { base: Some(uri), entity_floor: Some(self.floor), external_markup: false };
-            std::mem::replace(&mut self.place, place)
+            let place = Place { base: Some(uri), entity_floor: Some(self.s.floor), external_markup: false };
+            std::mem::replace(&mut self.s.place, place)
         });
         let mut inner = expansion.cursor();
         let result = (|| {
             while !inner.at_end() {
                 self.content_item(&mut inner)?;
             }
-            if self.open.len() != self.floor {
+            if self.s.open.len() != self.s.floor {
                 return Err(self.error(&inner, format!("the replacement text of entity '{name}' is not balanced")));
             }
             Ok(())
         })();
-        self.floor = saved_floor;
+        self.s.floor = saved_floor;
         if let Some(place) = saved_place {
-            self.place = place;
+            self.s.place = place;
         }
         self.end_expansion();
         result
@@ -168,10 +173,10 @@ impl Parser<'_> {
         if !c.eat(">") {
             return Err(self.error(c, "expected '>' at the end of the end tag"));
         }
-        if self.open.len() <= self.floor {
+        if self.s.open.len() <= self.s.floor {
             return Err(self.error(c, format!("end tag </{name}> does not match an element opened in the same entity")));
         }
-        match self.open.last() {
+        match self.s.open.last() {
             Some(open) if open == name => {}
             Some(open) => {
                 let message = format!("end tag </{name}> does not match start tag <{open}>");
@@ -182,12 +187,12 @@ impl Parser<'_> {
         let end = std::mem::replace(&mut c.pos, start);
         self.validate_end(c);
         c.pos = end;
-        self.open.pop();
+        self.s.open.pop();
         self.pop_scope();
         self.sink.end_element()
     }
 
-    fn start_tag(&mut self, c: &mut Cursor<'_>) -> Result<()> {
+    pub(super) fn start_tag(&mut self, c: &mut Cursor<'_>) -> Result<()> {
         let start = c.pos;
         c.eat("<");
         let name = c.name().ok_or_else(|| self.error(c, "expected an element name"))?.to_owned();
@@ -218,14 +223,14 @@ impl Parser<'_> {
             raw.push((attribute, value));
         };
         let specified = raw.len();
-        let given = if self.standalone && self.validates() { raw.clone() } else { Vec::new() };
+        let given = if self.s.standalone && self.validates() { raw.clone() } else { Vec::new() };
         self.apply_attribute_defaults(&name, &mut raw)?;
         // Violations are at the start of the tag.
         let end = std::mem::replace(&mut c.pos, start);
         self.validate_start(c, &name)?;
         self.validate_attributes(c, &name, &raw, specified, &given)?;
         c.pos = end;
-        if self.open.len() >= self.options.max_depth {
+        if self.s.open.len() >= self.options.max_depth {
             return Err(Error::limit(format!("element nesting exceeds {} levels", self.options.max_depth)));
         }
         self.namespaces_and_emit(c, start, &name, raw)?;
@@ -234,7 +239,7 @@ impl Parser<'_> {
             self.pop_scope();
             self.sink.end_element()
         } else {
-            self.open.push(name);
+            self.s.open.push(name);
             Ok(())
         }
     }
@@ -267,7 +272,7 @@ impl Parser<'_> {
                     return Err(self.error(c, format!("illegal namespace binding {prefix}={value}")));
                 }
                 // Namespaces in XML 1.1 §5 allows that.
-                if value.is_empty() && self.version == Version::V1_0 {
+                if value.is_empty() && self.s.version == Version::V1_0 {
                     return Err(self.error(c, format!("the prefix '{prefix}' cannot be undeclared")));
                 }
                 if prefix != "xml" {
@@ -282,7 +287,7 @@ impl Parser<'_> {
         let mut resolved: Vec<Attribute> = Vec::with_capacity(attributes.len());
         // Distinct prefixes can be bound to the same namespace.
         let mut names: std::collections::HashSet<QName> = std::collections::HashSet::new();
-        let types: HashMap<&str, pegnix_xdm::AttributeType> = match self.attributes.get(name) {
+        let types: HashMap<&str, pegnix_xdm::AttributeType> = match self.s.attributes.get(name) {
             Some(declared) => declared.iter().map(|d| (d.name.as_str(), d.kind.attribute_type())).collect(),
             None => HashMap::new(),
         };
@@ -389,11 +394,14 @@ impl Parser<'_> {
         const MAX_FACTOR: usize = 64;
         /// What an attribute needs besides its name and value.
         const OVERHEAD: usize = 32;
-        let Some(declared) = self.attributes.get(element) else {
+        let Some(declared) = self.s.attributes.get(element) else {
             return Ok(());
         };
         self.budget.spend_items(declared.len())?;
-        let allowed = self.options.max_expanded_bytes.saturating_add(self.main_text.len().saturating_mul(MAX_FACTOR));
+        let allowed = self
+            .options
+            .max_expanded_bytes
+            .saturating_add((self.s.parsed + self.main_text.len()).saturating_mul(MAX_FACTOR));
         let present: HashMap<String, usize> = attributes.iter().enumerate().map(|(i, (n, _))| (n.clone(), i)).collect();
         for def in declared {
             let cdata = def.kind == AttributeKind::Cdata;
@@ -402,8 +410,8 @@ impl Parser<'_> {
                 Some(_) => {}
                 None => {
                     if let Some(default) = def.presence.value() {
-                        self.defaulted_bytes += def.name.len() + default.len() + OVERHEAD;
-                        if self.defaulted_bytes > allowed {
+                        self.s.defaulted_bytes += def.name.len() + default.len() + OVERHEAD;
+                        if self.s.defaulted_bytes > allowed {
                             return Err(Error::limit("the default values of attributes are too large"));
                         }
                         self.budget.spend_text(default.len())?;

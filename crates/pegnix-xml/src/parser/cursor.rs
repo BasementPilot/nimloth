@@ -1,6 +1,6 @@
 //! A position within some input text.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use pegnix_xdm::chars::{is_name_char, is_name_start_char, is_xml_whitespace};
 
@@ -12,10 +12,10 @@ pub(crate) enum Origin {
     /// The replacement text of an internal entity.
     Internal,
     /// An external entity after its text declaration.
-    External { uri: Rc<str>, skipped_lines: usize },
+    External { uri: Arc<str>, skipped_lines: usize },
     /// A declaration of an external entity after the expansion of
     /// parameter entities.
-    Expanded(Rc<str>),
+    Expanded(Arc<str>),
 }
 
 /// A cursor over the main document or over entity replacement text.

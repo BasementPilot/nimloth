@@ -371,6 +371,7 @@ impl std::fmt::Debug for PreparedScope {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SourceDocument {
+    pub streamable: bool,
     pub href: Avt,
     pub validate: Validate,
     pub accumulators: Vec<usize>,
@@ -403,6 +404,8 @@ pub(crate) enum Instr {
     CopyOf(Box<CopyOf>),
     Sequence(Xp),
     Block(Body),
+    /// `xsl:fork`: the instructions may need the same streamed nodes.
+    Fork(Body),
     ApplyTemplates(Box<ApplyTemplates>),
     /// The flags here and below say whether the instruction is in a
     /// construct that is declared to be streamable: such ones do not pass on
@@ -807,4 +810,10 @@ pub(crate) struct Program {
     pub accumulators: Vec<Accumulator>,
     /// The packages; the last one is the stylesheet itself.
     pub packages: Vec<Package>,
+    /// Whether something is declared to be streamable.
+    pub streams: bool,
+    /// Whether such a construct is not guaranteed to be.
+    pub not_streamable: bool,
+    /// Whether an expression depends on the size of its focus.
+    pub uses_size: bool,
 }

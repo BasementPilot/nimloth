@@ -611,8 +611,21 @@ pub(crate) fn read_document(resources: &Resources, uri: &str, budget: &WorkBudge
     if let Some(document) = resources.document(uri) {
         return Ok(document);
     }
+    let options = ParseOptions { document_uri: Some(uri.to_owned()), line_numbers: true, ..resources.parse_options() };
+    read_document_with(resources, uri, &options, budget)
+}
+
+/// The same with other options for parsing.
+pub(crate) fn read_document_with(
+    resources: &Resources,
+    uri: &str,
+    options: &ParseOptions,
+    budget: &WorkBudget,
+) -> Result<Node> {
+    if let Some(document) = resources.document(uri) {
+        return Ok(document);
+    }
     let missing = || Error::new("FODC0002", "there is no such resource, or access is not permitted");
     let bytes = resources.bytes(uri).ok_or_else(missing)?.map_err(|e| Error::new("FODC0002", e))?;
-    let options = ParseOptions { document_uri: Some(uri.to_owned()), line_numbers: true, ..resources.parse_options() };
-    Ok(pegnix_xml::parse_document_within(&bytes, &options, budget)?.root())
+    Ok(pegnix_xml::parse_document_within(&bytes, options, budget)?.root())
 }

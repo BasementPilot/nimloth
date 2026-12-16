@@ -123,6 +123,11 @@ impl AxisIter {
         if node.ns() != 0 {
             return Self::of_namespace(node, axis);
         }
+        if doc.data.part.is_some() {
+            if let Some(other) = Self::of_part(node, axis) {
+                return other;
+            }
+        }
         // The hidden document node of a parentless tree is on no axis.
         let first = u32::from(doc.data.parentless);
         if first == 1 && d.parent == 0 {
@@ -169,6 +174,30 @@ impl AxisIter {
             (_, s) => s,
         };
         Self { doc, state }
+    }
+
+    /// The axes of a node in a part of a streamed document that leave it, or
+    /// that need the content of its top.
+    #[cold]
+    fn of_part(node: &Node, axis: Axis) -> Option<Self> {
+        let data = &node.document().data;
+        let is_top = node.id() == u32::from(data.parentless);
+        match axis {
+            Axis::Child | Axis::Descendant | Axis::DescendantOrSelf => {
+                node.with_content().map(|node| Self::new(&node, axis))
+            }
+            Axis::Parent if is_top => node.parent().map(|above| Self::new(&above, Axis::SelfAxis)),
+            Axis::Ancestor if is_top => node.parent().map(|above| Self::new(&above, Axis::AncestorOrSelf)),
+            Axis::PrecedingSibling | Axis::FollowingSibling if !is_top => None,
+            Axis::PrecedingSibling | Axis::FollowingSibling | Axis::Preceding | Axis::Following => {
+                let part = data.part.as_ref()?;
+                if part.above.is_some() {
+                    part.out_of_reach(axis);
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     /// The namespace nodes with these numbers of an element.
@@ -242,6 +271,12 @@ impl Iterator for AxisIter {
                 State::Ancestors { next } => {
                     let parent = self.node(next).parent;
                     let state = if parent == NONE || (parent == 0 && self.doc.data.parentless) {
+                        if let Some(above) = self.doc.above().cloned() {
+                            let node = Node::new(self.doc.clone(), next);
+                            self.state = State::Ancestors { next: above.id() };
+                            self.doc = above.document().clone();
+                            return Some(node);
+                        }
                         State::Done
                     } else {
                         State::Ancestors { next: parent }

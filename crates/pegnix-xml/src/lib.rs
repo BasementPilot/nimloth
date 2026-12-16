@@ -3,6 +3,8 @@
 //! * [`parse_document`] / [`parse_str`] build an XDM [`Document`];
 //! * [`parse_events`] streams parse events into any [`Sink`], so the parser
 //!   can be reused without the XDM tree;
+//! * [`DocumentReader`] reads a document in pieces, for one that is larger than
+//!   the memory;
 //! * [`serialize_node`] writes a node back as XML.
 //!
 //! Supported: XML declarations, UTF-8, UTF-16 (LE/BE, with or without BOM),
@@ -25,6 +27,7 @@
 mod decode;
 mod dtd;
 mod encodings;
+mod feed;
 mod options;
 mod output;
 mod parser;
@@ -40,9 +43,10 @@ pub use dtd::{DtdValidation, validate_document, validate_document_within};
 pub use encodings::{decode_legacy, decode_utf32};
 pub use options::ParseOptions;
 pub use output::{
-    Method, Normalization, OutputParams, indent_json, serialize_sequence, serialize_sequence_within, serialize_to_bytes,
+    Method, Normalization, OutputParams, PartWriter, indent_json, serialize_sequence, serialize_sequence_within,
+    serialize_to_bytes,
 };
-pub use parser::DtdViolation;
+pub use parser::{DocumentReader, DtdViolation};
 pub use resolver::{FileResolver, ResourceResolver};
 pub use serialize::{serialize_adaptive, serialize_node};
 pub use sink::{Attribute, Sink};

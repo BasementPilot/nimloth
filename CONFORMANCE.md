@@ -109,7 +109,8 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
-| Streaming in XSLT | Stylesheets that ask for it work, but documents are held in memory. Whether a stylesheet is streamable is checked on request (`StylesheetBuilder::check_streamability`, ADR 0030) | Yes, XSLT §27.5 | L2 |
+| Streaming in XSLT for everything that is guaranteed to be streamable | Documents are processed while they are read (ADR 0031), but content that several branches of `xsl:fork` or several entries of a map go through is held in memory, and so are all groups if the stylesheet uses `last()`. `system-property('xsl:supports-streaming')` is therefore `no`. Constructs that are declared to be streamable and are not run in memory, or are an error on request (`StylesheetBuilder::check_streamability`, ADR 0030) | Yes, XSLT §27.5 | E |
+| Streaming in JavaScript | The WebAssembly module gets documents as a whole | Yes, XSLT §27.5 | E |
 | `disable-output-escaping` | Ignored unless the host allows it (`StylesheetBuilder::allow_unescaped_output`) | Yes, XSLT §26.2 | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | L3 |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
@@ -239,15 +240,15 @@ off.
 
 ### Tests for streaming
 
-Pegnix does not stream, so the 2,900 tests for that feature do not count above. With
-`cargo run --release -p xslt-runner -- --streaming` they run with their documents in
-memory and with the check of streamability (`XTSE3430`), as a check of everything
-else in them (2026-12-16):
+Pegnix does not claim the streaming feature (see the known limitations), so its 2,900 tests do not
+count above. With `cargo run --release -p xslt-runner -- --streaming` they run with the check of
+streamability (`XTSE3430`), and documents are processed while they are read. In 2,551 of them at
+least one document was (2026-12-16):
 
 | Status | Tests |
 |---|---|
-| Passed | 2,863 |
-| Failed for a known reason (`tools/xslt-runner/src/streaming.txt`) | 37 |
+| Passed | 2,866 |
+| Failed for a known reason (`tools/xslt-runner/src/streaming.txt`) | 34 |
 | Failed without a known reason | 0 |
 
 | Spec section | Feature | Status | Notes |
@@ -260,7 +261,7 @@ else in them (2026-12-16):
 | §10 | Named templates, attribute sets, functions with `new-each-time`, `evaluate` | Done | The host can turn `evaluate` off |
 | §8.4, §11, §12 | Constructing nodes, `on-empty`, `on-non-empty`, `where-populated`, numbering | Done | Languages as in `format-integer` |
 | §13–§15 | Sorting, grouping, merging | Done | Collations and languages as in XPath |
-| §16–§18 | `analyze-string`, streaming instructions, accumulators | Done, in memory | `source-document`, `fork` and the functions for streaming work without it |
+| §16–§18 | `analyze-string`, streaming instructions, accumulators | Done | `fork` with its content in memory |
 | §20–§22 | Keys, additional functions, maps and JSON | Done | — |
 | §23, §24 | `message`, `assert`, extension instructions | Done | Assertions are ignored unless the host asks for them (`Transformation::assertions`), as §23.2 says. No extension instructions of its own; `fallback` is used |
 | §25, §26 | Result documents, `xsl:output`, character maps, serialization | Done | All methods of Serialization 3.1 |
@@ -271,6 +272,8 @@ Implementation-defined choices (appendix F):
   says; without a source document with `xsl:initial-template`.
 - Secondary results are values with their URIs, relative to the output URI that the
   host sets; the command line tool uses `--output`.
+- What follows in a streamed document after the last part that is needed is not read, so errors in
+  it are not reported.
 - Source documents keep all white space, also where the DTD allows only elements, unless the host
   asks for what XDM 3.1 §6.7.3 describes (`ParseOptions::skip_element_whitespace`).
 - `xsl:try` discards what was written before an error. With `rollback-output="no"`
@@ -394,12 +397,12 @@ the same versions as above:
 | QT3, XQuery 3.1 | 31,402 | 31,402 | |
 | XML Schema 1.1 | 41,378 | 41,378 | |
 | XML 1.0 and 1.1 | 2,222 | 2,222 | |
-| XSLT 3.0 | 8,871 | 8,873 | 2 tests recurse deeper than the stack allows |
+| XSLT 3.0 | 8,872 | 8,873 | 1 test recurses deeper than the stack allows |
 
 There are no threads, so stylesheets and queries have the 512 KiB of the crates instead of
 256 MiB (576 KiB in `pegnix-wasm`, 200 to 350 nested calls of functions or templates; the host can
-set more). Calls at the end of a function or a named template take no stack. These tests
-raise `XPDY0130`; no result is wrong.
+set more). Calls at the end of a function or a named template take no stack. This test
+raises `XPDY0130`; no result is wrong.
 
 ## Static analysis
 

@@ -21,7 +21,7 @@ pub(crate) fn matches(test: &NodeTest, axis: Axis, node: &Node) -> bool {
 }
 
 /// Sorts nodes into document order and removes duplicates.
-fn document_order(mut nodes: Vec<Node>) -> Vec<Item> {
+pub(super) fn document_order(mut nodes: Vec<Node>) -> Vec<Item> {
     nodes.sort_unstable();
     nodes.dedup();
     nodes.into_iter().map(Item::Node).collect()
@@ -212,7 +212,7 @@ fn suitable_steps(steps: &[&Ir], mode: Visit) -> bool {
     }
 }
 
-impl Evaluator<'_> {
+impl<'a> Evaluator<'a> {
     /// Whether `ir` yields at least one item, decided without building the
     /// whole sequence when `ir` is a path of axis steps whose predicates do
     /// not depend on positions: the first match ends the search. `None`
@@ -249,6 +249,9 @@ impl Evaluator<'_> {
         mode: Visit,
         stop: &mut dyn FnMut(&mut Self, &Node) -> Result<bool>,
     ) -> Result<Option<bool>> {
+        if let Some(stopped) = self.read_path(ir, focus, stop)? {
+            return Ok(Some(stopped));
+        }
         // Flatten `a/b/c` into a head expression and the axis steps after it.
         let mut current = ir;
         let mut tail: Vec<&Ir> = Vec::new();

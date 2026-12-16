@@ -123,7 +123,7 @@ All done:
 | | Item | Gain | Size |
 |---|---|---|---|
 | L1 | Done: streamability analysis (XSLT §19) on request, `XTSE3430` for what is not streamable (ADR 0030) | 151 of 152 tests; needed for L2 | L |
-| L2 | Execution without the whole document in memory | Documents larger than the memory; the 2,900 streaming tests apply | XL |
+| L2 | Done: documents are processed while they are read, and results written while they are made (ADR 0031). `xsl:fork` and maps keep content in memory, so the feature is not claimed | 9 MB for a document of 697 MB; 2,866 of the 2,900 streaming tests, the others explained | XL |
 | L3 | Static Typing Feature for XPath and XQuery | 46 and 75 tests; hardly used in practice | XL |
 
 Not planned: XSLT 2.0 as a version of its own (1,098 tests, replaced by 3.0), categories of

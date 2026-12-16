@@ -9,12 +9,17 @@ use std::sync::Arc;
 use super::NodeKind;
 use super::axes::{Axis, AxisIter};
 use super::document::{Document, NONE, NodeData};
+use super::stream::Inherited;
 use crate::atomic::AtomicValue;
 use crate::budget::WorkBudget;
 use crate::error::{Error, Result};
 use crate::namespaces;
 use crate::qname::QName;
 use crate::schema::{Content, SchemaType, ValueContext, Variety};
+
+/// From here on, the numbers of namespace nodes count the declarations on
+/// ancestors in other parts of a streamed document.
+const INHERITED: u32 = 1 << 31;
 
 /// A reference to a node: its tree and its index in that tree.
 ///
@@ -88,6 +93,9 @@ impl Node {
     /// QName, processing instructions their target, namespace nodes their
     /// prefix if there is one, everything else none.
     pub fn name(&self) -> Option<&QName> {
+        if self.ns >= INHERITED {
+            return self.inherited()?.name.as_ref();
+        }
         if self.ns != 0 {
             return self.doc.data.prefix_names.get(self.ns as usize - 1)?.as_ref();
         }
@@ -95,10 +103,17 @@ impl Node {
         if n == NONE { None } else { self.doc.data.names.get(n as usize) }
     }
 
+    /// The declaration of a namespace node that an ancestor in another part of
+    /// a streamed document has.
+    fn inherited(&self) -> Option<&Inherited> {
+        self.doc.data.part.as_ref()?.scope().get((self.ns - INHERITED) as usize)
+    }
+
     fn own_value(&self) -> &str {
         match self.ns {
             0 => {}
             1 => return namespaces::XML,
+            ns if ns >= INHERITED => return self.inherited().map_or("", |i| &i.uri),
             ns => return self.doc.data.namespaces.get(ns as usize - 2).map_or("", |(_, uri)| uri),
         }
         let v = self.data().value;
@@ -107,6 +122,9 @@ impl Node {
 
     /// The string value (`dm:string-value`).
     pub fn string_value(&self) -> String {
+        if let Some(node) = self.with_content() {
+            return node.string_value();
+        }
         match self.kind() {
             NodeKind::Document | NodeKind::Element => {
                 let data = &self.doc.data;
@@ -128,6 +146,9 @@ impl Node {
 
     /// Like [`Node::string_value`], but takes its steps from `budget`.
     pub fn string_value_within(&self, budget: &WorkBudget) -> Result<String> {
+        if let Some(node) = self.with_content() {
+            return node.string_value_within(budget);
+        }
         // Collecting the text goes through all descendants.
         if matches!(self.kind(), NodeKind::Document | NodeKind::Element) {
             budget.spend(u64::from(self.data().end - self.id) / 64)?;
@@ -226,7 +247,10 @@ impl Node {
             return (self.id != 0).then(|| self.sibling(self.id));
         }
         let p = self.data().parent;
-        (p != NONE && !(p == 0 && self.doc.data.parentless)).then(|| self.sibling(p))
+        if p == NONE || p == 0 && self.doc.data.parentless {
+            return self.doc.above().cloned();
+        }
+        Some(self.sibling(p))
     }
 
     /// The root of the tree containing this node.
@@ -272,6 +296,15 @@ impl Node {
             }
             next = node.parent;
         }
+        if let Some(part) = &data.part {
+            let scope = part.scope();
+            *visited += scope.len();
+            for (i, inherited) in (INHERITED..).zip(scope) {
+                if seen.insert(inherited.prefix.as_deref()) {
+                    out.push(i);
+                }
+            }
+        }
         out.sort_unstable();
         out
     }
@@ -315,15 +348,22 @@ impl Node {
     /// The namespace declarations on this node and its ancestors, the
     /// nearest first.
     fn ancestor_declarations(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
-        let data = &self.doc.data;
+        let mut data = &self.doc.data;
         let mut next = Some(self.id);
         std::iter::from_fn(move || {
             let node = data.nodes.get(next? as usize)?;
+            let found = (data, node);
             next = (node.parent != NONE).then_some(node.parent);
-            Some(node)
+            if next.is_none() {
+                if let Some(above) = data.part.as_ref().and_then(|p| p.above.as_ref()) {
+                    data = &above.doc.data;
+                    next = Some(above.id);
+                }
+            }
+            Some(found)
         })
-        .filter(|node| node.kind == NodeKind::Element)
-        .flat_map(|node| data.namespaces.iter().skip(node.ns_start as usize).take(node.ns_count as usize))
+        .filter(|(_, node)| node.kind == NodeKind::Element)
+        .flat_map(|(data, node)| data.namespaces.iter().skip(node.ns_start as usize).take(node.ns_count as usize))
         .map(|(prefix, uri)| (prefix.as_deref(), &**uri))
     }
 
@@ -444,8 +484,23 @@ impl Node {
 
     /// Whether `self` is an ancestor of `other`.
     pub fn is_ancestor_of(&self, other: &Node) -> bool {
+        if self.ns != 0 {
+            return false;
+        }
+        if !self.doc.ptr_eq(&other.doc) {
+            // Only the top of a part of a streamed document has others below.
+            let mut above = other.doc.above();
+            while let Some(node) = above {
+                if self == node {
+                    return true;
+                }
+                above = node.doc.above();
+            }
+            return false;
+        }
         let below = self.id < other.id || (self.id == other.id && other.ns != 0);
-        self.ns == 0 && self.doc.ptr_eq(&other.doc) && below && other.id < self.data().end
+        let is_top = self.doc.data.part.is_some() && self.id == u32::from(self.doc.data.parentless);
+        below && (is_top || other.id < self.data().end)
     }
 
     /// Namespace nodes come after their element and before its attributes.

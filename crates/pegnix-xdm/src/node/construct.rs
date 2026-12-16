@@ -126,7 +126,63 @@ struct Open {
     nested: Rc<Bindings>,
     strip: bool,
     node: NodeHandle,
+    /// Whether a sink has its start.
+    written: bool,
 }
+
+/// A part of a document that is written while it is constructed.
+#[derive(Clone, Debug)]
+pub struct TreePart {
+    /// The document node. Along the first children there are elements of the
+    /// parts before, along the last children those that go on in the next part.
+    /// Both have all their attributes, but only the content of this part.
+    pub root: Node,
+    /// How many elements along the first children started in parts before.
+    pub started: usize,
+    /// How many elements along the last children do not end in this part. If the
+    /// innermost of them has no content yet, it counts as not started.
+    pub open: usize,
+}
+
+/// Receives a document in parts, so that it is never in memory as a whole.
+pub trait TreeSink {
+    /// Whether the document can be taken in parts. `first` is the first
+    /// element, and whether there is only white space as text before it. `None`
+    /// if that depends on an element that is still to come.
+    fn accepts(&mut self, first: Option<(&QName, bool)>) -> Option<bool>;
+
+    /// Whether text nodes can be divided.
+    fn divides_text(&self) -> bool;
+
+    /// Takes the next part.
+    ///
+    /// # Errors
+    ///
+    /// The part cannot be written.
+    fn write(&mut self, part: &TreePart) -> Result<()>;
+
+    /// There are no more parts.
+    ///
+    /// # Errors
+    ///
+    /// What is left cannot be written.
+    fn finish(&mut self) -> Result<()>;
+}
+
+/// The state of a tree with a sink.
+struct Flow {
+    sink: Box<dyn TreeSink>,
+    /// How many nodes a part has at least.
+    size: usize,
+    /// The nodes of the open elements in the parts before.
+    kept: usize,
+    started: usize,
+    /// Whether the sink agreed, and got something.
+    begun: bool,
+}
+
+/// How many bytes of text count as one node for the size of parts.
+const TEXT_PER_NODE: usize = 64;
 
 /// A tree under construction.
 /// Text is merged, and names get the namespaces they need.
@@ -145,6 +201,7 @@ pub struct Tree {
     strip: bool,
     /// How the nodes in items are copied.
     mode: CopyMode,
+    flow: Option<Flow>,
 }
 
 impl Tree {
@@ -168,12 +225,68 @@ impl Tree {
             document,
             strip: false,
             mode: CopyMode::default(),
+            flow: None,
         }
     }
 
     pub fn finish(mut self) -> Result<Node> {
         self.flush()?;
+        if self.flow.as_ref().is_some_and(|f| f.begun) {
+            self.pass_on()?;
+        }
+        if let Some(flow) = self.flow.as_mut().filter(|f| f.begun) {
+            flow.sink.finish()?;
+        }
         Ok(self.builder.finish()?.root())
+    }
+
+    /// Writes the document to a sink in parts of about `size` nodes, if the sink
+    /// accepts it and it has as many. [`Tree::is_written`] tells whether that
+    /// happened; the node of [`Tree::finish`] has no content then.
+    pub fn write_to(&mut self, sink: Box<dyn TreeSink>, size: usize) {
+        self.flow = Some(Flow { sink, size: size.max(1), kept: 0, started: 0, begun: false });
+    }
+
+    /// Whether a sink has the content.
+    pub fn is_written(&self) -> bool {
+        self.flow.as_ref().is_some_and(|f| f.begun)
+    }
+
+    /// Passes on what is there, if that is enough for a part.
+    fn divide(&mut self) -> Result<()> {
+        let Some(flow) = &mut self.flow else { return Ok(()) };
+        let text = self.builder.text_len();
+        if self.builder.len() - flow.kept + text / TEXT_PER_NODE < flow.size
+            || text > 0 && !(flow.begun && flow.sink.divides_text())
+        {
+            return Ok(());
+        }
+        if !flow.begun {
+            match flow.sink.accepts(self.builder.first_element()) {
+                Some(true) => flow.begun = true,
+                Some(false) => {
+                    self.flow = None;
+                    return Ok(());
+                }
+                None => return Ok(()),
+            }
+        }
+        self.pass_on()
+    }
+
+    #[inline(never)]
+    fn pass_on(&mut self) -> Result<()> {
+        let Some(flow) = &mut self.flow else { return Ok(()) };
+        let (document, handles, has_content) = self.builder.detach()?;
+        let count = self.open.len();
+        for (i, (open, node)) in self.open.iter_mut().zip(handles).enumerate() {
+            open.node = node;
+            open.written |= i + 1 < count || has_content;
+        }
+        flow.kept = self.builder.len();
+        let started = self.open.iter().filter(|o| o.written).count();
+        let started = std::mem::replace(&mut flow.started, started);
+        flow.sink.write(&TreePart { root: document.root(), started, open: count })
     }
 
     /// Whether nothing was written yet.
@@ -229,7 +342,7 @@ impl Tree {
         self.flush()?;
         self.builder.text(text);
         self.written = true;
-        Ok(())
+        self.divide()
     }
 
     pub fn text(&mut self, text: &str) -> Result<()> {
@@ -404,7 +517,8 @@ impl Tree {
         self.atomic = false;
         self.flush()?;
         self.open.pop();
-        self.builder.end_element()
+        self.builder.end_element()?;
+        self.divide()
     }
 
     /// Completes the start tag: every name has a namespace node, and the
@@ -510,7 +624,7 @@ impl Tree {
                 };
             }
         }
-        self.open.push(Open { scope, passes, nested, strip: start.strip, node: element });
+        self.open.push(Open { scope, passes, nested, strip: start.strip, node: element, written: false });
         Ok(())
     }
 

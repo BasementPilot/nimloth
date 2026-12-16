@@ -10,6 +10,7 @@ mod merge;
 mod number;
 pub(crate) mod pattern;
 mod rules;
+pub(crate) mod stream;
 pub(crate) mod tree;
 pub(crate) mod validate;
 
@@ -28,8 +29,7 @@ use pegnix_xpath::{Focus, Host, ProgramContext};
 use crate::home::HomeCell;
 use crate::ir::*;
 use crate::loader::is_limit;
-use crate::output::OutputChange;
-use crate::output::ResultTree;
+use crate::output::{Destination, OutputChange, ResultTree};
 use exec::Flow;
 use tree::Out;
 
@@ -197,6 +197,14 @@ pub(crate) struct Runtime {
     pub read: RefCell<std::collections::HashSet<String>>,
     /// Documents without some of their whitespace, by package.
     pub prepared_documents: RefCell<HashMap<(usize, u64, u32), Node>>,
+    /// The documents that are being read, the innermost last.
+    streams: RefCell<Vec<Rc<stream::Stream>>>,
+    /// Where results are written.
+    pub destination: Option<Destination>,
+    /// How many `xsl:try` are being executed.
+    pub attempts: Cell<usize>,
+    /// How many there were.
+    pub streamed: Cell<usize>,
     /// For functions that leave the transformation.
     pub home: HomeCell,
 }
@@ -225,6 +233,10 @@ impl Host for Runtime {
         }
     }
 
+    fn watch(self: Rc<Self>, node: &Node, left: bool) -> Result<()> {
+        self.watched(node, left)
+    }
+
     fn prepare_document(&self, document: Node) -> Result<Node> {
         if let Some(uri) = document.document_uri() {
             self.read.borrow_mut().insert(uri.to_owned());
@@ -248,6 +260,7 @@ pub(crate) struct Setup {
     pub build_trees: Option<bool>,
     /// The version of HTML if the stylesheet does not say it.
     pub html_version: Option<String>,
+    pub destination: Option<Destination>,
     pub output_change: Option<OutputChange>,
     pub transformer: Arc<crate::function::TransformFunction>,
 }
@@ -283,6 +296,10 @@ impl Runtime {
             read: RefCell::default(),
             prepared_documents: RefCell::default(),
             siblings: RefCell::default(),
+            streams: RefCell::default(),
+            streamed: Cell::default(),
+            destination: setup.destination,
+            attempts: Cell::default(),
             home: HomeCell::new(),
         })
     }
@@ -304,8 +321,24 @@ impl Runtime {
     }
 
     /// Evaluates an expression where `fn:current` is `initial`.
-    #[inline(never)]
     pub fn eval_for(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
+        if self.xpath.documents.is_streaming() {
+            return self.eval_streaming(xp, cx, frame, initial);
+        }
+        self.eval_hosted(xp, cx, frame, initial)
+    }
+
+    /// The same while a document is read, whose errors count more.
+    #[inline(never)]
+    fn eval_streaming(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
+        let result = self.eval_hosted(xp, cx, frame, initial);
+        self.settle()?;
+        result
+    }
+
+    /// The frame of this function is a part of every nested call.
+    #[inline(never)]
+    fn eval_hosted(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
         let (expression, variables, package) = match xp {
             Xp::Failure(error) => return Err(error.clone()),
             Xp::Expression(expression, variables, package) => (expression, variables, *package),
@@ -316,17 +349,22 @@ impl Runtime {
         let host: Rc<dyn Host> = Rc::clone(self) as Rc<dyn Host>;
         let previous = self.current.replace(Rc::clone(&cx.dynamic));
         let package = self.package.replace(package);
-        let result =
-            expression.evaluate_hosted(&self.xpath, &host, cx.focus.as_ref(), initial, &|index| match variables
-                .get(index)
-            {
-                Some(VarRef::Local(slot)) => Ok(frame.get(*slot).cloned().unwrap_or_default()),
-                Some(VarRef::Global(symbol)) => self.global(*symbol),
-                None => Ok(Sequence::empty()),
-            });
+        let result = expression.evaluate_hosted(&self.xpath, &host, cx.focus.as_ref(), initial, &|index| {
+            self.variable(variables, index, frame)
+        });
         self.current.replace(previous);
         self.package.set(package);
         result
+    }
+
+    /// The value of a variable of an expression.
+    #[inline(never)]
+    fn variable(self: &Rc<Self>, variables: &[VarRef], index: usize, frame: &Frame) -> Result<Sequence> {
+        match variables.get(index) {
+            Some(VarRef::Local(slot)) => Ok(frame.get(*slot).cloned().unwrap_or_default()),
+            Some(VarRef::Global(symbol)) => self.global(*symbol),
+            None => Ok(Sequence::empty()),
+        }
     }
 
     /// The effective boolean value of an expression.
