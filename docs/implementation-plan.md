@@ -5,8 +5,8 @@ Actionable next steps, in order. Update as work lands.
 ## Next task (start here)
 
 Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
-decision of the maintainer. Groups A to K are done, except for
-sending the reports of J3. What is left is L4.
+decision of the maintainer. Groups A to L are done, except for
+sending the reports of J3 and for L6.
 
 ## Plan for the known limitations
 
@@ -101,7 +101,7 @@ take no stack), I6 (case mappings of Unicode 18.0) and I7 (XInclude 1.1, ADR 002
   Two were choices of the host that now exist or that the runner did not use. The others
   stay, some with a more exact reason.
 - J2, done: `SchemaBuilder::allow_undeclared` for the 195 schemas of XSD 1.0.
-- J3: the drafts of reports to the W3C are in [suite-reports.md](suite-reports.md). Sending
+- J3: the reports to the W3C are written, see [suite-reports.md](suite-reports.md). Sending
   them needs the approval of the maintainer, as it is public.
 
 ### K. Beyond the suites

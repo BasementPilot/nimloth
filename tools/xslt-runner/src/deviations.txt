@@ -35,7 +35,7 @@ date-094f
 date-095e
 date-095f
 
-= F&O 3.1 §9.8.4.4: the names of the halves of a day are implementation-defined.
+= F&O 3.1 §9.8.4.7: the output for the halves of a day is implementation-defined. Here the names are padded to the minimum width, by the rules for names in §9.8.4.3.
 date-064
 
 = The rules of Unicode CLDR for German ordinal numbers write the whole number as one word.
