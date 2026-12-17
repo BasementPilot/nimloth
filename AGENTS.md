@@ -148,7 +148,8 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   `identity/checker.rs`; reading `crates/pegnix-xml/src/feed.rs`
   and `src/parser/pull.rs`; paths `crates/pegnix-xpath/src/eval/reading.rs`; instructions and accumulators
   `crates/pegnix-xslt/src/run/stream.rs`; writing in parts `TreeSink` in `node/construct.rs`, `PartWriter` in
-  `crates/pegnix-xml/src/output.rs`. Content can be read once: evaluate what looks at nodes twice with `Documents::branches` or
+  `crates/pegnix-xml/src/output.rs`, with indentation in `output/layout.rs` and sequences and JSON in `output/items.rs`
+  (values in parts: `crates/pegnix-xpath/src/eval/parts.rs`, `ItemFlow` in `crates/pegnix-xslt/src/output.rs`). Content can be read once: evaluate what looks at nodes twice with `Documents::branches` or
   `without_reading`
 - Maps: `crates/pegnix-xdm/src/map.rs` (ADR 0024); arrays: `src/array.rs` (ADR 0028); construction of trees for XSLT and
   XQuery: `crates/pegnix-xdm/src/node/construct.rs`

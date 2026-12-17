@@ -9,11 +9,13 @@ use std::sync::Arc;
 use pegnix_functions::{complete_output, output_normalization, read_output_parameters};
 use pegnix_xdm::chars::{is_public_id_char, is_xml_whitespace, trim_xml_whitespace};
 use pegnix_xdm::node::construct::{TreePart, TreeSink};
-use pegnix_xdm::{Error, Item, Node, NodeKind, PegnixCode, QName, Result, Sequence, WorkBudget, uri};
-use pegnix_xml::{Method, OutputParams, PartWriter, serialize_sequence, serialize_to_bytes};
+use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, PegnixCode, QName, Result, Sequence, WorkBudget, uri};
+use pegnix_xml::{ItemWriter, Method, OutputParams, PartWriter, serialize_sequence, serialize_to_bytes};
+use pegnix_xpath::PartSink;
 
 use crate::ir::{OutputDefinition, Package, ResultDocument as Instruction, Validation};
-use crate::run::tree::Out;
+use crate::run::exec::{duplicate_key, not_a_map};
+use crate::run::tree::{Out, Tree, XSLT_RESULT};
 use crate::run::{Cx, Frame, Runtime};
 use crate::syntax::boolean;
 use crate::tree::expand;
@@ -58,17 +60,15 @@ fn not_written(uri: Option<&str>, error: &io::Error) -> Error {
     Error::pegnix(PegnixCode::Resource, format!("cannot write '{name}': {error}"))
 }
 
-/// Writes a result in parts.
-struct Sink {
+/// Where a result goes, opened when there is something to write.
+struct Place {
     rt: Rc<Runtime>,
     destination: Destination,
     uri: Option<String>,
-    format: Format,
-    writer: Option<PartWriter>,
     out: Option<Box<dyn Write>>,
 }
 
-impl Sink {
+impl Place {
     fn put(&mut self, bytes: &[u8]) -> Result<()> {
         if self.out.is_none() {
             self.rt.check_unread(self.uri.as_deref())?;
@@ -78,6 +78,201 @@ impl Sink {
             Some(out) => out.write_all(bytes).map_err(|e| not_written(self.uri.as_deref(), &e)),
             None => Ok(()),
         }
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        match &mut self.out {
+            Some(out) => out.flush().map_err(|e| not_written(self.uri.as_deref(), &e)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Writes a tree in parts.
+struct Sink {
+    place: Place,
+    format: Format,
+    writer: Option<PartWriter>,
+}
+
+/// What becomes of the items of a result.
+enum Items {
+    /// The method is not known before the first element.
+    Waiting(Vec<Item>, Box<Format>),
+    Written(Place, Box<ItemWriter>),
+    /// They become a tree, with a separator between them.
+    Tree(Box<Tree>, String),
+}
+
+/// A result that is a sequence, or is made of one, and is written while it is
+/// constructed.
+pub(crate) struct ItemFlow {
+    rt: Rc<Runtime>,
+    items: Items,
+    /// How many parts came since something was written.
+    parts: usize,
+    size: usize,
+    empty: bool,
+    /// Where the items will go once the method is known.
+    place: Option<Place>,
+}
+
+/// How many bytes count as one node for the size of parts.
+const BYTES_PER_NODE: usize = 64;
+
+impl ItemFlow {
+    pub fn is_empty(&self) -> bool {
+        self.empty
+    }
+
+    /// Whether the parts of a map or an array can come one by one, as the next
+    /// item.
+    pub fn takes_parts(&self) -> bool {
+        matches!(&self.items, Items::Written(_, writer) if writer.takes_parts())
+    }
+
+    /// Whether the entries of a map are expected.
+    pub fn in_map(&self) -> bool {
+        matches!(&self.items, Items::Written(_, writer) if writer.in_map())
+    }
+
+    /// The next item; for an open map, a map with entries for it.
+    pub fn item(&mut self, item: &Item) -> Result<()> {
+        self.empty = false;
+        if self.in_map() {
+            return self.entries(item);
+        }
+        let budget = self.rt.budget();
+        match &mut self.items {
+            Items::Waiting(items, format) => {
+                items.push(item.clone());
+                self.rt.xpath.limits.check_sequence_length(items.len())?;
+                // Errors are raised when the result is serialized as a whole.
+                // It is in memory then.
+                if self.place.is_none() {
+                    return Ok(());
+                }
+                let Some(method) = method_of(std::slice::from_ref(item), format.old) else { return Ok(()) };
+                let writer = ItemWriter::new(format.complete_with(method));
+                let (Some(place), Ok(writer)) = (self.place.take(), writer) else { return Ok(()) };
+                let items = std::mem::take(items);
+                self.items = Items::Written(place, Box::new(writer));
+                items.iter().try_for_each(|item| self.item(item))
+            }
+            Items::Written(_, writer) => {
+                writer.item(item, budget)?;
+                self.step()
+            }
+            Items::Tree(tree, separator) => {
+                let mut open = vec![item.clone()];
+                while let Some(item) = open.pop() {
+                    budget.spend(1)?;
+                    if let Item::Array(array) = &item {
+                        open.extend(array.members().iter().rev().flat_map(|m| m.iter().rev().cloned()));
+                        continue;
+                    }
+                    if std::mem::replace(&mut self.parts, 1) > 0 {
+                        tree.text(separator)?;
+                    }
+                    tree.item(&item, budget)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn entries(&mut self, item: &Item) -> Result<()> {
+        let Item::Map(map) = item else { return Err(not_a_map(item)) };
+        for (key, value) in map.entries() {
+            self.start_entry(key)?;
+            value.iter().try_for_each(|item| self.item(item))?;
+            self.end()?;
+        }
+        Ok(())
+    }
+
+    /// Starts an entry of the map that is open.
+    pub fn start_entry(&mut self, key: &AtomicValue) -> Result<()> {
+        if PartSink::key(self, key)? { Ok(()) } else { Err(duplicate_key(key)) }
+    }
+
+    fn writer(&mut self) -> Result<&mut ItemWriter> {
+        self.empty = false;
+        match &mut self.items {
+            Items::Written(_, writer) => Ok(writer),
+            _ => Err(Error::pegnix(PegnixCode::InvalidArgument, "the result does not come in parts of items")),
+        }
+    }
+
+    /// Writes what is there, if that is enough.
+    fn step(&mut self) -> Result<()> {
+        self.rt.budget().spend(1)?;
+        self.parts += 1;
+        if let Items::Written(place, writer) = &mut self.items {
+            if self.parts + writer.waiting() / BYTES_PER_NODE >= self.size {
+                self.parts = 0;
+                place.put(&writer.take()?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The value, and whether it was written and is empty for that reason.
+    pub fn finish(self) -> Result<(Sequence, bool)> {
+        match self.items {
+            Items::Waiting(items, _) => Ok((Sequence::from_vec(items), false)),
+            Items::Written(..) if self.empty => Ok((Sequence::empty(), false)),
+            Items::Written(mut place, writer) => {
+                place.put(&writer.finish()?)?;
+                place.finish()?;
+                Ok((Sequence::empty(), true))
+            }
+            Items::Tree(tree, _) => finished(*tree),
+        }
+    }
+}
+
+/// The document of a tree, and whether its content was written.
+fn finished(mut tree: Tree) -> Result<(Sequence, bool)> {
+    let root = tree.complete()?;
+    Ok((Sequence::one(Item::Node(root)), tree.is_written()))
+}
+
+impl PartSink for ItemFlow {
+    fn takes_parts(&self) -> bool {
+        self.takes_parts()
+    }
+
+    fn item(&mut self, item: Item) -> Result<()> {
+        self.rt.settle()?;
+        self.item(&item)
+    }
+
+    fn start_map(&mut self) -> Result<()> {
+        self.writer()?.start_map()?;
+        self.step()
+    }
+
+    fn key(&mut self, key: &AtomicValue) -> Result<bool> {
+        let is_new = self.writer()?.key(key)?;
+        self.step()?;
+        Ok(is_new)
+    }
+
+    fn start_array(&mut self, sequences: bool) -> Result<()> {
+        self.writer()?.start_array(sequences)?;
+        self.step()
+    }
+
+    fn member(&mut self) -> Result<()> {
+        self.writer()?.member()?;
+        self.step()
+    }
+
+    fn end(&mut self) -> Result<()> {
+        self.writer()?.end()?;
+        self.step()
     }
 }
 
@@ -103,18 +298,14 @@ impl TreeSink for Sink {
 
     fn write(&mut self, part: &TreePart) -> Result<()> {
         let Some(writer) = &mut self.writer else { return Ok(()) };
-        let bytes = writer.write(part, self.rt.budget())?;
-        self.put(&bytes)
+        let bytes = writer.write(part, self.place.rt.budget())?;
+        self.place.put(&bytes)
     }
 
     fn finish(&mut self) -> Result<()> {
         let Some(writer) = self.writer.take() else { return Ok(()) };
-        let bytes = writer.finish()?;
-        self.put(&bytes)?;
-        match &mut self.out {
-            Some(out) => out.flush().map_err(|e| not_written(self.uri.as_deref(), &e)),
-            None => Ok(()),
-        }
+        self.place.put(&writer.finish()?)?;
+        self.place.finish()
     }
 }
 
@@ -224,22 +415,24 @@ impl Default for OutputChange {
 /// first element is `html`.
 /// For stylesheets of XSLT 1.0, XHTML is no method of its own.
 fn default_method(value: &Sequence, old: bool) -> Method {
-    let nodes: Vec<Node> = value
-        .iter()
-        .filter_map(Item::as_node)
-        .flat_map(|n| if n.kind() == NodeKind::Document { n.children().collect() } else { vec![n.clone()] })
-        .collect();
-    for node in nodes {
-        match node.kind() {
-            NodeKind::Text if !node.string_value().chars().all(is_xml_whitespace) => return Method::Xml,
-            NodeKind::Element => {
-                let Some(name) = node.name() else { return Method::Xml };
-                return method_for(name, old);
+    method_of(value.as_slice(), old).unwrap_or(Method::Xml)
+}
+
+/// The same, or `None` if it depends on what follows.
+fn method_of(items: &[Item], old: bool) -> Option<Method> {
+    for item in items.iter().filter_map(Item::as_node) {
+        let is_document = item.kind() == NodeKind::Document;
+        for node in
+            std::iter::once(item.clone()).filter(|_| !is_document).chain(item.children().filter(|_| is_document))
+        {
+            match node.kind() {
+                NodeKind::Text if !node.string_value().chars().all(is_xml_whitespace) => return Some(Method::Xml),
+                NodeKind::Element => return Some(node.name().map_or(Method::Xml, |name| method_for(name, old))),
+                _ => {}
             }
-            _ => {}
         }
     }
-    Method::Xml
+    None
 }
 
 /// The method for a result whose first element has this name.
@@ -274,11 +467,22 @@ impl Format {
     }
 
     /// The content of a result: sequence normalization (Serialization 3.1
-    /// §2) if it becomes a tree.
-    pub fn finish(&self, out: Out, builds_tree: bool, uri: Option<&str>, budget: &WorkBudget) -> Result<Sequence> {
+    /// §2) if it becomes a tree. Also returns whether it was already written.
+    pub fn finish(
+        &self,
+        out: Out,
+        builds_tree: bool,
+        uri: Option<&str>,
+        budget: &WorkBudget,
+    ) -> Result<(Sequence, bool)> {
+        let out = match out {
+            Out::Tree(tree) => return finished(*tree),
+            Out::Parts(flow) => return flow.finish(),
+            items @ Out::Items(_) => items,
+        };
         let separator = match &self.params.item_separator {
             Some(separator) if builds_tree => separator,
-            _ => return out.finish(),
+            _ => return Ok((out.finish()?, false)),
         };
         let mut tree = Out::result(uri);
         let mut open: Vec<Item> = out.finish()?.iter().rev().cloned().collect();
@@ -295,7 +499,7 @@ impl Format {
             first = false;
             tree.item(&item, budget)?;
         }
-        tree.finish()
+        Ok((tree.finish()?, false))
     }
 
     fn change(&mut self, change: &OutputChange) {
@@ -548,18 +752,39 @@ impl Runtime {
 
     /// Lets a result be written while it is constructed, if the caller wants
     /// that and it is possible.
-    pub(crate) fn write_in_parts(self: &Rc<Self>, out: &mut Out, uri: Option<&str>, format: &Format) {
-        if let (Out::Tree(tree), Some(destination)) = (out, &self.destination) {
-            let sink = Sink {
-                rt: Rc::clone(self),
-                destination: destination.clone(),
-                uri: uri.map(str::to_owned),
-                format: format.clone(),
-                writer: None,
-                out: None,
-            };
-            tree.write_to(Box::new(sink), destination.size);
+    pub(crate) fn write_in_parts(
+        self: &Rc<Self>,
+        out: &mut Out,
+        builds_tree: bool,
+        uri: Option<&str>,
+        format: &Format,
+    ) {
+        let Some(destination) = &self.destination else { return };
+        let place =
+            || Place { rt: Rc::clone(self), destination: destination.clone(), uri: uri.map(str::to_owned), out: None };
+        let size = destination.size;
+        let sink = || Box::new(Sink { place: place(), format: format.clone(), writer: None });
+        if let Out::Tree(tree) = out {
+            tree.write_to(sink(), size);
+            return;
         }
+        // Errors are raised when the result is serialized as a whole.
+        if format.check().is_err() {
+            return;
+        }
+        let (items, place) = match (&format.params.item_separator, format.method) {
+            (Some(separator), _) if builds_tree => {
+                let mut tree = Tree::new(uri, true, &XSLT_RESULT);
+                tree.write_to(sink(), size);
+                (Items::Tree(Box::new(tree), separator.clone()), None)
+            }
+            (_, None) => (Items::Waiting(Vec::new(), Box::new(format.clone())), Some(place())),
+            (_, Some(method)) => match ItemWriter::new(format.complete_with(method)) {
+                Ok(writer) => (Items::Written(place(), Box::new(writer)), None),
+                Err(_) => return,
+            },
+        };
+        *out = Out::Parts(Box::new(ItemFlow { rt: Rc::clone(self), items, parts: 0, size, empty: true, place }));
     }
 
     /// `xsl:result-document` (§25.1)
@@ -602,11 +827,10 @@ impl Runtime {
         // What was written cannot be undone by xsl:try, and validation needs all
         // of it.
         if self.attempts.get() == 0 && matches!(i.validate.how, Validation::Strip | Validation::Preserve) {
-            self.write_in_parts(&mut own, uri.as_deref(), &format);
+            self.write_in_parts(&mut own, builds_tree, uri.as_deref(), &format);
         }
         self.exec(&i.body, &cx, frame, &mut own)?;
-        let written = matches!(&own, Out::Tree(tree) if tree.is_written());
-        let mut value = format.finish(own, builds_tree, uri.as_deref(), self.budget())?;
+        let (mut value, written) = format.finish(own, builds_tree, uri.as_deref(), self.budget())?;
         if let ([Item::Node(node)], true) = (value.as_slice(), builds_tree) {
             value = Sequence::one(Item::Node(self.validate(node, &i.validate)?));
         }

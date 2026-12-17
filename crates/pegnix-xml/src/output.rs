@@ -9,6 +9,12 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+mod items;
+mod layout;
+
+pub use items::ItemWriter;
+
+use layout::{Element, Event, Layout, Output};
 use pegnix_xdm::chars::{is_public_id_char, is_xml_char, is_xml11_restricted_char};
 use pegnix_xdm::node::construct::TreePart;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, WorkBudget, namespaces};
@@ -413,9 +419,24 @@ fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<
     write_markup(items, Writer::new(params), budget)
 }
 
-fn write_markup(items: &[Item], mut writer: Writer<'_>, budget: &WorkBudget) -> Result<String> {
+fn write_markup(items: &[Item], writer: Writer<'_>, budget: &WorkBudget) -> Result<String> {
     let params = writer.params.clone();
-    // Flatten arrays.
+    let mut out = String::new();
+    params.check_markup()?;
+    if is_entity_wanted(&params) && !is_document_entity(&flattened(items, &params, budget)?) {
+        return Err(not_an_entity());
+    }
+    declaration(&params, &mut out);
+    let mut markup = ItemMarkup::new(writer);
+    for item in items {
+        markup.item(item, budget, &mut out)?;
+    }
+    markup.writer.flush(&mut out)?;
+    Ok(out)
+}
+
+/// The items without arrays, whose members take their places.
+fn flattened(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<Vec<Item>> {
     let mut flat: Vec<Item> = Vec::new();
     let mut work: Vec<Item> = items.iter().rev().cloned().collect();
     while let Some(item) = work.pop() {
@@ -428,49 +449,85 @@ fn write_markup(items: &[Item], mut writer: Writer<'_>, budget: &WorkBudget) -> 
             return Err(Error::dynamic_limit("too many items to serialize"));
         }
     }
-    let mut out = String::new();
-    params.check_markup()?;
-    if matches!(params.method, Method::Xml | Method::Xhtml)
-        && (params.doctype_system.is_some() || params.standalone.is_some())
-        && !is_document_entity(&flat)
-    {
-        return Err(Error::new(
-            "SEPM0004",
-            "doctype-system and standalone require a document with a single element and no text",
-        ));
+    Ok(flat)
+}
+
+/// Writes the items of a sequence as markup or text.
+struct ItemMarkup<'a> {
+    writer: Writer<'a>,
+    any: bool,
+    previous_atomic: bool,
+}
+
+impl<'a> ItemMarkup<'a> {
+    fn new(writer: Writer<'a>) -> Self {
+        Self { writer, any: false, previous_atomic: false }
     }
-    declaration(&params, &mut out);
-    let mut previous_atomic = false;
-    for (i, item) in flat.iter().enumerate() {
-        check_length(&out, &params)?;
-        if i > 0 {
-            if let Some(sep) = &params.item_separator {
-                writer.text(sep, &mut out)?;
+
+    fn item(&mut self, item: &Item, budget: &WorkBudget, out: &mut String) -> Result<()> {
+        if !matches!(item, Item::Array(_)) {
+            budget.spend(1)?;
+            return self.single(item, budget, out);
+        }
+        for item in flattened(std::slice::from_ref(item), &self.writer.params, budget)? {
+            self.single(&item, budget, out)?;
+        }
+        Ok(())
+    }
+
+    /// Writes an item that is not an array.
+    fn single(&mut self, item: &Item, budget: &WorkBudget, out: &mut String) -> Result<()> {
+        let writer = &mut self.writer;
+        check_length(out, &writer.params)?;
+        let separator = writer.params.item_separator.clone();
+        if std::mem::replace(&mut self.any, true) {
+            if let Some(separator) = &separator {
+                writer.text(separator, out)?;
             }
         }
         match item {
             Item::Atomic(a) => {
-                if previous_atomic && params.item_separator.is_none() {
-                    writer.text(" ", &mut out)?;
+                if writer.top.elements.is_some() {
+                    return Err(not_an_entity());
                 }
-                writer.text(&a.string_value(), &mut out)?;
-                previous_atomic = true;
+                if self.previous_atomic && separator.is_none() {
+                    writer.text(" ", out)?;
+                }
+                writer.text(&a.string_value(), out)?;
+                self.previous_atomic = true;
+                Ok(())
             }
             Item::Node(n) => {
-                previous_atomic = false;
+                self.previous_atomic = false;
                 match n.kind() {
-                    NodeKind::Attribute => return Err(not_serializable("an attribute node")),
-                    NodeKind::Namespace => return Err(not_serializable("a namespace node")),
-                    _ => writer.node(n, budget, &mut out)?,
+                    NodeKind::Attribute => Err(not_serializable("an attribute node")),
+                    NodeKind::Namespace => Err(not_serializable("a namespace node")),
+                    _ => writer.item(n, budget, out),
                 }
             }
-            Item::Map(_) => return Err(not_serializable("a map")),
-            Item::Function(_) => return Err(not_serializable("a function item")),
-            Item::Array(_) => {}
+            Item::Map(_) => Err(not_serializable("a map")),
+            Item::Function(_) => Err(not_serializable("a function item")),
+            Item::Array(_) => Ok(()),
         }
     }
-    writer.flush(&mut out)?;
-    Ok(out)
+}
+
+/// Whether the result must be a document with one element and no text at the
+/// top.
+fn is_entity_wanted(params: &OutputParams) -> bool {
+    matches!(params.method, Method::Xml | Method::Xhtml)
+        && (params.doctype_system.is_some() || params.standalone.is_some())
+}
+
+/// Encodes a part of a result. `first` is whether none came before.
+fn encode_part(params: &OutputParams, text: &str, first: &mut bool) -> Result<Vec<u8>> {
+    let mut bytes = params.encode(text)?;
+    if !std::mem::replace(first, false) {
+        // There is only one byte order mark.
+        let mark = params.encode("")?.len();
+        bytes.drain(..mark);
+    }
+    Ok(bytes)
 }
 
 /// Writes the XML declaration, if there is to be one.
@@ -494,6 +551,10 @@ fn declaration(params: &OutputParams, out: &mut String) {
 /// Writes a document that comes in parts, as [`serialize_to_bytes`] would as a
 /// whole.
 pub struct PartWriter {
+    /// The parameters of the result.
+    params: OutputParams,
+    /// Writes markup or text. For `json` that becomes a string, and its
+    /// parameters are others.
     writer: Writer<'static>,
     /// Whether nothing was written yet.
     first: bool,
@@ -501,35 +562,40 @@ pub struct PartWriter {
 
 impl fmt::Debug for PartWriter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PartWriter").field("params", &self.writer.params).finish_non_exhaustive()
+        f.debug_struct("PartWriter").field("params", &self.params).finish_non_exhaustive()
     }
 }
 
 impl PartWriter {
-    /// `None` if these parameters need the document as a whole. That is so for
-    /// all methods but `xml` and `text`, for indentation, and for document type
-    /// declarations.
+    /// `None` if these parameters need the document as a whole: for `json` with
+    /// a normalization form.
     ///
     /// # Errors
     ///
     /// The errors of parameters that [`serialize_to_bytes`] raises.
     pub fn new(params: OutputParams) -> Result<Option<Self>> {
-        let divisible = match params.method {
-            Method::Text => true,
-            Method::Xml => !params.indent && params.doctype_system.is_none() && params.standalone.is_none(),
-            _ => false,
-        };
-        if !divisible || params.item_separator.is_some() {
-            return Ok(None);
-        }
         params.max_char()?;
-        params.check_markup()?;
-        Ok(Some(Self { writer: Writer::of(Cow::Owned(params)), first: true }))
+        let markup = match params.method {
+            // The string is normalized when it is complete.
+            Method::Json if params.normalization.is_some() => return Ok(None),
+            Method::Json => json_node_params(&params),
+            Method::Adaptive => adaptive_node_params(&params),
+            _ => params.clone(),
+        };
+        markup.check_markup()?;
+        let elements = is_entity_wanted(&markup).then_some(0);
+        let mut writer = Writer::of(Cow::Owned(markup));
+        writer.lenient = params.method == Method::Adaptive;
+        writer.top.elements = elements;
+        Ok(Some(Self { params, writer, first: true }))
     }
 
     /// Whether a text node can be in several parts.
     pub fn divides_text(&self) -> bool {
-        self.writer.cdata.is_empty() || self.writer.params.method == Method::Text
+        let params = &self.writer.params;
+        // Only text that is escaped is normalized together with what follows.
+        let normalizes_raw = params.method == Method::Html && params.normalization.is_some();
+        params.method == Method::Text || self.writer.cdata.is_empty() && !normalizes_raw
     }
 
     /// The bytes for the next part.
@@ -543,7 +609,7 @@ impl PartWriter {
             declaration(&self.writer.params, &mut out);
         }
         self.writer.part(part, budget, &mut out)?;
-        self.encode(&out)
+        self.encode(out, false)
     }
 
     /// The bytes that are still left after the last part.
@@ -554,24 +620,46 @@ impl PartWriter {
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let mut out = String::new();
         self.writer.flush(&mut out)?;
-        self.encode(&out)
+        if self.writer.top.elements == Some(0) {
+            return Err(not_an_entity());
+        }
+        self.encode(out, true)
     }
 
-    fn encode(&mut self, text: &str) -> Result<Vec<u8>> {
-        let mut bytes = self.writer.params.encode(text)?;
-        if !std::mem::replace(&mut self.first, false) {
-            // There is only one byte order mark.
-            let mark = self.writer.params.encode("")?.len();
-            bytes.drain(..mark);
+    fn encode(&mut self, mut text: String, last: bool) -> Result<Vec<u8>> {
+        if self.params.method == Method::Json {
+            let mut json = String::from(if self.first { "\"" } else { "" });
+            json_characters(&text, &self.params, &mut json)?;
+            if last {
+                json.push('"');
+            }
+            text = json;
         }
-        Ok(bytes)
+        encode_part(&self.params, &text, &mut self.first)
+    }
+}
+
+/// The parameters for a node in a map or array of the adaptive method.
+fn adaptive_node_params(params: &OutputParams) -> OutputParams {
+    OutputParams { method: Method::Xml, item_separator: None, ..params.clone() }
+}
+
+/// The parameters for a node in JSON. Only the method is passed on; others keep
+/// their defaults (§9.1.15).
+fn json_node_params(params: &OutputParams) -> OutputParams {
+    OutputParams {
+        method: params.json_node_output_method,
+        max_length: params.max_length,
+        normalize_nfc: params.normalize_nfc,
+        default_html_version: params.default_html_version.clone(),
+        ..OutputParams::default()
     }
 }
 
 /// A node as the adaptive method writes it (§10), with all parameters that it
 /// passes on.
 pub(crate) fn node_markup(node: &Node, params: &OutputParams, budget: &WorkBudget) -> Result<String> {
-    let params = OutputParams { method: Method::Xml, item_separator: None, ..params.clone() };
+    let params = adaptive_node_params(params);
     let writer = Writer { lenient: true, ..Writer::new(&params) };
     match node.kind() {
         NodeKind::Attribute => {
@@ -604,6 +692,10 @@ fn is_document_entity(items: &[Item]) -> bool {
         }
     }
     elements == 1
+}
+
+fn not_an_entity() -> Error {
+    Error::new("SEPM0004", "doctype-system and standalone require a document with a single element and no text")
 }
 
 /// The boolean attributes of HTML 4.01 and HTML5, which are minimized when
@@ -706,12 +798,41 @@ const HTML_VOID: [&str; 11] = ["area", "base", "br", "col", "embed", "hr", "img"
 const HTML_4_VOID: [&str; 3] = ["basefont", "frame", "isindex"];
 const HTML_5_VOID: [&str; 4] = ["keygen", "source", "track", "wbr"];
 
-enum Step {
-    /// A node, its depth and whether whitespace is significant around it
-    /// (`xml:space="preserve"` or `suppress-indentation` on an ancestor).
-    Visit(Node, usize, bool),
-    Close(String, usize, bool),
-    Newline(usize),
+/// An open element whose start tag was written.
+struct Written {
+    name: String,
+    /// Whether its start tag ended, because it has content.
+    has_content: bool,
+    /// What an element without content has instead of an end tag.
+    empty: Empty,
+    indented: bool,
+    /// Whether it has children other than text.
+    has_nodes: bool,
+    /// Whether the content of `script` or `style` is not escaped (§7.2).
+    raw: bool,
+}
+
+/// How elements without content end.
+#[derive(Clone, Copy)]
+enum Empty {
+    /// `/>`
+    Closed,
+    /// `>` or ` />` for elements of HTML that never have content.
+    Void,
+    EndTag,
+}
+
+/// What came before at the top of a document.
+#[derive(Default)]
+struct Top {
+    /// Whether the children of a document node are written, and not a node of its
+    /// own.
+    document: bool,
+    any: bool,
+    /// Whether there was text other than white space.
+    text: bool,
+    /// How many elements there were, if it must be exactly one, without text.
+    elements: Option<usize>,
 }
 
 struct Writer<'a> {
@@ -721,9 +842,14 @@ struct Writer<'a> {
     /// are written with references, although these mean nothing there.
     lenient: bool,
     doctype_written: bool,
-    /// The depth of the open `script` or `style` element of HTML: nothing in
-    /// it is escaped (§7.2).
-    raw_from: Option<usize>,
+    open: Vec<Written>,
+    top: Top,
+    /// Decides about indentation, if there is any.
+    layout: Option<Box<Layout>>,
+    /// The innermost elements while there is none.
+    surroundings: Vec<Element>,
+    /// How many open elements are left out.
+    skipped: usize,
     cdata: HashSet<(Option<String>, String)>,
     suppress: HashSet<(Option<String>, String)>,
     /// The namespaces that prefixes were bound to on the open elements, and
@@ -769,7 +895,12 @@ impl<'a> Writer<'a> {
             max_char: params.max_char().unwrap_or(0x10FFFF),
             lenient: false,
             doctype_written: false,
-            raw_from: None,
+            open: Vec::new(),
+            top: Top::default(),
+            layout: (params.indent && params.method != Method::Text)
+                .then(|| Box::new(Layout::new(matches!(params.method, Method::Html | Method::Xhtml)))),
+            surroundings: Vec::new(),
+            skipped: 0,
             cdata: params.cdata_section_elements.iter().map(key).collect(),
             suppress: params.suppress_indentation.iter().map(key).collect(),
             bindings: HashMap::new(),
@@ -1096,6 +1227,7 @@ impl<'a> Writer<'a> {
         let html5 = self.html_like()
             && self.params.is_html5()
             && self.is_html_element(node)
+            && !self.top.text
             && node
                 .axis(pegnix_xdm::node::Axis::PrecedingSibling)
                 .all(|n| n.kind() != NodeKind::Text || n.string_value().trim().is_empty());
@@ -1134,73 +1266,67 @@ impl<'a> Writer<'a> {
             })
     }
 
-    /// Whether an element's children may be indented: no non-whitespace
-    /// text, and not listed in suppress-indentation.
-    fn indentable(&self, node: &Node, children: &[Node]) -> bool {
-        if !self.params.indent || self.suppresses_indentation(node) {
-            return false;
+    /// What matters about an element that starts.
+    fn element(&self, node: &Node, around: Option<Element>) -> Element {
+        let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
+        let html = self.is_html_element(node);
+        // Before HTML 5, elements of XHTML are unknown ones for the html method
+        // (§7.1), but the rule for the head speaks of every `head` (§7.4.13).
+        let foreign = !html && self.params.method == Method::Html && node.name().is_some_and(is_xhtml);
+        let formatted = matches!(local.as_str(), "pre" | "script" | "style" | "title" | "textarea");
+        let space = node.attribute(Some(namespaces::XML), "space").map(|a| a.string_value());
+        let preserve = match space.as_deref() {
+            Some("preserve") => true,
+            Some("default") => false,
+            _ => around.is_some_and(|a| a.preserve),
+        };
+        Element {
+            meta: self.params.include_content_type && (html || foreign) && local == "head",
+            indentable: !(self.html_like() && formatted),
+            preserve: preserve || self.suppresses_indentation(node),
+            inline: self.html_like() && HTML_INLINE.contains(&local.as_str()),
         }
-        if self.html_like() {
-            let inline = |n: &Node| match n.kind() {
-                NodeKind::Element => {
-                    n.name().is_some_and(|q| HTML_INLINE.contains(&q.local_name().to_ascii_lowercase().as_str()))
-                }
-                kind => kind == NodeKind::ProcessingInstruction,
-            };
-            let formatted = node.name().is_some_and(|n| {
-                matches!(
-                    n.local_name().to_ascii_lowercase().as_str(),
-                    "pre" | "script" | "style" | "title" | "textarea"
-                )
-            });
-            if formatted || children.iter().any(inline) {
-                return false;
-            }
-        }
-        children.iter().all(|c| c.kind() != NodeKind::Text || c.string_value().trim().is_empty())
     }
 
-    /// Writes a part of a document for the methods `xml` and `text`, without
-    /// indentation.
+    /// Whether nothing is escaped in the innermost element.
+    fn is_raw(&self) -> bool {
+        self.open.last().is_some_and(|o| o.raw)
+    }
+
+    /// Writes a part of a document.
     fn part(&mut self, part: &TreePart, budget: &WorkBudget, out: &mut String) -> Result<()> {
         /// What is left to do: a node with its depth, and whether it started
         /// before and goes on later; or the end of an element.
         enum Left {
             Node(Node, usize, bool, bool),
-            End(Node),
+            End,
         }
-        let is_text = self.params.method == Method::Text;
+        self.top.document = true;
         let mut stack = vec![Left::Node(part.root.clone(), 0, true, true)];
         while let Some(left) = stack.pop() {
             let (node, depth, started, open) = match left {
                 Left::Node(node, depth, started, open) => (node, depth, started, open),
-                Left::End(node) => {
-                    self.flush(out)?;
-                    out.push_str("</");
-                    out.push_str(&self.element_name(&node));
-                    out.push('>');
+                Left::End => {
+                    self.node_ends(out)?;
                     continue;
                 }
             };
             budget.spend(1)?;
             let is_whole = !started && !open;
             if is_whole {
-                // The document has the depth 0, its children as well.
-                self.node_at(&node, depth - 1, budget, out)?;
+                self.node(&node, budget, out)?;
                 continue;
             }
             let children: Vec<Node> = node.children().collect();
-            if node.kind() == NodeKind::Element && !is_text {
+            if node.kind() == NodeKind::Element {
                 if !started {
                     if children.is_empty() {
                         continue;
                     }
-                    self.flush(out)?;
-                    self.start_tag(&node, depth - 1, out)?;
-                    out.push('>');
+                    self.node_starts(&node, out)?;
                 }
                 if !open {
-                    stack.push(Left::End(node));
+                    stack.push(Left::End);
                 }
             }
             let count = children.len();
@@ -1213,105 +1339,265 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn node(&mut self, root: &Node, budget: &WorkBudget, out: &mut String) -> Result<()> {
-        self.node_at(root, 0, budget, out)
+    /// Writes an item of a sequence.
+    fn item(&mut self, node: &Node, budget: &WorkBudget, out: &mut String) -> Result<()> {
+        let elements = self.top.elements;
+        self.top = Top { document: node.kind() == NodeKind::Document, elements, ..Top::default() };
+        self.node(node, budget, out)
     }
 
-    fn node_at(&mut self, root: &Node, depth: usize, budget: &WorkBudget, out: &mut String) -> Result<()> {
-        let mut stack = vec![Step::Visit(root.clone(), depth, false)];
+    /// Writes a node with all that is in it.
+    fn node(&mut self, root: &Node, budget: &WorkBudget, out: &mut String) -> Result<()> {
+        // `None` ends an element.
+        let mut stack = vec![Some(root.clone())];
         while let Some(step) = stack.pop() {
             check_length(out, &self.params)?;
             budget.spend(1)?;
-            // Documents are only their children here, and the text method
-            // makes one text of everything (§4).
-            let is_text =
-                matches!(&step, Step::Visit(n, ..) if matches!(n.kind(), NodeKind::Text | NodeKind::Document));
-            if !is_text && self.params.method != Method::Text {
-                self.flush(out)?;
-            }
-            let (node, depth, preserve) = match step {
-                Step::Close(name, depth, indented) => {
-                    if self.raw_from == Some(depth) {
-                        self.raw_from = None;
-                    }
-                    if indented {
-                        self.newline(depth, out);
-                    }
-                    out.push_str("</");
-                    out.push_str(&name);
-                    out.push('>');
-                    continue;
-                }
-                Step::Newline(depth) => {
-                    self.newline(depth, out);
-                    continue;
-                }
-                Step::Visit(n, d, p) => (n, d, p),
+            let Some(node) = step else {
+                self.node_ends(out)?;
+                continue;
             };
-            match node.kind() {
-                NodeKind::Document => {
-                    let children: Vec<Node> = node.children().collect();
-                    let indent = self.params.indent && self.params.method != Method::Text;
-                    for (i, c) in children.into_iter().enumerate().rev() {
-                        let newline = indent && i > 0 && c.kind() != NodeKind::Text;
-                        stack.push(Step::Visit(c, depth, preserve));
-                        if newline {
-                            stack.push(Step::Newline(0));
-                        }
-                    }
-                }
-                NodeKind::Element => self.element(&node, depth, preserve, &mut stack, out)?,
-                NodeKind::Text => {
-                    let parent_name = node.parent().and_then(|p| p.name().cloned());
-                    let cdata = parent_name.as_ref().is_some_and(|n| self.cdata.contains(&key(n)));
-                    let text = node.string_value();
-                    // cdata-section-elements applies to HTML only in XML
-                    // islands, i.e. outside HTML elements (§7.4.4).
-                    let in_html =
-                        self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));
-                    let write = |writer: &mut Self, text: &str, out: &mut String| {
-                        if cdata && writer.params.method != Method::Text && !in_html {
-                            writer.cdata_text(text, out)
-                        } else if writer.raw_from.is_some() {
-                            writer.raw_text(text, out)
-                        } else {
-                            writer.text(text, out)
-                        }
-                    };
-                    let unescaped = if self.params.method == Method::Text { &[] } else { node.unescaped_parts() };
-                    let mut end = 0;
-                    for part in unescaped {
-                        write(self, text.get(end..part.start).unwrap_or_default(), out)?;
-                        self.flush(out)?;
-                        self.unescaped_text(text.get(part.clone()).unwrap_or_default(), out)?;
-                        end = part.end;
-                    }
-                    write(self, text.get(end..).unwrap_or_default(), out)?;
-                }
-                NodeKind::Comment if self.params.method != Method::Text => {
-                    out.push_str("<!--");
-                    self.literal(&node.string_value(), out)?;
-                    out.push_str("-->");
-                }
-                NodeKind::ProcessingInstruction if self.params.method != Method::Text => {
-                    out.push_str("<?");
-                    self.name(node.name().map(|n| n.local_name()).unwrap_or(""), out)?;
-                    let data = node.string_value();
-                    if self.params.method == Method::Html && data.contains('>') {
-                        return Err(Error::new(
-                            "SERE0015",
-                            "'>' in a processing instruction cannot be written as HTML",
-                        ));
-                    }
-                    if !data.is_empty() {
-                        out.push(' ');
-                        self.literal(&data, out)?;
-                    }
-                    out.push_str(if self.params.method == Method::Html { ">" } else { "?>" });
-                }
-                _ => {}
+            let has_children = matches!(node.kind(), NodeKind::Element | NodeKind::Document);
+            if node.kind() == NodeKind::Element {
+                stack.push(None);
+            }
+            if has_children {
+                let first = stack.len();
+                stack.extend(node.children().map(Some));
+                stack.get_mut(first..).unwrap_or_default().reverse();
+            }
+            if node.kind() != NodeKind::Document {
+                self.node_starts(&node, out)?;
             }
         }
+        Ok(())
+    }
+
+    /// Takes the start of an element, or another node.
+    fn node_starts(&mut self, node: &Node, out: &mut String) -> Result<()> {
+        let is_element = node.kind() == NodeKind::Element;
+        if self.params.method == Method::Text {
+            return if node.kind() == NodeKind::Text { self.text_node(node, out) } else { Ok(()) };
+        }
+        let around = match &self.layout {
+            Some(layout) => layout.innermost(),
+            None => self.surroundings.last().copied(),
+        };
+        // The generated meta element replaces existing ones (§7.4.13).
+        if self.skipped > 0 || around.is_some_and(|a| a.meta) && is_content_type_meta(node) {
+            self.skipped += usize::from(is_element);
+            return Ok(());
+        }
+        let event = match node.kind() {
+            NodeKind::Element => Event::Start(node.clone(), self.element(node, around)),
+            NodeKind::Text => Event::Text(node.clone()),
+            _ => Event::Other(node.clone()),
+        };
+        if let (None, Event::Start(_, element)) = (&self.layout, &event) {
+            self.surroundings.push(*element);
+        }
+        self.take(event, out)
+    }
+
+    /// Takes the end of an element.
+    fn node_ends(&mut self, out: &mut String) -> Result<()> {
+        if self.params.method == Method::Text {
+            return Ok(());
+        }
+        if self.skipped > 0 {
+            self.skipped -= 1;
+            return Ok(());
+        }
+        self.surroundings.pop();
+        self.take(Event::End, out)
+    }
+
+    fn take(&mut self, event: Event, out: &mut String) -> Result<()> {
+        let Some(mut layout) = self.layout.take() else {
+            return self.write(event, out);
+        };
+        layout.push(event);
+        let mut result = Ok(());
+        while let (Ok(()), Some(output)) = (&result, layout.pop()) {
+            result = match output {
+                Output::Start(node, indented, element) => self.start(&node, indented, element, out),
+                Output::Event(event) => self.write(event, out),
+                Output::Mixed => {
+                    if let Some(open) = self.open.last_mut() {
+                        open.indented = false;
+                    }
+                    Ok(())
+                }
+            };
+        }
+        self.layout = Some(layout);
+        result
+    }
+
+    fn write(&mut self, event: Event, out: &mut String) -> Result<()> {
+        match event {
+            Event::Start(node, element) => self.start(&node, false, element, out),
+            Event::End => self.end(out),
+            Event::Text(node) => self.text_node(&node, out),
+            Event::Other(node) => self.other(&node, out),
+        }
+    }
+
+    /// Ends the start tag of the innermost element.
+    fn has_content(&mut self, out: &mut String) {
+        if let Some(open) = self.open.last_mut().filter(|o| !o.has_content) {
+            open.has_content = true;
+            out.push('>');
+        }
+    }
+
+    /// Prepares for a node other than text.
+    fn before_node(&mut self, out: &mut String) -> Result<()> {
+        self.flush(out)?;
+        self.has_content(out);
+        let depth = self.open.len();
+        let indented = match self.open.last_mut() {
+            Some(open) => {
+                open.has_nodes = true;
+                open.indented
+            }
+            None => std::mem::replace(&mut self.top.any, true) && self.top.document && self.params.indent,
+        };
+        if indented {
+            self.newline(depth, out);
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, node: &Node, indented: bool, element: Element, out: &mut String) -> Result<()> {
+        self.before_node(out)?;
+        let depth = self.open.len();
+        if depth == 0 {
+            if let Some(count) = &mut self.top.elements {
+                *count += 1;
+                if *count > 1 {
+                    return Err(not_an_entity());
+                }
+            }
+            self.doctype(node, out);
+        }
+        self.start_tag(node, depth, out)?;
+        let html = self.is_html_element(node);
+        let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
+        let is_html = self.params.method == Method::Html;
+        let empty = match html {
+            true if self.is_void(&local) => Empty::Void,
+            _ if html || self.params.method == Method::Xhtml => Empty::EndTag,
+            _ => Empty::Closed,
+        };
+        let name = self.element_name(node);
+        let raw = self.is_raw() || html && is_html && matches!(local.as_str(), "script" | "style");
+        self.open.push(Written { name, has_content: false, empty, indented, has_nodes: false, raw });
+        if element.meta {
+            self.meta(!html, depth, out)?;
+        }
+        Ok(())
+    }
+
+    /// The element `meta` with the encoding, in the namespace and with the prefix of
+    /// the `head` that it is in. `foreign` is for one of XHTML that the html
+    /// method does not know.
+    fn meta(&mut self, foreign: bool, depth: usize, out: &mut String) -> Result<()> {
+        self.has_content(out);
+        let Some(head) = self.open.last() else { return Ok(()) };
+        if head.indented {
+            self.newline(depth + 1, out);
+        }
+        let prefix = head.name.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
+        out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
+        let media = self.params.media_type.as_deref().unwrap_or("text/html");
+        self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out)?;
+        out.push_str(if self.params.method == Method::Html { "\">" } else { "\" />" });
+        if foreign {
+            out.push_str(&format!("</{prefix}meta>"));
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, out: &mut String) -> Result<()> {
+        self.flush(out)?;
+        let Some(element) = self.open.pop() else { return Ok(()) };
+        if !element.has_content {
+            match element.empty {
+                Empty::Closed => out.push_str("/>"),
+                Empty::Void => out.push_str(if self.params.method == Method::Html { ">" } else { " />" }),
+                Empty::EndTag => out.push_str(&format!("></{}>", element.name)),
+            }
+            return Ok(());
+        }
+        if element.indented && element.has_nodes {
+            self.newline(self.open.len(), out);
+        }
+        out.push_str("</");
+        out.push_str(&element.name);
+        out.push('>');
+        Ok(())
+    }
+
+    fn text_node(&mut self, node: &Node, out: &mut String) -> Result<()> {
+        let text = node.string_value();
+        self.has_content(out);
+        if self.open.last().is_some_and(|o| o.indented) {
+            return Ok(());
+        }
+        if self.open.is_empty() && self.top.document {
+            self.top.any = true;
+            self.top.text |= !text.trim().is_empty();
+            if self.top.elements.is_some() {
+                return Err(not_an_entity());
+            }
+        }
+        let parent_name = node.parent().and_then(|p| p.name().cloned());
+        let cdata = parent_name.as_ref().is_some_and(|n| self.cdata.contains(&key(n)));
+        // cdata-section-elements applies to HTML only in XML
+        // islands, i.e. outside HTML elements (§7.4.4).
+        let in_html = self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));
+        let write = |writer: &mut Self, text: &str, out: &mut String| {
+            if cdata && writer.params.method != Method::Text && !in_html {
+                writer.cdata_text(text, out)
+            } else if writer.is_raw() {
+                writer.raw_text(text, out)
+            } else {
+                writer.text(text, out)
+            }
+        };
+        let unescaped = if self.params.method == Method::Text { &[] } else { node.unescaped_parts() };
+        let mut end = 0;
+        for part in unescaped {
+            write(self, text.get(end..part.start).unwrap_or_default(), out)?;
+            self.flush(out)?;
+            self.unescaped_text(text.get(part.clone()).unwrap_or_default(), out)?;
+            end = part.end;
+        }
+        write(self, text.get(end..).unwrap_or_default(), out)
+    }
+
+    /// Writes a comment or a processing instruction.
+    fn other(&mut self, node: &Node, out: &mut String) -> Result<()> {
+        self.before_node(out)?;
+        let data = node.string_value();
+        if node.kind() == NodeKind::Comment {
+            out.push_str("<!--");
+            self.literal(&data, out)?;
+            out.push_str("-->");
+            return Ok(());
+        }
+        let is_html = self.params.method == Method::Html;
+        out.push_str("<?");
+        self.name(node.name().map(|n| n.local_name()).unwrap_or(""), out)?;
+        if is_html && data.contains('>') {
+            return Err(Error::new("SERE0015", "'>' in a processing instruction cannot be written as HTML"));
+        }
+        if !data.is_empty() {
+            out.push(' ');
+            self.literal(&data, out)?;
+        }
+        out.push_str(if is_html { ">" } else { "?>" });
         Ok(())
     }
 
@@ -1330,7 +1616,7 @@ impl<'a> Writer<'a> {
                 continue;
             }
             out.push_str("=\"");
-            if self.raw_from.is_some() {
+            if self.is_raw() {
                 self.raw_text(&value, out)?;
             } else if html && self.params.escape_uri_attributes && is_uri_attribute(element, &lower) {
                 let value = self.params.normalize_nfc.map_or_else(|| value.clone(), |f| f(&value));
@@ -1365,104 +1651,25 @@ impl<'a> Writer<'a> {
         let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
         self.attributes(node, html, &local, out)
     }
-
-    fn element(
-        &mut self,
-        node: &Node,
-        depth: usize,
-        preserve: bool,
-        stack: &mut Vec<Step>,
-        out: &mut String,
-    ) -> Result<()> {
-        if self.params.method == Method::Text {
-            let children: Vec<Node> = node.children().collect();
-            stack.extend(children.into_iter().rev().map(|c| Step::Visit(c, depth + 1, preserve)));
-            return Ok(());
-        }
-        if depth == 0 || node.parent().is_none_or(|p| p.kind() == NodeKind::Document) {
-            self.doctype(node, out);
-        }
-        self.start_tag(node, depth, out)?;
-        let name = self.element_name(node);
-        let html = self.is_html_element(node);
-        let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
-        let mut children: Vec<Node> = node.children().collect();
-        // Before HTML 5, elements of XHTML are unknown ones for the html method
-        // (§7.1), but the rule for the head speaks of every `head` (§7.4.13).
-        let foreign = !html && self.params.method == Method::Html && node.name().is_some_and(is_xhtml);
-        let meta = self.params.include_content_type && (html || foreign) && local == "head";
-        if meta {
-            // The generated meta element replaces existing ones (§7.4.13).
-            children.retain(|c| !is_content_type_meta(c));
-        }
-        let preserve = match node.attribute(Some(namespaces::XML), "space").map(|a| a.string_value()).as_deref() {
-            Some("preserve") => true,
-            Some("default") => false,
-            _ => preserve,
-        } || self.suppresses_indentation(node);
-        if children.is_empty() && !meta {
-            if html && self.is_void(&local) {
-                out.push_str(if self.params.method == Method::Html { ">" } else { " />" });
-            } else if html || (self.params.method == Method::Xhtml) {
-                out.push_str("></");
-                out.push_str(&name);
-                out.push('>');
-            } else {
-                out.push_str("/>");
-            }
-            return Ok(());
-        }
-        out.push('>');
-        if self.raw_from.is_none()
-            && html
-            && self.params.method == Method::Html
-            && matches!(local.as_str(), "script" | "style")
-        {
-            self.raw_from = Some(depth);
-        }
-        let indented = !preserve && self.indentable(node, &children);
-        if indented {
-            children.retain(|c| c.kind() != NodeKind::Text);
-        }
-        if meta {
-            if indented {
-                self.newline(depth + 1, out);
-            }
-            // In the namespace (and with the prefix) of the head element.
-            let prefix = name.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
-            out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
-            let media = self.params.media_type.as_deref().unwrap_or("text/html");
-            self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out)?;
-            out.push_str(match self.params.method {
-                Method::Html => "\">",
-                _ => "\" />",
-            });
-            if foreign {
-                out.push_str(&format!("</{prefix}meta>"));
-            }
-        }
-        stack.push(Step::Close(name, depth, indented && !children.is_empty()));
-        for c in children.into_iter().rev() {
-            stack.push(Step::Visit(c, depth + 1, preserve));
-            if indented {
-                stack.push(Step::Newline(depth + 1));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Writes a JSON string literal.
 fn json_string(s: &str, params: &OutputParams, out: &mut String) -> Result<()> {
-    let max_char = params.max_char()?;
     out.push('"');
+    json_characters(s, params, out)?;
+    out.push('"');
+    Ok(())
+}
+
+/// Writes the content of a JSON string literal.
+fn json_characters(s: &str, params: &OutputParams, out: &mut String) -> Result<()> {
+    let max_char = params.max_char()?;
     for run in params.text_runs(s)? {
         match run {
             Run::Mapped(s) => out.push_str(s),
             Run::Text(s) => json_escaped(&s, max_char, out),
         }
     }
-    out.push('"');
     Ok(())
 }
 
@@ -1543,15 +1750,7 @@ fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut
         match item {
             Item::Atomic(a) => json_atomic(a, params, out)?,
             Item::Node(n) => {
-                // Only the method is passed on; other parameters keep
-                // their defaults (§9.1.15).
-                let node_params = OutputParams {
-                    method: params.json_node_output_method,
-                    max_length: params.max_length,
-                    normalize_nfc: params.normalize_nfc,
-                    default_html_version: params.default_html_version.clone(),
-                    ..OutputParams::default()
-                };
+                let node_params = json_node_params(params);
                 let text = markup(&[Item::Node(n.clone())], &node_params, budget)?;
                 json_string(&text, params, out)?;
             }
@@ -1599,57 +1798,62 @@ fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut
 /// `XPDY0130` when the result would exceed `max_length` bytes.
 pub fn indent_json(json: &str, max_length: usize) -> Result<String> {
     let mut out = String::with_capacity(json.len() * 2);
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut chars = json.chars().peekable();
-    let newline = |out: &mut String, depth: usize| {
+    Indenter::default().push(json, max_length, &mut out)?;
+    Ok(out)
+}
+
+/// Indents JSON text that comes in parts.
+#[derive(Default)]
+struct Indenter {
+    depth: usize,
+    in_string: bool,
+    escaped: bool,
+    /// Whether the last character opened a map or an array.
+    opened: bool,
+}
+
+impl Indenter {
+    fn newline(&self, out: &mut String) {
         out.push('\n');
-        out.push_str(&"  ".repeat(depth));
-    };
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => {
-                in_string = true;
-                out.push(c);
-            }
-            '{' | '[' => {
-                out.push(c);
-                if matches!(chars.peek(), Some('}' | ']')) {
-                    if let Some(close) = chars.next() {
-                        out.push(close);
-                    }
-                } else {
-                    depth += 1;
-                    newline(&mut out, depth);
-                }
-            }
-            '}' | ']' => {
-                depth = depth.saturating_sub(1);
-                newline(&mut out, depth);
-                out.push(c);
-            }
-            ',' => {
-                out.push(c);
-                newline(&mut out, depth);
-            }
-            ':' => out.push_str(": "),
-            c => out.push(c),
-        }
-        if out.len() > max_length {
-            return Err(Error::dynamic_limit(format!("indented JSON exceeds the limit of {max_length} bytes")));
+        for _ in 0..self.depth {
+            out.push_str("  ");
         }
     }
-    Ok(out)
+
+    fn push(&mut self, json: &str, max_length: usize, out: &mut String) -> Result<()> {
+        for c in json.chars() {
+            if self.in_string {
+                out.push(c);
+                if self.escaped {
+                    self.escaped = false;
+                } else if c == '\\' {
+                    self.escaped = true;
+                } else if c == '"' {
+                    self.in_string = false;
+                }
+                continue;
+            }
+            let opened = std::mem::replace(&mut self.opened, matches!(c, '{' | '['));
+            let closes = matches!(c, '}' | ']');
+            if opened && !closes {
+                self.depth += 1;
+                self.newline(out);
+            }
+            if closes && !opened {
+                self.depth = self.depth.saturating_sub(1);
+                self.newline(out);
+            }
+            out.push(c);
+            match c {
+                '"' => self.in_string = true,
+                ',' => self.newline(out),
+                ':' => out.push(' '),
+                _ => {}
+            }
+            if out.len() > max_length {
+                return Err(Error::dynamic_limit(format!("indented JSON exceeds the limit of {max_length} bytes")));
+            }
+        }
+        Ok(())
+    }
 }

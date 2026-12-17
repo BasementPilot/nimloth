@@ -3,7 +3,7 @@
 
 pub(crate) mod accumulate;
 mod evaluate;
-mod exec;
+pub(crate) mod exec;
 mod group;
 pub(crate) mod keys;
 mod merge;

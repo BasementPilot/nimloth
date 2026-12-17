@@ -257,10 +257,73 @@ const SCHEMA: &str = "<xsl:import-schema><xs:schema>
     <xs:attribute name='n'><xs:simpleType><xs:union memberTypes='xs:int xs:NCName'/></xs:simpleType></xs:attribute><xs:attribute name='m' type='xs:decimal'/></xs:complexType>
 </xs:schema></xsl:import-schema>";
 
+/// Declarations of the output and what is around the content.
+fn output(rng: &mut Rng, main: &str) -> (String, String) {
+    let tree = format!("<o>{main}</o>");
+    let other = body(rng, 1);
+    let text = pick(rng, &["", "a &lt; b", "<i/>", " <xsl:value-of select=\"' '\"/>x<p/>", "\u{E4}"]);
+    let json = [
+        format!("<xsl:sequence select=\"{}\"/>", structure(rng, 2)),
+        format!(
+            "<xsl:map><xsl:map-entry key=\"'k'\">{0}</xsl:map-entry><xsl:for-each select=\"{1}\"><xsl:map-entry key='position()' select=\"{2}\"/>\
+             </xsl:for-each><xsl:map-entry key='{3}' select='1'/></xsl:map>",
+            format_args!("<xsl:sequence select=\"{}\"/>", structure(rng, 1)),
+            path(rng),
+            structure(rng, 1),
+            pick(rng, &["0", "2", "true()"])
+        ),
+        format!(
+            "<xsl:map><xsl:map-entry key='1'><p>{main}</p></xsl:map-entry><xsl:map-entry key='2'>{other}</xsl:map-entry></xsl:map>"
+        ),
+        main.to_owned(),
+    ];
+    let indent = pick(rng, &["", " indent='yes'", " indent='no'"]);
+    let (parameters, content) = match rng.below(16) {
+        0 => (
+            "method='html'",
+            format!("<html><head><title>t</title></head><body>{main}<pre> {text}<b/></pre></body></html>"),
+        ),
+        1 => {
+            ("method='html' version='4.01' encoding='ASCII'", format!("<div>{main}<br/><script>{text}</script></div>"))
+        }
+        2 => {
+            ("method='xhtml' doctype-system='s'", format!("<div xmlns='http://www.w3.org/1999/xhtml'>{main}<p/></div>"))
+        }
+        3 => ("doctype-system='s' cdata-section-elements='v t'", tree),
+        4 => ("standalone='yes'", main.to_owned()),
+        5 => ("item-separator='|'", main.to_owned()),
+        6 => ("build-tree='no' item-separator='|'", main.to_owned()),
+        7 => ("method='adaptive'", pick(rng, &[main, &json[0], &json[1], &json[2]]).to_owned()),
+        8 => ("method='json' build-tree='yes'", main.to_owned()),
+        9..=12 => ("method='json'", pick(rng, &[&json[0], &json[1], &json[2], &json[3]]).to_owned()),
+        _ => ("", tree),
+    };
+    (format!("<xsl:output {parameters}{indent}/>"), content)
+}
+
+/// An expression with maps and arrays.
+fn structure(rng: &mut Rng, depth: usize) -> String {
+    if depth == 0 {
+        return pick(rng, &["string()", "name()", "@n", "1", "()", "[]", "map { 'a': 1 }", "count(*)", "copy-of(.)"])
+            .to_owned();
+    }
+    let inner = structure(rng, depth - 1);
+    match rng.below(7) {
+        0 => format!("map {{ 'a': {inner}, 'b': {} }}", structure(rng, depth - 1)),
+        1 => format!("array {{ {} ! {inner} }}", path(rng)),
+        2 => format!("[{inner}, {}]", structure(rng, depth - 1)),
+        3 => format!("array {{ for $x in {}/@n/string() return [$x, 1] }}", path(rng)),
+        4 => format!("if (@n) then {inner} else array {{ {} ! (string() || 'x') }}", path(rng)),
+        5 => format!("array {{ {inner}, 1 to 3 }}"),
+        _ => format!("array {{ {} ! map {{ 'n': {inner} }} }}", path(rng)),
+    }
+}
+
 fn stylesheet(rng: &mut Rng) -> String {
     let on_no_match = pick(rng, &["shallow-copy", "deep-copy", "text-only-copy", "shallow-skip", "deep-skip"]);
     let depth = 1 + rng.below(3);
     let main = body(rng, depth);
+    let (output, main) = output(rng, &main);
     let template = body(rng, 1);
     let (schema, start, end) = if rng.below(3) == 0 {
         let how = pick(rng, &["validation='strict'", "validation='strict'", "validation='lax'", "type='mixed'"]);
@@ -274,13 +337,13 @@ fn stylesheet(rng: &mut Rng) -> String {
     let space = if rng.below(4) == 0 { "<xsl:strip-space elements='*'/>" } else { "" };
     format!(
         "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:xs='http://www.w3.org/2001/XMLSchema' \
-         exclude-result-prefixes='#all' expand-text='yes'>{schema}{space}\
+         exclude-result-prefixes='#all' expand-text='yes'>{output}{schema}{space}\
          <xsl:mode streamable='yes' use-accumulators='#all'/><xsl:mode name='s' streamable='yes' use-accumulators='#all' on-no-match='{on_no_match}'/>\
          <xsl:accumulator name='c' streamable='yes' initial-value='0'><xsl:accumulator-rule match='*' select='$value + 1'/></xsl:accumulator>\
          <xsl:accumulator name='t' streamable='yes' initial-value=\"''\"><xsl:accumulator-rule match='text()' select='substring($value || ., 1, 20)'/>\
          <xsl:accumulator-rule match='b' phase='end' select=\"$value || '/'\"/></xsl:accumulator>\
          <xsl:template match='b' mode='s'><t>{template}</t></xsl:template>\
-         {start}<o>{main}</o>{end}</xsl:stylesheet>"
+         {start}{main}{end}</xsl:stylesheet>"
     )
 }
 
@@ -336,9 +399,10 @@ impl Write for File {
     }
 }
 
-/// What was written, and how many documents were streamed.
+/// The result, and how many documents were streamed.
 type Outcome = Result<(Vec<u8>, usize), pegnix::Error>;
 
+/// With `usize::MAX` as the size, the result is not written but serialized as a whole.
 fn transform(
     stylesheet: &Stylesheet,
     validated: bool,
@@ -354,15 +418,19 @@ fn transform(
         true => transformation.initial_template(QName::new(Some(XSLT), "initial-template")),
         false => transformation.source_uri(URI),
     };
-    let outcome = transformation
-        .resources(Arc::new(resources))
-        .limits(limits)
-        .write_results(move |uri| Ok(Box::new(File(Arc::clone(&shared), uri.map(str::to_owned)))))
-        .result_part_size(size)
-        .remembered_part_size(remembered)
-        .run();
+    let mut transformation = transformation.resources(Arc::new(resources)).limits(limits);
+    if size != usize::MAX {
+        transformation = transformation
+            .write_results(move |uri| Ok(Box::new(File(Arc::clone(&shared), uri.map(str::to_owned)))))
+            .result_part_size(size)
+            .remembered_part_size(remembered);
+    }
+    let outcome = transformation.run();
     let streamed = outcome.streamed_documents();
-    outcome.into_result()?;
+    let results = outcome.into_result()?;
+    if size == usize::MAX {
+        return Ok((results.principal().to_bytes()?, streamed));
+    }
     let bytes = files.lock().ok().and_then(|files| files.get(&None).cloned());
     Ok((bytes.unwrap_or_default(), streamed))
 }

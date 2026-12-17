@@ -7,10 +7,12 @@ use std::sync::atomic::Ordering;
 use pegnix_xdm::chars::{is_ncname, trim_xml_whitespace};
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Origin, QName, Result, Sequence, XdmMap, namespaces};
+use pegnix_xpath::{Host, PartSink};
 
 use super::tree::{CopyMode, Out, XSLT, check_copy, copy_alone};
 use super::{Cx, Frame, MessageRecord, Passed, Runtime, is_fatal};
 use crate::ir::*;
+use crate::output::ItemFlow;
 use crate::tree::expand;
 
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
@@ -81,7 +83,9 @@ impl Runtime {
                 Instr::At(origin) => *place = Some(origin),
                 Instr::Text(text) => out.text(text, None)?,
                 Instr::EmptyString => out.item(&Item::Atomic(AtomicValue::string("")), self.budget())?,
-                Instr::Sequence(xp) if self.may_read() => self.write_each(xp, cx, frame, out)?,
+                Instr::Sequence(xp) if self.may_read() || matches!(out, Out::Parts(_)) => {
+                    self.write_each(xp, cx, frame, out)?;
+                }
                 Instr::Sequence(xp) => {
                     let value = self.eval(xp, cx, frame)?;
                     out.sequence(&value, self.budget())?;
@@ -301,12 +305,43 @@ impl Runtime {
     /// Writes the items of an expression one by one.
     #[inline(never)]
     fn write_each(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        if let Out::Parts(flow) = out {
+            return self.write_parts(xp, cx, frame, flow);
+        }
         self.each(xp, false, cx, frame, &mut |item, _, _, _| {
             self.budget().spend(1)?;
             out.item(&item, self.budget())?;
             self.settle().map(|()| false)
         })?;
         Ok(())
+    }
+
+    /// Writes the value of an expression to a result as it comes.
+    #[inline(never)]
+    fn write_parts(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, flow: &mut ItemFlow) -> Result<()> {
+        let (expression, variables, package) = match xp {
+            Xp::Failure(error) => return Err(error.clone()),
+            Xp::Expression(expression, variables, package) => (expression, variables, *package),
+        };
+        if let Some(value) = expression.constant() {
+            return value.iter().try_for_each(|item| flow.item(item));
+        }
+        let host: Rc<dyn Host> = Rc::clone(self) as Rc<dyn Host>;
+        let previous = self.current.replace(Rc::clone(&cx.dynamic));
+        let package = self.package.replace(package);
+        let result = expression.pass_on_hosted(
+            &self.xpath,
+            &host,
+            cx.focus.as_ref(),
+            cx.item(),
+            &|index| self.variable(variables, index, frame),
+            flow,
+        );
+        self.current.replace(previous);
+        self.package.set(package);
+        // Errors of a document that is read count more.
+        self.settle()?;
+        result
     }
 
     /// The string of `select` or of a sequence constructor; the items of
@@ -720,10 +755,7 @@ impl Runtime {
         }
         match out {
             Out::Tree(tree) => tree.copy(node, &mode, self.budget()),
-            Out::Items(items) => {
-                items.push(Item::Node(copy_alone(node, &mode, base, self.budget())?));
-                Ok(())
-            }
+            _ => out.item(&Item::Node(copy_alone(node, &mode, base, self.budget())?), self.budget()),
         }
     }
 
@@ -1039,6 +1071,9 @@ impl Runtime {
 
     #[inline(never)]
     fn map(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        if matches!(out, Out::Parts(flow) if flow.takes_parts()) {
+            return self.map_in_parts(body, cx, frame, out);
+        }
         let value = if self.may_read() {
             let mut own = Out::items();
             self.fork(body, cx, frame, &mut own)?;
@@ -1049,17 +1084,54 @@ impl Runtime {
         let mut map = XdmMap::new();
         for item in value.iter() {
             let Item::Map(entries) = item else {
-                return Err(Error::new("XTTE3375", format!("xsl:map contains {}", item.describe())));
+                return Err(not_a_map(item));
             };
             for (key, value) in entries.entries() {
                 self.budget().spend(1)?;
                 if !map.insert_new(key.clone(), value.clone()) {
-                    let message = format!("the key {} occurs twice", key.string_value());
-                    return Err(Error::new("XTDE3365", message));
+                    return Err(duplicate_key(key));
                 }
             }
         }
         out.item(&Item::Map(map), self.budget())
+    }
+
+    /// Writes a map to a result, with one entry after the other.
+    #[inline(never)]
+    fn map_in_parts(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+        if let Out::Parts(flow) = out {
+            flow.start_map()?;
+        }
+        self.fork(body, cx, frame, out)?;
+        if let Out::Parts(flow) = out {
+            flow.end()?;
+        }
+        Ok(())
+    }
+
+    /// Writes an entry to the map that is open in a result.
+    #[inline(never)]
+    fn entry_in_parts(
+        self: &Rc<Self>,
+        key: &AtomicValue,
+        content: &Content,
+        cx: &Cx,
+        frame: &mut Frame,
+        out: &mut Out,
+    ) -> Result<()> {
+        if let Out::Parts(flow) = out {
+            flow.start_entry(key)?;
+        }
+        match content {
+            Content::Select(xp) => self.write_each(xp, cx, frame, out)?,
+            Content::Body(body) => {
+                self.exec(body, cx, frame, out)?;
+            }
+        }
+        if let Out::Parts(flow) = out {
+            flow.end()?;
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -1074,6 +1146,9 @@ impl Runtime {
         let key = self.eval(key, cx, frame)?;
         let [key] =
             self.atomize(&key)?.try_into().map_err(|_| Error::new("XPTY0004", "a key must be a single value"))?;
+        if matches!(out, Out::Parts(flow) if flow.in_map()) {
+            return self.entry_in_parts(&key, content, cx, frame, out);
+        }
         let value = self.content(content, cx, frame)?;
         let mut map = XdmMap::new();
         map.insert(key, value);
@@ -1166,6 +1241,14 @@ impl Runtime {
 }
 
 /// The absolute URI for a reference to a document, and its fragment.
+pub(crate) fn not_a_map(item: &Item) -> Error {
+    Error::new("XTTE3375", format!("xsl:map contains {}", item.describe()))
+}
+
+pub(crate) fn duplicate_key(key: &AtomicValue) -> Error {
+    Error::new("XTDE3365", format!("the key {} occurs twice", key.string_value()))
+}
+
 pub(super) fn absolute(href: &str, base: Option<&str>) -> Result<(String, Option<String>)> {
     let href = trim_xml_whitespace(href);
     if !pegnix_xdm::uri::is_valid_reference(href) {

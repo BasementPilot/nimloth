@@ -126,7 +126,8 @@ All done:
 | L2 | Done: documents are processed while they are read, and results written while they are made (ADR 0031). Branches of `xsl:fork` and entries of maps read large content again | 9 MB for a document of 697 MB, 20 MB with `xsl:fork`; 2,867 of the 2,900 streaming tests, the others explained | XL |
 | L3 | Not planned (decision of the maintainer, 2026-12-16): Static Typing Feature for XPath and XQuery | 46 and 75 tests; hardly used in practice | XL |
 | L4 | Done: validation of documents while they are streamed (`validation` and `type` of `xsl:source-document` and `xsl:merge-source`). With the check of L1, `supports-streaming` is `yes` | 10 MB for a validated document of 249 MB; `xsd-runner -- --streaming` finds no difference for 26,000 documents | L |
-| L5 | Open: results of any size for the methods `html`, `xhtml` and `json`, with indentation and a document type declaration, and reading once for several branches of `xsl:fork`. Both is in memory or read again now | Convenience; nothing in the specification asks for it | L |
+| L5 | Done: results of any size for all methods, with indentation, a document type declaration and item separators; maps and arrays for JSON are written while they are made | 9 MB for a document of 249 MB with `html`, `json`, `adaptive` and indentation | L |
+| L6 | Open: reading once for several branches of `xsl:fork`, which read large content again now | Time only, and input that can be read once; nothing in the specification asks for it | L |
 
 Also not planned: XSLT 2.0 as a version of its own (1,098 tests, replaced by 3.0), categories of
 older Unicode versions (1,580), XSD 1.0 as a mode, EBCDIC, and languages without a reader.

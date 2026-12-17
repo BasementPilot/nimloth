@@ -87,7 +87,7 @@ results keep the stylesheet and its resources.
 | Calls at the end of templates and functions of queries, which take no stack | 10 million in a row | `XPDY0130` |
 | Sequence and string length with 32-bit addresses | 10,000,000; 256 MiB | `XPDY0130` |
 | `fn:transform` within `fn:transform` | 16 | `PGNX0001` |
-| Serialized output, indented JSON | string length limit, checked while writing | `XPDY0130` |
+| Serialized output, indented JSON | string length limit, checked while writing; for results that are written in parts, it applies to each part | `XPDY0130` |
 
 Walks over documents, JSON, nested maps and arrays, serialization and regex
 matching use explicit work lists, so nesting depth cannot overflow the stack.

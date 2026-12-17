@@ -582,11 +582,11 @@ impl<'s> Transformation<'s> {
     /// [`output_uri`](Self::output_uri). [`ResultTree::is_written`] is true for
     /// them afterwards, and they are not in memory.
     ///
-    /// Results with the methods `xml` and `text` are written while they are
-    /// constructed, so that they can be larger than the memory. Those with
-    /// indentation, a document type declaration, `standalone`, an item separator
-    /// or validation are written when they are complete, and so are those of
-    /// other methods and of instructions within `xsl:try`.
+    /// They are written while they are constructed, so that they can be larger
+    /// than the memory. For the method `json` that applies to the maps and arrays
+    /// that `xsl:map` and constructors in expressions make for the result. Results
+    /// with validation and of instructions within `xsl:try` are written when
+    /// they are complete.
     ///
     /// If the transformation fails, a part of the results may have been written.
     #[must_use]
@@ -598,7 +598,7 @@ impl<'s> Transformation<'s> {
         self
     }
 
-    /// How many nodes of a result are in memory, at least, before
+    /// How many nodes or items of a result are in memory, at least, before
     /// [`write_results`](Self::write_results) writes them; 1024 by default.
     #[must_use]
     pub fn result_part_size(mut self, nodes: usize) -> Self {
@@ -763,25 +763,21 @@ impl<'s> Transformation<'s> {
         let is_function = matches!(self.start, Start::Function(..));
         let builds_tree = self.build_tree.unwrap_or((!is_function || self.function_trees) && format.builds_tree());
         let mut out = format.out(builds_tree, self.output_uri.as_deref());
-        rt.write_in_parts(&mut out, self.output_uri.as_deref(), &format);
+        rt.write_in_parts(&mut out, builds_tree, self.output_uri.as_deref(), &format);
         self.begin(rt, selection, &mut out)?;
-        let empty = match &out {
-            Out::Items(items) => items.is_empty(),
-            Out::Tree(tree) => tree.is_empty(),
-        };
-        let written = matches!(&out, Out::Tree(tree) if tree.is_written());
-        let value = format.finish(out, builds_tree, self.output_uri.as_deref(), rt.budget())?;
+        let empty = out.is_empty();
+        if !empty && rt.results.borrow().iter().any(|r| r.principal) {
+            return Err(Error::new(
+                "XTDE1490",
+                "xsl:result-document writes the principal result, which has other content",
+            ));
+        }
+        let (value, written) = format.finish(out, builds_tree, self.output_uri.as_deref(), rt.budget())?;
         let mut is_absent = empty;
         let uri = self.output_uri.clone();
         let mut principal = ResultTree { uri, value, format, principal: true, complete: true, written };
         let mut others: Vec<ResultTree> = rt.results.borrow_mut().drain(..).collect();
         if let Some(index) = others.iter().position(|r| r.principal) {
-            if !empty {
-                return Err(Error::new(
-                    "XTDE1490",
-                    "xsl:result-document writes the principal result, which has other content",
-                ));
-            }
             principal = others.remove(index);
             is_absent = false;
         }

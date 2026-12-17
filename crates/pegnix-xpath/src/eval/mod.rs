@@ -10,6 +10,7 @@ mod construct;
 pub(crate) mod function;
 mod index;
 mod ops;
+pub(crate) mod parts;
 pub(crate) mod path;
 mod query;
 mod range;

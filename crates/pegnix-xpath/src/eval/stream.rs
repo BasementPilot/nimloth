@@ -117,7 +117,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Whether the focus for an expression needs a size, which takes all items.
-    fn needs_size(&self, ir: &Ir) -> bool {
+    pub(super) fn needs_size(&self, ir: &Ir) -> bool {
         if self.may_read() { reads_size(ir) } else { reads_position(ir) }
     }
 

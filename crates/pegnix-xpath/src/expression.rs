@@ -14,6 +14,7 @@ use pegnix_xdm::{CancellationToken, Error, Item, Node, PegnixCode, QName, Result
 use crate::ast::Expr;
 use crate::compile::Scope;
 use crate::compile::{self, ir::Ir};
+use crate::eval::parts::{PartSink, Receiver};
 use crate::eval::reading::PathReader;
 use crate::eval::{Documents, Environment, Evaluator, Focus, Host, StaticPart};
 use crate::parser;
@@ -419,6 +420,32 @@ impl CompiledExpression {
         });
         match outer {
             Some(e) => Err(e),
+            None => result.map_err(|e| self.locate(e)),
+        }
+    }
+
+    /// Evaluates the expression and passes on its value in parts, as they come.
+    ///
+    /// # Errors
+    ///
+    /// Type errors and dynamic errors, and those of `sink`.
+    pub fn pass_on_hosted(
+        &self,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        focus: Option<&Focus>,
+        initial: Option<&Item>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+        sink: &mut dyn PartSink,
+    ) -> Result<()> {
+        let env = program.environment(host, variables);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.guard = program.guard;
+        evaluator.initial = initial.cloned();
+        let mut receiver = Receiver { sink, error: None };
+        let result = evaluator.pass_on(&self.ir, focus, &mut receiver);
+        match receiver.error {
+            Some(error) => Err(error),
             None => result.map_err(|e| self.locate(e)),
         }
     }

@@ -447,7 +447,7 @@ pub(crate) fn array_member<'a>(
 
 impl Evaluator<'_> {
     /// A map key: exactly one atomic value after atomization.
-    fn single_key(&self, arg: &Sequence) -> Result<AtomicValue> {
+    pub(super) fn single_key(&self, arg: &Sequence) -> Result<AtomicValue> {
         let mut atoms = self.atomize(arg)?;
         if atoms.len() != 1 {
             return Err(Error::new(
@@ -536,8 +536,7 @@ impl Evaluator<'_> {
             let key = self.single_key(&key)?;
             let value = self.eval(v, focus)?;
             if !map.insert_new(key.clone(), value) {
-                return Err(Error::new("XQDY0137", format!("duplicate key {} in map constructor", key.string_value()))
-                    .with_span(k.span));
+                return Err(duplicate_key(&key).with_span(k.span));
             }
         }
         Ok(Sequence::one(Item::Map(map)))
@@ -583,6 +582,10 @@ impl Evaluator<'_> {
         }
         Ok(Sequence::from_vec(out))
     }
+}
+
+pub(super) fn duplicate_key(key: &AtomicValue) -> Error {
+    Error::new("XQDY0137", format!("duplicate key {} in map constructor", key.string_value()))
 }
 
 impl Evaluator<'_> {

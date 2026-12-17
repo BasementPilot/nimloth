@@ -65,7 +65,18 @@ A document that is not valid, or not well-formed, is an error of the instruction
 `xsl:source-document` does not catch it (§2.12, §18.1).
 
 **Results**. `Transformation::write_results` gives a place to write to. Trees pass on what is complete
-(`TreeSink`), and `PartWriter` serializes it with the same code as a whole document.
+(`TreeSink`), and `PartWriter` serializes it with the same code as a whole document, for every method.
+
+*Indentation* depends on all children of an element: white space must not get next to text (Serialization
+§5.1.4). `output/layout.rs` looks at what follows a start tag, up to 256 KiB of text and nodes. If there is no
+text until then, the children are indented, and no longer once text comes after all. Documents in memory follow the same
+rule, so that the result does not depend on how it is written.
+
+Results with `build-tree="no"` (the default of `json` and `adaptive`) or an item separator are sequences. Their
+items go to an `ItemFlow`, which writes each of them with `ItemWriter`. JSON has only one item, so maps and arrays also
+come in parts there: the entries of `xsl:map`, and the constructors in an expression where its value is the result
+(`PartSink` in `pegnix-xpath`, `src/eval/parts.rs`), such as `map { 'rows': array { r ! map { … } } }`. They are not
+made as values. The keys of a map are kept, because none may come twice.
 
 **When**. A document is streamed if the stylesheet asks for it, everything that it declares to be streamable is
 so by the analysis, the document comes from a reader or a file (`Resources::add_reader`,
@@ -82,8 +93,11 @@ streamed with `Transformation::source_uri`; there is no global context item then
   that are in scope, and IDs with the references to them.
 - Documents of which a reference with a fragment identifier selects a part.
 - What several branches need of input that can be read once only.
-- Results that have to be complete: other methods than `xml` and `text`, with indentation, a document
-  type declaration, `standalone`, an item separator or validation, and everything within `xsl:try`.
+- Results with validation, and everything within `xsl:try`, which must be able to take it back.
+- In results that are sequences, each item: one node, or a map or array that is not made as described above, for example
+  by a function or in a variable. The keys of maps in JSON. All items, if no method is given and there are
+  only atomic values, because the first element decides about the method. JSON with `build-tree="yes"` and a
+  normalization form, because it is one string.
 
 ## The streaming feature
 
@@ -102,6 +116,8 @@ not streamed for several branches; a host that wants that gives a way to open it
   memory, as nodes are created one by one.
 - `xsl:fork` with three branches that need all of a document of 249 MB takes 20 MB, and three passes of 10 seconds. `group-by`
   and `last()` take what their items do.
+- Results with the method `html`, with indentation and a document type declaration, as an array in JSON and with
+  `adaptive` take 9 MB for the document of 249 MB (results of 91 to 288 MB), and a JSON map with 1.6 million keys 140 MB.
 - With validation, 10 MB are used for documents of 49 and 249 MB, also with assertions on each of their records, and 48 and 316 MB with a key of 0.5 and 2.5 million
   values. It takes 2.7 times as long as reading without validation.
 - Errors later in a document, also against its schema, are not found if nothing more of it is needed, for example after `xsl:break`.

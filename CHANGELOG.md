@@ -10,8 +10,10 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   documents while they are read, if these come from a file or from `Resources::add_reader`
   (ADR 0031). `Transformation::source_uri` does that for the principal source, and
   `Outcome::streamed_documents` says whether it happened.
-- `Transformation::write_results` and `result_part_size`: results with the methods `xml` and `text` are
-  written while they are constructed.
+- `Transformation::write_results` and `result_part_size`: results are written while they are constructed, with
+  all methods, also with indentation and a document type declaration. For `json`, so are the maps and arrays of
+  `xsl:map` and of constructors in expressions. `PartWriter` and `ItemWriter` of `pegnix-xml` do that for
+  documents and sequences, and `PartSink` of `pegnix-xpath` receives values in parts.
 - Branches of `xsl:fork` and entries of maps that need the same content of a streamed document read it
   again if it is large, instead of keeping it in memory (`Transformation::remembered_part_size`). For input that
   can be read once only there is `Resources::add_reader_once`.
@@ -26,6 +28,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - `pegnix-fuzz -- streaming` compares streamed transformations with those in memory.
 - An error in a document that is streamed, such as one in its syntax, is not caught by an `xsl:try` within the
   instruction that reads it, but by one around it (XSLT §18.1).
+
+### Changed (indentation)
+
+- The serializer decides about the indentation of an element by the first 256 KiB of its content. If text comes only
+  after that, the children before it are indented and those after it are not.
 
 ### Added (check of streamability)
 

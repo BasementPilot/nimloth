@@ -594,7 +594,9 @@ fn documents_without_end() {
 struct Watching {
     read: Arc<AtomicUsize>,
     written: usize,
-    /// The most that was read and not written yet.
+    /// How much was read when the last part was written.
+    last: usize,
+    /// The most that was read from one part to the next.
     behind: Arc<AtomicUsize>,
     fails_after: usize,
 }
@@ -605,7 +607,8 @@ impl Write for Watching {
             return Err(std::io::Error::other("the disk is full"));
         }
         let read = self.read.load(Ordering::Relaxed);
-        self.behind.fetch_max(read.saturating_sub(self.written), Ordering::Relaxed);
+        self.behind.fetch_max(read.saturating_sub(self.last), Ordering::Relaxed);
+        self.last = read;
         self.written += bytes.len();
         Ok(bytes.len())
     }
@@ -621,15 +624,50 @@ fn results_of_any_size() {
     let element = format!(
         "{MODE}<xsl:template match='/'><l><xsl:for-each select='l/e'><xsl:copy-of select='.'/></xsl:for-each></l></xsl:template>"
     );
-    for (declarations, left, fails_after) in
-        [(copy, Some(60_000), usize::MAX), (&*element, Some(60_000), usize::MAX), (copy, None, 2_000_000)]
-    {
-        let sheet = compile(declarations).unwrap();
+    let stream = "<xsl:mode streamable='yes'/>";
+    let rows = "<xsl:for-each select='l/e'><tr><td><xsl:value-of select='@n'/></td></tr></xsl:for-each>";
+    let html = format!(
+        "{stream}<xsl:template match='/'><html><head/><body><table>{rows}</table></body></html></xsl:template>"
+    );
+    let data = "map { 'list': array { l/e ! map { 'n': string(@n), 't': 'some text' } } }";
+    let json = |output: &str, body: &str| {
+        format!("{stream}<xsl:output {output}/><xsl:template match='/'>{body}</xsl:template>")
+    };
+    let sequence = format!("<xsl:sequence select=\"{data}\"/>");
+    let map = "<xsl:map><xsl:for-each select='l/e'><xsl:map-entry key='position()' select=\"map { 'n': string(@n) }\"/></xsl:for-each></xsl:map>";
+    let items = "<xsl:for-each select='l/e'><xsl:sequence select=\"map { 'n': string(@n), 't': 'some text' }\"/></xsl:for-each>";
+    let strings = "<xsl:for-each select='l/e'><xsl:sequence select='string(@n)'/><p/></xsl:for-each>";
+    let sheets = [
+        (copy, Some(60_000), usize::MAX),
+        (&*element, Some(60_000), usize::MAX),
+        (copy, None, 2_000_000),
+        (&html, Some(25_000), usize::MAX),
+        (
+            &json("method='html' version='4.01' doctype-public='x'", &format!("<html>{rows}</html>")),
+            Some(25_000),
+            usize::MAX,
+        ),
+        (&json("method='json'", &sequence), Some(25_000), usize::MAX),
+        (&json("method='json' indent='yes'", &sequence), None, 2_000_000),
+        (&json("method='json' build-tree='yes'", &format!("<r>{rows}</r>")), Some(25_000), usize::MAX),
+        (&json("method='json'", map), Some(25_000), usize::MAX),
+        (&json("method='adaptive'", items), Some(25_000), usize::MAX),
+        (&json("item-separator='-'", strings), Some(25_000), usize::MAX),
+        (&json("method='xml' build-tree='no'", strings), Some(25_000), usize::MAX),
+    ];
+    for (declarations, left, fails_after) in sheets {
+        let sheet = with_output(declarations).unwrap();
         let (resources, total) = endless("<e n=\"1\">some text</e>", left);
         let behind = Arc::new(AtomicUsize::new(0));
         let (read, most) = (Arc::clone(&total), Arc::clone(&behind));
         let open = move |_: Option<&str>| -> std::io::Result<Box<dyn Write>> {
-            Ok(Box::new(Watching { read: Arc::clone(&read), written: 0, behind: Arc::clone(&most), fails_after }))
+            Ok(Box::new(Watching {
+                read: Arc::clone(&read),
+                written: 0,
+                last: 0,
+                behind: Arc::clone(&most),
+                fails_after,
+            }))
         };
         let outcome = transformation(&sheet, resources).write_results(open).run();
         match outcome.into_result() {
@@ -637,7 +675,7 @@ fn results_of_any_size() {
             Err(e) => assert!(left.is_none() && e.to_string().contains("the disk is full"), "{e}"),
         }
         let (total, behind) = (total.load(Ordering::Relaxed), behind.load(Ordering::Relaxed));
-        assert!(total > 1_000_000 && behind < 400_000, "{behind} of {total} bytes were in memory");
+        assert!(total > 500_000 && behind < 400_000, "{behind} of {total} bytes were in memory");
     }
 }
 
@@ -645,7 +683,7 @@ fn results_of_any_size() {
 /// principal one was.
 #[track_caller]
 fn written(declarations: &str, source: &str) -> Files {
-    let sheet = compile(declarations).unwrap_or_else(|e| panic!("{e}\n{declarations}"));
+    let sheet = with_output(declarations).unwrap_or_else(|e| panic!("{e}\n{declarations}"));
     let expected = Transformation::new(&sheet).source(document("in.xml", source).root()).output_uri(BASE).run();
     let expected = expected.into_result().unwrap();
     for size in [1, 2, 3, 1024] {
@@ -673,6 +711,172 @@ fn written(declarations: &str, source: &str) -> Files {
     Files::default()
 }
 
+/// A stylesheet whose own output declaration is the only one.
+fn with_output(declarations: &str) -> pegnix_xdm::Result<Stylesheet> {
+    let text = common::sheet(declarations);
+    let text = match declarations.contains("<xsl:output ") {
+        true => text.replacen("<xsl:output omit-xml-declaration='yes' indent='no'/>", "", 1),
+        false => text,
+    };
+    Stylesheet::builder().compile(&document("main.xsl", &text).root())
+}
+
+/// The error of a transformation that writes its results in parts.
+#[track_caller]
+fn write_error(declarations: &str) -> String {
+    let sheet = with_output(declarations).unwrap_or_else(|e| panic!("{e}\n{declarations}"));
+    let source = document("in.xml", "<a/>").root();
+    let run = Transformation::new(&sheet).source(source).write_results(Files::default().open()).result_part_size(1);
+    match run.run().into_result() {
+        Ok(_) => panic!("no error: {declarations}"),
+        Err(e) => e.code().local_name().to_owned(),
+    }
+}
+
+#[test]
+fn html_in_parts() {
+    let table = "<table><xsl:for-each select='1 to 40'><tr><td>{.}</td><td><b>x</b> y</td></tr></xsl:for-each></table>";
+    for (output, page) in [
+        (
+            "",
+            "<html><head><title>t</title><meta http-equiv='content-type' content='x'><i/></meta><link href='&#xE4;'/></head><body>TABLE</body></html>",
+        ),
+        ("", "<xsl:comment>c</xsl:comment><html><head/><body><pre> <i>a</i>\n</pre><br/>TABLE</body></html>"),
+        (
+            "method='html'",
+            "<html><head><script>if (a &lt; b) {{ c &amp;&amp; d }}</script><style>a > b</style></head>TABLE</html>",
+        ),
+        (
+            "method='html' normalization-form='NFD'",
+            "<html><script>\u{E4}<xsl:text>\u{E4}</xsl:text></script>\u{E4}<p>\u{E4}</p></html>",
+        ),
+        ("method='html' version='4.01' html-version='4.01'", "<html><head/><frameset><frame/></frameset></html>"),
+        (
+            "",
+            "<html xmlns='http://www.w3.org/1999/xhtml'><head/><body>TABLE<svg xmlns='http://www.w3.org/2000/svg'><g/></svg></body></html>",
+        ),
+        ("method='html' doctype-system='about:legacy-compat'", "text<p> </p><p/>"),
+        // White space, then text: no indentation.
+        (
+            "method='html'",
+            "<div><p/> <xsl:sequence select='\" \"'/>x<p/></div><div xml:space='preserve'><p><q/></p></div>",
+        ),
+        ("indent='yes'", "<a> <b/> <c> <d/> x <e/></c><f> </f></a>"),
+    ] {
+        let page = page.replace("TABLE", table);
+        let sheet = format!("<xsl:output {output}/><xsl:template match='/' expand-text='yes'>{page}</xsl:template>");
+        written(&sheet, "<a/>");
+    }
+}
+
+/// Text after so much that the start of its element was written.
+#[test]
+fn late_text_ends_indentation() {
+    let body = "<xsl:template match='/' expand-text='yes'><a><xsl:for-each select='1 to 9000'><b><c>{.}</c></b></xsl:for-each>text<b/><b/></a></xsl:template>";
+    let files = written(&format!("<xsl:output indent='yes' omit-xml-declaration='yes'/>{body}"), "<a/>");
+    let text = files.text("");
+    assert!(text.starts_with("<a>\n  <b>\n    <c>1</c>\n  </b>\n  <b>"), "{}", &text[..60]);
+    assert!(text.ends_with("<c>9000</c>\n  </b>text<b/><b/></a>"));
+}
+
+#[test]
+fn json_in_parts() {
+    let list = "<xsl:sequence select=\"array {{ 1 to 9, map {{ 'a': [(), 1, 'x'], 'b': array {{ }} }}, /a }}\"/>"
+        .replace("{{", "{")
+        .replace("}}", "}");
+    let map = "<xsl:map><xsl:map-entry key=\"'k'\" select='1 to 1'/><xsl:map-entry key='2'>LIST</xsl:map-entry>\
+        <xsl:sequence select=\"map { 'x': 1, 'y': () }, map { }\"/><xsl:for-each select='3 to 9'><xsl:map-entry key='.'/></xsl:for-each>\
+        <xsl:map><xsl:map-entry key=\"'n'\"><xsl:map/></xsl:map-entry></xsl:map></xsl:map>"
+        .replace("LIST", &list);
+    for body in [
+        &*list,
+        &*map,
+        "",
+        "<xsl:sequence select='()'/>",
+        "<xsl:sequence select=\"if (a) then for $x in 1 return let $y := $x return array { $y, $x ! [.] } else 3\"/>",
+        "<xsl:sequence select='[[], [()], (1 to 3) ! position()[. = 2]]'/>",
+        "<r>a/b</r>",
+        "<xsl:try><xsl:map><xsl:map-entry key='1' select='1 div 0'/></xsl:map><xsl:catch select='[1]'/></xsl:try>",
+    ] {
+        for output in ["", "indent='yes'", "encoding='UTF-16' normalization-form='NFC'", "allow-duplicate-names='yes'"]
+        {
+            let sheet = format!(
+                "<xsl:output method='json' {output}/><xsl:template match='/' as='item()*'>{body}</xsl:template>"
+            );
+            written(&sheet, "<a/>");
+            let sheet = format!(
+                "<xsl:output name='o' method='json' {output}/><xsl:template match='/'><xsl:result-document format='o'>{body}</xsl:result-document></xsl:template>"
+            );
+            written(&sheet, "<a/>");
+        }
+    }
+    let sheet = |body: &str| {
+        format!(
+            "<xsl:output name='o' method='json'/><xsl:template match='/'><xsl:result-document format='o'>{body}</xsl:result-document></xsl:template>"
+        )
+    };
+    let entry = "<xsl:map-entry key='1' select='1'/>";
+    for (code, body) in [
+        ("SERE0023", "<xsl:sequence select='1, 2'/>".to_owned()),
+        ("SERE0023", "<xsl:sequence select='[], []'/>".to_owned()),
+        ("SERE0023", "<xsl:map/><xsl:map/>".to_owned()),
+        ("SERE0023", "<xsl:sequence select='[1, (2, 3)]'/>".to_owned()),
+        ("SERE0023", "<xsl:map><xsl:map-entry key='1' select='1, [2]'/></xsl:map>".to_owned()),
+        ("SERE0022", "<xsl:sequence select=\"map { 1: 1, '1': 2 }\"/>".to_owned()),
+        ("SERE0022", "<xsl:sequence select=\"map { '1': 1, 1: 2 }\"/>".to_owned()),
+        ("SERE0022", "<xsl:sequence select=\"map { true(): 1, xs:QName('true'): 2 }\"/>".to_owned()),
+        ("SERE0021", "<xsl:sequence select='array { true#0 }'/>".to_owned()),
+        ("SERE0020", "<xsl:sequence select='array { 1 to 3, 1 div 0e0 }'/>".to_owned()),
+        ("XQDY0137", "<xsl:sequence select='map { 1: 1, 1.0: 2 }'/>".to_owned()),
+        ("XTDE3365", format!("<xsl:map>{entry}{entry}</xsl:map>")),
+        ("XTDE3365", format!("<xsl:map>{entry}<xsl:map>{entry}</xsl:map></xsl:map>")),
+        ("XTTE3375", "<xsl:map><xsl:sequence select='1'/></xsl:map>".to_owned()),
+        ("FOAR0001", "<xsl:sequence select='array { 1 to 3, 1 idiv 0 }'/>".to_owned()),
+    ] {
+        assert_eq!(write_error(&sheet(&body)), code, "{body}");
+    }
+}
+
+#[test]
+fn items_in_parts() {
+    let items = "<xsl:sequence select=\"1, 'a', [2, (3, map { 'k': /a })], /a\"/><b>x<c/></b><xsl:comment>c</xsl:comment>t<xsl:copy-of select='/a'/><xsl:sequence select='1 to 20'/>";
+    let markup = items.replace("map { 'k': /a }", "4");
+    for (output, body) in [
+        ("method='adaptive'", items),
+        ("method='adaptive' item-separator='; ' indent='yes'", items),
+        ("method='adaptive'", ""),
+        ("build-tree='no'", &markup),
+        ("build-tree='no' item-separator='|' indent='yes'", &markup),
+        ("method='xml' build-tree='no' item-separator='|'", &markup),
+        ("method='html' build-tree='no'", &markup),
+        ("method='text' build-tree='no' item-separator=''", &markup),
+        ("method='xml' build-tree='no' standalone='yes' omit-xml-declaration='no'", "<b/>"),
+        ("item-separator='|'", &markup),
+        ("method='html' item-separator='|' indent='yes'", &markup),
+        ("build-tree='no'", "<xsl:sequence select='1, 2'/>"),
+        ("build-tree='no'", "<html><head/></html><p/>"),
+    ] {
+        let sheet = format!("<xsl:output {output}/><xsl:template match='/' as='item()*'>{body}</xsl:template>");
+        written(&sheet, "<a/>");
+        let sheet = format!("<xsl:output {output}/><xsl:template match='/'>{body}</xsl:template>");
+        written(&sheet, "<a/>");
+    }
+    let sheet =
+        |output: &str, body: &str| format!("<xsl:output {output}/><xsl:template match='/'>{body}</xsl:template>");
+    for (code, output, body) in [
+        ("SENR0001", "build-tree='no' method='xml'", "<a/><xsl:attribute name='x'/>"),
+        ("SENR0001", "build-tree='no' method='xml'", "<xsl:map/>"),
+        ("SEPM0004", "build-tree='no' method='xml' doctype-system='a'", "<a/><a/>"),
+        ("SEPM0004", "build-tree='no' method='xml' doctype-system='a'", "<a/><xsl:sequence select='1'/>"),
+        ("SEPM0004", "method='xml' doctype-system='a'", "<a/>x<a/>"),
+        ("SEPM0004", "method='xml' standalone='no'", "<a/><a/>"),
+        ("SEPM0004", "method='xml' standalone='no'", "<xsl:comment/>"),
+        ("SERE0015", "method='html'", "<p/><xsl:processing-instruction name='p'>></xsl:processing-instruction>"),
+    ] {
+        assert_eq!(write_error(&sheet(output, body)), code, "{output} {body}");
+    }
+}
+
 #[test]
 fn serialization_in_parts() {
     let body = "<xsl:template match='/'><a xmlns:p='urn:p' p:x='1'><xsl:comment>c</xsl:comment><b/>&lt;&amp;]]&gt;\u{E4}\u{1F600}<c>x<d xmlns=''>1</d>y</c><xsl:processing-instruction name='q'>r</xsl:processing-instruction><e> </e></a></xsl:template>";
@@ -687,21 +891,28 @@ fn serialization_in_parts() {
         "undeclare-prefixes='yes' version='1.1'",
         "method='text'",
         "method='text' encoding='UTF-16' byte-order-mark='yes'",
-        // These are written when they are complete.
         "name='o' indent='yes'",
         "doctype-system='a.dtd'",
         "name='o' omit-xml-declaration='no' standalone='yes'",
         "item-separator='-'",
+        "name='o' indent='yes' cdata-section-elements='c d'",
+        "indent='yes' suppress-indentation='c'",
         "method='html'",
+        "method='html' indent='no' version='4.01' doctype-public='-//W3C//DTD HTML 4.01//EN' encoding='ASCII'",
         "method='xhtml'",
+        "name='o' method='xhtml' omit-xml-declaration='no' doctype-system='a.dtd' cdata-section-elements='c'",
         "method='json'",
+        "method='json' build-tree='yes'",
+        "method='json' build-tree='yes' normalization-form='NFD'",
+        "method='json' build-tree='yes' json-node-output-method='html' use-character-maps='m'",
+        "method='adaptive' build-tree='yes' indent='yes'",
         "method='adaptive'",
     ] {
         let maps =
             "<xsl:character-map name='m'><xsl:output-character character='x' string='[xx]'/></xsl:character-map>";
         // A map cannot be an element, so that the content for JSON is text.
         let body =
-            if output.contains("json") { "<xsl:template match='/' as='item()*'>text</xsl:template>" } else { body };
+            if output == "method='json'" { "<xsl:template match='/' as='item()*'>text</xsl:template>" } else { body };
         written(&format!("<xsl:output {output}/>{maps}{body}"), "<a/>");
         let body = body.replace("match='/'>", "match='/'><xsl:result-document format='o'>");
         let body = body.replace("</xsl:template>", "</xsl:result-document></xsl:template>");

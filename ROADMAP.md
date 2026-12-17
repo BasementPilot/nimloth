@@ -119,6 +119,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Streaming: documents and results larger than the memory (ADR 0031)
 - [x] Streaming of `xsl:fork` and maps without their content in memory
 - [x] Validation of documents while they are streamed; the streaming feature
+- [x] Results of any size for all output methods, with indentation
 
 ## Milestone 11 — XQuery 3.1
 - [x] Expressions of XQuery in the XPath engine (ADR 0023): FLWOR with windows and

@@ -43,8 +43,8 @@ pub use dtd::{DtdValidation, validate_document, validate_document_within};
 pub use encodings::{decode_legacy, decode_utf32};
 pub use options::ParseOptions;
 pub use output::{
-    Method, Normalization, OutputParams, PartWriter, indent_json, serialize_sequence, serialize_sequence_within,
-    serialize_to_bytes,
+    ItemWriter, Method, Normalization, OutputParams, PartWriter, indent_json, serialize_sequence,
+    serialize_sequence_within, serialize_to_bytes,
 };
 pub use parser::{DocumentReader, DtdViolation, Reopen};
 pub use resolver::{FileResolver, ResourceResolver};

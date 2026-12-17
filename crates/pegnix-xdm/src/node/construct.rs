@@ -230,6 +230,11 @@ impl Tree {
     }
 
     pub fn finish(mut self) -> Result<Node> {
+        self.complete()
+    }
+
+    /// The root of the tree, which must not be used any more after that.
+    pub fn complete(&mut self) -> Result<Node> {
         self.flush()?;
         if self.flow.as_ref().is_some_and(|f| f.begun) {
             self.pass_on()?;
@@ -237,7 +242,7 @@ impl Tree {
         if let Some(flow) = self.flow.as_mut().filter(|f| f.begun) {
             flow.sink.finish()?;
         }
-        Ok(self.builder.finish()?.root())
+        Ok(std::mem::take(&mut self.builder).finish()?.root())
     }
 
     /// Writes the document to a sink in parts of about `size` nodes, if the sink

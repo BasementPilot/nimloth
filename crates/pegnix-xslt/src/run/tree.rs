@@ -7,7 +7,9 @@ use pegnix_xdm::node::construct::annotated_attribute;
 pub(crate) use pegnix_xdm::node::construct::{
     CopyMode, Tree, XSLT, XSLT_RESULT, check_copy, copy_alone, copy_to_document,
 };
-use pegnix_xdm::{DocumentBuilder, Item, LoneNode, QName, Result, SchemaType, Sequence, WorkBudget};
+use pegnix_xdm::{DocumentBuilder, Item, LoneNode, Node, QName, Result, SchemaType, Sequence, WorkBudget};
+
+use crate::output::ItemFlow;
 
 /// Where instructions write their results.
 pub(crate) enum Out {
@@ -15,6 +17,8 @@ pub(crate) enum Out {
     Items(Vec<Item>),
     /// The content of a document or element under construction.
     Tree(Box<Tree>),
+    /// A result that is a sequence and is written while it is constructed.
+    Parts(Box<ItemFlow>),
 }
 
 impl Out {
@@ -39,12 +43,21 @@ impl Out {
         Out::Tree(Box::new(Tree::new(base, false, &XSLT)))
     }
 
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Out::Items(items) => items.is_empty(),
+            Out::Tree(tree) => tree.is_empty(),
+            Out::Parts(flow) => flow.is_empty(),
+        }
+    }
+
     /// The items written so far; those of a tree are its root.
     #[inline(never)]
     pub fn finish(self) -> Result<Sequence> {
         match self {
             Out::Items(items) => Ok(Sequence::from_vec(items)),
             Out::Tree(tree) => Ok(Sequence::one(Item::Node(tree.finish()?))),
+            Out::Parts(flow) => Ok(flow.finish()?.0),
         }
     }
 
@@ -55,7 +68,19 @@ impl Out {
                 Ok(())
             }
             Out::Tree(tree) => tree.item(item, budget),
+            Out::Parts(flow) => flow.item(item),
         }
+    }
+
+    /// Adds a node that is an item. Trees do not need one, they have its content.
+    #[inline(never)]
+    fn add(&mut self, node: Node) -> Result<()> {
+        match self {
+            Out::Items(items) => items.push(Item::Node(node)),
+            Out::Tree(_) => {}
+            Out::Parts(flow) => flow.item(&Item::Node(node))?,
+        }
+        Ok(())
     }
 
     pub fn sequence(&mut self, value: &Sequence, budget: &WorkBudget) -> Result<()> {
@@ -69,22 +94,16 @@ impl Out {
     /// A text node; one without characters vanishes in a tree.
     pub fn text(&mut self, text: &str, base: Option<&str>) -> Result<()> {
         match self {
-            Out::Items(items) => {
-                items.push(Item::Node(DocumentBuilder::lone(LoneNode::Text(text), base)?));
-                Ok(())
-            }
             Out::Tree(tree) => tree.text(text),
+            _ => self.add(DocumentBuilder::lone(LoneNode::Text(text), base)?),
         }
     }
 
     /// A text node that is not escaped when it is serialized.
     pub fn unescaped_text(&mut self, text: &str) -> Result<()> {
         match self {
-            Out::Items(items) => {
-                items.push(Item::Node(DocumentBuilder::lone(LoneNode::UnescapedText(text), None)?));
-                Ok(())
-            }
             Out::Tree(tree) => tree.unescaped_text(text),
+            _ => self.add(DocumentBuilder::lone(LoneNode::UnescapedText(text), None)?),
         }
     }
 
@@ -96,46 +115,35 @@ impl Out {
         base: Option<&str>,
     ) -> Result<()> {
         match self {
-            Out::Items(items) => {
+            Out::Tree(tree) => tree.attribute(name, value, ty.cloned(), (false, false)),
+            _ => {
                 let node = DocumentBuilder::lone(LoneNode::Attribute(name, value), base)?;
-                let node = match ty {
+                self.add(match ty {
                     Some(ty) => annotated_attribute(&node, ty)?,
                     None => node,
-                };
-                items.push(Item::Node(node));
-                Ok(())
+                })
             }
-            Out::Tree(tree) => tree.attribute(name, value, ty.cloned(), (false, false)),
         }
     }
 
     pub fn namespace(&mut self, prefix: Option<&str>, uri: &str) -> Result<()> {
         match self {
-            Out::Items(items) => {
-                items.push(Item::Node(DocumentBuilder::lone(LoneNode::Namespace(prefix, uri), None)?));
-                Ok(())
-            }
             Out::Tree(tree) => tree.namespace(prefix, uri),
+            _ => self.add(DocumentBuilder::lone(LoneNode::Namespace(prefix, uri), None)?),
         }
     }
 
     pub fn comment(&mut self, text: &str, base: Option<&str>) -> Result<()> {
         match self {
-            Out::Items(items) => {
-                items.push(Item::Node(DocumentBuilder::lone(LoneNode::Comment(text), base)?));
-                Ok(())
-            }
             Out::Tree(tree) => tree.comment(text),
+            _ => self.add(DocumentBuilder::lone(LoneNode::Comment(text), base)?),
         }
     }
 
     pub fn processing_instruction(&mut self, name: &str, data: &str, base: Option<&str>) -> Result<()> {
         match self {
-            Out::Items(items) => {
-                items.push(Item::Node(DocumentBuilder::lone(LoneNode::ProcessingInstruction(name, data), base)?));
-                Ok(())
-            }
             Out::Tree(tree) => tree.processing_instruction(name, data),
+            _ => self.add(DocumentBuilder::lone(LoneNode::ProcessingInstruction(name, data), base)?),
         }
     }
 }
