@@ -248,6 +248,7 @@ impl Inference<'_> {
                 self.step(*axis, test, predicates, key)?
             }
             IrKind::Path { lhs, rhs } => {
+                let fixed = super::keys::has_fixed_start(lhs, rhs);
                 self.visit(lhs, focus)?;
                 if certainly_atomic(&lhs.ty) {
                     return Err(
@@ -258,6 +259,7 @@ impl Inference<'_> {
                 self.visit(rhs, Some(&item))?;
                 let ty = lhs.ty.repeat(&rhs.ty);
                 rewrite_descendant(lhs, rhs);
+                super::keys::mark_whole(rhs, fixed);
                 ty
             }
             IrKind::SimpleMap { lhs, rhs } => {
@@ -387,9 +389,10 @@ impl Inference<'_> {
                 self.visit(else_branch, focus)?;
                 then_branch.ty.union(&else_branch.ty)
             }
-            IrKind::For { slot, input, body } => {
+            IrKind::For { slot, input, body, lookup } => {
                 let slot = *slot;
                 self.visit(input, focus)?;
+                self.lookup(lookup, &input.ty.item, focus);
                 self.set_variable(slot, StaticType::one(input.ty.item.clone()));
                 self.visit(body, focus)?;
                 input.ty.repeat(&body.ty)
@@ -401,9 +404,10 @@ impl Inference<'_> {
                 self.visit(body, focus)?;
                 body.ty.clone()
             }
-            IrKind::Quantified { slot, input, body, .. } => {
+            IrKind::Quantified { slot, input, body, lookup, .. } => {
                 let slot = *slot;
                 self.visit(input, focus)?;
+                self.lookup(lookup, &input.ty.item, focus);
                 self.set_variable(slot, StaticType::one(input.ty.item.clone()));
                 self.visit(body, focus)?;
                 StaticType::boolean()
@@ -437,6 +441,20 @@ impl Inference<'_> {
                 StaticType::boolean()
             }
         })
+    }
+
+    /// Infers the types in a lookup. Errors are for the condition that it repeats.
+    pub(super) fn lookup(
+        &mut self,
+        lookup: &mut Option<Box<super::ir::Lookup>>,
+        item: &ItemKind,
+        focus: Option<&ItemKind>,
+    ) {
+        if let Some(l) = lookup {
+            if self.visit(&mut l.own, Some(item)).is_err() || self.visit(&mut l.other, focus).is_err() {
+                *lookup = None;
+            }
+        }
     }
 
     // These are functions of their own to keep the frame of `infer` small.

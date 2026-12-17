@@ -83,7 +83,7 @@ Workload: generated library with 10,000 books (855 KB).
 ## Joins (2026-12-17)
 
 5,000 orders joined with 1,000 customers by `$o/@cust = $c/@id`, whole run of `pegnix xquery` with parsing, side by side
-with the previous commit. With 80,000 orders and 16,000 customers (256 times the pairs) the new times are 0.5 to 0.8 s.
+with the previous commit. With 80,000 orders and 16,000 customers (256 times the pairs) the new times are 0.3 to 2.6 s.
 
 | Query | Before | After |
 |---|---|---|
@@ -95,7 +95,11 @@ with the previous commit. With 80,000 orders and 16,000 customers (256 times the
 | `for … in $customers where …` | 3.3 s | 0.12 s |
 | `$customers[@id = $o/@cust]` | 2.9 s | 0.12 s |
 | `/shop/cust[@id = $o/@cust and name]` | 3.9 s | 0.12 s |
-| with `at $p`; `some … satisfies $c/@id = @cust` (no index) | 4.3 s; 2.3 s | 4.3 s; 2.3 s |
+| `for $c at $p in …` | 5.8 s | 0.07 s |
+| `/shop/order[some $c in /shop/cust satisfies $c/@id = @cust]` | 3.4 s | 0.06 s |
+| `$c as element(cust)` with `order by` | 5.9 s | 0.08 s |
+| customers in 100 groups, `/shop/region/cust`, with `order by` | 8.2 s | 0.7 s |
+| `/shop/region/cust[@id = $o/@cust]/name` | 12.1 s | 0.6 s |
 
 Other work did not change measurably (parsing, transformations, grouping, validation).
 

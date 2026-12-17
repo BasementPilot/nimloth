@@ -10,7 +10,14 @@ use pegnix_xdm::{Error, Item, Result, Sequence};
 use super::range::integer;
 use super::{Evaluator, Focus, path};
 use crate::compile::infer::{reads_position, reads_size};
-use crate::compile::ir::{Ir, IrKind, StepKey};
+use crate::compile::ir::{Ir, IrKind, Lookup, StepKey};
+
+/// What became of a visit of the input of a loop.
+pub(super) struct VisitedInput {
+    pub stopped: bool,
+    /// Whether the input has no items at all.
+    pub is_empty: bool,
+}
 
 /// Receives items in order, and returns whether that is enough.
 type Stop<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, Item) -> Result<bool>;
@@ -85,10 +92,13 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(false)
             }
-            IrKind::For { slot, input, body } => self.visit_items(input, focus, &mut |ev, item| {
-                ev.set_local(*slot, Sequence::one(item));
-                ev.visit_items(body, focus, stop)
-            }),
+            IrKind::For { slot, input, body, lookup } => {
+                let visited = self.visit_input(lookup.as_deref(), input, focus, &mut |ev, item, _| {
+                    ev.set_local(*slot, Sequence::one(item));
+                    ev.visit_items(body, focus, stop)
+                })?;
+                Ok(visited.stopped)
+            }
             IrKind::Let { slot, value, body } => {
                 let value = self.eval(value, focus)?;
                 self.set_local(*slot, value);
@@ -117,6 +127,30 @@ impl<'a> Evaluator<'a> {
                 Ok(false)
             }
         }
+    }
+
+    /// Visits the items of the input of a loop with their places, counted from 1, until
+    /// `visit` returns true. Those that do not satisfy the condition of the lookup can be
+    /// missing.
+    #[inline(never)]
+    pub(super) fn visit_input(
+        &mut self,
+        lookup: Option<&Lookup>,
+        input: &Ir,
+        focus: Option<&Focus>,
+        visit: &mut dyn FnMut(&mut Self, Item, i64) -> Result<bool>,
+    ) -> Result<VisitedInput> {
+        let (found, known) = self.find_input(lookup, input, focus)?;
+        if let Some(found) = found {
+            return Ok(VisitedInput { stopped: self.visit_found(found, visit)?, is_empty: false });
+        }
+        let mut at = 0;
+        let stopped = self.visit_items(input, focus, &mut |ev, item| {
+            at += 1;
+            visit(ev, item, at)
+        })?;
+        self.note_work(known, at.unsigned_abs());
+        Ok(VisitedInput { stopped, is_empty: at == 0 })
     }
 
     /// Visits what an index has of a filtered variable, if there is one.

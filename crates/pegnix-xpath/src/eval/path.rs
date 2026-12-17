@@ -255,12 +255,29 @@ impl<'a> Evaluator<'a> {
         // Flatten `a/b/c` into a head expression and the axis steps after it.
         let mut current = ir;
         let mut tail: Vec<&Ir> = Vec::new();
+        let mut found = None;
+        let mut known = None;
         while let IrKind::Path { lhs, rhs } = &current.kind {
+            if let Some(origin) = self.origin_of_path(lhs, rhs, focus)? {
+                found = self.nodes_of_path(&origin, lhs, rhs, focus)?;
+                if found.is_some() {
+                    break;
+                }
+                known = Some(origin);
+            }
             tail.push(rhs);
             current = lhs;
         }
+        if let (Some(nodes), true) = (&found, tail.is_empty()) {
+            for node in nodes {
+                if stop(self, node)? {
+                    return Ok(Some(true));
+                }
+            }
+            return Ok(Some(false));
+        }
         let head = current;
-        let head_is_step = matches!(head.kind, IrKind::Step { .. });
+        let head_is_step = found.is_none() && matches!(head.kind, IrKind::Step { .. });
         let mut steps: Vec<&Ir> = if head_is_step { vec![head] } else { Vec::new() };
         // `tail` holds right operands from the outside in; a right operand
         // may itself be a path of steps.
@@ -272,7 +289,12 @@ impl<'a> Evaluator<'a> {
         if !suitable_steps(&steps, mode) {
             return Ok(None);
         }
-        let contexts: Vec<Node> = if head_is_step {
+        let contexts: Vec<Node> = if let Some(nodes) = found {
+            if nodes.len() > 1 && mode != Visit::Any {
+                return Ok(None);
+            }
+            nodes
+        } else if head_is_step {
             match focus.and_then(|f| f.item.as_node()) {
                 Some(node) => vec![node.clone()],
                 None => return Ok(None),
@@ -292,14 +314,20 @@ impl<'a> Evaluator<'a> {
                 _ => return Ok(None),
             }
         };
+        let before = self.env.budget.spent();
+        let mut result = Some(false);
         for node in &contexts {
-            match self.visit_steps(&steps, node, mode, stop)? {
-                Visited::Stopped => return Ok(Some(true)),
-                Visited::Unsuitable => return Ok(None),
-                Visited::Done => {}
-            }
+            result = match self.visit_steps(&steps, node, mode, stop)? {
+                Visited::Stopped => Some(true),
+                Visited::Unsuitable => None,
+                Visited::Done => continue,
+            };
+            break;
         }
-        Ok(Some(false))
+        if result.is_some() {
+            self.note_work(known, self.env.budget.spent() - before);
+        }
+        Ok(result)
     }
 
     /// Appends the axis steps of a step path; false if it contains anything
@@ -316,7 +344,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Whether a node reached by a step satisfies its predicates.
-    fn selected(&mut self, node: &Node, predicates: &[Ir]) -> Result<bool> {
+    pub(super) fn selected(&mut self, node: &Node, predicates: &[Ir]) -> Result<bool> {
         if predicates.is_empty() {
             return Ok(true);
         }
@@ -535,17 +563,44 @@ impl<'a> Evaluator<'a> {
     /// `E1/E2` (§3.3.1.1).
     #[inline(never)]
     pub(super) fn path(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
-        self.path_to(lhs, rhs, focus, false)
+        match self.origin_of_path(lhs, rhs, focus)? {
+            Some(origin) => self.path_from(origin, lhs, rhs, focus, false),
+            None => self.every_step(lhs, rhs, focus, false),
+        }
     }
 
-    /// The same for a path that another step follows: then it must not have
-    /// atomic values at all.
-    fn path_to(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>, followed: bool) -> Result<Sequence> {
+    /// The same for a path whose nodes an index can have.
+    #[inline(never)]
+    fn path_from(
+        &mut self,
+        origin: index::Known,
+        lhs: &Ir,
+        rhs: &Ir,
+        focus: Option<&Focus>,
+        followed: bool,
+    ) -> Result<Sequence> {
+        if let Some(nodes) = self.nodes_of_path(&origin, lhs, rhs, focus)? {
+            return Ok(Sequence::from_vec(nodes.into_iter().map(Item::Node).collect()));
+        }
+        let before = self.env.budget.spent();
+        let result = self.every_step(lhs, rhs, focus, followed)?;
+        self.note_work(Some(origin), self.env.budget.spent() - before);
+        Ok(result)
+    }
+
+    /// Evaluates both operands. With `followed`, another step follows: then there must not
+    /// be atomic values at all.
+    fn every_step(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>, followed: bool) -> Result<Sequence> {
         let input = match &lhs.kind {
             IrKind::Path { lhs: first, rhs: second } => {
                 self.enter(lhs)?;
                 let spent = self.spend(1);
-                let result = spent.and_then(|()| self.path_to(first, second, focus, true));
+                // Not a function of its own, as long paths nest deeply.
+                let result = match spent.and_then(|()| self.origin_of_path(first, second, focus)) {
+                    Ok(Some(origin)) => self.path_from(origin, first, second, focus, true),
+                    Ok(None) => self.every_step(first, second, focus, true),
+                    Err(e) => Err(e),
+                };
                 self.depth -= 1;
                 result.map_err(|e| e.with_span(lhs.span))?
             }

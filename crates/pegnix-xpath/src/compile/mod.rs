@@ -145,8 +145,8 @@ fn some(slot: usize, mut input: Box<Ir>, mut body: Box<Ir>) -> IrKind {
             }
         }
     }
-    keys::narrow(slot, &mut input, &body, &[]);
-    IrKind::Quantified { every: false, slot, input, body }
+    let lookup = keys::prepare(slot, &mut input, &body, &[]).and_then(keys::Prepared::into_lookup);
+    IrKind::Quantified { every: false, slot, input, body, lookup }
 }
 
 impl Compiler<'_> {
@@ -327,8 +327,8 @@ impl Compiler<'_> {
                 let mut input = boxed(self.compile(input)?);
                 self.bind(var, |c, slot| {
                     let mut body = boxed(c.compile(body)?);
-                    keys::join(slot, &mut input, &mut body);
-                    Ok(IrKind::For { slot, input, body })
+                    let lookup = keys::join(slot, &mut input, &mut body);
+                    Ok(IrKind::For { slot, input, body, lookup })
                 })
             }
             ExprKind::Let { var, value, body } => {
@@ -340,7 +340,11 @@ impl Compiler<'_> {
                 let every = *every;
                 self.bind(var, |c, slot| {
                     let body = boxed(c.compile(body)?);
-                    Ok(if every { IrKind::Quantified { every, slot, input, body } } else { some(slot, input, body) })
+                    Ok(if every {
+                        IrKind::Quantified { every, slot, input, body, lookup: None }
+                    } else {
+                        some(slot, input, body)
+                    })
                 })
             }
             _ => Err(Error::new("XPST0003", "internal error: unexpected expression kind")),

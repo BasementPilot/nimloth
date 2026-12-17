@@ -276,12 +276,10 @@ impl<'a> Evaluator<'a> {
                     let count = Sequence::from(AtomicValue::integer(*count));
                     self.set_local(*slot, count);
                 }
-                ClauseIr::For { slot, ty, allow_empty, position, input } => {
+                ClauseIr::For { slot, ty, allow_empty, position, input, lookup } => {
                     let rest = &clauses[i + 1..];
-                    let mut at = 0;
                     self.nested(input, |ev| {
-                        ev.visit_items(input, focus, &mut |ev, item| {
-                            at += 1;
+                        let visited = ev.visit_input(lookup.as_deref(), input, focus, &mut |ev, item, at| {
                             let value = Sequence::one(item);
                             if let Some(ty) = ty {
                                 ev.check_type(&value, ty)?;
@@ -292,7 +290,7 @@ impl<'a> Evaluator<'a> {
                             }
                             ev.clauses(rest, focus, counts, receive).map(|()| false)
                         })?;
-                        if at > 0 || !allow_empty {
+                        if !visited.is_empty || !allow_empty {
                             return Ok(());
                         }
                         if let Some(ty) = ty {

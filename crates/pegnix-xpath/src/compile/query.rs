@@ -7,7 +7,7 @@ use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{AtomicType, Error, NodeKind, QName, Result, namespaces};
 
 use super::infer::Inference;
-use super::ir::{Ir, IrKind};
+use super::ir::{Ir, IrKind, Lookup};
 use super::types::{ItemKind, Max, StaticType};
 use super::{Compiler, boxed};
 use crate::ast::query::{
@@ -120,6 +120,7 @@ pub(crate) enum ClauseIr {
         allow_empty: bool,
         position: Option<usize>,
         input: Ir,
+        lookup: Option<Box<Lookup>>,
     },
     Let {
         slot: usize,
@@ -454,7 +455,7 @@ impl Compiler<'_> {
                     let input = self.compile(input)?;
                     let slot = self.declare(var);
                     let position = position.as_ref().map(|p| self.declare(p));
-                    ClauseIr::For { slot, ty: ty.clone(), allow_empty: *allow_empty, position, input }
+                    ClauseIr::For { slot, ty: ty.clone(), allow_empty: *allow_empty, position, input, lookup: None }
                 }
                 Clause::Let { var, value } => {
                     let value = self.compile(value)?;
@@ -677,9 +678,10 @@ impl Inference<'_> {
     fn clause(&mut self, clause: &mut ClauseIr, focus: Option<&ItemKind>) -> Result<()> {
         let integer = || StaticType::atomic(AtomicType::Integer);
         match clause {
-            ClauseIr::For { slot, allow_empty, position, input, .. } => {
+            ClauseIr::For { slot, allow_empty, position, input, lookup, .. } => {
                 self.visit(input, focus)?;
                 let item = input.ty.item.clone();
+                self.lookup(lookup, &item, focus);
                 self.set_variable(*slot, if *allow_empty { StaticType::optional(item) } else { StaticType::one(item) });
                 if let Some(position) = position {
                     self.set_variable(*position, integer());

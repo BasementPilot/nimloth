@@ -7,8 +7,9 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Changed (joins)
 
 - Indexes for many more joins (ADR 0029): FLWOR expressions with `order by`, `group by`, `let` before `where` or several
-  conditions, predicates with `and`, and nodes in variables (`$customers[@id = $order/@customer]`). These took time
-  in proportion to the product of both sides.
+  conditions, predicates with `and`, and nodes in variables (`$customers[@id = $order/@customer]`). Also `for $x at $p`,
+  `allowing empty` and declared types, conditions with the context item in `for` and `some`, and nodes with many parents
+  (`/shop/region/customer[@id = $x]`). These took time in proportion to the product of both sides.
 
 ### Added (streaming)
 

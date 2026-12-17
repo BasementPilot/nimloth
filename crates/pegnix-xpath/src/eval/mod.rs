@@ -419,9 +419,11 @@ impl<'a> Evaluator<'a> {
             Set(op, a, b) => self.set(*op, a, b, focus),
             Unary { negate, operand } => self.unary(*negate, operand, focus),
             If { condition, then_branch, else_branch } => self.conditional(condition, then_branch, else_branch, focus),
-            For { slot, input, body } => self.for_expression(*slot, input, body, focus),
+            For { slot, input, body, lookup } => self.for_expression(*slot, input, body, lookup.as_deref(), focus),
             Let { slot, value, body } => self.let_expression(*slot, value, body, focus),
-            Quantified { every, slot, input, body } => self.quantified(*every, *slot, input, body, focus),
+            Quantified { every, slot, input, body, lookup } => {
+                self.quantified(*every, *slot, (input, lookup.as_deref()), body, focus)
+            }
             InstanceOf { expr, ty } => self.instance_of(expr, ty, focus),
             TreatAs { expr, ty } => self.treat_as(expr, ty, focus),
             Cast { expr, target, optional } => self.cast_expression(expr, target, *optional, focus),

@@ -145,8 +145,8 @@ impl<'a> Evaluator<'a> {
     fn pass_parts(&mut self, ir: &Ir, focus: Option<&Focus>, to: &mut Receiver<'_>) -> Result<()> {
         match &ir.kind {
             IrKind::Sequence(parts) => parts.iter().try_for_each(|part| self.pass_on(part, focus, to)),
-            IrKind::For { slot, input, body } => self
-                .visit_items(input, focus, &mut |ev, item| {
+            IrKind::For { slot, input, body, lookup } => self
+                .visit_input(lookup.as_deref(), input, focus, &mut |ev, item, _| {
                     ev.set_local(*slot, pegnix_xdm::Sequence::one(item));
                     ev.pass_on(body, focus, to).map(|()| false)
                 })

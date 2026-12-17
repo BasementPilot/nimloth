@@ -13,6 +13,7 @@ use std::sync::Arc;
 use pegnix_xdm::atomic::cast_from_str;
 use pegnix_xdm::budget::atomic_cost;
 use pegnix_xdm::node::Axis;
+use pegnix_xdm::types::KindTest;
 use pegnix_xdm::{
     AtomicType, AtomicValue, ErrorCategory, Integer, Item, Node, Result, Sequence, SequenceIdentity, WorkBudget,
 };
@@ -20,13 +21,16 @@ use pegnix_xdm::{
 use super::path::matches;
 use super::{Evaluator, Focus};
 use crate::ast::NodeTest;
-use crate::compile::ir::{Ir, IrKind, StepKey};
+use crate::compile::ir::{Ir, IrKind, Lookup, StepKey};
 
 /// Shorter sequences are gone through.
 pub(super) const MIN_LENGTH: usize = 16;
 
 /// How many sequences are remembered.
 const CAPACITY: usize = 8;
+
+/// How many steps, paths and loops are remembered.
+const STEPS: usize = 16;
 
 /// The values as doubles, for comparisons of untyped values with numbers: found when they
 /// are needed, and nothing if one of them has none.
@@ -153,7 +157,7 @@ impl Indexes {
 
 /// The nodes that a step reaches from one node, by the strings of their keys.
 #[derive(Debug)]
-struct Keyed {
+pub(super) struct Keyed {
     nodes: Vec<Node>,
     /// The places of nodes in `nodes`, in their order. Nothing if a key is not a string.
     places: Option<HashMap<Arc<str>, Vec<u32>>>,
@@ -198,10 +202,19 @@ impl Keyed {
 
 /// What the nodes of an index are selected from.
 #[derive(Clone, Debug, PartialEq)]
-enum Origin {
+pub(super) enum Origin {
+    /// By a step from the node.
     Node(Node),
     Items(SequenceIdentity),
+    /// By a whole path that starts there.
+    Path(Box<Origin>),
 }
+
+/// An index, and the places of the nodes that were looked up.
+type Found = (Rc<Keyed>, Vec<u32>);
+
+/// What an index is known by.
+pub(super) type Known = (StepKey, Origin);
 
 /// How often a step is taken from a node until there is an index for it.
 const REPETITIONS: u32 = 3;
@@ -225,7 +238,7 @@ impl Steps {
         match entries.iter_mut().find(|s| s.id == id && s.origin == origin) {
             Some(step) => step.repetitions += 1,
             None => {
-                if entries.len() == CAPACITY {
+                if entries.len() == STEPS {
                     // Steps from ever new nodes must not displace an index in use.
                     let oldest = entries.iter().position(|s| s.keyed.is_none()).unwrap_or(0);
                     entries.remove(oldest);
@@ -296,10 +309,140 @@ impl Evaluator<'_> {
     ) -> Result<Option<Vec<Node>>> {
         let Some(predicate) = predicates.first() else { return Ok(None) };
         let origin = Origin::Node(node.clone());
-        self.find(key, &origin, predicate, |ev, own| {
+        self.find_by(key, &origin, predicate, |ev, own| {
             let candidates = node.axis_within(axis, ev.env.budget)?.map(Some);
             ev.keyed(candidates, |candidate| matches(test, axis, candidate), own)
         })
+    }
+
+    /// Where a path or variable starts: `None` if that is neither a node nor a sequence that
+    /// can be recognized.
+    fn start_of(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<Origin>> {
+        let mut head = ir;
+        let mut steps = Vec::new();
+        while let IrKind::Path { lhs, rhs } = &head.kind {
+            steps.push(&**rhs);
+            head = lhs;
+        }
+        let context = || focus.and_then(|f| f.item.as_node()).cloned();
+        let start = match &head.kind {
+            IrKind::Root => context().map(|node| node.root()),
+            IrKind::ContextItem => context(),
+            IrKind::Step { .. } => {
+                steps.push(head);
+                context()
+            }
+            _ => {
+                let value = self.eval(head, focus)?;
+                match value.as_slice() {
+                    [Item::Node(node)] => Some(node.clone()),
+                    _ => return Ok(value.identity().map(|items| Origin::Path(Box::new(Origin::Items(items))))),
+                }
+            }
+        };
+        let Some(mut node) = start else { return Ok(None) };
+        // `../a` starts at the same place for all siblings.
+        while let Some(IrKind::Step { axis: Axis::Parent, test, predicates, .. }) = steps.pop().map(|s| &s.kind) {
+            if !predicates.is_empty() || !matches!(**test, NodeTest::Kind(KindTest::AnyNode)) {
+                break;
+            }
+            let Some(parent) = node.parent() else { return Ok(None) };
+            node = parent;
+        }
+        Ok(Some(Origin::Path(Box::new(Origin::Node(node)))))
+    }
+
+    /// Where `lhs/rhs` starts if one index can have the nodes of the whole path.
+    #[inline(never)]
+    pub(super) fn origin_of_path(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Result<Option<Known>> {
+        let IrKind::Step { key: Some(key), .. } = &rhs.kind else { return Ok(None) };
+        if !key.whole || self.may_read() || self.stat.collation.is_some() {
+            return Ok(None);
+        }
+        Ok(self.start_of(lhs, focus)?.map(|origin| (*key, origin)))
+    }
+
+    /// The nodes of the path `lhs/rhs` in document order, if there is an index for it.
+    #[inline(never)]
+    pub(super) fn nodes_of_path(
+        &mut self,
+        (key, origin): &Known,
+        lhs: &Ir,
+        rhs: &Ir,
+        focus: Option<&Focus>,
+    ) -> Result<Option<Vec<Node>>> {
+        let IrKind::Step { axis, test, predicates, .. } = &rhs.kind else { return Ok(None) };
+        let Some((predicate, others)) = predicates.split_first() else { return Ok(None) };
+        let found = self.find_by(key, origin, predicate, |ev, own| {
+            let contexts = ev.eval(lhs, focus)?;
+            let mut nodes = Vec::new();
+            for context in contexts.iter() {
+                let Some(context) = context.as_node() else { return Ok(Keyed::new(Vec::new(), None, false)) };
+                for node in context.axis_within(*axis, ev.env.budget)? {
+                    ev.spend(1)?;
+                    if matches(test, *axis, &node) {
+                        nodes.push(node);
+                    }
+                }
+                ev.check_length(nodes.len())?;
+            }
+            nodes.sort_unstable();
+            nodes.dedup();
+            ev.keyed(nodes.into_iter().map(Some), |_| true, own)
+        })?;
+        let Some(mut found) = found else { return Ok(None) };
+        if !others.is_empty() {
+            let mut kept = Vec::new();
+            for node in found {
+                if self.selected(&node, others)? {
+                    kept.push(node);
+                }
+            }
+            found = kept;
+        }
+        Ok(Some(found))
+    }
+
+    /// Remembers work with a key, if it was more than that for a few nodes.
+    pub(super) fn note_work(&self, known: Option<Known>, steps: u64) {
+        if let Some((key, origin)) = known.filter(|_| steps >= MIN_LENGTH as u64) {
+            self.env.documents.steps.note(key.id, origin);
+        }
+    }
+
+    /// What a lookup finds in the input of a loop, if there is an index, and else what
+    /// [`note_work`](Self::note_work) needs.
+    #[inline(never)]
+    pub(super) fn find_input(
+        &mut self,
+        lookup: Option<&Lookup>,
+        input: &Ir,
+        focus: Option<&Focus>,
+    ) -> Result<(Option<Found>, Option<Known>)> {
+        let lookup = lookup.filter(|_| !self.may_read() && self.stat.collation.is_none());
+        let Some(Lookup { key, own, other }) = lookup else { return Ok((None, None)) };
+        let Some(origin) = self.start_of(input, focus)? else { return Ok((None, None)) };
+        let found = self.find(key, &origin, (own, other), focus, |ev, own| {
+            let items = ev.eval(input, focus)?;
+            ev.keyed(items.iter().map(|item| item.as_node().cloned()), |_| true, own)
+        })?;
+        Ok((found, Some((*key, origin))))
+    }
+
+    /// Visits what a lookup found, with the places counted from 1, until `visit` returns true.
+    /// Returns whether it did.
+    pub(super) fn visit_found(
+        &mut self,
+        (keyed, places): Found,
+        visit: &mut dyn FnMut(&mut Self, Item, i64) -> Result<bool>,
+    ) -> Result<bool> {
+        for place in places {
+            let Some(node) = keyed.nodes.get(place as usize) else { continue };
+            if visit(self, Item::Node(node.clone()), i64::from(place) + 1)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `$nodes[predicate]` with an index, if it is worth one. A hint without an index leaves
@@ -319,7 +462,9 @@ impl Evaluator<'_> {
         if let Some(identity) = items.identity().filter(|_| items.len() >= MIN_LENGTH) {
             let origin = Origin::Items(identity);
             let candidates = || items.iter().map(|item| item.as_node().cloned());
-            if let Some(found) = self.find(key, &origin, predicate, |ev, own| ev.keyed(candidates(), |_| true, own))? {
+            if let Some(found) =
+                self.find_by(key, &origin, predicate, |ev, own| ev.keyed(candidates(), |_| true, own))?
+            {
                 return Ok(Some(found.into_iter().map(Item::Node).collect()));
             }
             self.env.documents.steps.note(key.id, origin);
@@ -329,13 +474,38 @@ impl Evaluator<'_> {
 
     /// The nodes from `origin` that satisfy the predicate with the key. The index is the
     /// result of `build`, which gets the expression for the keys.
-    fn find(
+    fn find_by(
         &mut self,
         key: &StepKey,
         origin: &Origin,
         predicate: &Ir,
         build: impl FnOnce(&mut Self, &Ir) -> Result<Keyed>,
     ) -> Result<Option<Vec<Node>>> {
+        let predicate = match &predicate.kind {
+            IrKind::Hint(condition) => condition,
+            _ => predicate,
+        };
+        let (a, b) = match &predicate.kind {
+            IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) => (&**a, &**b),
+            _ => return Ok(None),
+        };
+        let operands = if key.swapped { (b, a) } else { (a, b) };
+        let found = self.find(key, origin, operands, None, build)?;
+        Ok(found.map(|(keyed, places)| {
+            places.into_iter().filter_map(|place| keyed.nodes.get(place as usize).cloned()).collect()
+        }))
+    }
+
+    /// The places of the nodes from `origin` whose key `own` is equal to `other`, which has
+    /// the focus.
+    fn find(
+        &mut self,
+        key: &StepKey,
+        origin: &Origin,
+        (own, other): (&Ir, &Ir),
+        focus: Option<&Focus>,
+        build: impl FnOnce(&mut Self, &Ir) -> Result<Keyed>,
+    ) -> Result<Option<Found>> {
         let documents = self.env.documents;
         let known = {
             let entries = documents.steps.0.borrow();
@@ -345,15 +515,6 @@ impl Evaluator<'_> {
             }
             step.keyed.clone()
         };
-        let predicate = match &predicate.kind {
-            IrKind::Hint(condition) => condition,
-            _ => predicate,
-        };
-        let (a, b) = match &predicate.kind {
-            IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) => (a, b),
-            _ => return Ok(None),
-        };
-        let (own, other) = if key.swapped { (b, a) } else { (a, b) };
         let keyed = match known {
             Some(keyed) => keyed,
             None => {
@@ -367,7 +528,7 @@ impl Evaluator<'_> {
         };
         let Some(places) = &keyed.places else { return Ok(None) };
         // An error is for the evaluation without the index to raise.
-        let values = match self.eval(other, None).and_then(|v| self.atomize(&v)) {
+        let values = match self.eval(other, focus).and_then(|v| self.atomize(&v)) {
             Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
             Err(_) => return Ok(None),
             Ok(values) => values,
@@ -392,7 +553,7 @@ impl Evaluator<'_> {
             found.sort_unstable();
             found.dedup();
         }
-        Ok(Some(found.into_iter().filter_map(|place| keyed.nodes.get(place as usize).cloned()).collect()))
+        Ok(Some((keyed, found)))
     }
 
     /// The index of the candidates that fit. There is none if one of them is not a node.

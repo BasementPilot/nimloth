@@ -7,7 +7,7 @@ use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, Result, Se
 use super::{Evaluator, Focus, compare, index, path};
 use crate::ast::CastTarget;
 use crate::compile::infer::reads_size;
-use crate::compile::ir::{Compatibility, Ir, IrKind, NodeComparison, SetOp, StepKey};
+use crate::compile::ir::{Compatibility, Ir, IrKind, Lookup, NodeComparison, SetOp, StepKey};
 
 type Value = Result<Sequence>;
 
@@ -398,13 +398,20 @@ impl Evaluator<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn for_expression(&mut self, slot: usize, input: &Ir, body: &Ir, focus: Option<&Focus>) -> Value {
+    pub(super) fn for_expression(
+        &mut self,
+        slot: usize,
+        input: &Ir,
+        body: &Ir,
+        lookup: Option<&Lookup>,
+        focus: Option<&Focus>,
+    ) -> Value {
         if let Some(bounds) = self.range_of(input, focus)? {
             return self.for_over_range(slot, bounds, body, focus);
         }
         let mut out = Vec::new();
-        if self.reads(input, focus)? {
-            self.visit_items(input, focus, &mut |ev, item| {
+        if lookup.is_some() || self.reads(input, focus)? {
+            self.visit_input(lookup, input, focus, &mut |ev, item, _| {
                 ev.set_local(slot, Sequence::one(item));
                 let value = ev.eval(body, focus)?;
                 ev.append(&mut out, &value).map(|()| false)
@@ -432,10 +439,13 @@ impl Evaluator<'_> {
         &mut self,
         every: bool,
         slot: usize,
-        input: &Ir,
+        (input, lookup): (&Ir, Option<&Lookup>),
         body: &Ir,
         focus: Option<&Focus>,
     ) -> Value {
+        if let Some(lookup) = lookup {
+            return self.some_looked_up(slot, input, lookup, body, focus);
+        }
         // Over a path of axis steps the bound nodes are visited without
         // building the sequence; their order does not change the result of
         // `some`/`every`.
@@ -451,6 +461,23 @@ impl Evaluator<'_> {
             Ok(ev.ebv(body, focus)? != every)
         })?;
         Ok(Sequence::from(stopped != every))
+    }
+
+    /// `some $x in input satisfies body` with a lookup for a condition in the body.
+    #[inline(never)]
+    fn some_looked_up(&mut self, slot: usize, input: &Ir, lookup: &Lookup, body: &Ir, focus: Option<&Focus>) -> Value {
+        let (found, known) = self.find_input(Some(lookup), input, focus)?;
+        if let Some(found) = found {
+            let satisfied = self.visit_found(found, &mut |ev, item, _| {
+                ev.set_local(slot, Sequence::one(item));
+                ev.ebv(body, focus)
+            })?;
+            return Ok(Sequence::from(satisfied));
+        }
+        let before = self.env.budget.spent();
+        let result = self.quantified(false, slot, (input, None), body, focus)?;
+        self.note_work(known, self.env.budget.spent() - before);
+        Ok(result)
     }
 
     #[inline(never)]

@@ -45,13 +45,22 @@ The result has to be that of the plain evaluation, with the errors:
 With a hint, the errors that other conditions and `let` clauses would raise for items left out are not raised. XPath 3.1
 §2.3.4 allows that. Errors of the hint itself are never raised, only those of the condition that it repeats.
 
+Where a hint is not possible, the loop has a lookup (`ir::Lookup`) with both sides of the condition: the index is for the
+whole input, which keeps the places of `for $x at $p`, and the other side is evaluated with the focus of the loop, as in
+`some $x in ../a satisfies $x/@id = @ref`. The input must be a variable or a fixed path: one that always leads from the
+same start to the same nodes, as its predicates only look at the nodes.
+
+An index for a step with a key is for the whole path if the part in front of it is fixed. So `/r/group/a[@id = $x]` has one
+index and not one for each `group`. `Origin` in `eval/index.rs` says where the nodes of an index start; `..` at the
+start of a path counts as the parent, so that siblings share an index.
+
 ## Consequences
 
 - Building an index takes steps of the budget for every value, like one pass without it.
 - An index needs memory like the values it is for, until the evaluation ends or 8 others
   were needed.
-- No index for `for $x at $p`, `allowing empty` and variables with a type, as every item counts there, and for steps from many
-  nodes with few children each, such as `/r/group/a`. `some $x in P satisfies $x/@id = @id` compares with the focus, for
-  which there is none either.
+- No index for conditions other than `=` and `eq`, for keys that are typed as anything but strings, with other collations
+  than that of codepoints, for paths with variables in the predicates before the last step (then each step has
+  its own), and for inputs that a function constructs.
 - Still proportional to the sequence for every call: `fn:index-of`, `fn:path` (it counts
   siblings), and `E/a[$i]` in a loop over `$i`.

@@ -178,6 +178,131 @@ fn hints_for_indexes() {
     assert_eq!(same("for $k in 1 to 5 for $n in $d//a where $n/@i = xs:date('x') order by $k return 1"), "FORG0001");
 }
 
+/// Loops whose condition has something of the context item or that number their items.
+#[test]
+fn lookups_in_loops() {
+    let inputs = [
+        "$d/r/a",
+        "$d//a",
+        "../a",
+        "../../r/a",
+        "$as",
+        "/r/a",
+        "../a[c = '2']",
+        "../a[2 to 30]",
+        "../*[position() > 3]",
+        "../a/a",
+        "../a/(a, c)",
+        "$mixed",
+        "($as, $as)",
+        "../a[@i = $k]",
+        "reverse(../a)",
+        ".",
+        "../none",
+    ];
+    let conditions = [
+        "$n/@i = @i",
+        "@i eq $n/@i",
+        "$n/@i = @none",
+        "$n/@i = @i + 1",
+        "$n/@i = number(@i)",
+        "$n/c = @i and $n/@i = $k",
+        "$n/@j > '3' and $n/@i = string(@i)",
+        "$n/@i = ../a[2]/@i",
+        "$n/@i = position()",
+        "$n/@i = (@i, $k)",
+        "$n = $n/@i",
+        "$n/@i = $p",
+        "$n/@i = last()",
+        "$n/@i = xs:date(@i)",
+        "$n/c eq @i",
+        "$n/@i = $n/../b/@i",
+    ];
+    for input in inputs {
+        for condition in conditions {
+            let query = |body: &str| {
+                same(&format!(
+                    "let $as := $d//a, $k := '4', $p := 5 return string-join($d/r/b[position() < 9]/({body}) ! string(.), ' ')"
+                ));
+            };
+            query(&format!("for $n in {input} where {condition} return $n/@j"));
+            query(&format!("for $n in {input} where {condition} order by $n/@j return $n/@j"));
+            query(&format!("for $n at $q in {input} where {condition} return ($q, $n/@j)"));
+            query(&format!("for $n at $p in {input} where {condition} return ($p, $n/@j)"));
+            query(&format!("for $n at $q in {input} let $z := $q where {condition} order by $z descending return $q"));
+            query(&format!("for $n allowing empty in {input} where {condition} return count($n)"));
+            query(&format!("for $n as element()? allowing empty at $q in {input} where {condition} return $q"));
+            query(&format!("for $n as element(a) in {input} where {condition} return $n/@j"));
+            query(&format!("for $n as element(b) in {input} where {condition} return $n/@j"));
+            query(&format!("(for $n as element(a) in {input} where {condition} order by $n return $n/@j)[1]"));
+            query(&format!("some $n in {input} satisfies ({condition})"));
+            query(&format!("not(some $n in {input} satisfies ({condition} and $n/c))"));
+            query(&format!("every $n in {input} satisfies ({condition})"));
+            query(&format!("exists(for $n in {input} where {condition} return $n)"));
+        }
+    }
+}
+
+/// One index for all nodes of a path, from many parents.
+#[test]
+fn paths_with_keys() {
+    let data = "declare variable $g := document { <r>{ for $i in 1 to 30 return
+        <g n='{$i mod 3}'><h>{ for $j in 1 to $i mod 4 return <a i='{($i * $j) mod 7}' j='{$i}.{$j}'><c>{$j}</c>{
+            if ($j = 2) then <h><a i='{$i mod 7}' j='{$i}i'/></h> else ()}</a>}</h></g> }</r> };
+        declare function local:j($n) { string-join($n/@j, ' ') };";
+    for path in [
+        "$g/r/g/h/a",
+        "$g//h/a",
+        "$g//h//a",
+        "$g/r/g[@n = '1']/h/a",
+        "$g/r/g[2]/h/a",
+        "$g/r/g[last()]/h/a",
+        "$g//*/a",
+        "$g/r/g[@n = $k]/h/a",
+        "$gs/h/a",
+        "$gs//a",
+        "($gs | $gs/h)//a",
+        "$g/r/g/h/(a | a/h/a)",
+        "$one/g/h/a",
+        "$g/r/g/h/a[c]",
+        "$g/r/g/h/a[1]",
+        "$g/r/g/h[a[2]]/a",
+        "reverse($gs)/h/a",
+        "($gs, $gs)/h/a",
+        "$g/r/g/h/none",
+    ] {
+        for predicate in [
+            "[@i = $k]",
+            "[@i eq string($k)]",
+            "[@i = $k][c = 1]",
+            "[@i = $k][2]",
+            "[c and @i = $k]",
+            "[$k = @i]/c",
+            "[@i = $k]/..",
+            "[@i = ($k, 2)]",
+            "[@i = $k]//a",
+            "[c = $k]",
+            "[@none = $k]",
+            "[. = $k]",
+        ] {
+            same(&format!(
+                "{data} let $gs := $g/r/g, $one := $g/r return for $k in (0 to 4, 1, 2) return
+                 (local:j({path}{predicate}), count({path}{predicate}), exists({path}{predicate}), '|',
+                  local:j(({path}{predicate})[1]), some $x in {path}{predicate} satisfies $x/@j = '5.1')"
+            ));
+        }
+    }
+    // The start decides, not the place in the program.
+    assert_eq!(
+        same(&format!(
+            "{data} string-join(for $x in 1 to 4, $g1 in $g/r/g[position() = (3, 7, 11)] return count($g1/h/a[@i = $x]), '')"
+        )),
+        same(&format!(
+            "{data} string-join(for $x in 1 to 4, $g1 in $g/r/g[position() = (3, 7, 11)] return count($g1/h/a[string(@i) = string($x)]), '')"
+        )),
+    );
+}
+
 #[test]
 fn positions_and_parts() {
     for size in [0, 1, 2, 3, 40] {
@@ -259,6 +384,17 @@ fn work_grows_with_the_input() {
         "let $v := (1 to $n) ! string(.) return count((1 to $n)[some $x in $v satisfies $x = string(current-date()[1])])",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a, $b in $d/a where $b/@i = $a/@i return $b)",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count($d/a ! (let $i := @i return $d/a[@i eq $i]))",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a for $b at $p in $d/a where $b/@i = $a/@i return $p)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r>, $s := $d/a return count(for $a in $s for $b at $p in $s where $b/@i = $a/@i order by $p return $p)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count($d/a[some $b in $d/a satisfies $b/@i = @i])",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count($d/a[some $b in ../a satisfies ($b/@i = @i and not($b/c))])",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count($d/a/(for $b in ../a where $b/@i = @i return $b))",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a as element() in $d/a, $b as element(a) in $d/a where $b/@i = $a/@i order by $b/@i return $b)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a for $b allowing empty in $d/a where $b/@i = $a/@i return $b)",
+        "let $d := <r>{(1 to $n) ! <g><a i='{.}'/></g>}</r> return count(for $a in $d/g, $b in $d/g/a where $b/@i = $a/a/@i return $b)",
+        "let $d := <r>{(1 to $n) ! <g><a i='{.}'/></g>}</r> return count(for $a in $d/g, $b in $d/g/a where $b/@i = $a/a/@i order by $b/@i return $b)",
+        "let $d := <r>{(1 to $n) ! <g><a i='{.}'/></g>}</r> return count($d/g[let $i := a/@i return exists($d/g/a[@i = $i])])",
+        "let $d := <r>{(1 to $n) ! <g><a i='{.}'/></g>}</r> return count($d/g ! (let $i := a/@i return $d/g/a[@i = $i]/..))",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a, $b in $d/a where $b/@i = $a/@i order by $b/@i return $b)",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a, $b in $d/a where $b/@i = $a/@i and $a/@i > 5 group by $k := $b/@i return $k)",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a for $b in $d/a let $c := $b/@i where $a/@i = $b/@i return $c)",

@@ -71,6 +71,21 @@ pub(crate) struct StepKey {
     pub swapped: bool,
     /// The comparison is an error for more than one value.
     pub single: bool,
+    /// The path in front of the step always leads from the same start to the same nodes, so
+    /// that one index can have those of all of them.
+    pub whole: bool,
+}
+
+/// A condition `own = other` that the items of a loop have to satisfy to be of use. An index of
+/// the input can find them. The condition is also in the body, so this is no child for
+/// other passes.
+#[derive(Debug)]
+pub(crate) struct Lookup {
+    pub key: StepKey,
+    /// Goes down from the item, which is the context item.
+    pub own: Ir,
+    /// Has the focus of the loop.
+    pub other: Ir,
 }
 
 /// The compiled form of an inline function expression; shared by every
@@ -181,6 +196,7 @@ pub(crate) enum IrKind {
         slot: usize,
         input: Box<Ir>,
         body: Box<Ir>,
+        lookup: Option<Box<Lookup>>,
     },
     Let {
         slot: usize,
@@ -192,6 +208,7 @@ pub(crate) enum IrKind {
         slot: usize,
         input: Box<Ir>,
         body: Box<Ir>,
+        lookup: Option<Box<Lookup>>,
     },
     InstanceOf {
         expr: Box<Ir>,
