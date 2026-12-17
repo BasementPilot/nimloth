@@ -54,6 +54,8 @@ pub(crate) struct Shared<'a> {
     /// Whether it is an error if something is not streamable that is
     /// declared to be.
     pub check_streamability: bool,
+    /// Whether the streaming feature is claimed.
+    pub streaming: bool,
     /// Whether the lowest version of a package is chosen.
     pub lowest_packages: bool,
     pub warnings: Vec<String>,
@@ -224,7 +226,7 @@ pub(crate) fn compile(shared: &mut Shared<'_>, element: &Node) -> Result<usize> 
         return Err(Error::limit("packages are nested too deeply"));
     }
     let module = {
-        let library = crate::functions::static_library()?;
+        let library = crate::functions::static_library(shared.streaming)?;
         // Only for the main package.
         let base = shared.base.take().map(str::to_owned);
         let mut loader = Loader::new(
@@ -542,7 +544,7 @@ impl Compiler<'_, '_> {
 
     /// The functions that expressions in this package can call.
     fn build_library(&mut self) -> Result<()> {
-        let mut library = crate::functions::library(self.index)?;
+        let mut library = crate::functions::library(self.index, self.shared.streaming)?;
         let mut functions: BTreeMap<String, (QName, usize, usize, bool)> = BTreeMap::new();
         for ((name, arity), (symbol, visibility)) in &self.package.functions {
             if *visibility != Visibility::Hidden {

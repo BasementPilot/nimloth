@@ -43,7 +43,7 @@ pub use item::Item;
 pub use map::XdmMap;
 pub use node::{
     AttributeType, Document, DocumentBuilder, LoneNode, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, Resume,
-    StartEvent, StreamHandle, StreamedDocument, UnparsedEntity,
+    StartEvent, StreamHandle, StreamedDocument, Typing, UnparsedEntity,
 };
 pub use qname::QName;
 pub use schema::{SchemaComponents, SchemaType};

@@ -103,7 +103,7 @@ pub(crate) struct DocumentData {
 }
 
 /// The type annotations of a validated document.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct TypedTree {
     pub types: Vec<Arc<SchemaType>>,
     /// Annotation of each element and attribute (index into `types`).

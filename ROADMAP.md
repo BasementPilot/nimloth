@@ -118,7 +118,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Check of streamability on request (ADR 0030)
 - [x] Streaming: documents and results larger than the memory (ADR 0031)
 - [x] Streaming of `xsl:fork` and maps without their content in memory
-- [ ] Validation of documents while they are streamed, which the streaming feature needs
+- [x] Validation of documents while they are streamed; the streaming feature
 
 ## Milestone 11 — XQuery 3.1
 - [x] Expressions of XQuery in the XPath engine (ADR 0023): FLWOR with windows and

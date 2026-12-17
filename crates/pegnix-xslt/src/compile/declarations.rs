@@ -651,7 +651,7 @@ impl Compiler<'_, '_> {
                         return Err(elem.error("XTSE0770", message));
                     }
                     if flags.0.or(flags.1) == Some(false)
-                        && crate::functions::library(self.index)?.lookup(&name, arity).is_some()
+                        && crate::functions::library(self.index, self.shared.streaming)?.lookup(&name, arity).is_some()
                     {
                         continue;
                     }

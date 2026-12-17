@@ -25,4 +25,6 @@ pub use axes::{Axis, AxisIter};
 pub use builder::{AttributeType, DocumentBuilder, LoneNode, NodeHandle, UnparsedEntity};
 pub use document::{Document, NodeKind, WeakDocument};
 pub use handle::Node;
-pub use stream::{Again, Children, NodeEvent, NodeSource, Resume, StartEvent, StreamHandle, StreamedDocument, Watch};
+pub use stream::{
+    Again, Children, NodeEvent, NodeSource, Outline, Resume, StartEvent, StreamHandle, StreamedDocument, Typing, Watch,
+};

@@ -293,6 +293,14 @@ pub fn decode_legacy(encoding: &str, bytes: &[u8]) -> Option<Result<String, usiz
     Some(decoded.collect())
 }
 
+/// How many of these bytes, the first ones of a longer text in such an encoding,
+/// can be decoded without those that follow. The rest starts like a
+/// text of its own.
+pub fn complete_length(encoding: &str, bytes: &[u8]) -> usize {
+    let name = encoding.to_ascii_uppercase().replace('_', "-");
+    if is_single_byte(&name) { bytes.len() } else { multibyte::complete_length(&name, bytes) }
+}
+
 /// Decodes UTF-32 without a byte order mark, or gives the offset of an error.
 pub fn decode_utf32(bytes: &[u8], big_endian: bool) -> Result<String, usize> {
     let units = bytes.chunks(4).enumerate().map(|(i, unit)| {

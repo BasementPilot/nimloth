@@ -111,7 +111,7 @@ impl Runtime {
                 let options = self.xpath.resources.parse_options();
                 let stream = match fragment.filter(|f| !f.is_empty()) {
                     Some(_) => None,
-                    None => self.open_stream(&uri, self.main, &source.accumulators, options)?,
+                    None => self.open_stream(&uri, self.main, &source.accumulators, Some(&source.validate), options)?,
                 };
                 let Some(stream) = stream else { break };
                 let item = Item::Node(stream.root().clone());
@@ -349,8 +349,7 @@ impl Runtime {
 /// Whether the documents of a source can be read while they are merged.
 /// Validation needs them as a whole.
 fn reads_documents(source: &MergeSource) -> bool {
-    let validates = matches!(source.validate.how, Validation::Strict | Validation::Lax | Validation::Type(_));
-    source.snapshots && source.for_each_source.is_some() && !validates
+    source.snapshots && source.for_each_source.is_some()
 }
 
 fn not_in_order() -> Error {

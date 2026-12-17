@@ -326,7 +326,7 @@ impl Session {
         }
         let environment = options.texts("environment")?.into_iter();
         resources.set_environment_variables(environment.map(|(k, v)| (k.to_owned(), v.to_owned())).collect());
-        resources.set_transformer(Some(Arc::new(TransformFunction::new())));
+        resources.set_transformer(Some(Arc::new(TransformFunction::new().claim_streaming(false))));
         resources.set_module_loader(Some(Arc::new(ModuleFunction::new())));
         Ok(resources)
     }
@@ -514,6 +514,8 @@ impl Session {
         builder = builder
             .allow_unescaped_output(options.flag("unescapedOutput")?.unwrap_or(false))
             .check_streamability(options.flag("checkStreamability")?.unwrap_or(false))
+            // Documents come as a whole.
+            .claim_streaming(false)
             .prefer_lowest_package_versions(options.flag("lowestPackageVersions")?.unwrap_or(false));
         for package in options.list("packages")? {
             builder = builder.package(self.node(package, "packages", &others)?);

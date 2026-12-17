@@ -13,7 +13,11 @@ use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
-use pegnix::{Document, Node, NodeKind, Schema, ValidationOptions, WorkBudget};
+use pegnix::{
+    Document, DocumentReader, Node, NodeKind, ParseOptions, Schema, StreamedDocument, ValidationOptions, WorkBudget,
+};
+use pegnix_xdm::node::construct::XSLT;
+use pegnix_xsd::{NodeValidation, ValidationCodes};
 
 use crate::Rng;
 
@@ -704,12 +708,61 @@ fn check_instance(schema: &Schema, text: &str) -> Result<bool, String> {
             other => return Err(format!("{other:?} with {max_steps} steps instead of {validation:?}")),
         }
     }
+    check_reading(schema, text, &document)?;
     if !validation.is_valid() {
         return Ok(false);
     }
     let typed = validation.into_document().map_err(|e| e.to_string())?;
     let again = Document::parse(&typed.to_xml()).map_err(|e| format!("the typed copy does not parse: {e}"))?;
     schema.validate(&again).map(|_| true).map_err(|e| format!("the typed copy is not valid: {e}"))
+}
+
+const CODES: ValidationCodes = ValidationCodes {
+    invalid: "INVALID",
+    undeclared: "UNDECLARED",
+    typed_root: true,
+    document: "DOCUMENT",
+    ids: "IDS",
+};
+
+/// The nodes of a document with their types and values.
+fn describe(root: &Node) -> String {
+    let mut out = String::new();
+    let mut open = vec![root.clone()];
+    while let Some(node) = open.pop() {
+        let name = node.name().map(ToString::to_string).unwrap_or_default();
+        let ty = node.type_annotation().map(|t| t.describe()).unwrap_or_default();
+        let value = if node.kind() == NodeKind::Document { Ok(Vec::new()) } else { node.typed_value() };
+        let value = value.map_err(|e| e.code().lexical());
+        out.push_str(&format!("{:?} {name} {ty} {} {value:?}\n", node.kind(), node.is_nilled()));
+        open.extend(node.attributes().chain(node.children()));
+    }
+    out
+}
+
+/// Validation of a document while it is read must give the same one, or fail
+/// if that of a document in memory does.
+fn check_reading(schema: &Schema, text: &str, document: &Document) -> Result<(), String> {
+    for how in [NodeValidation::Strict, NodeValidation::Lax] {
+        let budget = WorkBudget::unlimited();
+        let expected = schema.as_xsd().validate_node(&document.root(), &how, &CODES, &XSLT, &budget);
+        let read = || {
+            let input = std::io::Cursor::new(text.as_bytes().to_vec());
+            let reader = DocumentReader::new(Box::new(input), &ParseOptions::default())?;
+            let source = schema.as_xsd().validate_source(Box::new(reader), None, &how, &CODES, &budget)?;
+            let document = StreamedDocument::open(Box::new(source), None, None)?;
+            document.root().keep();
+            document.check()?;
+            Ok::<_, pegnix::Error>(describe(document.root()))
+        };
+        let expected = expected.map(|root| describe(&root));
+        match (&expected, read()) {
+            (Ok(expected), Ok(found)) if *expected == found => {}
+            (Err(a), Err(b)) if a.code() == b.code() || [a, &b].iter().all(|e| e.is("INVALID") || e.is("IDS")) => {}
+            (expected, found) => return Err(format!("{how:?}, in memory: {expected:?}\nwhile it is read: {found:?}")),
+        }
+    }
+    Ok(())
 }
 
 /// A schema that contains the schema for schema documents.

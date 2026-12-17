@@ -26,6 +26,7 @@ use super::tape::{Place, Tapes};
 use super::{AttributeType, DocumentBuilder, Node, NodeKind, UnparsedEntity};
 use crate::error::{Error, Result};
 use crate::qname::QName;
+use crate::schema::SchemaType;
 
 /// The start of an element that is read.
 #[derive(Clone, Debug)]
@@ -41,6 +42,21 @@ pub struct StartEvent {
     pub entity_base: Option<String>,
     /// The line of the element, if lines are recorded.
     pub line: Option<u32>,
+    /// What validation found out.
+    pub typed: Option<Box<Typing>>,
+}
+
+/// The types of an element and its attributes.
+#[derive(Clone, Debug, Default)]
+pub struct Typing {
+    /// The type of the element, if it was validated.
+    pub element: Option<Arc<SchemaType>>,
+    /// Those of its attributes, in their order. The last ones can be missing.
+    pub attributes: Vec<Option<Arc<SchemaType>>>,
+    /// Whether the element is nilled.
+    pub nilled: bool,
+    /// Whether the content of the element is an ID, or refers to some.
+    pub content: AttributeType,
 }
 
 /// What a [`NodeSource`] reads, in document order.
@@ -106,7 +122,8 @@ pub trait Resume: Send {
 pub(crate) struct Part {
     /// The parent of the node at the top.
     pub above: Option<Node>,
-    reader: Arc<Reader>,
+    /// `None` for an [`Outline`].
+    reader: Option<Arc<Reader>>,
     /// Whether the content of the top is not in this tree.
     open: bool,
     /// For an open tree: the same tree with its content, once it was read.
@@ -127,13 +144,16 @@ impl Part {
     /// The tree with the content of its top. That is the tree itself unless
     /// the content is still to be read.
     pub fn rest(&self, top: &Node) -> Option<&Document> {
-        self.open.then(|| self.rest.get_or_init(|| self.reader.read_content(top)))
+        let reader = self.reader.as_ref().filter(|_| self.open)?;
+        Some(self.rest.get_or_init(|| reader.read_content(top)))
     }
 
     /// Records that an expression went where a reader cannot go.
     pub fn out_of_reach(&self, axis: Axis) {
         let message = format!("the axis {} leaves what is in memory of a streamed document", axis.name());
-        self.reader.fail(Error::unsupported(message));
+        if let Some(reader) = &self.reader {
+            reader.fail(Error::unsupported(message));
+        }
     }
 
     /// The namespaces that the ancestors outside of the tree declare, without
@@ -203,7 +223,9 @@ struct Inner {
     nodes: u64,
     before: u64,
     open: Vec<Open>,
+    /// The first error, and whether there is one.
     error: Option<Error>,
+    failed: Arc<AtomicBool>,
     /// The marks that somebody has, and the number of the next one.
     marks: Vec<u64>,
     next_mark: u64,
@@ -215,7 +237,7 @@ struct Inner {
 pub(crate) struct Reader {
     inner: Mutex<Inner>,
     /// Whether there is an error.
-    failed: AtomicBool,
+    failed: Arc<AtomicBool>,
     /// Whether every node counts, also those that nobody looks at.
     watched: AtomicBool,
     /// How many elements and documents were read into memory.
@@ -247,8 +269,7 @@ impl Reader {
     }
 
     fn fail(&self, error: Error) {
-        self.lock().error.get_or_insert(error);
-        self.failed.store(true, Ordering::Relaxed);
+        self.lock().fail(&error);
     }
 
     fn check(&self) -> Result<()> {
@@ -280,7 +301,7 @@ impl Reader {
         data.document_uri.clone_from(&self.document_uri);
         data.base_uri.clone_from(&self.base_uri);
         let (rest, scope) = (OnceLock::new(), OnceLock::new());
-        data.part = Some(Box::new(Part { above, reader: Arc::clone(self), open, rest, scope }));
+        data.part = Some(Box::new(Part { above, reader: Some(Arc::clone(self)), open, rest, scope }));
         Document::from_data(data)
     }
 
@@ -292,8 +313,7 @@ impl Reader {
         let mut inner = self.lock();
         let read = self.read_rest(&mut inner, top);
         if let Err(error) = &read {
-            inner.error.get_or_insert_with(|| error.clone());
-            self.failed.store(true, Ordering::Relaxed);
+            inner.fail(error);
         }
         let data = read.or_else(|_| {
             let mut builder = DocumentBuilder::resume(&document.data);
@@ -398,8 +418,7 @@ impl Reader {
         self.check()?;
         let mut inner = self.lock();
         self.enter_content(&mut inner, node).inspect_err(|error| {
-            inner.error.get_or_insert_with(|| error.clone());
-            self.failed.store(true, Ordering::Relaxed);
+            inner.fail(error);
         })
     }
 
@@ -500,7 +519,17 @@ impl Reader {
 }
 
 impl Inner {
+    /// Remembers an error: nothing can be read after it.
+    fn fail(&mut self, error: &Error) {
+        self.error.get_or_insert_with(|| error.clone());
+        self.failed.store(true, Ordering::Relaxed);
+    }
+
     fn next_event(&mut self) -> Result<Option<NodeEvent>> {
+        self.read_event().inspect_err(|error| self.fail(error))
+    }
+
+    fn read_event(&mut self) -> Result<Option<NodeEvent>> {
         let event = self.tapes.next_event()?;
         self.before = self.nodes;
         self.nodes += match &event {
@@ -549,8 +578,18 @@ fn add(builder: &mut DocumentBuilder, event: NodeEvent) -> Result<()> {
             if let Some(line) = start.line {
                 builder.set_line(node, line);
             }
-            for (name, value, ty) in start.attributes {
+            let typed = start.typed;
+            for (index, (name, value, ty)) in start.attributes.into_iter().enumerate() {
                 builder.typed_attribute(name, &value, ty)?;
+                if let Some(Some(ty)) = typed.as_ref().and_then(|t| t.attributes.get(index)) {
+                    builder.annotate(builder.last_node(), ty, false);
+                }
+            }
+            if let Some(typed) = typed {
+                if let Some(ty) = &typed.element {
+                    builder.annotate(node, ty, typed.nilled);
+                }
+                builder.mark_content(typed.content);
             }
             Ok(())
         }
@@ -568,6 +607,68 @@ fn add(builder: &mut DocumentBuilder, event: NodeEvent) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// Makes nodes for those who look at a document while they read it. Each has a tree of its own
+/// with nothing but the start of the element, some of its content, and a link to its
+/// parent.
+#[derive(Clone, Debug)]
+pub struct Outline {
+    document_uri: Option<Arc<str>>,
+    base_uri: Option<Arc<str>>,
+}
+
+impl Outline {
+    /// For the document with these URIs. The base URI is that of the document
+    /// unless there is another one.
+    pub fn new(document_uri: Option<&str>, base_uri: Option<&str>) -> Self {
+        let document_uri: Option<Arc<str>> = document_uri.map(Arc::from);
+        Self { base_uri: base_uri.map(Arc::from).or_else(|| document_uri.clone()), document_uri }
+    }
+
+    /// The document node.
+    ///
+    /// # Errors
+    ///
+    /// None.
+    pub fn document(&self) -> Result<Node> {
+        Ok(self.place(DocumentBuilder::new().finish_data()?, None))
+    }
+
+    /// An element in such a node, with content that has no elements.
+    ///
+    /// # Errors
+    ///
+    /// The events do not fit together.
+    pub fn element(&self, parent: &Node, start: StartEvent, content: Vec<NodeEvent>) -> Result<Node> {
+        let mut builder = DocumentBuilder::new();
+        add(&mut builder, NodeEvent::Start(Box::new(start)))?;
+        for event in content {
+            add(&mut builder, event)?;
+        }
+        builder.end_element()?;
+        builder.parentless();
+        Ok(self.place(builder.finish_data()?, Some(parent.clone())))
+    }
+
+    fn place(&self, mut data: DocumentData, above: Option<Node>) -> Node {
+        data.document_uri.clone_from(&self.document_uri);
+        data.base_uri.clone_from(&self.base_uri);
+        let (rest, scope) = (OnceLock::new(), OnceLock::new());
+        data.part = Some(Box::new(Part { above, reader: None, open: false, rest, scope }));
+        Document::from_data(data).root_of_part()
+    }
+}
+
+impl DocumentBuilder {
+    /// Adds what was read to the tree.
+    ///
+    /// # Errors
+    ///
+    /// The events do not fit together.
+    pub fn event(&mut self, event: NodeEvent) -> Result<()> {
+        add(self, event)
     }
 }
 
@@ -596,6 +697,7 @@ impl StreamedDocument {
             builder.unparsed_entity(&name, entity);
         }
         let document_uri: Option<Arc<str>> = document_uri.map(Arc::from);
+        let failed = Arc::new(AtomicBool::new(false));
         let reader = Arc::new(Reader {
             inner: Mutex::new(Inner {
                 tapes: Tapes::new(source),
@@ -604,12 +706,13 @@ impl StreamedDocument {
                 before: 0,
                 open: Vec::new(),
                 error: None,
+                failed: Arc::clone(&failed),
                 marks: Vec::new(),
                 next_mark: 0,
                 rewound: None,
             }),
             first: next_streamed_id(),
-            failed: AtomicBool::new(false),
+            failed,
             watched: AtomicBool::new(false),
             kept: AtomicU64::new(0),
             base_uri: base_uri.map(Arc::from).or_else(|| document_uri.clone()),
@@ -906,8 +1009,8 @@ impl Node {
     /// The children of this node, which are only read when they are wanted.
     pub fn read_children(&self) -> Children {
         match self.open_part() {
-            Some(part) if part.rest.get().is_none() => {
-                Children(Source::Reader(Arc::clone(&part.reader), self.clone(), false))
+            Some(Part { reader: Some(reader), rest, .. }) if rest.get().is_none() => {
+                Children(Source::Reader(Arc::clone(reader), self.clone(), false))
             }
             _ => Children(Source::Tree(self.children())),
         }
@@ -920,8 +1023,9 @@ impl Node {
     /// Those of the document, and those of `watch`.
     pub fn read_to_end(&self, watch: &mut Watch<'_>) -> Result<()> {
         let Some(part) = self.open_part().filter(|p| p.rest.get().is_none()) else { return Ok(()) };
+        let Some(reader) = &part.reader else { return Ok(()) };
         loop {
-            match part.reader.step(self, true)? {
+            match reader.step(self, true)? {
                 Step::Child(_) => {}
                 Step::Passed(node, left) => watch(&node, left)?,
                 Step::End => return Ok(()),
@@ -956,6 +1060,7 @@ mod tests {
             attributes: attributes.iter().map(attribute).collect(),
             entity_base: None,
             line: None,
+            typed: None,
         }))
     }
 

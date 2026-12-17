@@ -374,7 +374,8 @@ export interface StylesheetOptions extends CompileOptions {
   unescapedOutput?: boolean;
   /**
    * Whether it is the error `XTSE3430` if something is not streamable that the
-   * stylesheet declares to be. Documents are read into memory in any case.
+   * stylesheet declares to be. Documents are read into memory in any case, so
+   * `system-property('xsl:supports-streaming')` is `no`.
    */
   checkStreamability?: boolean;
   /** Whether `xsl:use-package` gets the lowest version it permits, not the highest. */

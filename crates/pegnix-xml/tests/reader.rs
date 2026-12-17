@@ -303,12 +303,8 @@ fn errors_of_the_input() {
 
 #[test]
 fn reading_again() {
-    // Not without a way to open it, and not if all of it is in memory anyway.
+    // Not without a way to open it.
     let reader = DocumentReader::new(Box::new(Slow(b"<a/>".to_vec(), 0, 9)), &options()).unwrap();
-    assert!(reader.checkpoint().is_none());
-    let encoded = b"<?xml version='1.0' encoding='Shift_JIS'?><a/>".to_vec();
-    let reader = DocumentReader::new(Box::new(Slow(encoded, 0, 9)), &options()).unwrap();
-    let reader = reader.reopening(Arc::new(|_| Err(std::io::Error::other("gone"))));
     assert!(reader.checkpoint().is_none());
     let reader = DocumentReader::new(Box::new(Slow(b"<a/>".to_vec(), 0, 9)), &options()).unwrap();
     let reader = reader.reopening(Arc::new(|_| Err(std::io::Error::other("gone"))));

@@ -8,11 +8,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use pegnix::xslt::{Stylesheet, Transformation};
-use pegnix::{Document, ErrorCategory, EvaluationLimits, ParseOptions, Resources};
+use pegnix::{Document, ErrorCategory, EvaluationLimits, ParseOptions, QName, Resources};
 
 use crate::{CURRENT, Rng, start_watch};
 
 const URI: &str = "urn:d";
+const XSLT: &str = "http://www.w3.org/1999/XSL/Transform";
 
 const STEPS: &[&str] = &[
     "*",
@@ -241,21 +242,45 @@ fn instruction(rng: &mut Rng, depth: usize) -> String {
     }
 }
 
+/// What the elements of the documents are if they are validated. Most documents
+/// are valid.
+const SCHEMA: &str = "<xsl:import-schema><xs:schema>
+  <xs:element name='a' type='mixed'><xs:unique name='u'><xs:selector xpath='.//c'/><xs:field xpath='@m'/><xs:field xpath='d'/></xs:unique></xs:element>
+  <xs:element name='b'><xs:complexType mixed='true'><xs:complexContent><xs:extension base='mixed'>
+    <xs:attribute name='x' type='xs:boolean' default='true'/><xs:assert test='count(*) lt 4'/></xs:extension></xs:complexContent></xs:complexType></xs:element>
+  <xs:element name='c' type='mixed'/>
+  <xs:element name='d' type='xs:int' default='3'/>
+  <xs:element name='e'><xs:simpleType><xs:list itemType='xs:NMTOKEN'/></xs:simpleType></xs:element>
+  <xs:element name='f'><xs:complexType><xs:sequence><xs:element ref='d' minOccurs='0' maxOccurs='3'/></xs:sequence></xs:complexType></xs:element>
+  <xs:complexType name='mixed' mixed='true'><xs:choice minOccurs='0' maxOccurs='unbounded'>
+      <xs:element ref='a'/><xs:element ref='b'/><xs:element ref='c'/><xs:element ref='d'/><xs:element ref='e'/><xs:element ref='f'/></xs:choice>
+    <xs:attribute name='n'><xs:simpleType><xs:union memberTypes='xs:int xs:NCName'/></xs:simpleType></xs:attribute><xs:attribute name='m' type='xs:decimal'/></xs:complexType>
+</xs:schema></xsl:import-schema>";
+
 fn stylesheet(rng: &mut Rng) -> String {
     let on_no_match = pick(rng, &["shallow-copy", "deep-copy", "text-only-copy", "shallow-skip", "deep-skip"]);
     let depth = 1 + rng.below(3);
     let main = body(rng, depth);
     let template = body(rng, 1);
+    let (schema, start, end) = if rng.below(3) == 0 {
+        let how = pick(rng, &["validation='strict'", "validation='strict'", "validation='lax'", "type='mixed'"]);
+        let start = format!(
+            "<xsl:template name='xsl:initial-template'><xsl:source-document href='{URI}' {how} streamable='yes' use-accumulators='#all'>"
+        );
+        (SCHEMA, start, "</xsl:source-document></xsl:template>")
+    } else {
+        ("", "<xsl:template match='/'>".to_owned(), "</xsl:template>")
+    };
     let space = if rng.below(4) == 0 { "<xsl:strip-space elements='*'/>" } else { "" };
     format!(
         "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:xs='http://www.w3.org/2001/XMLSchema' \
-         exclude-result-prefixes='#all' expand-text='yes'>{space}\
+         exclude-result-prefixes='#all' expand-text='yes'>{schema}{space}\
          <xsl:mode streamable='yes' use-accumulators='#all'/><xsl:mode name='s' streamable='yes' use-accumulators='#all' on-no-match='{on_no_match}'/>\
          <xsl:accumulator name='c' streamable='yes' initial-value='0'><xsl:accumulator-rule match='*' select='$value + 1'/></xsl:accumulator>\
          <xsl:accumulator name='t' streamable='yes' initial-value=\"''\"><xsl:accumulator-rule match='text()' select='substring($value || ., 1, 20)'/>\
          <xsl:accumulator-rule match='b' phase='end' select=\"$value || '/'\"/></xsl:accumulator>\
          <xsl:template match='b' mode='s'><t>{template}</t></xsl:template>\
-         <xsl:template match='/'><o>{main}</o></xsl:template></xsl:stylesheet>"
+         {start}<o>{main}</o>{end}</xsl:stylesheet>"
     )
 }
 
@@ -267,12 +292,25 @@ fn element(rng: &mut Rng, depth: usize, out: &mut String) {
         pick(rng, &["", "", " m='3'", " xmlns:p='urn:p'"])
     ));
     for _ in 0..rng.below(5) {
-        match rng.below(7) {
+        match rng.below(8) {
             0 => out.push('x'),
             1 => out.push_str("<!--c-->"),
             2 => out.push_str("<?p i?>"),
             3 => out.push_str(" \n"),
             4 if rng.below(3) == 0 => out.push_str("<![CDATA[<]]>&amp;"),
+            5 => out.push_str(pick(
+                rng,
+                &[
+                    "<d/>",
+                    "<d> 12 </d>",
+                    "<d>1<!--c-->2</d>",
+                    "<e>p q</e>",
+                    "<e/>",
+                    "<f> <d>7</d>\n</f>",
+                    "<f/>",
+                    "<d n='1'/>",
+                ],
+            )),
             _ if depth > 0 => element(rng, depth - 1, out),
             _ => out.push('y'),
         }
@@ -301,14 +339,24 @@ impl Write for File {
 /// What was written, and how many documents were streamed.
 type Outcome = Result<(Vec<u8>, usize), pegnix::Error>;
 
-fn transform(stylesheet: &Stylesheet, resources: Resources, size: usize, remembered: usize) -> Outcome {
+fn transform(
+    stylesheet: &Stylesheet,
+    validated: bool,
+    resources: Resources,
+    size: usize,
+    remembered: usize,
+) -> Outcome {
     let files = Files::default();
     let shared = Arc::clone(&files);
     let limits = EvaluationLimits { max_steps: 2_000_000, ..EvaluationLimits::default() };
-    let outcome = Transformation::new(stylesheet)
+    let transformation = Transformation::new(stylesheet);
+    let transformation = match validated {
+        true => transformation.initial_template(QName::new(Some(XSLT), "initial-template")),
+        false => transformation.source_uri(URI),
+    };
+    let outcome = transformation
         .resources(Arc::new(resources))
         .limits(limits)
-        .source_uri(URI)
         .write_results(move |uri| Ok(Box::new(File(Arc::clone(&shared), uri.map(str::to_owned)))))
         .result_part_size(size)
         .remembered_part_size(remembered)
@@ -332,8 +380,9 @@ fn check(sheet: &str, document: &str, size: usize, remembered: usize) -> Result<
     let mut read = Resources::new();
     let bytes = document.as_bytes().to_vec();
     read.add_reader(URI, move || Ok(Box::new(Cursor::new(bytes.clone()))));
-    let expected = transform(&compiled, kept, usize::MAX, usize::MAX);
-    let found = transform(&compiled, read, size, remembered);
+    let validated = sheet.contains("xsl:source-document");
+    let expected = transform(&compiled, validated, kept, usize::MAX, usize::MAX);
+    let found = transform(&compiled, validated, read, size, remembered);
     let is_limit = |outcome: &Outcome| outcome.as_ref().is_err_and(|e| e.category() == ErrorCategory::Limit);
     if is_limit(&expected) || is_limit(&found) {
         return Ok(false);
@@ -349,6 +398,12 @@ fn check(sheet: &str, document: &str, size: usize, remembered: usize) -> Result<
         (Err(expected), Err(found)) => {
             let unsupported = |e: &pegnix::Error| e.code().local_name() == "PGNX0002";
             !unsupported(found) || unsupported(expected)
+        }
+        // What nobody reads is not validated either, and a predicate with typed
+        // values that do not compare is not evaluated for it (XPath §2.3.4).
+        (Err(expected), Ok((_, 1))) => {
+            let code = expected.code().local_name();
+            validated && (code.starts_with("XTTE15") || code == "XPTY0004")
         }
         _ => false,
     };

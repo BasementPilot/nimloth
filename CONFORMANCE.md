@@ -109,8 +109,8 @@ entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
 | A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
-| Streaming in XSLT for everything that is guaranteed to be streamable | Documents are processed while they are read (ADR 0031), also by several branches of `xsl:fork` and several entries of a map. With `validation` or `type`, streamed documents are held in memory, so `system-property('xsl:supports-streaming')` is `no`. The items of the groups of `group-by` are in memory as well, and those of instructions where `last()` is used. Constructs that are declared to be streamable and are not run in memory, or are an error on request (`StylesheetBuilder::check_streamability`, ADR 0030) | Yes, XSLT §27.5 | L4 |
-| Streaming in JavaScript | The WebAssembly module gets documents as a whole | Yes, XSLT §27.5 | E |
+| Streaming in XSLT: what stays in memory | Documents are processed while they are read, also with validation (ADR 0031). In memory are the items of the groups of `group-by` and of instructions where `last()` is used, what several branches need of input that can be read once only, elements whose schema type has assertions, keys and IDs, and results that have to be complete, such as those of the methods `html` and `json` or within `xsl:try`. Constructs that are declared to be streamable and are not run in memory, unless the host asks for the error (`StylesheetBuilder::check_streamability`, ADR 0030); only then `system-property('xsl:supports-streaming')` is `yes` | Yes, XSLT §2.12, §19.10 | E |
+| Streaming in JavaScript | The WebAssembly module gets documents as a whole, and `system-property('xsl:supports-streaming')` is `no` | Yes, XSLT §27.5 | E |
 | `disable-output-escaping` | Ignored unless the host allows it (`StylesheetBuilder::allow_unescaped_output`) | Yes, XSLT §26.2 | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | not planned |
 | Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
@@ -240,15 +240,15 @@ off.
 
 ### Tests for streaming
 
-Pegnix does not claim the streaming feature (see the known limitations), so its 2,900 tests do not
-count above. With `cargo run --release -p xslt-runner -- --streaming` they run with the check of
-streamability (`XTSE3430`), and documents are processed while they are read. In 2,551 of them at
-least one document was (2026-12-16):
+Pegnix has the streaming feature if the host asks for the check of streamability (`XTSE3430`). The
+numbers above are without it, so its 2,900 tests do not count there.
+With `cargo run --release -p xslt-runner -- --streaming` they run with the check, and documents are
+processed while they are read. In 2,561 of them at least one document was (2026-12-17):
 
 | Status | Tests |
 |---|---|
-| Passed | 2,866 |
-| Failed for a known reason (`tools/xslt-runner/src/streaming.txt`) | 34 |
+| Passed | 2,867 |
+| Failed for a known reason (`tools/xslt-runner/src/streaming.txt`) | 33 |
 | Failed without a known reason | 0 |
 
 | Spec section | Feature | Status | Notes |
@@ -261,7 +261,7 @@ least one document was (2026-12-16):
 | §10 | Named templates, attribute sets, functions with `new-each-time`, `evaluate` | Done | The host can turn `evaluate` off |
 | §8.4, §11, §12 | Constructing nodes, `on-empty`, `on-non-empty`, `where-populated`, numbering | Done | Languages as in `format-integer` |
 | §13–§15 | Sorting, grouping, merging | Done | Collations and languages as in XPath |
-| §16–§18 | `analyze-string`, streaming instructions, accumulators | Done | `fork` with its content in memory |
+| §16–§18 | `analyze-string`, streaming instructions, accumulators | Done | See the known limitations for what stays in memory |
 | §20–§22 | Keys, additional functions, maps and JSON | Done | — |
 | §23, §24 | `message`, `assert`, extension instructions | Done | Assertions are ignored unless the host asks for them (`Transformation::assertions`), as §23.2 says. No extension instructions of its own; `fallback` is used |
 | §25, §26 | Result documents, `xsl:output`, character maps, serialization | Done | All methods of Serialization 3.1 |
@@ -273,7 +273,7 @@ Implementation-defined choices (appendix F):
 - Secondary results are values with their URIs, relative to the output URI that the
   host sets; the command line tool uses `--output`.
 - What follows in a streamed document after the last part that is needed is not read, so errors in
-  it are not reported.
+  it are not reported, also violations of its schema.
 - Source documents keep all white space, also where the DTD allows only elements, unless the host
   asks for what XDM 3.1 §6.7.3 describes (`ParseOptions::skip_element_whitespace`).
 - `xsl:try` discards what was written before an error. With `rollback-output="no"`

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use pegnix_functions::{Interner, ResourceReader};
 use pegnix_xdm::node::WeakDocument;
-use pegnix_xdm::{Error, Item, Node, NodeKind, Result, Sequence, StreamedDocument};
+use pegnix_xdm::{Error, Item, Node, NodeKind, NodeSource, Result, Sequence, StreamedDocument};
 use pegnix_xml::{DocumentReader, ParseOptions};
 use pegnix_xpath::{Focus, Host, PathReader};
 
@@ -17,7 +17,7 @@ use super::accumulate::{Shared, Values};
 use super::group::{Group, collation_of, within_group};
 use super::tree::Out;
 use super::{Cx, Frame, Runtime, is_fatal};
-use crate::ir::{Content, ForEachGroup, GroupBy, SizeUse, Xp};
+use crate::ir::{Content, ForEachGroup, GroupBy, SizeUse, Validate, Xp};
 use crate::space::Stripping;
 
 /// How many places are remembered before those that nobody needs are removed.
@@ -66,6 +66,11 @@ impl Stream {
     pub fn root(&self) -> &Node {
         self.document.root()
     }
+
+    /// The error that ended the document, if there is one.
+    pub fn check(&self) -> Result<()> {
+        self.document.check()
+    }
 }
 
 impl Runtime {
@@ -75,6 +80,7 @@ impl Runtime {
         uri: &str,
         package: usize,
         accumulators: &[usize],
+        validate: Option<&Validate>,
         options: ParseOptions,
     ) -> Result<Option<Rc<Stream>>> {
         if self.program.not_streamable || options.skip_unknown_entities || options.xinclude {
@@ -94,10 +100,14 @@ impl Runtime {
         if let Some(again) = again {
             reader = reader.reopening(again);
         }
-        let reader = Box::new(reader);
-        let strips = self.program.packages.get(package).is_some_and(|p| !p.spaces.is_empty());
-        let source: Box<dyn pegnix_xdm::NodeSource> =
-            if strips { Box::new(Stripping::new(reader, Arc::clone(&self.program), package)) } else { reader };
+        let mut source: Box<dyn NodeSource> = Box::new(reader);
+        if let Some(validate) = validate {
+            source = self.validate_source(source, uri, validate)?;
+        }
+        let package_of = self.program.packages.get(package);
+        if package_of.is_some_and(|p| !p.spaces.is_empty() || (p.strip_types && validate.is_some())) {
+            source = Box::new(Stripping::new(source, Arc::clone(&self.program), package));
+        }
         let document = StreamedDocument::open(source, Some(uri), None)?;
         if !accumulators.is_empty() {
             document.watch_all();

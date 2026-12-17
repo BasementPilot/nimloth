@@ -70,6 +70,29 @@ pub(super) fn decode(encoding: &str, bytes: &[u8]) -> Option<Result<String, usiz
     Some(Ok(out))
 }
 
+/// See [`complete_length`](super::complete_length).
+pub(super) fn complete_length(encoding: &str, bytes: &[u8]) -> usize {
+    if !matches!(encoding, "ISO-2022-JP" | "CSISO2022JP") {
+        // Such a byte is never the second one of a character or a later one.
+        return bytes.iter().rposition(|b| *b < 0x30).map_or(0, |i| i + 1);
+    }
+    // After an ASCII character.
+    let (mut offset, mut length, mut is_ascii) = (0, 0, true);
+    while let Some(byte) = bytes.get(offset) {
+        if *byte == 0x1B {
+            let Some(escape) = bytes.get(offset + 1..offset + 3) else { break };
+            is_ascii = escape == b"(B";
+            offset += 3;
+        } else {
+            offset += 1;
+            if is_ascii {
+                length = offset;
+            }
+        }
+    }
+    length
+}
+
 /// The position of a byte within a range.
 fn within(byte: u8, first: u8, last: u8) -> Option<usize> {
     (first..=last).contains(&byte).then(|| usize::from(byte - first))

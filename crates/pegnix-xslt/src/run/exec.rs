@@ -964,6 +964,11 @@ impl Runtime {
             Err(error) if is_fatal(&error) => return Err(error),
             Err(error) => error,
         };
+        // An error in a document that is being read belongs to the instruction
+        // that reads it, and only an xsl:try around that can catch it (§2.12, §18.1).
+        for stream in self.streams.borrow().iter() {
+            stream.check()?;
+        }
         let wrote = !matches!(&own, Out::Items(items) if items.is_empty());
         drop(own);
         let catch = self.caught(i, place, error, (results, wrote), cx, frame)?;
@@ -1117,12 +1122,12 @@ impl Runtime {
     #[inline(never)]
     fn source_document(self: &Rc<Self>, i: &SourceDocument, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         let href = self.avt(&i.href, cx, frame)?;
-        if i.streamable && !matches!(i.validate.how, Validation::Strict | Validation::Lax | Validation::Type(_)) {
+        if i.streamable {
             let (uri, fragment) = absolute(&href, i.base.as_deref())?;
             let options = self.xpath.resources.parse_options();
             let stream = match fragment.filter(|f| !f.is_empty()) {
                 Some(_) => None,
-                None => self.open_stream(&uri, i.package, &i.accumulators, options)?,
+                None => self.open_stream(&uri, i.package, &i.accumulators, Some(&i.validate), options)?,
             };
             if let Some(stream) = stream {
                 return self.with_stream(&stream, |root| {

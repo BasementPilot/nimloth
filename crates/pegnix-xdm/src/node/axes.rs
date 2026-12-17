@@ -69,6 +69,7 @@ impl Axis {
     }
 }
 
+#[derive(Clone)]
 enum State {
     Done,
     /// Ascending scan over `[next, end)`, optionally skipping attributes.
@@ -110,6 +111,7 @@ enum State {
 }
 
 /// A lazy iterator over the nodes of an axis.
+#[derive(Clone)]
 pub struct AxisIter {
     doc: Document,
     state: State,

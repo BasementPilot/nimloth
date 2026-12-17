@@ -32,8 +32,6 @@ streamable-021
 streamable-042
 streamable-043
 
-= XSLT 3.0 §19.10, §27.5: Pegnix reads documents that are validated into memory, so it does not claim the feature, and system-property('xsl:supports-streaming') says so.
-system-property-012
 
 = XSLT 3.0 [ERR XTSE3195]: use-accumulators needs for-each-source, but the second source has for-each-item.
 merge-082

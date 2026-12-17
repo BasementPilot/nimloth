@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use pegnix_xdm::schema::ValueContext;
-use pegnix_xdm::{AtomicType, Error, ErrorCategory, Node, QName, Result, SchemaType};
+use pegnix_xdm::{AtomicType, Error, ErrorCategory, Node, NodeSource, QName, Result, SchemaType};
 use pegnix_xsd::{NodeValidation, Schema, ValidationCodes};
 
 use super::Runtime;
@@ -15,24 +15,25 @@ impl Runtime {
     /// validation leave the node as it is.
     #[inline(never)]
     pub fn validate(&self, node: &Node, validate: &Validate) -> Result<Node> {
-        let (how, invalid) = match &validate.how {
-            Validation::Strip | Validation::Preserve => return Ok(node.clone()),
-            Validation::Strict => (NodeValidation::Strict, "XTTE1510"),
-            Validation::Lax => (NodeValidation::Lax, "XTTE1515"),
-            Validation::Type(ty) => (NodeValidation::Type(Arc::clone(ty)), "XTTE1540"),
-        };
-        let codes = ValidationCodes {
-            invalid,
-            undeclared: "XTTE1512",
-            typed_root: true,
-            document: "XTTE1550",
-            ids: "XTTE1555",
-        };
-        let schema = match &validate.schema {
-            Some(schema) => schema.clone(),
-            None => Schema::builder().build()?,
-        };
-        schema.validate_node(node, &how, &codes, &XSLT, self.budget())
+        match rules_of(validate)? {
+            Some((schema, how, codes)) => schema.validate_node(node, &how, &codes, &XSLT, self.budget()),
+            None => Ok(node.clone()),
+        }
+    }
+
+    /// The same for a document that is read by `source`.
+    pub fn validate_source(
+        &self,
+        source: Box<dyn NodeSource>,
+        uri: &str,
+        validate: &Validate,
+    ) -> Result<Box<dyn NodeSource>> {
+        Ok(match rules_of(validate)? {
+            Some((schema, how, codes)) => {
+                Box::new(schema.validate_source(source, Some(uri), &how, &codes, self.budget())?)
+            }
+            None => source,
+        })
     }
 
     /// The value and type of a constructed or copied attribute.
@@ -73,6 +74,24 @@ impl Runtime {
             Err(e) => Err(Error::new(code, format!("the attribute {} is not valid: {}", name.lexical(), e.message()))),
         }
     }
+}
+
+/// The schema for a validation, how it is done, and its errors. `None` if there
+/// is none.
+fn rules_of(validate: &Validate) -> Result<Option<(Schema, NodeValidation, ValidationCodes)>> {
+    let (how, invalid) = match &validate.how {
+        Validation::Strip | Validation::Preserve => return Ok(None),
+        Validation::Strict => (NodeValidation::Strict, "XTTE1510"),
+        Validation::Lax => (NodeValidation::Lax, "XTTE1515"),
+        Validation::Type(ty) => (NodeValidation::Type(Arc::clone(ty)), "XTTE1540"),
+    };
+    let codes =
+        ValidationCodes { invalid, undeclared: "XTTE1512", typed_root: true, document: "XTTE1550", ids: "XTTE1555" };
+    let schema = match &validate.schema {
+        Some(schema) => schema.clone(),
+        None => Schema::builder().build()?,
+    };
+    Ok(Some((schema, how, codes)))
 }
 
 /// Whether a type is derived from `xs:QName` or `xs:NOTATION`.

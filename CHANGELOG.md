@@ -15,10 +15,17 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - Branches of `xsl:fork` and entries of maps that need the same content of a streamed document read it
   again if it is large, instead of keeping it in memory (`Transformation::remembered_part_size`). For input that
   can be read once only there is `Resources::add_reader_once`.
+- Validation while a document is read: `validation` and `type` of `xsl:source-document` and `xsl:merge-source`
+  no longer need it in memory. `Schema::validate_source` of `pegnix-xsd` does that for any `NodeSource`.
+- `system-property('xsl:supports-streaming')` is `yes` with `StylesheetBuilder::check_streamability`, or as
+  `claim_streaming` says, and `fn:transform` accepts `supports-streaming` in `requested-properties`.
+- Documents in UTF-32 and encodings with several bytes for a character are also decoded while they are read.
 - `last()` only lets the instruction wait for all items where it is used, not every one in the stylesheet.
 - `pegnix xslt --stream` does both for a file or standard input.
 - `DocumentReader` and `StreamedDocument`: documents as nodes that are read when they are needed.
 - `pegnix-fuzz -- streaming` compares streamed transformations with those in memory.
+- An error in a document that is streamed, such as one in its syntax, is not caught by an `xsl:try` within the
+  instruction that reads it, but by one around it (XSLT §18.1).
 
 ### Added (check of streamability)
 

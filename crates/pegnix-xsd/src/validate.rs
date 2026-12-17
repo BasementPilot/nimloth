@@ -1,15 +1,14 @@
 //! Validation of documents (XSD 1.1 Part 1 §3.3.4, §3.4.4, §5.2).
 //!
 //! One iterative pass walks the source tree, checks every element against
-//! its governing declaration and type, and builds the typed copy. Identity
-//! constraints and assertions need the typed values of whole subtrees, so
-//! they run on the finished copy, and only if everything else is valid.
+//! its governing declaration and type, and passes the typed copy on to an
+//! [`Output`]. Here that is a tree: identity constraints and assertions are
+//! checked when it is finished, and only where everything else is valid. For
+//! documents that are validated while they are read see `reading.rs`.
 
 use std::borrow::Cow;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_xdm::chars::{collapse_whitespace, is_qname, is_xml_whitespace};
@@ -22,7 +21,7 @@ use pegnix_xdm::{
 
 use crate::content::{Attribution, State};
 use crate::facets::values_key;
-use crate::identity;
+use crate::identity::checker::{self, Checker, Problem};
 use crate::model::{
     ANY_TYPE, AttributeId, Components, ContentType, Derivations, ElementId, TypeId, TypeKind, ValueConstraint,
     ValueName,
@@ -133,7 +132,7 @@ impl Validation {
 }
 
 /// The path of a node for messages.
-fn path_of(node: &Node) -> String {
+pub(crate) fn path_of(node: &Node) -> String {
     let mut steps = Vec::new();
     let mut current = Some(node.clone());
     while let Some(n) = current {
@@ -154,9 +153,10 @@ fn path_of(node: &Node) -> String {
 }
 
 /// An attribute value handed down to descendants for type alternatives.
-type Inherited = Rc<Vec<(QName, String)>>;
+type Inherited = Arc<Vec<(QName, String)>>;
 
 /// What may be inside an element.
+#[derive(Clone)]
 enum Expect {
     /// Not validated at all.
     Anything,
@@ -172,6 +172,7 @@ enum Expect {
 }
 
 /// The normalized value of an element, handed out in the parts of its text.
+#[derive(Clone)]
 struct Divided(std::vec::IntoIter<char>);
 
 impl Divided {
@@ -202,14 +203,182 @@ fn divided(node: &Node, ty: &Arc<SchemaType>, budget: &WorkBudget) -> Result<Opt
     Ok(Some(Divided(value.chars().collect::<Vec<_>>().into_iter())))
 }
 
-struct Frame {
+/// Receives the typed copy of a document.
+pub(crate) trait Output {
+    /// Refers to a node of the copy.
+    type Handle: Copy + PartialEq;
+    /// Where a node of the source is, to report it later.
+    type Place: Clone + Ord;
+
+    fn place(node: &Node) -> Self::Place;
+    /// Where that is, for messages.
+    fn path(place: &Self::Place) -> String;
+    fn path_of(node: &Node) -> String;
+
+    fn start_element(&mut self, name: QName, namespaces: &[(Option<&str>, &str)]) -> Result<()>;
+    fn attribute(&mut self, name: QName, value: &str) -> Result<()>;
+    fn text(&mut self, text: &str);
+    fn comment(&mut self, text: &str) -> Result<()>;
+    fn processing_instruction(&mut self, target: &str, data: &str) -> Result<()>;
+    /// The element, attribute or other node that was added last.
+    fn last_node(&self) -> Self::Handle;
+    /// Keeps what else the source knows about the node that was added last.
+    fn describe(&mut self, source: &Node);
+    fn annotate(&mut self, node: Self::Handle, ty: &Arc<SchemaType>, nilled: bool);
+    fn mark_id(&mut self, node: Self::Handle, owner: Self::Handle, id: &str);
+    fn mark_idrefs(&mut self, node: Self::Handle);
+
+    /// Copies a text node of the source.
+    fn copy_text(&mut self, node: &Node) {
+        self.text(&node.string_value());
+    }
+
+    /// The values of the attribute that was added last.
+    fn attribute_values(&mut self, _values: Vec<AtomicValue>) {}
+
+    /// The element has all of its attributes.
+    fn started(&mut self, _element: &Started<'_, Self::Handle>, _budget: &WorkBudget) -> Result<()> {
+        Ok(())
+    }
+
+    /// Ends the innermost element. `values` are those of simple content. What
+    /// is returned are further violations with their paths.
+    fn end_element(
+        &mut self,
+        schema: &Components,
+        source: &Node,
+        values: Option<&[AtomicValue]>,
+        budget: &WorkBudget,
+    ) -> Result<Vec<Violation>>;
+}
+
+/// An element of the copy that starts.
+pub(crate) struct Started<'a, H> {
+    pub schema: &'a Components,
+    pub source: &'a Node,
+    pub handle: H,
+    pub declaration: Option<ElementId>,
+    /// `None` if it is not validated.
+    pub ty: Option<TypeId>,
+    pub nilled: bool,
+}
+
+/// The copy as a tree, with what has to be checked when it is finished.
+struct Tree {
+    builder: DocumentBuilder,
+    /// Elements whose type has assertions.
+    assertions: Vec<(NodeHandle, TypeId, Node)>,
+    /// Elements with identity constraints.
+    constraints: Vec<(NodeHandle, ElementId)>,
+    /// Elements declared nillable.
+    nillable: Vec<NodeHandle>,
+}
+
+impl Output for Tree {
+    type Handle = NodeHandle;
+    type Place = Node;
+
+    fn place(node: &Node) -> Node {
+        node.clone()
+    }
+
+    fn path(place: &Node) -> String {
+        path_of(place)
+    }
+
+    fn path_of(node: &Node) -> String {
+        path_of(node)
+    }
+
+    fn start_element(&mut self, name: QName, namespaces: &[(Option<&str>, &str)]) -> Result<()> {
+        self.builder.start_element(name, namespaces)
+    }
+
+    fn attribute(&mut self, name: QName, value: &str) -> Result<()> {
+        self.builder.attribute(name, value)
+    }
+
+    fn text(&mut self, text: &str) {
+        self.builder.text(text);
+    }
+
+    fn copy_text(&mut self, node: &Node) {
+        self.builder.copy_text(node);
+    }
+
+    fn comment(&mut self, text: &str) -> Result<()> {
+        self.builder.comment(text)
+    }
+
+    fn processing_instruction(&mut self, target: &str, data: &str) -> Result<()> {
+        self.builder.processing_instruction(target, data)
+    }
+
+    fn last_node(&self) -> NodeHandle {
+        self.builder.last_node()
+    }
+
+    fn describe(&mut self, source: &Node) {
+        copy_entity_base(&mut self.builder, source);
+    }
+
+    fn annotate(&mut self, node: NodeHandle, ty: &Arc<SchemaType>, nilled: bool) {
+        self.builder.annotate(node, ty, nilled);
+    }
+
+    fn mark_id(&mut self, node: NodeHandle, owner: NodeHandle, id: &str) {
+        self.builder.mark_id(node, owner, id);
+    }
+
+    fn mark_idrefs(&mut self, node: NodeHandle) {
+        self.builder.mark_idrefs(node);
+    }
+
+    fn started(&mut self, element: &Started<'_, NodeHandle>, _budget: &WorkBudget) -> Result<()> {
+        let schema = element.schema;
+        if let Some(id) = element.declaration {
+            let declaration = schema.element(id);
+            if declaration.nillable {
+                self.nillable.push(element.handle);
+            }
+            if !declaration.constraints.is_empty() {
+                self.constraints.push((element.handle, id));
+            }
+        }
+        if let Some(ty) = element.ty.filter(|t| has_assertions(schema, *t)) {
+            self.assertions.push((element.handle, ty, element.source.clone()));
+        }
+        Ok(())
+    }
+
+    fn end_element(
+        &mut self,
+        _schema: &Components,
+        _source: &Node,
+        _values: Option<&[AtomicValue]>,
+        _budget: &WorkBudget,
+    ) -> Result<Vec<Violation>> {
+        self.builder.end_element()?;
+        Ok(Vec::new())
+    }
+}
+
+pub(crate) fn has_assertions(schema: &Components, ty: TypeId) -> bool {
+    schema.type_def(ty).complex().is_some_and(|c| !c.assertions.is_empty())
+}
+
+/// An open element.
+#[derive(Clone)]
+pub(crate) struct Frame<H> {
     source: Node,
     children: AxisIter,
-    handle: NodeHandle,
+    handle: H,
     ty: TypeId,
     declaration: Option<ElementId>,
     expect: Expect,
+    /// The text so far, if it matters later.
     text: String,
+    has_text: bool,
     /// The normalized value of simple content that has comments or processing
     /// instructions, as far as it is not in the copy yet: its parts stay
     /// between them.
@@ -222,10 +391,20 @@ struct Frame {
     added: Declarations,
 }
 
+impl<H: Copy> Frame<H> {
+    pub fn source(&self) -> &Node {
+        &self.source
+    }
+
+    pub fn handle(&self) -> H {
+        self.handle
+    }
+}
+
 type Declarations = Vec<(Option<String>, String)>;
 
 /// How an element came to be allowed.
-enum Binding {
+pub(crate) enum Binding {
     Root,
     Declared(ElementId),
     Wildcard(Process),
@@ -233,38 +412,73 @@ enum Binding {
     Unknown,
 }
 
-struct IdTable {
-    /// The elements an identifier is bound to: the first one, and whether
-    /// there are others.
-    owners: HashMap<String, (Option<NodeHandle>, bool, Node)>,
-    references: Vec<(String, Node)>,
+/// An element that an identifier is bound to, whether there are others, and
+/// where it is, or the second one.
+type Owner<O> = (Option<<O as Output>::Handle>, bool, <O as Output>::Place);
+
+struct IdTable<O: Output> {
+    owners: HashMap<String, Owner<O>>,
+    /// Those that had no target when they were found.
+    references: Vec<(String, O::Place)>,
 }
 
-struct Validator<'a> {
-    schema: &'a Components,
-    options: &'a ValidationOptions,
-    budget: &'a WorkBudget,
-    document: &'a Document,
-    builder: DocumentBuilder,
-    violations: Vec<Violation>,
-    ids: IdTable,
-    /// Elements whose type has assertions.
-    assertions: Vec<(NodeHandle, TypeId, Node)>,
-    /// Elements with identity constraints, children before parents.
-    constraints: Vec<(NodeHandle, ElementId, Node)>,
-    /// Elements declared nillable.
-    nillable: Vec<NodeHandle>,
+impl<O: Output> Default for IdTable<O> {
+    fn default() -> Self {
+        Self { owners: HashMap::new(), references: Vec::new() }
+    }
+}
+
+impl<O: Output> Clone for IdTable<O> {
+    fn clone(&self) -> Self {
+        Self { owners: self.owners.clone(), references: self.references.clone() }
+    }
+}
+
+/// What is known so far about a document.
+pub(crate) struct Progress<O: Output> {
+    pub out: O,
+    pub violations: Vec<Violation>,
+    ids: IdTable<O>,
     /// Elements of the document with violations, and their ancestors once
     /// the elements were closed.
     broken: HashSet<Node>,
-    damage: Damage,
+    damage: Damage<O::Handle>,
+}
+
+impl<O: Output> Progress<O> {
+    pub fn new(out: O) -> Self {
+        let damage = Damage { elements: Vec::new(), unassessed: false };
+        Self { out, violations: Vec::new(), ids: IdTable::default(), broken: HashSet::new(), damage }
+    }
+}
+
+impl<O: Output + Clone> Clone for Progress<O> {
+    fn clone(&self) -> Self {
+        Self {
+            out: self.out.clone(),
+            violations: self.violations.clone(),
+            ids: self.ids.clone(),
+            broken: self.broken.clone(),
+            damage: self.damage.clone(),
+        }
+    }
+}
+
+/// Checks the parts of a document one after the other.
+pub(crate) struct Validator<'a, O: Output> {
+    pub schema: &'a Components,
+    pub options: &'a ValidationOptions,
+    pub budget: &'a WorkBudget,
+    /// Whether the document has an unparsed entity with a name.
+    pub is_entity: &'a dyn Fn(&str) -> bool,
+    pub progress: &'a mut Progress<O>,
 }
 
 /// What violations leave open for identity constraints and assertions.
-#[derive(Default)]
-struct Damage {
+#[derive(Clone)]
+struct Damage<H> {
     /// Elements that contain violations.
-    elements: Vec<NodeHandle>,
+    elements: Vec<H>,
     /// Whether there are elements whose declaration or type is not known
     /// because of a violation, so that keys in them may be missing.
     unassessed: bool,
@@ -305,31 +519,22 @@ pub(crate) fn validate_within(
     options: &ValidationOptions,
     budget: &WorkBudget,
 ) -> Result<Validation> {
-    let mut v = Validator {
-        schema,
-        options,
-        budget,
-        document,
-        builder: DocumentBuilder::new(),
-        violations: Vec::new(),
-        ids: IdTable { owners: HashMap::new(), references: Vec::new() },
-        assertions: Vec::new(),
-        constraints: Vec::new(),
-        nillable: Vec::new(),
-        broken: HashSet::new(),
-        damage: Damage::default(),
-    };
+    let mut builder = DocumentBuilder::new();
     if let Some(uri) = document.document_uri() {
-        v.builder.set_document_uri(uri);
+        builder.set_document_uri(uri);
     }
     if let Some(uri) = document.base_uri() {
-        v.builder.set_base_uri(uri);
+        builder.set_base_uri(uri);
     }
     for name in document.unparsed_entities() {
-        v.builder.unparsed_entity(name, document.unparsed_entity(name).cloned().unwrap_or_default());
+        builder.unparsed_entity(name, document.unparsed_entity(name).cloned().unwrap_or_default());
     }
-    document.skipped_entities().for_each(|name| v.builder.skipped_entity(name));
-    v.run()?;
+    document.skipped_entities().for_each(|name| builder.skipped_entity(name));
+    let mut progress =
+        Progress::new(Tree { builder, assertions: Vec::new(), constraints: Vec::new(), nillable: Vec::new() });
+    let is_entity = |name: &str| document.has_unparsed_entity(name);
+    let mut v = Validator { schema, options, budget, is_entity: &is_entity, progress: &mut progress };
+    v.run(document)?;
     // Then the copy is not complete.
     let stopped = v.is_full();
     if options.check_ids {
@@ -337,7 +542,8 @@ pub(crate) fn validate_within(
     }
     // Reports what `resolve_prefix` left to the next step.
     budget.spend(1)?;
-    let Validator { builder, mut violations, assertions, constraints, nillable, damage, .. } = v;
+    let Progress { out, mut violations, damage, .. } = progress;
+    let Tree { builder, assertions, constraints, nillable } = out;
     if stopped || (!violations.is_empty() && assertions.is_empty() && constraints.is_empty()) {
         return Ok(Validation { document: None, violations });
     }
@@ -349,37 +555,39 @@ pub(crate) fn validate_within(
         options,
         budget,
         damaged: damage.elements.iter().filter_map(|h| typed.node(*h)).collect(),
-        unassessed: damage.unassessed,
-        incomplete: HashSet::new(),
     };
-    post.identity_constraints(&constraints, &nillable)?;
+    post.identity_constraints(&constraints, &nillable, damage.unassessed)?;
     post.assertions(&assertions)?;
     budget.spend(1)?;
     Ok(Validation { document: violations.is_empty().then_some(typed), violations })
 }
 
-impl Validator<'_> {
+impl<O: Output> Validator<'_, O> {
     fn report(&mut self, rule: &'static str, message: impl Into<String>, node: &Node) {
-        self.broken.insert(node.clone());
-        self.damage.unassessed |= !is_local(rule);
-        if self.violations.len() < self.options.max_violations.max(1) {
-            self.violations.push(Violation { rule, message: message.into(), path: path_of(node) });
+        self.progress.broken.insert(node.clone());
+        self.progress.damage.unassessed |= !is_local(rule);
+        self.add(rule, message.into(), || O::path_of(node));
+    }
+
+    fn add(&mut self, rule: &'static str, message: String, path: impl FnOnce() -> String) {
+        if self.progress.violations.len() < self.options.max_violations.max(1) {
+            self.progress.violations.push(Violation { rule, message, path: path() });
         }
     }
 
-    fn is_full(&self) -> bool {
-        self.violations.len() >= self.options.max_violations.max(1)
+    pub fn is_full(&self) -> bool {
+        self.progress.violations.len() >= self.options.max_violations.max(1)
     }
 
-    fn run(&mut self) -> Result<()> {
-        let mut stack: Vec<Frame> = Vec::new();
-        for node in self.document.root().children() {
+    fn run(&mut self, document: &Document) -> Result<()> {
+        let mut stack: Vec<Frame<O::Handle>> = Vec::new();
+        for node in document.root().children() {
             match node.kind() {
                 NodeKind::Element => {
-                    let frame = self.open(&node, Binding::Root, None)?;
+                    let frame = self.open(&node, false, Binding::Root, None)?;
                     stack.push(frame);
                 }
-                NodeKind::Text => self.builder.copy_text(&node),
+                NodeKind::Text => self.progress.out.copy_text(&node),
                 _ => self.copy_other(&node)?,
             }
             while let Some(frame) = stack.last_mut() {
@@ -390,10 +598,12 @@ impl Validator<'_> {
                 match frame.children.next() {
                     Some(child) if child.kind() == NodeKind::Element => {
                         let binding = self.child_binding(frame, &child)?;
-                        let next = self.open(&child, binding, Some(frame))?;
+                        let next = self.open(&child, false, binding, Some(frame))?;
                         stack.push(next);
                     }
-                    Some(child) if child.kind() == NodeKind::Text => self.child_text(frame, &child),
+                    Some(child) if child.kind() == NodeKind::Text => {
+                        self.child_text(frame, &child.string_value(), Some(&child));
+                    }
                     Some(child) => self.copy_other(&child)?,
                     None => {
                         let frame = stack.pop();
@@ -408,30 +618,51 @@ impl Validator<'_> {
         Ok(())
     }
 
-    fn copy_other(&mut self, node: &Node) -> Result<()> {
+    /// Goes through the children of an element that are in its tree, up to the
+    /// first element.
+    pub fn leading(&mut self, frame: &mut Frame<O::Handle>) -> Result<()> {
+        while let Some(child) = frame.children.next() {
+            self.budget.spend(1)?;
+            match child.kind() {
+                NodeKind::Text => self.child_text(frame, &child.string_value(), Some(&child)),
+                _ => self.copy_other(&child)?,
+            }
+        }
+        Ok(())
+    }
+
+    pub fn copy_other(&mut self, node: &Node) -> Result<()> {
         match node.kind() {
-            NodeKind::Comment => self.builder.comment(&node.string_value()),
+            NodeKind::Comment => self.progress.out.comment(&node.string_value()),
             NodeKind::ProcessingInstruction => {
                 let target = node.name().map(|n| n.local_name().to_owned()).unwrap_or_default();
-                self.builder.processing_instruction(&target, &node.string_value())?;
-                copy_entity_base(&mut self.builder, node);
+                self.progress.out.processing_instruction(&target, &node.string_value())?;
+                self.progress.out.describe(node);
                 Ok(())
             }
             _ => Ok(()),
         }
     }
 
-    fn child_text(&mut self, frame: &mut Frame, child: &Node) {
-        let text = child.string_value();
+    /// Text in an element, which is `child` if that is a node in its tree.
+    pub fn child_text(&mut self, frame: &mut Frame<O::Handle>, text: &str, child: Option<&Node>) {
         match &frame.expect {
             Expect::Anything | Expect::Elements { mixed: true, .. } => {
-                frame.text.push_str(&text);
-                self.builder.copy_text(child);
+                frame.has_text = true;
+                // Only a fixed value is compared with it.
+                if frame.declaration.is_some_and(|d| self.schema.element(d).value.is_some()) {
+                    frame.text.push_str(text);
+                }
+                match child {
+                    Some(child) => self.progress.out.copy_text(child),
+                    None => self.progress.out.text(text),
+                }
             }
             Expect::Text(_) => {
-                frame.text.push_str(&text);
+                frame.has_text = true;
+                frame.text.push_str(text);
                 if let Some(value) = &mut frame.divided {
-                    self.builder.text(&value.part(&text));
+                    self.progress.out.text(&value.part(text));
                 }
             }
             Expect::Elements { .. } => {
@@ -451,7 +682,7 @@ impl Validator<'_> {
     }
 
     /// What allows `child` within the element of `frame`.
-    fn child_binding(&mut self, frame: &mut Frame, child: &Node) -> Result<Binding> {
+    pub fn child_binding(&mut self, frame: &mut Frame<O::Handle>, child: &Node) -> Result<Binding> {
         frame.has_elements = true;
         let Some(name) = child.name() else { return Ok(Binding::Unknown) };
         match &mut frame.expect {
@@ -498,11 +729,18 @@ impl Validator<'_> {
     }
 
     /// Determines the governing declaration and type and opens the element.
-    fn open(&mut self, node: &Node, binding: Binding, parent: Option<&Frame>) -> Result<Frame> {
+    /// `goes_on` says whether it has content that is not in its tree yet.
+    pub fn open(
+        &mut self,
+        node: &Node,
+        goes_on: bool,
+        binding: Binding,
+        parent: Option<&Frame<O::Handle>>,
+    ) -> Result<Frame<O::Handle>> {
         let Some(name) = node.name().cloned() else {
             return Err(Error::limit("an element without a name"));
         };
-        let inherited = parent.map_or_else(Inherited::default, |p| Rc::clone(&p.inherited));
+        let inherited = parent.map_or_else(Inherited::default, |p| Arc::clone(&p.inherited));
         let parent_type = parent.map(|p| p.ty);
         let global = self.schema.element_names.get(&name).copied();
         let (declaration, process) = match binding {
@@ -518,7 +756,7 @@ impl Validator<'_> {
                     .and_then(|t| self.schema.type_def(t).complex())
                     .and_then(|c| c.local_elements.get(&name).copied());
                 let declaration = local.or(global);
-                self.damage.unassessed |= declaration.is_none();
+                self.progress.damage.unassessed |= declaration.is_none();
                 (declaration, Process::Lax)
             }
         };
@@ -568,7 +806,7 @@ impl Validator<'_> {
                 }
             },
         };
-        self.start(node, name, declaration, ty, nilled, inherited)
+        self.start(node, goes_on, name, (declaration, ty, nilled), inherited)
     }
 
     fn describe(&self, ty: TypeId) -> String {
@@ -664,15 +902,17 @@ impl Validator<'_> {
         Ok(decl.ty)
     }
 
-    fn open_skipped(&mut self, node: &Node, name: QName, inherited: Inherited) -> Result<Frame> {
-        self.builder.start_element(name, &node.namespace_declarations())?;
-        copy_entity_base(&mut self.builder, node);
-        let handle = self.builder.last_node();
+    fn open_skipped(&mut self, node: &Node, name: QName, inherited: Inherited) -> Result<Frame<O::Handle>> {
+        self.progress.out.start_element(name, &node.namespace_declarations())?;
+        self.progress.out.describe(node);
+        let handle = self.progress.out.last_node();
         for a in node.attributes() {
             if let Some(name) = a.name() {
-                self.builder.attribute(name.clone(), &a.string_value())?;
+                self.progress.out.attribute(name.clone(), &a.string_value())?;
             }
         }
+        let element = Started { schema: self.schema, source: node, handle, declaration: None, ty: None, nilled: false };
+        self.progress.out.started(&element, self.budget)?;
         Ok(Frame {
             source: node.clone(),
             children: node.children(),
@@ -681,6 +921,7 @@ impl Validator<'_> {
             declaration: None,
             expect: Expect::Anything,
             text: String::new(),
+            has_text: false,
             divided: None,
             has_elements: false,
             inherited,
@@ -692,12 +933,11 @@ impl Validator<'_> {
     fn start(
         &mut self,
         node: &Node,
+        goes_on: bool,
         name: QName,
-        declaration: Option<ElementId>,
-        ty: TypeId,
-        nilled: bool,
+        (declaration, ty, nilled): (Option<ElementId>, TypeId, bool),
         inherited: Inherited,
-    ) -> Result<Frame> {
+    ) -> Result<Frame<O::Handle>> {
         let schema = self.schema;
         let def = schema.type_def(ty);
         let mut defaults: Vec<(AttributeId, &ValueConstraint, bool)> = Vec::new();
@@ -719,7 +959,7 @@ impl Validator<'_> {
         }
         let content = declaration.and_then(|d| schema.element(d).value.as_ref()).filter(|v| {
             let has_content = |n: Node| matches!(n.kind(), NodeKind::Element | NodeKind::Text);
-            !v.names.is_empty() && !nilled && !node.children().any(has_content)
+            !v.names.is_empty() && !nilled && !goes_on && !node.children().any(has_content)
         });
         // Default values may need namespace declarations, for the names of
         // attributes (namespace fixup, §3.4.5.1) and for the prefixes of
@@ -762,10 +1002,10 @@ impl Validator<'_> {
         let added = scope.split_off(known);
         let mut declarations: Vec<(Option<&str>, &str)> = node.namespace_declarations();
         declarations.extend(added.iter().map(|(p, u)| (p.as_deref(), u.as_str())));
-        self.builder.start_element(name, &declarations)?;
-        copy_entity_base(&mut self.builder, node);
-        let handle = self.builder.last_node();
-        self.builder.annotate(handle, &def.xdm, nilled);
+        self.progress.out.start_element(name, &declarations)?;
+        self.progress.out.describe(node);
+        let handle = self.progress.out.last_node();
+        self.progress.out.annotate(handle, &def.xdm, nilled);
 
         let mut handed_down: Vec<(QName, String)> = Vec::new();
         for attribute in node.attributes() {
@@ -777,14 +1017,15 @@ impl Validator<'_> {
             }
         }
         for (name, id, value, text, inheritable) in renamed {
-            self.builder.attribute(name.clone(), &text)?;
-            let attribute = self.builder.last_node();
+            self.progress.out.attribute(name.clone(), &text)?;
+            let attribute = self.progress.out.last_node();
             let xdm = &schema.type_def(schema.attribute(id).ty).xdm;
-            self.builder.annotate(attribute, xdm, false);
+            self.progress.out.annotate(attribute, xdm, false);
             match xdm.parse(&text, &ValueContext::new(&|p| resolve_default(node, &added, p, self.budget), self.budget))
             {
                 Ok(values) if values_key(&values) == value.key => {
                     self.record_values(&values, attribute, Some(handle), node);
+                    self.progress.out.attribute_values(values);
                 }
                 // A QName that cannot be written here.
                 Ok(_) => return Err(unresolvable_default(&name)),
@@ -802,14 +1043,12 @@ impl Validator<'_> {
             let mut all: Vec<(QName, String)> = inherited.as_ref().clone();
             all.retain(|(n, _)| !handed_down.iter().any(|(o, _)| o == n));
             all.extend(handed_down);
-            Rc::new(all)
+            Arc::new(all)
         };
 
-        if let Some(decl) = declaration {
-            if schema.element(decl).nillable {
-                self.nillable.push(handle);
-            }
-        }
+        self.progress
+            .out
+            .started(&Started { schema, source: node, handle, declaration, ty: Some(ty), nilled }, self.budget)?;
         let expect = match &def.kind {
             _ if nilled => Expect::Nil,
             TypeKind::Simple(_) => Expect::Text(Arc::clone(&def.xdm)),
@@ -826,9 +1065,6 @@ impl Validator<'_> {
                 }
             }
         };
-        if def.complex().is_some_and(|c| !c.assertions.is_empty()) {
-            self.assertions.push((handle, ty, node.clone()));
-        }
         Ok(Frame {
             source: node.clone(),
             children: node.children(),
@@ -841,6 +1077,7 @@ impl Validator<'_> {
             },
             expect,
             text: String::new(),
+            has_text: false,
             has_elements: false,
             inherited,
             default: content,
@@ -850,7 +1087,7 @@ impl Validator<'_> {
 
     /// Validates and copies one attribute; returns whether descendants
     /// inherit it.
-    fn attribute(&mut self, node: &Node, owner: NodeHandle, name: &QName, source: &Node, ty: TypeId) -> Result<bool> {
+    fn attribute(&mut self, node: &Node, owner: O::Handle, name: &QName, source: &Node, ty: TypeId) -> Result<bool> {
         let schema = self.schema;
         let text = source.string_value();
         let complex = schema.type_def(ty).complex();
@@ -887,7 +1124,7 @@ impl Validator<'_> {
                         let message = format!("there is no declaration of the attribute {}", name.readable());
                         self.report("cvc-complex-type.3.2.2", message, node);
                     }
-                    self.builder.attribute(name.clone(), &text)?;
+                    self.progress.out.attribute(name.clone(), &text)?;
                     if self.options.xml_ids && name.is(Some(pegnix_xdm::namespaces::XML), "id") {
                         self.note_id(pegnix_xdm::chars::collapse_whitespace(&text), Some(owner), node);
                     }
@@ -905,57 +1142,61 @@ impl Validator<'_> {
                 self.report("cvc-attribute.3", message, node);
             }
             Ok(values) => {
-                self.builder.attribute(name.clone(), &xdm.normalize(&text, &context))?;
-                let handle = self.builder.last_node();
-                self.builder.annotate(handle, xdm, false);
+                self.progress.out.attribute(name.clone(), &xdm.normalize(&text, &context))?;
+                let handle = self.progress.out.last_node();
+                self.progress.out.annotate(handle, xdm, false);
                 let fixed = [value, decl.value.as_ref()].into_iter().flatten().find(|v| v.fixed && !v.equals(&values));
                 if let Some(v) = fixed {
                     let message = format!("the attribute {} must have the value '{}'", name.readable(), v.text);
                     self.report("cvc-au", message, node);
                 }
                 self.record_values(&values, handle, Some(owner), node);
+                self.progress.out.attribute_values(values);
             }
         }
         Ok(inheritable)
     }
 
-    fn note_id(&mut self, id: String, owner: Option<NodeHandle>, node: &Node) {
-        let entry = self.ids.owners.entry(id).or_insert_with(|| (owner, false, node.clone()));
+    fn note_id(&mut self, id: String, owner: Option<O::Handle>, node: &Node) {
+        let entry = self.progress.ids.owners.entry(id).or_insert_with(|| (owner, false, O::place(node)));
         if owner.is_some() && entry.0 != owner {
             if entry.0.is_none() {
                 entry.0 = owner;
             } else if !entry.1 {
                 entry.1 = true;
-                entry.2 = node.clone();
+                entry.2 = O::place(node);
             }
         }
     }
 
     /// Notes ID, IDREF and ENTITY values.
-    fn record_values(&mut self, values: &[AtomicValue], handle: NodeHandle, owner: Option<NodeHandle>, node: &Node) {
+    fn record_values(&mut self, values: &[AtomicValue], handle: O::Handle, owner: Option<O::Handle>, node: &Node) {
         let mut references = false;
         for value in values {
             let ty = value.atomic_type();
             if ty.derives_from(AtomicType::Id) {
                 let id = value.string_value();
                 if values.len() == 1 {
-                    self.builder.mark_id(handle, owner.unwrap_or(handle), &id);
+                    self.progress.out.mark_id(handle, owner.unwrap_or(handle), &id);
                 }
                 self.note_id(id, owner, node);
             } else if ty.derives_from(AtomicType::IdRef) {
                 references = true;
-                self.ids.references.push((value.string_value(), node.clone()));
-            } else if ty.derives_from(AtomicType::Entity) && !self.document.has_unparsed_entity(&value.string_value()) {
+                let id = value.string_value();
+                if !self.progress.ids.owners.contains_key(&id) {
+                    self.progress.ids.references.push((id, O::place(node)));
+                }
+            } else if ty.derives_from(AtomicType::Entity) && !(self.is_entity)(&value.string_value()) {
                 let message = format!("'{}' is not the name of an unparsed entity", value.string_value());
                 self.report("cvc-simple-type.3", message, node);
             }
         }
         if references {
-            self.builder.mark_idrefs(handle);
+            self.progress.out.mark_idrefs(handle);
         }
     }
 
-    fn close(&mut self, frame: Frame, parent: Option<NodeHandle>) -> Result<()> {
+    pub fn close(&mut self, frame: Frame<O::Handle>, parent: Option<O::Handle>) -> Result<()> {
         let schema = self.schema;
         let Frame {
             source: node,
@@ -964,6 +1205,7 @@ impl Validator<'_> {
             declaration,
             expect,
             text,
+            has_text,
             has_elements,
             added,
             divided,
@@ -971,7 +1213,8 @@ impl Validator<'_> {
             ..
         } = frame;
         let constraint = declaration.and_then(|d| schema.element(d).value.as_ref());
-        let is_empty = !has_elements && text.is_empty();
+        let is_empty = !has_elements && !has_text;
+        let mut content: Option<Vec<AtomicValue>> = None;
         match expect {
             Expect::Anything | Expect::Nothing | Expect::Nil => {}
             Expect::Text(ty) => {
@@ -1019,12 +1262,13 @@ impl Validator<'_> {
                             if default.is_none() && normalized == text {
                                 // Without nodes between it, this is one node.
                                 let parts = node.children().filter(|c| c.kind() == NodeKind::Text);
-                                parts.for_each(|part| self.builder.copy_text(&part));
+                                parts.for_each(|part| self.progress.out.copy_text(&part));
                             } else {
-                                self.builder.text(&normalized);
+                                self.progress.out.text(&normalized);
                             }
                         }
                         self.record_values(&values, handle, parent, &node);
+                        content = Some(values);
                     }
                 }
             }
@@ -1044,7 +1288,7 @@ impl Validator<'_> {
                     }
                 } else if let Some(v) = constraint {
                     if mixed {
-                        self.builder.text(&v.text);
+                        self.progress.out.text(&v.text);
                     } else {
                         let message = "the default value does not fit the type given by xsi:type";
                         self.report("cvc-elt.5.1.1", message, &node);
@@ -1052,37 +1296,36 @@ impl Validator<'_> {
                 }
             }
         }
-        self.builder.end_element()?;
-        if self.broken.contains(&node) {
-            self.damage.elements.push(handle);
-            self.broken.extend(node.parent());
+        let found = self.progress.out.end_element(schema, &node, content.as_deref(), self.budget)?;
+        for Violation { rule, message, path } in found {
+            self.add(rule, message, || path);
         }
-        if let Some(id) = declaration.filter(|d| !schema.element(*d).constraints.is_empty()) {
-            self.constraints.push((handle, id, node));
+        if self.progress.broken.contains(&node) {
+            self.progress.damage.elements.push(handle);
+            self.progress.broken.extend(node.parent());
         }
         Ok(())
     }
 
     /// Validation Root Valid (ID/IDREF), §3.3.4.5.
-    fn check_ids(&mut self) {
-        let IdTable { owners, references } =
-            std::mem::replace(&mut self.ids, IdTable { owners: HashMap::new(), references: Vec::new() });
-        let mut problems: Vec<(Node, &'static str, String)> = Vec::new();
-        for (id, (owner, duplicate, node)) in &owners {
+    pub fn check_ids(&mut self) {
+        let IdTable { owners, references } = std::mem::take(&mut self.progress.ids);
+        let mut problems: Vec<(O::Place, &'static str, String)> = Vec::new();
+        for (id, (owner, duplicate, place)) in &owners {
             if owner.is_none() {
-                problems.push((node.clone(), "cvc-id.1", format!("the ID '{id}' has no element to identify")));
+                problems.push((place.clone(), "cvc-id.1", format!("the ID '{id}' has no element to identify")));
             } else if *duplicate {
-                problems.push((node.clone(), "cvc-id.2", format!("the ID '{id}' is used more than once")));
+                problems.push((place.clone(), "cvc-id.2", format!("the ID '{id}' is used more than once")));
             }
         }
-        for (id, node) in references {
+        for (id, place) in references {
             if !owners.contains_key(&id) {
-                problems.push((node, "cvc-id.1", format!("there is no element with the ID '{id}'")));
+                problems.push((place, "cvc-id.1", format!("there is no element with the ID '{id}'")));
             }
         }
         problems.sort();
-        for (node, rule, message) in problems {
-            self.report(rule, message, &node);
+        for (place, rule, message) in problems {
+            self.add(rule, message, || O::path(&place));
         }
     }
 }
@@ -1177,77 +1420,14 @@ fn declare_prefix(name: &QName, scope: &mut Vec<(Option<String>, String)>) -> QN
 }
 
 /// The checks on the typed copy.
-struct PostCheck<'a> {
-    schema: &'a Components,
-    typed: &'a Document,
-    violations: &'a mut Vec<Violation>,
-    options: &'a ValidationOptions,
-    budget: &'a WorkBudget,
+pub(crate) struct PostCheck<'a> {
+    pub schema: &'a Components,
+    pub typed: &'a Document,
+    pub violations: &'a mut Vec<Violation>,
+    pub options: &'a ValidationOptions,
+    pub budget: &'a WorkBudget,
     /// Elements that contain violations found before.
-    damaged: HashSet<Node>,
-    /// See [`Damage::unassessed`].
-    unassessed: bool,
-    /// Constraints with nodes whose key sequence is not known.
-    incomplete: HashSet<u32>,
-}
-
-/// The key sequences known at an element, for each constraint that a
-/// keyref refers to, with the node each one identifies.
-type Tables = HashMap<u32, HashMap<String, Node>>;
-
-/// Combines the tables of sibling elements: key sequences that identify
-/// different nodes in several of them are dropped (§3.11.5).
-fn merge_siblings(tables: Vec<Tables>) -> Tables {
-    let mut tables = tables.into_iter();
-    let Some(mut out) = tables.next() else { return Tables::new() };
-    let mut dropped: Vec<(u32, String)> = Vec::new();
-    for other in tables {
-        for (constraint, entries) in other {
-            let known = out.entry(constraint).or_default();
-            for (key, node) in entries {
-                match known.get(&key) {
-                    Some(n) if *n != node => dropped.push((constraint, key)),
-                    Some(_) => {}
-                    None => {
-                        known.insert(key, node);
-                    }
-                }
-            }
-        }
-    }
-    for (constraint, key) in dropped {
-        if let Some(entries) = out.get_mut(&constraint) {
-            entries.remove(&key);
-        }
-    }
-    out
-}
-
-/// The tables that the descendants of `ancestor` hand up to it.
-fn lift(entries: Vec<(Node, Tables)>, ancestor: &Node, budget: &WorkBudget) -> Result<Tables> {
-    let mut levels: std::collections::BTreeMap<usize, HashMap<Node, Vec<Tables>>> = std::collections::BTreeMap::new();
-    for (node, tables) in entries {
-        let mut depth = 0;
-        let mut current = node.parent();
-        while let Some(n) = current.filter(|n| n != ancestor) {
-            budget.spend(1)?;
-            depth += 1;
-            current = n.parent();
-        }
-        levels.entry(depth).or_default().entry(node).or_default().push(tables);
-    }
-    let mut result = Vec::new();
-    while let Some((depth, nodes)) = levels.pop_last() {
-        for (node, tables) in nodes {
-            budget.spend_items(tables.iter().flat_map(Tables::values).map(HashMap::len).sum())?;
-            let merged = merge_siblings(tables);
-            match node.parent().filter(|_| depth > 0) {
-                Some(parent) => levels.entry(depth - 1).or_default().entry(parent).or_default().push(merged),
-                None => result.push(merged),
-            }
-        }
-    }
-    Ok(merge_siblings(result))
+    pub damaged: HashSet<Node>,
 }
 
 impl PostCheck<'_> {
@@ -1257,143 +1437,61 @@ impl PostCheck<'_> {
         }
     }
 
-    /// Identity-constraint Satisfied (§3.11.4).
+    /// Goes through the copy with a [`Checker`].
     fn identity_constraints(
         &mut self,
-        elements: &[(NodeHandle, ElementId, Node)],
+        elements: &[(NodeHandle, ElementId)],
         nillable: &[NodeHandle],
+        unassessed: bool,
     ) -> Result<()> {
-        let schema = self.schema;
-        let referenced: HashSet<u32> = schema
-            .constraints
-            .iter()
-            .filter_map(|c| match c.kind {
-                identity::ConstraintKind::Keyref(id) => Some(id.0),
-                _ => None,
-            })
-            .collect();
-        let nillable: HashSet<Node> = nillable.iter().filter_map(|h| self.typed.node(*h)).collect();
-        // Tables of elements whose parents were not visited yet.
-        let mut open: Vec<(Node, Tables)> = Vec::new();
-        for (handle, declaration, _) in elements {
-            let Some(element) = self.typed.node(*handle) else { continue };
-            // Descendants were added last.
-            let split = open.iter().rposition(|(n, _)| !element.is_ancestor_of(n)).map_or(0, |i| i + 1);
-            let mut tables = lift(open.split_off(split), &element, self.budget)?;
-            let constraints = &schema.element(*declaration).constraints;
-            let mut keyrefs = Vec::new();
-            for id in constraints {
-                let constraint = &schema.constraints[id.index()];
-                let (keys, complete) = self.key_sequences(&element, constraint, &nillable)?;
-                if !complete {
-                    self.incomplete.insert(id.0);
-                }
-                if let identity::ConstraintKind::Keyref(key) = constraint.kind {
-                    keyrefs.push((constraint, key, keys));
-                    continue;
-                }
-                let mut own: HashMap<String, Node> = HashMap::new();
-                for (node, key) in keys {
-                    match own.entry(key) {
-                        Entry::Vacant(e) => {
-                            e.insert(node);
-                        }
-                        Entry::Occupied(_) => {
-                            let message = format!("two nodes have the same values for {}", constraint.name.readable());
-                            self.report("cvc-identity-constraint.4", message, &node);
-                        }
-                    }
-                }
-                if referenced.contains(&id.0) {
-                    tables.entry(id.0).or_default().extend(own);
-                }
+        let typed = self.typed;
+        let declarations: HashMap<Node, ElementId> =
+            elements.iter().filter_map(|(h, id)| Some((typed.node(*h)?, *id))).collect();
+        if declarations.is_empty() {
+            return Ok(());
+        }
+        let nillable: HashSet<Node> = nillable.iter().filter_map(|h| typed.node(*h)).collect();
+        let mut checker: Checker<Node> = Checker::new(self.schema, unassessed);
+        let mut open: Vec<(Node, AxisIter)> = Vec::new();
+        let mut next = typed.root().children().find(|n| n.kind() == NodeKind::Element);
+        loop {
+            if let Some(node) = next.take() {
+                let start = checker::Start {
+                    declaration: declarations.get(&node).copied(),
+                    name: &decl_name(&node),
+                    place: &|| node.clone(),
+                    skipped: is_skipped(&node),
+                    simple: node.type_annotation().is_some_and(|t| t.text_type().is_some()),
+                    nilled: node.is_nilled(),
+                    nillable: nillable.contains(&node),
+                    damaged: self.damaged.contains(&node),
+                    attributes: &|test| {
+                        let attributes = node.attributes().filter(|a| a.name().is_some_and(test) && !is_skipped(a));
+                        attributes.map(|a| Ok(values_key(&a.typed_value_within(self.budget)?))).collect()
+                    },
+                };
+                checker.start(self.schema, &start, self.budget)?;
+                let children = node.children();
+                open.push((node, children));
             }
-            for (constraint, key, values) in keyrefs {
-                if self.unassessed || self.incomplete.contains(&key.0) {
-                    continue;
-                }
-                for (node, value) in values {
-                    if !tables.get(&key.0).is_some_and(|t| t.contains_key(&value)) {
-                        let message = format!("no key matches the reference {}", constraint.name.readable());
-                        self.report("cvc-identity-constraint.4.3", message, &node);
+            let Some((node, children)) = open.last_mut() else { return Ok(()) };
+            self.budget.spend(1)?;
+            match children.next() {
+                Some(child) if child.kind() == NodeKind::Element => next = Some(child),
+                Some(_) => {}
+                None => {
+                    let mut key = || Ok(values_key(&node.typed_value_within(self.budget)?));
+                    for Problem { rule, message, place } in checker.end(self.schema, &mut key, self.budget)? {
+                        self.report(rule, message, &place);
                     }
+                    open.pop();
                 }
-            }
-            if !tables.is_empty() {
-                open.push((element, tables));
             }
         }
-        Ok(())
-    }
-
-    /// The qualified node set with the key sequence of each node, and
-    /// whether those of all nodes are known.
-    fn key_sequences(
-        &mut self,
-        element: &Node,
-        constraint: &identity::Constraint,
-        nillable: &HashSet<Node>,
-    ) -> Result<(Vec<(Node, String)>, bool)> {
-        let is_key = constraint.kind == identity::ConstraintKind::Key;
-        let name = constraint.name.readable();
-        let mut out = Vec::new();
-        let mut complete = true;
-        for target in identity::select(&constraint.selector, element, self.budget)? {
-            if is_skipped(&target) {
-                continue;
-            }
-            if self.damaged.contains(&target) {
-                complete = false;
-                continue;
-            }
-            let mut sequence = Some(String::new());
-            for (i, field) in constraint.fields.iter().enumerate() {
-                let mut value = None;
-                for node in identity::select(field, &target, self.budget)? {
-                    if is_skipped(&node) {
-                        continue;
-                    }
-                    let is_simple = node.type_annotation().is_some_and(|t| t.text_type().is_some());
-                    if !is_simple || value.is_some() {
-                        if !self.unassessed {
-                            let message = format!("field {} of {name} does not select a single simple value", i + 1);
-                            self.report("cvc-identity-constraint.3", message, &target);
-                        }
-                        sequence = None;
-                        break;
-                    }
-                    if is_key && nillable.contains(&node) {
-                        let message = format!("field {} of the key {name} selects a nillable element", i + 1);
-                        self.report("cvc-identity-constraint.4.2.3", message, &target);
-                    }
-                    if !node.is_nilled() {
-                        value = Some(values_key(&node.typed_value_within(self.budget)?));
-                    }
-                }
-                match (value, &mut sequence) {
-                    (Some(v), Some(s)) => s.push_str(&format!("{}:{v}", v.len())),
-                    (None, Some(_)) => {
-                        if is_key && !self.unassessed {
-                            let message = format!("field {} of the key {name} has no value", i + 1);
-                            self.report("cvc-identity-constraint.4.2.1", message, &target);
-                        }
-                        sequence = None;
-                    }
-                    _ => {}
-                }
-                if sequence.is_none() {
-                    break;
-                }
-            }
-            if let Some(s) = sequence {
-                out.push((target, s));
-            }
-        }
-        Ok((out, complete))
     }
 
     /// Assertion Satisfied (§3.13.4.1).
-    fn assertions(&mut self, elements: &[(NodeHandle, TypeId, Node)]) -> Result<()> {
+    pub fn assertions(&mut self, elements: &[(NodeHandle, TypeId, Node)]) -> Result<()> {
         for (handle, ty, source) in elements {
             let (Some(node), Some(complex)) = (self.typed.node(*handle), self.schema.type_def(*ty).complex()) else {
                 continue;

@@ -37,8 +37,6 @@ pub type Reopen = dyn Fn(u64) -> std::io::Result<Box<dyn Read + Send>> + Send + 
 /// [`parse_document`](crate::parse_document) builds, but documents can be
 /// larger than the memory: what was read is forgotten.
 ///
-/// UTF-8, UTF-16 and encodings with one byte for each character are decoded
-/// while they are read; a document in another one is read as a whole first.
 pub struct DocumentReader {
     options: ParseOptions,
     budget: WorkBudget,
@@ -196,9 +194,7 @@ impl NodeSource for DocumentReader {
     }
 
     fn checkpoint(&self) -> Option<Box<dyn Resume>> {
-        if self.feed.is_whole() || self.reopen.is_none() {
-            return None;
-        }
+        self.reopen.as_ref()?;
         Some(Box::new(Checkpoint(self.with_input(Box::new(std::io::empty())))))
     }
 }
@@ -371,6 +367,7 @@ impl Sink for Events {
             attributes: attributes.into_iter().map(|a| (a.name, a.value, a.ty)).collect(),
             entity_base: self.entity_base.take(),
             line: self.line.take(),
+            typed: None,
         };
         self.push(NodeEvent::Start(Box::new(start)))
     }

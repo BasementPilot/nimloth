@@ -2,7 +2,10 @@
 //! (<https://github.com/w3c/xsdtests>), restricted to the tests that apply
 //! to XSD 1.1.
 //!
-//! Usage: `xsd-runner [SUITE_DIR] [--filter TEXT] [--report FILE]`
+//! Usage: `xsd-runner [SUITE_DIR] [--filter TEXT] [--report FILE] [--streaming]`
+//!
+//! With `--streaming`, every document is also validated while it is read, and
+//! the results are compared.
 //!
 //! The suite is not bundled: clone it into `tests/conformance/xsdtests`
 //! (see `tests/conformance/README.md`). Every test receives exactly one of
@@ -15,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod entities;
+mod reading;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -75,6 +79,8 @@ enum Outcome {
     Valid,
     Invalid(String),
     Unsupported(String),
+    /// Validation while reading is not the same as that of a document in memory.
+    Different(String),
 }
 
 impl Outcome {
@@ -189,16 +195,21 @@ fn validate(schema: &Schema, known: &[PathBuf], path: &Path) -> Outcome {
     // Whether to honour `xsi:schemaLocation` is up to the user. The suite
     // expects it.
     if !names_locations(&document) {
-        return assess(schema, &document);
+        return assess(schema, path, &document);
     }
     match read_schema(known, Some(&document)) {
-        Ok(schema) => assess(&schema, &document),
+        Ok(schema) => assess(&schema, path, &document),
         // Hints that do not lead to a schema are of no use.
-        Err(_) => assess(schema, &document),
+        Err(_) => assess(schema, path, &document),
     }
 }
 
-fn assess(schema: &Schema, document: &Document) -> Outcome {
+fn assess(schema: &Schema, path: &Path, document: &Document) -> Outcome {
+    if STREAMING.load(Ordering::Relaxed) {
+        if let Err(difference) = reading::compare(schema, path, document) {
+            return Outcome::Different(difference);
+        }
+    }
     match schema.assess(document, &ValidationOptions::default()) {
         Ok(result) => match result.violations().first() {
             None => Outcome::Valid,
@@ -221,6 +232,7 @@ fn judge(test: &Node, outcome: Option<Outcome>) -> (Status, String) {
     let fail = |got: &str, why: &str| (Status::Fail, format!("[{status}] expected {wanted}, got {got}: {why}"));
     match (wanted.as_str(), outcome) {
         (_, None) => fail("a panic", ""),
+        (_, Some(Outcome::Different(why))) => fail("a difference", &why),
         (_, Some(Outcome::Unsupported(why))) => (Status::Unsupported, why),
         ("valid", Some(Outcome::Valid)) | ("invalid" | "notKnown", Some(Outcome::Invalid(_))) => {
             (Status::Pass, String::new())
@@ -311,7 +323,10 @@ fn run_set(path: &Path, filter: Option<&str>) -> Result<Vec<TestResult>, String>
 /// of that option. The results are not those of XSD 1.1.
 static ALLOW_UNDECLARED: AtomicBool = AtomicBool::new(false);
 
-const USAGE: &str = "usage: xsd-runner [SUITE_DIR] [--filter TEXT] [--report FILE] [--allow-undeclared]";
+/// Whether the documents are also validated while they are read.
+static STREAMING: AtomicBool = AtomicBool::new(false);
+
+const USAGE: &str = "usage: xsd-runner [SUITE_DIR] [--filter TEXT] [--report FILE] [--allow-undeclared] [--streaming]";
 
 struct Options {
     root: PathBuf,
@@ -330,6 +345,7 @@ fn parse_args() -> Result<Options, String> {
         match a.as_str() {
             "--filter" => options.filter = Some(args.next().ok_or("--filter needs a value")?),
             "--report" => options.report = PathBuf::from(args.next().ok_or("--report needs a value")?),
+            "--streaming" => STREAMING.store(true, Ordering::Relaxed),
             "--allow-undeclared" => ALLOW_UNDECLARED.store(true, Ordering::Relaxed),
             "--help" | "-h" => return Err(USAGE.into()),
             other => options.root = PathBuf::from(other),

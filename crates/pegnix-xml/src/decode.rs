@@ -11,11 +11,13 @@ pub(crate) fn malformed(message: impl Into<String>) -> Error {
     Error::pegnix(PegnixCode::MalformedXml, message)
 }
 
+/// The names of UTF-32.
+pub(crate) const UTF32_BE: &[&str] = &["UTF-32", "UTF-32BE", "ISO-10646-UCS-4"];
+pub(crate) const UTF32_LE: &[&str] = &["UTF-32", "UTF-32LE", "ISO-10646-UCS-4"];
+
 /// Decodes raw bytes to a string, honoring byte order marks and the
 /// encoding declaration. The result does not contain the mark.
 pub(crate) fn decode(bytes: &[u8]) -> Result<String> {
-    const UTF32_BE: &[&str] = &["UTF-32", "UTF-32BE", "ISO-10646-UCS-4"];
-    const UTF32_LE: &[&str] = &["UTF-32", "UTF-32LE", "ISO-10646-UCS-4"];
     let (text, names): (String, &[&str]) = match bytes {
         // Before UTF-16, whose mark is the beginning of that of UTF-32.
         [0x00, 0x00, 0xFE, 0xFF, rest @ ..] => (utf32(rest, true)?, UTF32_BE),
@@ -51,13 +53,17 @@ fn decode_declared(bytes: &[u8]) -> Result<String> {
         None | Some("UTF-8" | "UTF8") => utf8(bytes),
         // Text in one of these does not begin like text of this encoding.
         Some(name @ ("UTF-16" | "UTF-16BE" | "UTF-16LE" | "UTF-32" | "UTF-32BE" | "UTF-32LE")) => {
-            Err(malformed(format!("the declared encoding '{name}' is not that of the document")))
+            Err(not_declared(name))
         }
         Some(name) => match decode_legacy(name, bytes) {
             Some(text) => text.map_err(|i| malformed(format!("the byte at offset {i} is no character in {name}"))),
             None => Err(Error::unsupported(format!("unsupported encoding '{name}'"))),
         },
     }
+}
+
+pub(crate) fn not_declared(name: &str) -> Error {
+    malformed(format!("the declared encoding '{name}' is not that of the document"))
 }
 
 /// Why a text resource cannot be decoded.

@@ -40,6 +40,7 @@ mod identity;
 mod loader;
 mod model;
 mod nodes;
+mod reading;
 mod syntax;
 mod validate;
 mod wildcard;
@@ -56,6 +57,7 @@ use pegnix_xml::{ParseOptions, parse_str};
 pub use annotations::Annotation;
 pub use loader::ComponentKind;
 pub use nodes::{NodeValidation, ValidationCodes};
+pub use reading::Validating;
 pub use validate::{RootMode, Validation, ValidationOptions, Violation};
 
 /// Finds the schema document for an absolute URI; `None` if there is none.

@@ -42,6 +42,8 @@ name = "pegnix-fuzz"
 version = "0.1.0"
 dependencies = [
  "pegnix",
+ "pegnix-xdm",
+ "pegnix-xsd",
 ]
 
 [[package]]
@@ -137,6 +139,8 @@ name = "xsd-runner"
 version = "0.1.0"
 dependencies = [
  "pegnix",
+ "pegnix-xdm",
+ "pegnix-xsd",
 ]
 
 [[package]]

@@ -69,14 +69,16 @@ fn define(
 }
 
 /// The functions for expressions that are evaluated statically (§9.7).
-pub(crate) fn static_library() -> Result<Arc<FunctionLibrary>> {
-    static LIBRARY: OnceLock<Arc<FunctionLibrary>> = OnceLock::new();
-    if let Some(library) = LIBRARY.get() {
+/// `streaming` says whether the processor has the streaming feature (§27.5).
+pub(crate) fn static_library(streaming: bool) -> Result<Arc<FunctionLibrary>> {
+    static LIBRARIES: [OnceLock<Arc<FunctionLibrary>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let known = if streaming { &LIBRARIES[1] } else { &LIBRARIES[0] };
+    if let Some(library) = known.get() {
         return Ok(Arc::clone(library));
     }
     let mut library = (*FunctionLibrary::standard()).clone();
     let l = &mut library;
-    add(l, "system-property", &["xs:string"], "xs:string", system_property)?;
+    add(l, "system-property", &["xs:string"], "xs:string", move |ctx, args| system_property(ctx, args, streaming))?;
     add(l, "available-system-properties", &[], "xs:QName*", |_, _| {
         let name = |local: &str| Item::Atomic(AtomicValue::QName(QName::with_prefix(Some("xsl"), Some(XSL), local)));
         Ok(PROPERTIES.iter().map(|(local, _)| name(local)).collect())
@@ -85,12 +87,12 @@ pub(crate) fn static_library() -> Result<Arc<FunctionLibrary>> {
     add(l, "function-available", &["xs:string"], "xs:boolean", function_available)?;
     add(l, "function-available", &["xs:string", "xs:integer"], "xs:boolean", function_available)?;
     add(l, "type-available", &["xs:string"], "xs:boolean", type_available)?;
-    Ok(Arc::clone(LIBRARY.get_or_init(|| Arc::new(library))))
+    Ok(Arc::clone(known.get_or_init(|| Arc::new(library))))
 }
 
 /// The functions for the expressions of a package, without its own.
-pub(crate) fn library(package: usize) -> Result<FunctionLibrary> {
-    let mut library = (*static_library()?).clone();
+pub(crate) fn library(package: usize, streaming: bool) -> Result<FunctionLibrary> {
+    let mut library = (*static_library(streaming)?).clone();
     let l = &mut library;
     add(l, "current", &[], "item()", |ctx, _| {
         ctx.initial_item()
@@ -276,6 +278,7 @@ const PROPERTIES: [(&str, &str); 14] = [
     ("supports-serialization", "yes"),
     ("supports-backwards-compatibility", "yes"),
     ("supports-namespace-axis", "yes"),
+    // With the option for it, see `StylesheetBuilder::claim_streaming`.
     ("supports-streaming", "no"),
     ("supports-dynamic-evaluation", "yes"),
     ("supports-higher-order-functions", "yes"),
@@ -288,12 +291,15 @@ pub(crate) fn property(name: &str) -> Option<&'static str> {
     PROPERTIES.iter().find(|(local, _)| *local == name).map(|(_, value)| *value)
 }
 
-fn system_property(ctx: Context<'_>, args: &[Sequence]) -> Result<Sequence> {
+fn system_property(ctx: Context<'_>, args: &[Sequence], streaming: bool) -> Result<Sequence> {
     let name = name(ctx, args, "XTDE1390", None)?;
     let found = PROPERTIES.iter().find(|(local, _)| name.is(Some(XSL), local)).map(|(_, value)| *value);
     let mut value = found.unwrap_or_default();
     if name.is(Some(XSL), "supports-dynamic-evaluation") && runtime(ctx).is_ok_and(|r| !r.evaluate_enabled) {
         value = "no";
+    }
+    if name.is(Some(XSL), "supports-streaming") && streaming {
+        value = "yes";
     }
     Ok(atom(AtomicValue::string(value)))
 }

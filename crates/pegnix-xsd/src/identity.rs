@@ -1,10 +1,11 @@
 //! Identity constraints (XSD 1.1 Part 1 §3.11).
 
+use pegnix_xdm::QName;
 use pegnix_xdm::chars::{is_ncname_char, is_ncname_start_char, is_xml_whitespace};
-use pegnix_xdm::node::Axis;
-use pegnix_xdm::{Node, NodeKind, QName, WorkBudget};
 
 use crate::model::ConstraintId;
+
+pub(crate) mod checker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConstraintKind {
@@ -172,48 +173,6 @@ pub(crate) fn parse(
         paths.push(path);
     }
     Ok(paths)
-}
-
-/// The nodes `paths` select from `context`, in document order.
-pub(crate) fn select(paths: &[Path], context: &Node, budget: &WorkBudget) -> pegnix_xdm::Result<Vec<Node>> {
-    let mut out: Vec<Node> = Vec::new();
-    let elements = |n: &Node| n.kind() == NodeKind::Element;
-    for path in paths {
-        budget.spend(1)?;
-        let mut current = vec![context.clone()];
-        if path.descendants {
-            for node in context.axis(Axis::Descendant) {
-                budget.spend(1)?;
-                if elements(&node) {
-                    current.push(node);
-                }
-            }
-        }
-        for step in &path.steps {
-            let mut next = Vec::new();
-            for child in current.iter().flat_map(Node::children) {
-                budget.spend(1)?;
-                if elements(&child) && child.name().is_some_and(|name| step.matches(name)) {
-                    next.push(child);
-                }
-            }
-            current = next;
-        }
-        match &path.attribute {
-            None => out.extend(current),
-            Some(test) => {
-                for attribute in current.iter().flat_map(Node::attributes) {
-                    budget.spend(1)?;
-                    if attribute.name().is_some_and(|name| test.matches(name)) {
-                        out.push(attribute);
-                    }
-                }
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
 }
 
 #[cfg(test)]

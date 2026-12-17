@@ -100,7 +100,31 @@ fn processors() {
     fails(&options("'xslt-version': 4.0, 'source-node': $d"), "FOXT0001");
     gives(&format!("{}?output", options("'xslt-version': 2.0, 'source-node': $d")), "root00");
     gives(&format!("{}?output", property("is-schema-aware", "true()")), "root00");
-    fails(&property("supports-streaming", "'yes'"), "FOXT0001");
+    gives(&format!("{}?output", property("supports-streaming", "'yes'")), "root00");
+    gives(&format!("{}?output", property("supports-streaming", "false()")), "root00");
+    fails(&property("supports-namespace-axis", "'no'"), "FOXT0001");
+    // The property is what was asked for, unless the host has documents in memory only.
+    let asking = |value: &str| {
+        let sheet = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template name=\"xsl:initial-template\"><xsl:sequence select=\"system-property(''xsl:supports-streaming'')\"/></xsl:template></xsl:stylesheet>";
+        format!("transform(map {{ 'delivery-format': 'raw', 'stylesheet-text': '{sheet}' {value} }})?output")
+    };
+    let requested = |value: &str| {
+        asking(&format!(
+            ", 'requested-properties': map {{ QName('http://www.w3.org/1999/XSL/Transform', 'supports-streaming'): {value} }}"
+        ))
+    };
+    gives(&asking(""), "no");
+    gives(&requested("true()"), "yes");
+    gives(&requested("'no'"), "no");
+    let host = |claim: bool| {
+        let mut resources = Resources::new();
+        resources.set_transformer(Some(Arc::new(TransformFunction::new().claim_streaming(claim))));
+        let mut context = DynamicContext::new();
+        context.set_resources(Arc::new(resources));
+        evaluate(&requested("'yes'"), &context)
+    };
+    assert_eq!(host(true).unwrap(), "yes");
+    assert!(host(false).unwrap_err().is("FOXT0001"));
 }
 
 #[test]

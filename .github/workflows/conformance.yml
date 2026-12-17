@@ -48,13 +48,13 @@ jobs:
         run: cargo run --release --locked -p qt3-runner -- --xquery
       - name: XML Schema 1.1
         if: success() || failure()
-        run: cargo run --release --locked -p xsd-runner
+        run: cargo run --release --locked -p xsd-runner -- --streaming
       - name: XML 1.0
         if: success() || failure()
         run: cargo run --release --locked -p xml-runner
       - name: XSLT 3.0
         if: success() || failure()
         run: cargo run --release --locked -p xslt-runner
-      - name: XSLT 3.0, tests for streaming in memory
+      - name: XSLT 3.0, tests for streaming
         if: success() || failure()
         run: cargo run --release --locked -p xslt-runner -- --streaming

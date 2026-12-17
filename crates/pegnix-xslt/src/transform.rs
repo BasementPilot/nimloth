@@ -79,6 +79,8 @@ pub struct StylesheetBuilder {
     xml_version: XmlVersion,
     unescaped_output: bool,
     check_streamability: bool,
+    /// Whether the streaming feature is claimed, if the host says so.
+    pub(crate) streaming: Option<bool>,
     pub(crate) lowest_packages: bool,
 }
 
@@ -171,6 +173,10 @@ impl StylesheetBuilder {
     /// are streamed. Without it, they are read into memory if something is not
     /// streamable, and the result is the same.
     ///
+    /// With this option, Pegnix has the streaming feature (§27.5), and
+    /// `system-property('xsl:supports-streaming')` is `yes`, see
+    /// [`StylesheetBuilder::claim_streaming`].
+    ///
     /// ```
     /// use pegnix_xslt::Stylesheet;
     ///
@@ -190,6 +196,15 @@ impl StylesheetBuilder {
     #[must_use]
     pub fn check_streamability(mut self, check: bool) -> Self {
         self.check_streamability = check;
+        self
+    }
+
+    /// Whether `system-property('xsl:supports-streaming')` is `yes`. By default
+    /// it is if [`StylesheetBuilder::check_streamability`] is asked for. A host
+    /// that only has documents in memory should say `false`.
+    #[must_use]
+    pub fn claim_streaming(mut self, claim: bool) -> Self {
+        self.streaming = Some(claim);
         self
     }
 
@@ -303,6 +318,7 @@ impl StylesheetBuilder {
             xml_version: self.xml_version,
             unescaped_output: self.unescaped_output,
             check_streamability: self.check_streamability,
+            streaming: self.streaming.unwrap_or(self.check_streamability),
             lowest_packages: self.lowest_packages,
             guard: StackGuard::new(stack),
             warnings: Vec::new(),
@@ -593,7 +609,7 @@ impl<'s> Transformation<'s> {
     /// How much of a streamed document is in memory, in bytes, where several branches of
     /// `xsl:fork` or entries of a map need the same content; 8 MiB by default. If there is more, it is
     /// read again for each of them from where it comes from. That is not possible for
-    /// [`Resources::add_reader_once`](pegnix_functions::Resources::add_reader_once) and for encodings like Shift_JIS.
+    /// [`Resources::add_reader_once`](pegnix_functions::Resources::add_reader_once).
     #[must_use]
     pub fn remembered_part_size(mut self, bytes: usize) -> Self {
         self.remembered = bytes;
@@ -700,7 +716,7 @@ impl<'s> Transformation<'s> {
         let options = rt.xpath.resources.source_options();
         let mode = self.initial_mode_of(&rt.program, rt.main).filter(|m| m.streamable);
         if let Some(mode) = mode {
-            if let Some(stream) = rt.open_stream(uri, rt.main, &mode.accumulators, options.clone())? {
+            if let Some(stream) = rt.open_stream(uri, rt.main, &mode.accumulators, None, options.clone())? {
                 return rt
                     .with_stream(&stream, |root| self.execute_with(rt, None, Some(&Sequence::one(Item::Node(root)))));
             }

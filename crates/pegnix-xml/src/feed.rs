@@ -6,7 +6,7 @@ use std::io::Read;
 use pegnix_xdm::{Error, Location, Result, WorkBudget};
 
 use crate::decode::{self, Version, malformed};
-use crate::encodings::{decode_legacy, is_single_byte};
+use crate::encodings::{complete_length, decode_legacy, decode_utf32};
 
 /// How many bytes are read at once, at least.
 const PIECE: usize = 1 << 16;
@@ -19,10 +19,11 @@ enum Form {
     Utf16 {
         big_endian: bool,
     },
-    /// Those where every byte is a character.
-    SingleByte,
-    /// Other encodings are decoded as a whole.
-    Other,
+    Utf32 {
+        big_endian: bool,
+    },
+    /// Another one, which the document declares.
+    Legacy,
 }
 
 /// The text of a document that is read in pieces.
@@ -75,11 +76,10 @@ impl Feed {
         const UTF16_BE: &[&str] = &["UTF-16", "UTF-16BE", "ISO-10646-UCS-2"];
         const UTF16_LE: &[&str] = &["UTF-16", "UTF-16LE", "ISO-10646-UCS-2"];
         let (form, mark, names): (Form, usize, &[&str]) = match self.bytes.as_slice() {
-            // UTF-32
-            [0x00, 0x00, 0xFE, 0xFF, ..]
-            | [0xFF, 0xFE, 0x00, 0x00, ..]
-            | [0x00, 0x00, 0x00, 0x3C, ..]
-            | [0x3C, 0x00, 0x00, 0x00, ..] => (Form::Other, 0, &[]),
+            [0x00, 0x00, 0xFE, 0xFF, ..] => (Form::Utf32 { big_endian: true }, 4, decode::UTF32_BE),
+            [0xFF, 0xFE, 0x00, 0x00, ..] => (Form::Utf32 { big_endian: false }, 4, decode::UTF32_LE),
+            [0x00, 0x00, 0x00, 0x3C, ..] => (Form::Utf32 { big_endian: true }, 0, decode::UTF32_BE),
+            [0x3C, 0x00, 0x00, 0x00, ..] => (Form::Utf32 { big_endian: false }, 0, decode::UTF32_LE),
             [0xEF, 0xBB, 0xBF, ..] => (Form::Utf8, 3, UTF8),
             [0xFE, 0xFF, ..] => (Form::Utf16 { big_endian: true }, 2, UTF16_BE),
             [0xFF, 0xFE, ..] => (Form::Utf16 { big_endian: false }, 2, UTF16_LE),
@@ -96,8 +96,10 @@ impl Feed {
                 let declared = decode::declared_encoding(&self.bytes)?;
                 let form = match declared.as_deref() {
                     None | Some("UTF-8" | "UTF8") => Form::Utf8,
-                    Some(name) if is_single_byte(name) => Form::SingleByte,
-                    Some(_) => Form::Other,
+                    Some(name @ ("UTF-16" | "UTF-16BE" | "UTF-16LE" | "UTF-32" | "UTF-32BE" | "UTF-32LE")) => {
+                        return Err(decode::not_declared(name));
+                    }
+                    Some(_) => Form::Legacy,
                 };
                 self.declared = declared.unwrap_or_default();
                 (form, 0, &[])
@@ -141,11 +143,6 @@ impl Feed {
         self.taken
     }
 
-    /// Whether the whole document is decoded at once.
-    pub fn is_whole(&self) -> bool {
-        self.form == Form::Other
-    }
-
     /// The version of the document; only known after the first piece.
     pub fn version(&self) -> Version {
         self.version.unwrap_or(Version::V1_0)
@@ -160,25 +157,17 @@ impl Feed {
     /// has all of the XML declaration.
     pub fn fill(&mut self, out: &mut String, amount: usize, budget: &WorkBudget) -> Result<()> {
         let mut piece = std::mem::take(&mut self.held);
-        if self.form == Form::Other {
-            while !self.ended {
-                budget.spend_text(PIECE)?;
-                self.read(PIECE)?;
+        loop {
+            if !self.ended {
+                self.read(amount.max(PIECE))?;
             }
-            piece = decode::decode(&std::mem::take(&mut self.bytes))?;
-        } else {
-            loop {
-                if !self.ended {
-                    self.read(amount.max(PIECE))?;
-                }
-                self.decode(&mut piece)?;
-                let complete = self.version.is_some()
-                    || !piece.starts_with("<?xml")
-                    || piece.contains("?>")
-                    || piece.len() > MAX_DECLARATION;
-                if complete || self.ended {
-                    break;
-                }
+            self.decode(&mut piece)?;
+            let complete = self.version.is_some()
+                || !piece.starts_with("<?xml")
+                || piece.contains("?>")
+                || piece.len() > MAX_DECLARATION;
+            if complete || self.ended {
+                break;
             }
         }
         budget.spend_text(piece.len())?;
@@ -226,16 +215,24 @@ impl Feed {
                 }
                 used
             }
-            Form::SingleByte => {
+            Form::Utf32 { big_endian } => {
+                let used = if self.ended { self.bytes.len() } else { self.bytes.len() / 4 * 4 };
+                let invalid = |i: usize| malformed(format!("invalid UTF-32 at byte offset {}", self.decoded + i));
+                let bytes = self.bytes.get(..used).unwrap_or_default();
+                out.push_str(&decode_utf32(bytes, big_endian).map_err(invalid)?);
+                used
+            }
+            Form::Legacy => {
                 let name = &self.declared;
+                let used = if self.ended { self.bytes.len() } else { complete_length(name, &self.bytes) };
                 let invalid =
                     |i: usize| malformed(format!("the byte at offset {} is no character in {name}", self.decoded + i));
-                let text = decode_legacy(name, &self.bytes);
+                let text = decode_legacy(name, self.bytes.get(..used).unwrap_or_default());
                 let text = text.ok_or_else(|| Error::unsupported(format!("unsupported encoding '{name}'")))?;
                 out.push_str(&text.map_err(invalid)?);
-                self.bytes.len()
+                used
             }
-            _ => match std::str::from_utf8(&self.bytes) {
+            Form::Utf8 => match std::str::from_utf8(&self.bytes) {
                 Ok(text) => {
                     out.push_str(text);
                     text.len()
@@ -283,6 +280,15 @@ mod tests {
         Ok(out)
     }
 
+    fn declared(encoding: &str, content: &[u8]) -> Vec<u8> {
+        let start = format!("<?xml version='1.0' encoding='{encoding}'?><a>");
+        [start.as_bytes(), &content.repeat(50_000), b"</a>"].concat()
+    }
+
+    fn utf32(text: &str, bytes: fn(u32) -> [u8; 4]) -> Vec<u8> {
+        text.chars().flat_map(|c| bytes(u32::from(c))).collect()
+    }
+
     #[test]
     fn like_whole_documents() {
         let long = format!("<?xml version='1.0'?><a>{}</a>", "\u{e4}\r\n\u{1F600}\r".repeat(40_000));
@@ -300,6 +306,16 @@ mod tests {
             b"<?xml version='1.0' encoding='ISO-8859-1'?><a>\xE4\r</a>\r".to_vec(),
             [b"<?xml version='1.0' encoding='cp1252'?><a>".as_slice(), &b"\x80\r\n".repeat(70_000), b"</a>"].concat(),
             b"<?xml version='1.0' encoding='Shift_JIS'?><a>\x82\xA0</a>".to_vec(),
+            declared("Shift_JIS", b"\x82\xA0\x83\x5C\r\n"),
+            declared("Shift_JIS", b"\x82\xA0"),
+            declared("EUC-JP", b"\x8F\xB0\xA1\xA4\xA2 "),
+            declared("ISO-2022-JP", b"\x1B$B$\"$$\x1B(B.\n\x1B(J\\\x1B(B<b/>"),
+            declared("GB18030", b"\x81\x30\x81\x30\xB0\xA1-"),
+            declared("Big5", b"\xA4\x40<b/>"),
+            declared("EUC-KR", b"\xB0\xA1/"),
+            utf32(&long, u32::to_be_bytes),
+            utf32(&long, u32::to_le_bytes),
+            utf32(&long.replace("<?xml version='1.0'?>", ""), u32::to_le_bytes),
             b"<a>\r".to_vec(),
             b"<".to_vec(),
             Vec::new(),
@@ -322,6 +338,14 @@ mod tests {
             b"\xEF\xBB\xBF<?xml version='1.0' encoding='iso-8859-1'?><a/>".to_vec(),
             b"<?xml version='1.0' encoding='UTF-16LE'?><a/>".to_vec(),
             [b"<?xml version='1.0' encoding='US-ASCII'?><a>".as_slice(), &b"x".repeat(100_000), b"\x80"].concat(),
+            [declared("Shift_JIS", b"\x82\xA0"), b"\x82 ".to_vec()].concat(),
+            [declared("ISO-2022-JP", b"a"), b"\x1B(B\x1B(B".to_vec()].concat(),
+            [declared("GBK", b"\xB0\xA1-"), b"\xB0".to_vec()].concat(),
+            [utf32(&"<a>".repeat(50_000), u32::to_be_bytes), vec![0]].concat(),
+            [utf32(&"<a>".repeat(50_000), u32::to_be_bytes), vec![1; 4]].concat(),
+            utf32("<?xml version='1.0' encoding='UTF-8'?><a/>", u32::to_le_bytes),
+            b"<?xml version='1.0' encoding='UTF-32'?><a/>".to_vec(),
+            declared("EBCDIC", b"x"),
         ] {
             let whole = decode::decode(&bytes).and_then(|t| decode::prepare(&t, None)).unwrap_err();
             let error = all(&bytes).unwrap_err();

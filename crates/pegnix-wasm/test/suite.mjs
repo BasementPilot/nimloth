@@ -386,6 +386,9 @@ export const tests = {
     const twice = XSL(`<xsl:mode streamable="yes"/><xsl:template match="/"><a b="{count(//a)}" c="{count(//b)}"/></xsl:template>`);
     equal(pegnix.transform(twice, "<a/>").text.endsWith(`<a b="1" c="0"/>`), true);
     fails("XTSE3430", () => pegnix.compileStylesheet(twice, { checkStreamability: true }));
+    // Documents are in memory.
+    const feature = XSL(`<xsl:template match="/"><a b="{system-property('xsl:supports-streaming')}"/></xsl:template>`);
+    equal(pegnix.compileStylesheet(feature, { checkStreamability: true }).transform("<a/>").text.endsWith(`<a b="no"/>`), true);
     const pack = (version) => `<xsl:package name="urn:p" package-version="${version}" version="3.0"
       xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template name="t" visibility="public">${version}</xsl:template></xsl:package>`;
     const uses = XSL(`<xsl:use-package name="urn:p"/><xsl:template match="/"><o><xsl:call-template name="t"/></o></xsl:template>`);

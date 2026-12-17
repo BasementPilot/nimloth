@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn usages_of_arguments() {
-        let library = crate::functions::library(0).unwrap();
+        let library = crate::functions::library(0, true).unwrap();
         for (prefix, usages, names) in FUNCTIONS {
             let namespace = match *prefix {
                 "fn" => namespaces::FN,

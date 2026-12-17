@@ -5,8 +5,8 @@ use std::sync::Arc;
 use pegnix_xdm::chars::is_xml_whitespace;
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{
-    DocumentBuilder, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, QName, Result, Resume, UnparsedEntity,
-    WorkBudget, namespaces,
+    DocumentBuilder, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, QName, Result, Resume, SchemaType, Typing,
+    UnparsedEntity, WorkBudget, namespaces,
 };
 
 use crate::ir::{Program, SpaceRule};
@@ -23,11 +23,9 @@ fn strips_in(name: &QName, rules: &[SpaceRule]) -> bool {
 }
 
 /// Whether the text of a typed element is its value.
-fn has_simple_content(element: &Node) -> bool {
-    element.type_annotation().is_some_and(|ty| {
-        let is_untyped = matches!(ty.describe().as_str(), "xs:untyped" | "xs:anyType");
-        !is_untyped && ty.text_type().is_some()
-    })
+fn has_simple_content(ty: &Arc<SchemaType>) -> bool {
+    let is_untyped = matches!(ty.describe().as_str(), "xs:untyped" | "xs:anyType");
+    !is_untyped && ty.text_type().is_some()
 }
 
 /// What matters to the children of an element.
@@ -95,9 +93,9 @@ pub(crate) fn strip(root: &Node, rules: &[SpaceRule], strip_types: bool, budget:
             NodeKind::Element => {
                 let outer = open.last();
                 let element = copy_element(&mut builder, node, outer, typed, budget)?;
-                let asserted = open.last().is_some_and(|o| o.asserted)
-                    || typed && element.node.type_annotation().is_some_and(|t| t.asserted);
-                let strip = strips(&element.node, rules) && !asserted && !(typed && has_simple_content(&element.node));
+                let ty = element.node.type_annotation().filter(|_| typed);
+                let asserted = open.last().is_some_and(|o| o.asserted) || ty.as_ref().is_some_and(|t| t.asserted);
+                let strip = strips(&element.node, rules) && !asserted && !ty.as_ref().is_some_and(has_simple_content);
                 open.push(Open { strip, asserted, ..element });
             }
             NodeKind::Document | NodeKind::Attribute | NodeKind::Namespace => {}
@@ -163,9 +161,18 @@ pub(crate) struct Stripping {
     source: Box<dyn NodeSource>,
     program: Arc<Program>,
     package: usize,
-    /// For each open element whether it loses whitespace, and whether it and
-    /// those in it keep that because of `xml:space`.
-    open: Vec<(bool, bool)>,
+    open: Vec<Space>,
+}
+
+/// What is known about whitespace in an open element.
+#[derive(Clone, Copy)]
+struct Space {
+    /// Whether it is removed.
+    strip: bool,
+    /// Whether the element and those in it keep it because of `xml:space`.
+    preserve: bool,
+    /// The same because an assertion could see it.
+    asserted: bool,
 }
 
 impl Stripping {
@@ -177,24 +184,36 @@ impl Stripping {
 impl NodeSource for Stripping {
     fn next_event(&mut self) -> Result<Option<NodeEvent>> {
         loop {
-            let event = self.source.next_event()?;
-            match &event {
+            let mut event = self.source.next_event()?;
+            match &mut event {
                 Some(NodeEvent::Start(start)) => {
-                    let rules = self.program.packages.get(self.package).map(|p| p.spaces.as_slice());
-                    let strip = strips_in(&start.name, rules.unwrap_or_default());
+                    let package = self.program.packages.get(self.package);
+                    if package.is_some_and(|p| p.strip_types) {
+                        if let Some(typed) = &mut start.typed {
+                            // What is an ID remains one.
+                            **typed = Typing { content: typed.content, ..Typing::default() };
+                        }
+                    }
+                    let ty = start.typed.as_ref().and_then(|t| t.element.as_ref());
+                    let outer = self.open.last();
+                    let asserted = outer.is_some_and(|o| o.asserted) || ty.is_some_and(|t| t.asserted);
+                    let strip = !asserted
+                        && strips_in(&start.name, package.map(|p| p.spaces.as_slice()).unwrap_or_default())
+                        && !ty.is_some_and(has_simple_content);
                     let space = start.attributes.iter().find(|(n, ..)| n.is(Some(namespaces::XML), "space"));
                     let preserve = match space.map(|(_, value, _)| value.as_str()) {
                         Some("preserve") => true,
                         Some("default") => false,
-                        _ => self.open.last().is_some_and(|(_, preserve)| *preserve),
+                        _ => outer.is_some_and(|o| o.preserve),
                     };
-                    self.open.push((strip, preserve));
+                    self.open.push(Space { strip, preserve, asserted });
                 }
                 Some(NodeEvent::End) => {
                     self.open.pop();
                 }
                 Some(NodeEvent::Text(text))
-                    if self.open.last() == Some(&(true, false)) && text.chars().all(is_xml_whitespace) =>
+                    if self.open.last().is_some_and(|o| o.strip && !o.preserve)
+                        && text.chars().all(is_xml_whitespace) =>
                 {
                     continue;
                 }
@@ -224,7 +243,7 @@ struct StrippingLater {
     source: Box<dyn Resume>,
     program: Arc<Program>,
     package: usize,
-    open: Vec<(bool, bool)>,
+    open: Vec<Space>,
 }
 
 impl Resume for StrippingLater {

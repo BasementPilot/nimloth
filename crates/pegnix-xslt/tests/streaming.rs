@@ -482,6 +482,17 @@ fn errors_of_documents() {
             }
         }
     }
+    // Only an xsl:try around the instruction that reads the document catches it.
+    let inner = "<xsl:try select='count(//b)'><xsl:catch>inside</xsl:catch></xsl:try>";
+    let source = "<xsl:source-document href='http://example.com/1.xml' streamable='yes'>";
+    for (content, expected) in [
+        (format!("{source}{inner}</xsl:source-document>"), "err"),
+        (format!("<xsl:try>{source}{inner}</xsl:source-document><xsl:catch>outside</xsl:catch></xsl:try>"), "outside"),
+    ] {
+        let files = [("in.xml", "<a/>"), ("1.xml", "<a><b/></c>")];
+        let found = principal(read(&format!("<xsl:template match='/'>{content}</xsl:template>"), &files));
+        assert_eq!(found.unwrap_or_else(|e| e.code().prefix().unwrap_or("err").replace("pgnx", "err")), expected);
+    }
     let missing = read(MODE, &[]);
     assert!(principal(missing).unwrap_err().is("FODC0002"));
     let mut resources = Resources::new();
@@ -751,5 +762,21 @@ fn reads_and_writes() {
         let run = transformation(&sheet, readers(&[("in.xml", BOOKS)])).output_uri(BASE);
         let outcome = run.write_results(Files::default().open()).result_part_size(size).run();
         assert!(outcome.into_result().unwrap_err().is("XTDE1500"));
+    }
+}
+
+/// Who wants the feature gets the check of the rules for it as well (§27.5).
+#[test]
+fn the_feature() {
+    let declarations = "<xsl:template match='/'>{system-property('xsl:supports-streaming')}<xsl:if test='true()' use-when=\"system-property('xsl:supports-streaming') = 'yes'\">!</xsl:if></xsl:template>";
+    for (builder, expected) in [
+        (Stylesheet::builder(), "no"),
+        (Stylesheet::builder().check_streamability(true), "yes!"),
+        (Stylesheet::builder().check_streamability(true).claim_streaming(false), "no"),
+        (Stylesheet::builder().claim_streaming(true), "yes!"),
+    ] {
+        let sheet = common::compile_with(builder, declarations).unwrap();
+        let source = document("in.xml", "<a/>");
+        assert_eq!(principal(Transformation::new(&sheet).source(source.root()).run()).unwrap(), expected);
     }
 }

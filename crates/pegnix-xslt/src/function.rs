@@ -77,6 +77,14 @@ impl TransformFunction {
         self.builder = self.builder.schema(document);
         self
     }
+
+    /// Whether the option `requested-properties` may ask for the streaming
+    /// feature, which it may by default. See [`StylesheetBuilder::claim_streaming`].
+    #[must_use]
+    pub fn claim_streaming(mut self, claim: bool) -> Self {
+        self.builder = self.builder.claim_streaming(claim);
+        self
+    }
 }
 
 fn wrong(message: impl Into<String>) -> Error {
@@ -227,8 +235,11 @@ fn principal_module(
     }
 }
 
-/// `FOXT0001` if the options ask for another processor.
-fn check_processor(options: &Options<'_>, module: &Node) -> Result<()> {
+/// `FOXT0001` if the options ask for another processor. Returns whether they
+/// say anything about the streaming feature. `has_streaming` is `false` if the
+/// host does not have it.
+fn check_processor(options: &Options<'_>, module: &Node, has_streaming: bool) -> Result<Option<bool>> {
+    let mut streaming = None;
     let version = match options.item("xslt-version", "xs:decimal")? {
         Some(version) => Some(version.string_value()?),
         None => document_element(module).and_then(|e| {
@@ -250,12 +261,16 @@ fn check_processor(options: &Options<'_>, module: &Node) -> Result<()> {
             Some(other) => other.string_value(),
             None => continue,
         };
+        if name.local_name() == "supports-streaming" && (wanted == "no" || wanted == "yes" && has_streaming) {
+            streaming = Some(wanted == "yes");
+            continue;
+        }
         let is = property(name.local_name()).unwrap_or_default();
         if is != wanted {
             return Err(unsuitable(format!("the property {} is '{is}', not '{wanted}'", name.lexical())));
         }
     }
-    Ok(())
+    Ok(streaming)
 }
 
 /// Sets how the transformation starts.
@@ -324,7 +339,7 @@ impl TransformFunction {
         let budget = ctx.budget();
         let delivery = options.delivery()?;
         let (module, base) = principal_module(options, &self.builder, &resources, budget)?;
-        check_processor(options, &module)?;
+        let streaming = check_processor(options, &module, self.builder.streaming.unwrap_or(true))?;
         let mut builder = self
             .builder
             .clone()
@@ -332,6 +347,9 @@ impl TransformFunction {
             .called_with(ctx.xml_version())
             .max_steps(budget.remaining())
             .cancellation(budget.cancellation().cloned().unwrap_or_default());
+        if let Some(streaming) = streaming {
+            builder = builder.check_streamability(streaming).claim_streaming(streaming);
+        }
         let base = module.base_uri().or(base);
         if let Some(base) = &base {
             builder = builder.base_uri(base);

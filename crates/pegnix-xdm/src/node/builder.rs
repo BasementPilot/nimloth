@@ -18,6 +18,7 @@ pub struct NodeHandle(pub(super) u32);
 ///
 /// Adjacent text events are merged into a single text node and empty text
 /// is dropped, as required by XDM §6.7.
+#[derive(Clone)]
 pub struct DocumentBuilder {
     nodes: Vec<NodeData>,
     names: Vec<QName>,
@@ -398,6 +399,26 @@ impl DocumentBuilder {
         }
     }
 
+    /// The innermost element that is open, or else the document node.
+    pub fn last_element(&self) -> NodeHandle {
+        NodeHandle(self.current_parent())
+    }
+
+    /// Records whether the content of the innermost element is an ID, which
+    /// identifies its parent, or refers to some.
+    pub(crate) fn mark_content(&mut self, ty: AttributeType) {
+        let node = self.last_element();
+        match ty {
+            // The ID itself is what makes the owner known; the parent may
+            // be in another tree.
+            AttributeType::Id => {
+                self.id_attributes.insert(node.0);
+            }
+            AttributeType::Idrefs => self.mark_idrefs(node),
+            AttributeType::Untyped | AttributeType::Other => {}
+        }
+    }
+
     /// Records an unparsed entity declared in the DTD.
     /// Only the first declaration of a name counts.
     pub fn unparsed_entity(&mut self, name: &str, entity: UnparsedEntity) {
@@ -487,9 +508,15 @@ impl DocumentBuilder {
         b.entity_bases.clone_from(&tree.entity_bases);
         b.lines.clone_from(&tree.lines);
         b.ids.clone_from(&tree.ids);
+        b.element_ids.clone_from(&tree.element_ids);
         b.idrefs.clone_from(&tree.idrefs);
         b.id_attributes.clone_from(&tree.id_attributes);
         b.unparsed_entities.clone_from(&tree.unparsed_entities);
+        if let Some(typed) = &tree.typed {
+            let types = typed.types.iter().zip(0..);
+            b.type_index = types.map(|(ty, index)| (Arc::as_ptr(ty) as usize, index)).collect();
+            b.typed = Some(typed.clone());
+        }
         b.parentless = tree.parentless;
         if tree.parentless {
             b.stack.push(1);

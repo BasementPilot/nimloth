@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 pegnix.workspace = true
+pegnix-xdm.workspace = true
+pegnix-xsd.workspace = true
 
 [lints]
 workspace = true
