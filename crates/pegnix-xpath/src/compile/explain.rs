@@ -59,6 +59,7 @@ fn label(ir: &Ir) -> String {
         Sequence(_) => "sequence".into(),
         Call { function, .. } => format!("call {}", function.signature()),
         Filter { .. } => "filter".into(),
+        Hint(_) => "hint for an index".into(),
         Step { axis, test, .. } => {
             let test = match &**test {
                 NodeTest::Kind(k) => k.to_string(),

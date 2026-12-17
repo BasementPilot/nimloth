@@ -196,6 +196,13 @@ impl Keyed {
     }
 }
 
+/// What the nodes of an index are selected from.
+#[derive(Clone, Debug, PartialEq)]
+enum Origin {
+    Node(Node),
+    Items(SequenceIdentity),
+}
+
 /// How often a step is taken from a node until there is an index for it.
 const REPETITIONS: u32 = 3;
 
@@ -206,22 +213,24 @@ pub(crate) struct Steps(RefCell<Vec<Step>>);
 #[derive(Debug)]
 struct Step {
     id: u64,
-    node: Node,
+    origin: Origin,
     repetitions: u32,
     keyed: Option<Rc<Keyed>>,
 }
 
 impl Steps {
-    /// Remembers that the step with the key `id` was taken from `node`.
-    fn note(&self, id: u64, node: &Node) {
+    /// Remembers that the step with the key `id` was taken from `origin`.
+    fn note(&self, id: u64, origin: Origin) {
         let mut entries = self.0.borrow_mut();
-        match entries.iter_mut().find(|s| s.id == id && s.node == *node) {
+        match entries.iter_mut().find(|s| s.id == id && s.origin == origin) {
             Some(step) => step.repetitions += 1,
             None => {
                 if entries.len() == CAPACITY {
-                    entries.remove(0);
+                    // Steps from ever new nodes must not displace an index in use.
+                    let oldest = entries.iter().position(|s| s.keyed.is_none()).unwrap_or(0);
+                    entries.remove(oldest);
                 }
-                entries.push(Step { id, node: node.clone(), repetitions: 1, keyed: None });
+                entries.push(Step { id, origin, repetitions: 1, keyed: None });
             }
         }
     }
@@ -269,7 +278,7 @@ impl Evaluator<'_> {
     /// Remembers a step that went through `scanned` nodes.
     pub(super) fn note_step(&self, key: Option<&StepKey>, node: &Node, scanned: usize) {
         if let Some(key) = key.filter(|_| scanned >= MIN_LENGTH && self.stat.collation.is_none()) {
-            self.env.documents.steps.note(key.id, node);
+            self.env.documents.steps.note(key.id, Origin::Node(node.clone()));
         }
     }
 
@@ -285,26 +294,72 @@ impl Evaluator<'_> {
         test: &NodeTest,
         predicates: &[Ir],
     ) -> Result<Option<Vec<Node>>> {
+        let Some(predicate) = predicates.first() else { return Ok(None) };
+        let origin = Origin::Node(node.clone());
+        self.find(key, &origin, predicate, |ev, own| {
+            let candidates = node.axis_within(axis, ev.env.budget)?.map(Some);
+            ev.keyed(candidates, |candidate| matches(test, axis, candidate), own)
+        })
+    }
+
+    /// `$nodes[predicate]` with an index, if it is worth one. A hint without an index leaves
+    /// the items as they are.
+    pub(super) fn keyed_items(
+        &mut self,
+        base: &Ir,
+        predicate: &Ir,
+        key: Option<&StepKey>,
+        focus: Option<&Focus>,
+    ) -> Result<Option<Sequence>> {
+        let is_hint = matches!(predicate.kind, IrKind::Hint(_));
+        // The content of nodes that are being read is not there for an index.
+        let key = key.filter(|_| !self.may_read() && self.stat.collation.is_none());
+        let Some(key) = key else { return if is_hint { self.eval(base, focus).map(Some) } else { Ok(None) } };
+        let items = self.eval(base, focus)?;
+        if let Some(identity) = items.identity().filter(|_| items.len() >= MIN_LENGTH) {
+            let origin = Origin::Items(identity);
+            let candidates = || items.iter().map(|item| item.as_node().cloned());
+            if let Some(found) = self.find(key, &origin, predicate, |ev, own| ev.keyed(candidates(), |_| true, own))? {
+                return Ok(Some(found.into_iter().map(Item::Node).collect()));
+            }
+            self.env.documents.steps.note(key.id, origin);
+        }
+        Ok(is_hint.then_some(items))
+    }
+
+    /// The nodes from `origin` that satisfy the predicate with the key. The index is the
+    /// result of `build`, which gets the expression for the keys.
+    fn find(
+        &mut self,
+        key: &StepKey,
+        origin: &Origin,
+        predicate: &Ir,
+        build: impl FnOnce(&mut Self, &Ir) -> Result<Keyed>,
+    ) -> Result<Option<Vec<Node>>> {
         let documents = self.env.documents;
         let known = {
             let entries = documents.steps.0.borrow();
-            let Some(step) = entries.iter().find(|s| s.id == key.id && s.node == *node) else { return Ok(None) };
+            let Some(step) = entries.iter().find(|s| s.id == key.id && s.origin == *origin) else { return Ok(None) };
             if step.repetitions < REPETITIONS {
                 return Ok(None);
             }
             step.keyed.clone()
         };
-        let (a, b) = match predicates.first().map(|p| &p.kind) {
-            Some(IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b)) => (a, b),
+        let predicate = match &predicate.kind {
+            IrKind::Hint(condition) => condition,
+            _ => predicate,
+        };
+        let (a, b) = match &predicate.kind {
+            IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) => (a, b),
             _ => return Ok(None),
         };
         let (own, other) = if key.swapped { (b, a) } else { (a, b) };
         let keyed = match known {
             Some(keyed) => keyed,
             None => {
-                let keyed = Rc::new(self.keyed(node, axis, test, own)?);
+                let keyed = Rc::new(build(self, own)?);
                 let mut entries = documents.steps.0.borrow_mut();
-                if let Some(step) = entries.iter_mut().find(|s| s.id == key.id && s.node == *node) {
+                if let Some(step) = entries.iter_mut().find(|s| s.id == key.id && s.origin == *origin) {
                     step.keyed = Some(Rc::clone(&keyed));
                 }
                 keyed
@@ -340,13 +395,20 @@ impl Evaluator<'_> {
         Ok(Some(found.into_iter().filter_map(|place| keyed.nodes.get(place as usize).cloned()).collect()))
     }
 
-    fn keyed(&mut self, node: &Node, axis: Axis, test: &NodeTest, own: &Ir) -> Result<Keyed> {
+    /// The index of the candidates that fit. There is none if one of them is not a node.
+    fn keyed(
+        &mut self,
+        candidates: impl Iterator<Item = Option<Node>>,
+        fits: impl Fn(&Node) -> bool,
+        own: &Ir,
+    ) -> Result<Keyed> {
         let mut nodes = Vec::new();
         let mut places: HashMap<Arc<str>, Vec<u32>> = HashMap::new();
         let mut untyped = true;
-        for candidate in node.axis_within(axis, self.env.budget)? {
+        for candidate in candidates {
             self.spend(1)?;
-            if !matches(test, axis, &candidate) {
+            let Some(candidate) = candidate else { return Ok(Keyed::new(nodes, None, false)) };
+            if !fits(&candidate) {
                 continue;
             }
             let Ok(place) = u32::try_from(nodes.len()) else { return Ok(Keyed::new(nodes, None, false)) };

@@ -7,7 +7,7 @@ use pegnix_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, Result, Se
 use super::{Evaluator, Focus, compare, index, path};
 use crate::ast::CastTarget;
 use crate::compile::infer::reads_size;
-use crate::compile::ir::{Compatibility, Ir, IrKind, NodeComparison, SetOp};
+use crate::compile::ir::{Compatibility, Ir, IrKind, NodeComparison, SetOp, StepKey};
 
 type Value = Result<Sequence>;
 
@@ -85,7 +85,10 @@ impl Evaluator<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn filter(&mut self, base: &Ir, predicate: &Ir, focus: Option<&Focus>) -> Value {
+    pub(super) fn filter(&mut self, base: &Ir, predicate: &Ir, key: Option<&StepKey>, focus: Option<&Focus>) -> Value {
+        if let Some(found) = self.keyed_items(base, predicate, key, focus)? {
+            return Ok(found);
+        }
         if let Some(item) = self.item_of_range(base, predicate, focus)? {
             return Ok(item);
         }

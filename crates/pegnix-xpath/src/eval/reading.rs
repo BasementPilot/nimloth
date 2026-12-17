@@ -203,7 +203,7 @@ fn alternatives(ir: &Ir, depth: usize) -> Option<Vec<Path<'_>>> {
             paths.extend(alternatives(b, depth + 1)?);
             (paths.len() <= MAX_PATHS).then_some(paths)
         }
-        IrKind::Filter { base, predicate } if position_independent(predicate) => {
+        IrKind::Filter { base, predicate, .. } if position_independent(predicate) => {
             let mut paths = alternatives(base, depth + 1)?;
             for path in &mut paths {
                 let last = path.steps.pop()?;

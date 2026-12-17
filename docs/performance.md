@@ -80,6 +80,28 @@ Workload: generated library with 10,000 books (855 KB).
 | `distinct-values(//author)` | 7.3 ms |
 | `sum(for $i in 1 to 100000 return $i * $i mod 7)` | 36.9 ms |
 
+## Joins (2026-12-17)
+
+5,000 orders joined with 1,000 customers by `$o/@cust = $c/@id`, whole run of `pegnix xquery` with parsing, side by side
+with the previous commit. With 80,000 orders and 16,000 customers (256 times the pairs) the new times are 0.5 to 0.8 s.
+
+| Query | Before | After |
+|---|---|---|
+| `for … for … where … return` | 0.09 s | 0.09 s |
+| the same with `order by` | 4.3 s | 0.14 s |
+| the same with `let` before `where` | 4.9 s | 0.12 s |
+| the same with `and` in `where` | 4.4 s | 0.12 s |
+| the same with `group by` | 4.1 s | 0.13 s |
+| `for … in $customers where …` | 3.3 s | 0.12 s |
+| `$customers[@id = $o/@cust]` | 2.9 s | 0.12 s |
+| `/shop/cust[@id = $o/@cust and name]` | 3.9 s | 0.12 s |
+| with `at $p`; `some … satisfies $c/@id = @cust` (no index) | 4.3 s; 2.3 s | 4.3 s; 2.3 s |
+
+Other work did not change measurably (parsing, transformations, grouping, validation).
+
+Measured and not done: `lto = "fat"` with one codegen unit makes whole runs 7 to 16 % faster, but a release
+build takes much longer.
+
 ## Known opportunities (unmeasured — investigate before changing)
 
 - Eager sequences: `for` and `subsequence` over paths materialize their input.

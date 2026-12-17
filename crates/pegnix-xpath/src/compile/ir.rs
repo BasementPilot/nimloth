@@ -138,7 +138,12 @@ pub(crate) enum IrKind {
     Filter {
         base: Box<Ir>,
         predicate: Box<Ir>,
+        /// For an index of the nodes, if the base is a variable and the predicate suits one.
+        key: Option<StepKey>,
     },
+    /// A predicate that repeats a condition from elsewhere. An index may leave out the
+    /// items that do not satisfy it; without one it is true for all.
+    Hint(Box<Ir>),
     Step {
         axis: Axis,
         test: Box<NodeTest>,
@@ -237,7 +242,7 @@ impl Ir {
             Sequence(items) => items.iter().collect(),
             Call { args, .. } => args.iter().collect(),
             Step { predicates, .. } => predicates.iter().collect(),
-            Filter { base, predicate } => vec![base, predicate],
+            Filter { base, predicate, .. } => vec![base, predicate],
             Path { lhs, rhs } | SimpleMap { lhs, rhs } => vec![lhs, rhs],
             Or(a, b)
             | And(a, b)
@@ -249,7 +254,7 @@ impl Ir {
             | Range(a, b)
             | Arithmetic(_, a, b)
             | Set(_, a, b) => vec![a, b],
-            Unary { operand, .. } | Compatible(_, operand) => vec![operand],
+            Unary { operand, .. } | Compatible(_, operand) | Hint(operand) => vec![operand],
             If { condition, then_branch, else_branch } => vec![condition, then_branch, else_branch],
             For { input, body, .. } | Quantified { input, body, .. } => vec![input, body],
             Let { value, body, .. } => vec![value, body],

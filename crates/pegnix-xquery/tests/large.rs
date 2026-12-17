@@ -103,6 +103,81 @@ fn steps_with_keys() {
     assert_eq!(same("$d/r/b[1]/(for $a in ../a where $a/@i = @i return string($a/@j))"), "2 19 36");
 }
 
+/// Conditions that an index only prepares, because they stay where they are.
+#[test]
+fn hints_for_indexes() {
+    for input in
+        ["$d/r/a", "$d//a", "$as", "$d/r/a[c]", "$d/r/a[c = '2']", "$d/r/a[position() > 2]", "($d/r/a)", "$mixed"]
+    {
+        for condition in [
+            "$n/@i = $k",
+            "$k = $n/@i and $n/c = '1'",
+            "$n/c = '1' and $n/@i = $k",
+            "$n/c = $k and $n/@i = $k",
+            "$n/@i eq string($k)",
+            "$n/@i = $k + 1",
+            "$n/@i = $k or $n/c = '1'",
+            "$n/@j castable as xs:integer and xs:integer($n/@j) > 4 and $n/@i = $k",
+            "$n/@none = $k",
+            "$n/@i = $l",
+            "$n/@i = $n/c",
+            "$n/@i = xs:date($k)",
+        ] {
+            let query = |clauses: &str, result: &str| {
+                same(&format!(
+                    "let $as := $d//a return string-join(for $k in (0 to 4) ! string(.) ! xs:untypedAtomic(.)
+                     {clauses} return {result}, ' ')"
+                ))
+            };
+            let name = "string($n/@j)";
+            query(&format!("for $n in {input} let $l := $k where {condition}"), name);
+            query(&format!("let $l := $k for $n in {input} where {condition}"), name);
+            query(&format!("let $l := $k for $n in {input} where {condition} order by $n/@j descending"), name);
+            query(&format!("let $l := $k for $n in {input}, $o in (1, 2) where $o = 2 and {condition}"), name);
+            query(&format!("let $l := $k for $n at $p in {input} where {condition}"), "$p ! string(.)");
+            query(&format!("let $l := $k for $n allowing empty in {input} where {condition}"), name);
+            query(&format!("let $l := $k for $n in {input} count $p where {condition}"), "$p ! string(.)");
+            query(&format!("let $l := $k for $n in {input} where {condition} count $p"), "$p ! string(.)");
+            query(
+                &format!("let $l := $k for $n in {input} where {condition} group by $g := $n/c[1]"),
+                "string(count($n))",
+            );
+            query(&format!("let $l := $k where some $n in {input} satisfies ({condition})"), "string($k)");
+            query(&format!("let $l := $k where every $n in {input} satisfies ({condition})"), "string($k)");
+        }
+    }
+    for nodes in ["$as", "$d/r/a", "reverse($as)", "($as, $as)", "($as, 1)", "$mixed"] {
+        for predicate in [
+            "[@i = $k]",
+            "[@i = $k][2]",
+            "[2][@i = $k]",
+            "[@i = $k and c]",
+            "[c and @i = $k][last()]",
+            "[position() > 3 and @i = $k]",
+            "[@i = $k and last()]",
+            "[@i eq string($k)]",
+            "[@i = ($k, 3)]",
+            "[. = $k]",
+            "[$k = c]/..",
+        ] {
+            same(&format!(
+                "let $as := $d//a, $s := {nodes} return
+                 for $k in 0 to 4 return (local:all($s{predicate}), count($s{predicate}), exists($s{predicate}))"
+            ));
+        }
+    }
+    // Several indexes at once, and an error that stays one.
+    assert_eq!(
+        same(
+            "count(for $a in $d/r/a, $b in $d/r/b, $c in $d//a where $a/@i = $b/@i and $b/@i = $c/@i order by $c/@j return 1)"
+        ),
+        same(
+            "count(for $a in $d/r/a, $b in $d/r/b, $c in $d//a where string($a/@i) = $b/@i and string($b/@i) = string($c/@i) return 1)"
+        ),
+    );
+    assert_eq!(same("for $k in 1 to 5 for $n in $d//a where $n/@i = xs:date('x') order by $k return 1"), "FORG0001");
+}
+
 #[test]
 fn positions_and_parts() {
     for size in [0, 1, 2, 3, 40] {
@@ -184,6 +259,13 @@ fn work_grows_with_the_input() {
         "let $v := (1 to $n) ! string(.) return count((1 to $n)[some $x in $v satisfies $x = string(current-date()[1])])",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a, $b in $d/a where $b/@i = $a/@i return $b)",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count($d/a ! (let $i := @i return $d/a[@i eq $i]))",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a, $b in $d/a where $b/@i = $a/@i order by $b/@i return $b)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a, $b in $d/a where $b/@i = $a/@i and $a/@i > 5 group by $k := $b/@i return $k)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a for $b in $d/a let $c := $b/@i where $a/@i = $b/@i return $c)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r>, $s := $d/a return count(for $a in $s, $b in $s where $b/@i = $a/@i return $b)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r>, $s := $d/a return count(for $a in $s return $s[@i = $a/@i])",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a return $d/a[not(c) and @i = $a/@i])",
+        "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a where some $b in $d/a satisfies ($b/@i = $a/@i and not($b/c)) return $a)",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count($d/a ! (let $i := @i return $d/a[@i = $i + 1]))",
         "let $d := <r>{(1 to $n) ! <a/>}</r> return sum($d/a ! count(preceding-sibling::a))",
         "declare function local:f($s, $c) { if (empty($s)) then $c else local:f(tail($s), $c + 1) }; local:f((1 to $n) ! string(.), 0)",

@@ -21,6 +21,11 @@ options and no declarations.
   time the step is taken from the same node, its nodes are put into a map by their keys.
   `for $x in P/a where $x/@id = $y return R` is compiled to such a step
   (`crates/pegnix-xpath/src/compile/keys.rs`).
+- The same for `$nodes[@id = E]`, where the variable has at least 16 nodes.
+- Where such a condition cannot be moved, it is repeated as a hint (`IrKind::Hint`) in front of the other predicates, and
+  also stays where it is: an operand of `and`, in predicates and `where`; a `where` after `let` or other `for`
+  clauses; FLWOR expressions with `order by`, `group by` or `count` after the `where`; `some $x in P/a satisfies`.
+  An index leaves out the items that do not satisfy the hint. Without one the hint is true for all.
 - `$s[$i]`, `$s[1]` and `$s[position() > n]` go to the place.
 - `count(preceding-sibling::a)` continues from the sibling that was asked last.
 - Patterns with positions (`crates/pegnix-xslt/src/run/pattern.rs`) remember the siblings of the last
@@ -37,10 +42,16 @@ The result has to be that of the plain evaluation, with the errors:
   indexes, and compares the results. The tests there and in `pegnix-xslt` also limit the steps, so
   that a pattern that becomes quadratic again fails.
 
+With a hint, the errors that other conditions and `let` clauses would raise for items left out are not raised. XPath 3.1
+§2.3.4 allows that. Errors of the hint itself are never raised, only those of the condition that it repeats.
+
 ## Consequences
 
 - Building an index takes steps of the budget for every value, like one pass without it.
 - An index needs memory like the values it is for, until the evaluation ends or 8 others
   were needed.
+- No index for `for $x at $p`, `allowing empty` and variables with a type, as every item counts there, and for steps from many
+  nodes with few children each, such as `/r/group/a`. `some $x in P satisfies $x/@id = @id` compares with the focus, for
+  which there is none either.
 - Still proportional to the sequence for every call: `fn:index-of`, `fn:path` (it counts
   siblings), and `E/a[$i]` in a loop over `$i`.

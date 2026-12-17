@@ -21,7 +21,7 @@ use pegnix_xdm::stack::StackGuard;
 use pegnix_xdm::types::{KindTest, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, Error, NodeKind, Result, WorkBudget, namespaces};
 
-use super::ir::{Compatibility, Ir, IrKind};
+use super::ir::{Compatibility, Ir, IrKind, StepKey};
 use super::query::QueryIr;
 use super::types::{ItemKind, Max, StaticType, concrete_atomic, sample, sample_sequence};
 use crate::ast::{CastTarget, NodeTest};
@@ -238,23 +238,14 @@ impl Inference<'_> {
                 }
                 StaticType::of_sequence_type(&signature.return_type)
             }
-            IrKind::Filter { base, predicate } => {
-                self.visit(base, focus)?;
-                let item = base.ty.item.clone();
-                self.visit(predicate, Some(&item))?;
-                base.ty.or_empty()
-            }
+            IrKind::Filter { base, predicate, key } => self.filter(base, predicate, key, focus)?,
+            IrKind::Hint(condition) => return self.hint(condition, focus),
             IrKind::Step { axis, test, predicates, key } => {
                 if focus.is_some_and(never_node) {
                     return Err(Error::new("XPTY0020", "the context item for an axis step is never a node")
                         .with_span(span_ir.span));
                 }
-                let ty = step_type(*axis, test);
-                for predicate in predicates.iter_mut() {
-                    self.visit(predicate, Some(&ty.item))?;
-                }
-                *key = super::keys::of_step(*axis, predicates);
-                if predicates.is_empty() { ty } else { ty.or_empty() }
+                self.step(*axis, test, predicates, key)?
             }
             IrKind::Path { lhs, rhs } => {
                 self.visit(lhs, focus)?;
@@ -446,6 +437,48 @@ impl Inference<'_> {
                 StaticType::boolean()
             }
         })
+    }
+
+    // These are functions of their own to keep the frame of `infer` small.
+    #[inline(never)]
+    fn filter(
+        &mut self,
+        base: &mut Ir,
+        predicate: &mut Ir,
+        key: &mut Option<StepKey>,
+        focus: Option<&ItemKind>,
+    ) -> Result<StaticType> {
+        self.visit(base, focus)?;
+        let item = base.ty.item.clone();
+        self.visit(predicate, Some(&item))?;
+        *key = super::keys::of_filter(base, predicate);
+        Ok(base.ty.or_empty())
+    }
+
+    #[inline(never)]
+    fn hint(&mut self, condition: &mut Ir, focus: Option<&ItemKind>) -> Result<StaticType> {
+        self.visit(condition, focus)?;
+        Ok(StaticType::boolean())
+    }
+
+    #[inline(never)]
+    fn step(
+        &mut self,
+        axis: Axis,
+        test: &NodeTest,
+        predicates: &mut Vec<Ir>,
+        key: &mut Option<StepKey>,
+    ) -> Result<StaticType> {
+        let ty = step_type(axis, test);
+        if predicates.is_empty() {
+            return Ok(ty);
+        }
+        for predicate in predicates.iter_mut() {
+            self.visit(predicate, Some(&ty.item))?;
+        }
+        super::keys::arrange(axis, predicates);
+        *key = super::keys::of_step(axis, predicates);
+        Ok(ty.or_empty())
     }
 
     pub(super) fn set_variable(&mut self, slot: usize, ty: StaticType) {

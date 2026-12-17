@@ -10,7 +10,7 @@ use pegnix_xdm::{Error, Item, Result, Sequence};
 use super::range::integer;
 use super::{Evaluator, Focus, path};
 use crate::compile::infer::{reads_position, reads_size};
-use crate::compile::ir::{Ir, IrKind};
+use crate::compile::ir::{Ir, IrKind, StepKey};
 
 /// Receives items in order, and returns whether that is enough.
 type Stop<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, Item) -> Result<bool>;
@@ -101,8 +101,11 @@ impl<'a> Evaluator<'a> {
             IrKind::SimpleMap { lhs, rhs } => {
                 self.visit_focused(lhs, focus, self.needs_size(rhs), &mut |ev, f| ev.visit_items(rhs, Some(&f), stop))
             }
-            IrKind::Filter { base, predicate } if !path::selects_position(predicate) => {
-                self.visit_filtered(base, predicate, focus, stop)
+            IrKind::Filter { base, predicate, key } if !path::selects_position(predicate) => {
+                match self.visit_keyed(base, predicate, key.as_ref(), focus, stop)? {
+                    Some(stopped) => Ok(stopped),
+                    None => self.visit_filtered(base, predicate, focus, stop),
+                }
             }
             _ => {
                 let items = self.eval(ir, focus)?;
@@ -114,6 +117,25 @@ impl<'a> Evaluator<'a> {
                 Ok(false)
             }
         }
+    }
+
+    /// Visits what an index has of a filtered variable, if there is one.
+    #[inline(never)]
+    fn visit_keyed(
+        &mut self,
+        base: &Ir,
+        predicate: &Ir,
+        key: Option<&StepKey>,
+        focus: Option<&Focus>,
+        stop: Stop<'_, 'a>,
+    ) -> Result<Option<bool>> {
+        let Some(found) = self.keyed_items(base, predicate, key, focus)? else { return Ok(None) };
+        for item in found.iter() {
+            if stop(self, item.clone())? {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
     }
 
     /// Whether the focus for an expression needs a size, which takes all items.

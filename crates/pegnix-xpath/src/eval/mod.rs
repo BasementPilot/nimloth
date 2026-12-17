@@ -403,7 +403,8 @@ impl<'a> Evaluator<'a> {
             Sequence(items) => self.sequence(items, focus),
             Call { function, args } => self.call_expression(function, args, focus),
             Step { .. } | Path { .. } | Set(..) if self.may_read() => self.eval_or_read(ir, focus),
-            Filter { base, predicate } => self.filter(base, predicate, focus),
+            Filter { base, predicate, key } => self.filter(base, predicate, key.as_ref(), focus),
+            Hint(_) => Self::unused_hint(),
             Step { axis, test, predicates, key } => self.step(*axis, test, predicates, key.as_ref(), focus),
             Path { lhs, rhs } => self.path(lhs, rhs, focus),
             SimpleMap { lhs, rhs } => self.simple_map(lhs, rhs, focus),
@@ -426,6 +427,12 @@ impl<'a> Evaluator<'a> {
             Cast { expr, target, optional } => self.cast_expression(expr, target, *optional, focus),
             Castable { expr, target, optional } => self.castable(expr, target, *optional, focus),
         }
+    }
+
+    /// The value of a hint that no index used.
+    #[inline(never)]
+    fn unused_hint() -> Result<Sequence> {
+        Ok(Sequence::from(true))
     }
 
     #[inline(never)]

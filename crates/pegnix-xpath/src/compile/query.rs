@@ -479,6 +479,7 @@ impl Compiler<'_> {
                 }
             });
         }
+        super::keys::join_clauses(&mut out);
         Ok((out, self.compile(body)?))
     }
 

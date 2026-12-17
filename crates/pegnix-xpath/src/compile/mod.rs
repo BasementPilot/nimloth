@@ -130,7 +130,7 @@ fn boxed(ir: Ir) -> Box<Ir> {
 
 /// `some $x in $values satisfies $x = E` is `$values = E`, for which there are indexes.
 /// The values are on the left: without any, `E` is not evaluated in either form.
-fn some(slot: usize, input: Box<Ir>, mut body: Box<Ir>) -> IrKind {
+fn some(slot: usize, mut input: Box<Ir>, mut body: Box<Ir>) -> IrKind {
     let is_variable = |ir: &Ir| matches!(ir.kind, IrKind::LocalVar { slot: s, .. } if s == slot);
     // Others may not be needed as a whole.
     if matches!(input.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. }) {
@@ -145,6 +145,7 @@ fn some(slot: usize, input: Box<Ir>, mut body: Box<Ir>) -> IrKind {
             }
         }
     }
+    keys::narrow(slot, &mut input, &body, &[]);
     IrKind::Quantified { every: false, slot, input, body }
 }
 
@@ -285,7 +286,7 @@ impl Compiler<'_> {
         let a = boxed(self.compile(lhs)?);
         let b = boxed(self.compile(rhs)?);
         Ok(match &expr.kind {
-            ExprKind::Filter { .. } => IrKind::Filter { base: a, predicate: b },
+            ExprKind::Filter { .. } => IrKind::Filter { base: a, predicate: b, key: None },
             ExprKind::Path { .. } => IrKind::Path { lhs: a, rhs: b },
             _ => IrKind::SimpleMap { lhs: a, rhs: b },
         })

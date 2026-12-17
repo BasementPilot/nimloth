@@ -438,6 +438,9 @@ impl<'a> Evaluator<'a> {
 
     /// Applies one predicate to `items`, whose order defines the positions.
     pub(super) fn apply_predicate(&mut self, items: Vec<Item>, predicate: &Ir) -> Result<Vec<Item>> {
+        if matches!(predicate.kind, IrKind::Hint(_)) {
+            return Ok(items);
+        }
         // Fast path for constant numeric predicates such as `[1]`.
         if let Some(constant) = predicate.as_const() {
             if let Some(position) = selected_position(constant) {

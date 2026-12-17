@@ -4,6 +4,12 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Changed (joins)
+
+- Indexes for many more joins (ADR 0029): FLWOR expressions with `order by`, `group by`, `let` before `where` or several
+  conditions, predicates with `and`, and nodes in variables (`$customers[@id = $order/@customer]`). These took time
+  in proportion to the product of both sides.
+
 ### Added (streaming)
 
 - XSLT: documents larger than the memory. Streamable modes, `xsl:source-document` and `xsl:merge` process
