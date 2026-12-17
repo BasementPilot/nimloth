@@ -61,27 +61,43 @@ pub(crate) enum LookupKey {
     Wildcard,
 }
 
-/// A step whose first predicate compares something of the node with a value that does
-/// not depend on it.
+/// One comparison of a key: something of a node with a value that does not depend on it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bound {
+    /// The operator with the key on its left. Never `!=`.
+    pub op: ComparisonOp,
+    /// The key is on the right.
+    pub swapped: bool,
+    /// The comparison is an error for more than one value.
+    pub single: bool,
+}
+
+/// A step whose first predicate compares a key, or two with `and`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StepKey {
     /// Tells the step from all others.
     pub id: u64,
-    /// The value is on the left.
-    pub swapped: bool,
-    /// The comparison is an error for more than one value.
-    pub single: bool,
+    pub first: Bound,
+    /// Both operators are for an order then.
+    pub second: Option<Bound>,
     /// The path in front of the step always leads from the same start to the same nodes, so
     /// that one index can have those of all of them.
     pub whole: bool,
 }
 
-/// A condition `own = other` that the items of a loop have to satisfy to be of use. An index of
-/// the input can find them. The condition is also in the body, so this is no child for
+/// Conditions that the items of a loop have to satisfy to be of use. An index of
+/// the input can find them. The conditions are also in the body, so these are no children for
 /// other passes.
 #[derive(Debug)]
 pub(crate) struct Lookup {
     pub key: StepKey,
+    pub first: Sides,
+    pub second: Option<Sides>,
+}
+
+/// What a lookup compares.
+#[derive(Debug)]
+pub(crate) struct Sides {
     /// Goes down from the item, which is the context item.
     pub own: Ir,
     /// Has the focus of the loop.

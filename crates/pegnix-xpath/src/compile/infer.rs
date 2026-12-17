@@ -451,8 +451,12 @@ impl Inference<'_> {
         focus: Option<&ItemKind>,
     ) {
         if let Some(l) = lookup {
-            if self.visit(&mut l.own, Some(item)).is_err() || self.visit(&mut l.other, focus).is_err() {
-                *lookup = None;
+            let sides = std::iter::once(&mut l.first).chain(&mut l.second);
+            for sides in sides {
+                if self.visit(&mut sides.own, Some(item)).is_err() || self.visit(&mut sides.other, focus).is_err() {
+                    *lookup = None;
+                    return;
+                }
             }
         }
     }
@@ -469,6 +473,7 @@ impl Inference<'_> {
         self.visit(base, focus)?;
         let item = base.ty.item.clone();
         self.visit(predicate, Some(&item))?;
+        super::keys::arrange_filter(base, predicate);
         *key = super::keys::of_filter(base, predicate);
         Ok(base.ty.or_empty())
     }

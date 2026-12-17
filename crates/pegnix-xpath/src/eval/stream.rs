@@ -7,6 +7,7 @@
 
 use pegnix_xdm::{Error, Item, Result, Sequence};
 
+use super::index::Filtered;
 use super::range::integer;
 use super::{Evaluator, Focus, path};
 use crate::compile::infer::{reads_position, reads_size};
@@ -118,6 +119,9 @@ impl<'a> Evaluator<'a> {
                 }
             }
             _ => {
+                if let Some(stopped) = self.visit_keyed_path(ir, focus, stop)? {
+                    return Ok(stopped);
+                }
                 let items = self.eval(ir, focus)?;
                 for item in items.iter() {
                     if stop(self, item.clone())? {
@@ -153,6 +157,24 @@ impl<'a> Evaluator<'a> {
         Ok(VisitedInput { stopped, is_empty: at == 0 })
     }
 
+    /// Visits what an index has of a path, if there is one.
+    #[inline(never)]
+    fn visit_keyed_path(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<Option<bool>> {
+        let IrKind::Path { lhs, rhs } = &ir.kind else { return Ok(None) };
+        let nodes = match self.origin_of_path(lhs, rhs, focus)? {
+            Some(origin) => self.nodes_of_path(&origin, lhs, rhs, focus)?,
+            None => self.nodes_of_step(lhs, rhs, focus)?,
+        };
+        let Some(nodes) = nodes else { return Ok(None) };
+        for node in nodes {
+            self.spend(1)?;
+            if stop(self, Item::Node(node))? {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
+    }
+
     /// Visits what an index has of a filtered variable, if there is one.
     #[inline(never)]
     fn visit_keyed(
@@ -164,9 +186,21 @@ impl<'a> Evaluator<'a> {
         stop: Stop<'_, 'a>,
     ) -> Result<Option<bool>> {
         let Some(found) = self.keyed_items(base, predicate, key, focus)? else { return Ok(None) };
-        for item in found.iter() {
-            if stop(self, item.clone())? {
-                return Ok(Some(true));
+        match found {
+            Filtered::All(items) => {
+                for item in items.iter() {
+                    if stop(self, item.clone())? {
+                        return Ok(Some(true));
+                    }
+                }
+            }
+            Filtered::Found(nodes) => {
+                for node in nodes {
+                    self.spend(1)?;
+                    if stop(self, Item::Node(node))? {
+                        return Ok(Some(true));
+                    }
+                }
             }
         }
         Ok(Some(false))

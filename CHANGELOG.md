@@ -10,6 +10,8 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   conditions, predicates with `and`, and nodes in variables (`$customers[@id = $order/@customer]`). Also `for $x at $p`,
   `allowing empty` and declared types, conditions with the context item in `for` and `some`, and nodes with many parents
   (`/shop/region/customer[@id = $x]`). These took time in proportion to the product of both sides.
+- The same for keys that are typed or cast (`xs:date($r/@day) = $d`), and for `<`, `<=`, `>` and `>=`, also with two bounds
+  (`$r/@from <= $d and $r/@to > $d`).
 
 ### Added (streaming)
 

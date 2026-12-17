@@ -6,11 +6,11 @@
 //! therefore that of the comparison of all pairs (XPath 3.1 §3.7.2).
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pegnix_xdm::atomic::cast_from_str;
+use pegnix_xdm::atomic::{ComparisonOp, cast_from_str};
 use pegnix_xdm::budget::atomic_cost;
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::types::KindTest;
@@ -18,10 +18,11 @@ use pegnix_xdm::{
     AtomicType, AtomicValue, ErrorCategory, Integer, Item, Node, Result, Sequence, SequenceIdentity, WorkBudget,
 };
 
+use super::order::{Collected, Keys, Matches, Ordered, Places, Tree};
 use super::path::matches;
 use super::{Evaluator, Focus};
 use crate::ast::NodeTest;
-use crate::compile::ir::{Ir, IrKind, Lookup, StepKey};
+use crate::compile::ir::{Bound, Ir, IrKind, Lookup, StepKey};
 
 /// Shorter sequences are gone through.
 pub(super) const MIN_LENGTH: usize = 16;
@@ -155,48 +156,46 @@ impl Indexes {
     }
 }
 
-/// The nodes that a step reaches from one node, by the strings of their keys.
+/// The nodes that a step reaches from one node, by their keys.
 #[derive(Debug)]
 pub(super) struct Keyed {
     nodes: Vec<Node>,
-    /// The places of nodes in `nodes`, in their order. Nothing if a key is not a string.
-    places: Option<HashMap<Arc<str>, Vec<u32>>>,
-    /// Whether all keys are untyped, so that they compare with numbers as doubles.
-    untyped: bool,
-    /// The places by these doubles: found when they are needed, and nothing if a key has none.
-    numbers: OnceCell<Option<HashMap<u64, Vec<u32>>>>,
+    /// Nothing if the keys are not for an index.
+    keys: Option<(Keys, Option<Keys>)>,
+    /// For conditions with two bounds.
+    trees: RefCell<Vec<Rc<Tree>>>,
 }
 
 impl Keyed {
-    fn new(nodes: Vec<Node>, places: Option<HashMap<Arc<str>, Vec<u32>>>, untyped: bool) -> Keyed {
-        Keyed { nodes, places, untyped, numbers: OnceCell::new() }
+    fn unsuitable() -> Keyed {
+        Keyed { nodes: Vec::new(), keys: None, trees: RefCell::default() }
     }
+}
 
-    /// The places of the nodes with a key that is equal to `number`, unless the index cannot tell.
-    fn with_number(&self, number: &AtomicValue, budget: &WorkBudget) -> Result<Option<&[u32]>> {
-        let Some(places) = self.places.as_ref().filter(|_| self.untyped && number.is_numeric()) else {
-            return Ok(None);
+/// The operands of the comparisons of a key: each time what is the key, and the value.
+pub(super) struct Operands<'i> {
+    first: (&'i Ir, &'i Ir),
+    second: Option<(&'i Ir, &'i Ir)>,
+}
+
+impl<'i> Operands<'i> {
+    fn of_predicate(key: &StepKey, predicate: &'i Ir) -> Option<Operands<'i>> {
+        let sides = |condition: &'i Ir, bound: &Bound| match &condition.kind {
+            IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) => {
+                Some(if bound.swapped { (&**b, &**a) } else { (&**a, &**b) })
+            }
+            _ => None,
         };
-        if self.numbers.get().is_none() {
-            budget.spend_items(places.len())?;
-        }
-        let numbers = self.numbers.get_or_init(|| {
-            let mut numbers: HashMap<u64, Vec<u32>> = HashMap::new();
-            for (key, places) in places {
-                let number = cast_from_str(key, AtomicType::Double).ok()?.to_f64()?;
-                if let Some(key) = double_key(number) {
-                    numbers.entry(key).or_default().extend(places);
-                }
+        let predicate = match &predicate.kind {
+            IrKind::Hint(condition) => condition,
+            _ => predicate,
+        };
+        Some(match (&predicate.kind, &key.second) {
+            (IrKind::And(a, b), Some(second)) => {
+                Operands { first: sides(a, &key.first)?, second: Some(sides(b, second)?) }
             }
-            for places in numbers.values_mut() {
-                places.sort_unstable();
-                places.dedup();
-            }
-            Some(numbers)
-        });
-        let Some(numbers) = numbers else { return Ok(None) };
-        let key = number.to_f64().and_then(double_key);
-        Ok(Some(key.and_then(|key| numbers.get(&key)).map_or(&[], Vec::as_slice)))
+            _ => Operands { first: sides(predicate, &key.first)?, second: None },
+        })
     }
 }
 
@@ -210,8 +209,33 @@ pub(super) enum Origin {
     Path(Box<Origin>),
 }
 
-/// An index, and the places of the nodes that were looked up.
-type Found = (Rc<Keyed>, Vec<u32>);
+/// The nodes that were looked up, in their order.
+pub(super) struct Found {
+    keyed: Rc<Keyed>,
+    places: Places,
+}
+
+impl Iterator for Found {
+    type Item = Node;
+
+    fn next(&mut self) -> Option<Node> {
+        let place = self.places.next()?;
+        self.keyed.nodes.get(place as usize).cloned()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.places.size_hint()
+    }
+}
+
+impl ExactSizeIterator for Found {}
+
+/// The items of a filtered variable.
+pub(super) enum Filtered {
+    Found(Found),
+    /// All of them, as there is no index for a hint.
+    All(Sequence),
+}
 
 /// What an index is known by.
 pub(super) type Known = (StepKey, Origin);
@@ -246,14 +270,6 @@ impl Steps {
                 entries.push(Step { id, origin, repetitions: 1, keyed: None });
             }
         }
-    }
-}
-
-/// The string of a value that compares as such with untyped values.
-fn text(value: &AtomicValue) -> Option<&Arc<str>> {
-    match value.plain() {
-        AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => Some(s),
-        _ => None,
     }
 }
 
@@ -306,13 +322,30 @@ impl Evaluator<'_> {
         axis: Axis,
         test: &NodeTest,
         predicates: &[Ir],
-    ) -> Result<Option<Vec<Node>>> {
+    ) -> Result<Option<Found>> {
         let Some(predicate) = predicates.first() else { return Ok(None) };
         let origin = Origin::Node(node.clone());
-        self.find_by(key, &origin, predicate, |ev, own| {
+        self.find_by(key, &origin, predicate, |ev, operands| {
             let candidates = node.axis_within(axis, ev.env.budget)?.map(Some);
-            ev.keyed(candidates, |candidate| matches(test, axis, candidate), own)
+            ev.keyed(candidates, |candidate| matches(test, axis, candidate), key, operands)
         })
+    }
+
+    /// The same for a step from a variable or the like that is one node, if there are no other
+    /// predicates.
+    pub(super) fn nodes_of_step(&mut self, start: &Ir, step: &Ir, focus: Option<&Focus>) -> Result<Option<Found>> {
+        let IrKind::Step { axis, test, predicates, key: Some(key) } = &step.kind else { return Ok(None) };
+        let is_cheap = matches!(
+            start.kind,
+            IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } | IrKind::Root | IrKind::ContextItem
+        );
+        if predicates.len() != 1 || !is_cheap || self.may_read() {
+            return Ok(None);
+        }
+        match self.eval(start, focus)?.as_slice() {
+            [Item::Node(node)] => self.keyed_nodes(key, node, *axis, test, predicates),
+            _ => Ok(None),
+        }
     }
 
     /// Where a path or variable starts: `None` if that is neither a node nor a sequence that
@@ -370,14 +403,14 @@ impl Evaluator<'_> {
         lhs: &Ir,
         rhs: &Ir,
         focus: Option<&Focus>,
-    ) -> Result<Option<Vec<Node>>> {
+    ) -> Result<Option<Found>> {
         let IrKind::Step { axis, test, predicates, .. } = &rhs.kind else { return Ok(None) };
         let Some((predicate, others)) = predicates.split_first() else { return Ok(None) };
-        let found = self.find_by(key, origin, predicate, |ev, own| {
+        let found = self.find_by(key, origin, predicate, |ev, operands| {
             let contexts = ev.eval(lhs, focus)?;
             let mut nodes = Vec::new();
             for context in contexts.iter() {
-                let Some(context) = context.as_node() else { return Ok(Keyed::new(Vec::new(), None, false)) };
+                let Some(context) = context.as_node() else { return Ok(Keyed::unsuitable()) };
                 for node in context.axis_within(*axis, ev.env.budget)? {
                     ev.spend(1)?;
                     if matches(test, *axis, &node) {
@@ -388,17 +421,18 @@ impl Evaluator<'_> {
             }
             nodes.sort_unstable();
             nodes.dedup();
-            ev.keyed(nodes.into_iter().map(Some), |_| true, own)
+            ev.keyed(nodes.into_iter().map(Some), |_| true, key, operands)
         })?;
         let Some(mut found) = found else { return Ok(None) };
         if !others.is_empty() {
             let mut kept = Vec::new();
-            for node in found {
+            for place in found.places.by_ref() {
+                let Some(node) = found.keyed.nodes.get(place as usize).cloned() else { continue };
                 if self.selected(&node, others)? {
-                    kept.push(node);
+                    kept.push(place);
                 }
             }
-            found = kept;
+            found.places = Places::sorted(kept);
         }
         Ok(Some(found))
     }
@@ -420,11 +454,15 @@ impl Evaluator<'_> {
         focus: Option<&Focus>,
     ) -> Result<(Option<Found>, Option<Known>)> {
         let lookup = lookup.filter(|_| !self.may_read() && self.stat.collation.is_none());
-        let Some(Lookup { key, own, other }) = lookup else { return Ok((None, None)) };
+        let Some(Lookup { key, first, second }) = lookup else { return Ok((None, None)) };
+        let operands = Operands {
+            first: (&first.own, &first.other),
+            second: second.as_ref().map(|sides| (&sides.own, &sides.other)),
+        };
         let Some(origin) = self.start_of(input, focus)? else { return Ok((None, None)) };
-        let found = self.find(key, &origin, (own, other), focus, |ev, own| {
+        let found = self.find(key, &origin, &operands, focus, |ev| {
             let items = ev.eval(input, focus)?;
-            ev.keyed(items.iter().map(|item| item.as_node().cloned()), |_| true, own)
+            ev.keyed(items.iter().map(|item| item.as_node().cloned()), |_| true, key, &operands)
         })?;
         Ok((found, Some((*key, origin))))
     }
@@ -433,11 +471,11 @@ impl Evaluator<'_> {
     /// Returns whether it did.
     pub(super) fn visit_found(
         &mut self,
-        (keyed, places): Found,
+        found: Found,
         visit: &mut dyn FnMut(&mut Self, Item, i64) -> Result<bool>,
     ) -> Result<bool> {
-        for place in places {
-            let Some(node) = keyed.nodes.get(place as usize) else { continue };
+        for place in found.places {
+            let Some(node) = found.keyed.nodes.get(place as usize) else { continue };
             if visit(self, Item::Node(node.clone()), i64::from(place) + 1)? {
                 return Ok(true);
             }
@@ -453,58 +491,60 @@ impl Evaluator<'_> {
         predicate: &Ir,
         key: Option<&StepKey>,
         focus: Option<&Focus>,
-    ) -> Result<Option<Sequence>> {
+    ) -> Result<Option<Filtered>> {
         let is_hint = matches!(predicate.kind, IrKind::Hint(_));
         // The content of nodes that are being read is not there for an index.
         let key = key.filter(|_| !self.may_read() && self.stat.collation.is_none());
-        let Some(key) = key else { return if is_hint { self.eval(base, focus).map(Some) } else { Ok(None) } };
+        let Some(key) = key else {
+            return if is_hint { self.eval(base, focus).map(|all| Some(Filtered::All(all))) } else { Ok(None) };
+        };
         let items = self.eval(base, focus)?;
         if let Some(identity) = items.identity().filter(|_| items.len() >= MIN_LENGTH) {
             let origin = Origin::Items(identity);
             let candidates = || items.iter().map(|item| item.as_node().cloned());
             if let Some(found) =
-                self.find_by(key, &origin, predicate, |ev, own| ev.keyed(candidates(), |_| true, own))?
+                self.find_by(key, &origin, predicate, |ev, operands| ev.keyed(candidates(), |_| true, key, operands))?
             {
-                return Ok(Some(found.into_iter().map(Item::Node).collect()));
+                return Ok(Some(Filtered::Found(found)));
             }
             self.env.documents.steps.note(key.id, origin);
         }
-        Ok(is_hint.then_some(items))
+        Ok(is_hint.then_some(Filtered::All(items)))
+    }
+
+    #[inline(never)]
+    pub(super) fn all_filtered(&self, items: Filtered) -> Result<Sequence> {
+        Ok(match items {
+            Filtered::All(items) => items,
+            Filtered::Found(found) => {
+                self.spend(found.len())?;
+                found.map(Item::Node).collect()
+            }
+        })
     }
 
     /// The nodes from `origin` that satisfy the predicate with the key. The index is the
-    /// result of `build`, which gets the expression for the keys.
+    /// result of `build`.
     fn find_by(
         &mut self,
         key: &StepKey,
         origin: &Origin,
         predicate: &Ir,
-        build: impl FnOnce(&mut Self, &Ir) -> Result<Keyed>,
-    ) -> Result<Option<Vec<Node>>> {
-        let predicate = match &predicate.kind {
-            IrKind::Hint(condition) => condition,
-            _ => predicate,
-        };
-        let (a, b) = match &predicate.kind {
-            IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) => (&**a, &**b),
-            _ => return Ok(None),
-        };
-        let operands = if key.swapped { (b, a) } else { (a, b) };
-        let found = self.find(key, origin, operands, None, build)?;
-        Ok(found.map(|(keyed, places)| {
-            places.into_iter().filter_map(|place| keyed.nodes.get(place as usize).cloned()).collect()
-        }))
+        build: impl FnOnce(&mut Self, &Operands<'_>) -> Result<Keyed>,
+    ) -> Result<Option<Found>> {
+        let Some(operands) = Operands::of_predicate(key, predicate) else { return Ok(None) };
+        self.find(key, origin, &operands, None, |ev| build(ev, &operands))
     }
 
-    /// The places of the nodes from `origin` whose key `own` is equal to `other`, which has
-    /// the focus.
+    /// The places of the nodes from `origin` whose keys satisfy the comparisons. The values
+    /// have the focus.
     fn find(
         &mut self,
         key: &StepKey,
         origin: &Origin,
-        (own, other): (&Ir, &Ir),
+        operands: &Operands<'_>,
         focus: Option<&Focus>,
-        build: impl FnOnce(&mut Self, &Ir) -> Result<Keyed>,
+        build: impl FnOnce(&mut Self) -> Result<Keyed>,
     ) -> Result<Option<Found>> {
         let documents = self.env.documents;
         let known = {
@@ -518,7 +558,7 @@ impl Evaluator<'_> {
         let keyed = match known {
             Some(keyed) => keyed,
             None => {
-                let keyed = Rc::new(build(self, own)?);
+                let keyed = Rc::new(build(self)?);
                 let mut entries = documents.steps.0.borrow_mut();
                 if let Some(step) = entries.iter_mut().find(|s| s.id == key.id && s.origin == *origin) {
                     step.keyed = Some(Rc::clone(&keyed));
@@ -526,34 +566,96 @@ impl Evaluator<'_> {
                 keyed
             }
         };
-        let Some(places) = &keyed.places else { return Ok(None) };
-        // An error is for the evaluation without the index to raise.
-        let values = match self.eval(other, focus).and_then(|v| self.atomize(&v)) {
-            Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
-            Err(_) => return Ok(None),
-            Ok(values) => values,
+        let Some((first, second)) = &keyed.keys else { return Ok(None) };
+        let Some(values) = self.values(&key.first, operands.first.1, focus)? else { return Ok(None) };
+        self.spend(values.len())?;
+        let places = match (key.second, second, operands.second) {
+            (Some(bound), Some(second), Some((_, other))) => {
+                let Some(others) = self.values(&bound, other, focus)? else { return Ok(None) };
+                let Some(first) = self.within(first, &key.first, &values)? else { return Ok(None) };
+                let Some(second) = self.within(second, &bound, &others)? else { return Ok(None) };
+                match (first, second) {
+                    (Some(first), Some(second)) => self.in_both(&keyed, &first, &second, bound.op)?,
+                    _ => Places::sorted(Vec::new()),
+                }
+            }
+            _ if key.first.op == ComparisonOp::Eq => {
+                let Some(places) = self.equal(first, &key.first, &values)? else { return Ok(None) };
+                self.spend(places.len())?;
+                Places::sorted(places)
+            }
+            _ => match self.within(first, &key.first, &values)? {
+                Some(Some(found)) => found.into_places(keyed.nodes.len(), self.env.budget)?,
+                Some(None) => Places::sorted(Vec::new()),
+                None => return Ok(None),
+            },
         };
-        if key.single && values.len() > 1 {
-            return Ok(None);
+        Ok(Some(Found { keyed, places }))
+    }
+
+    /// The values that keys are compared with. An error is for the evaluation without the
+    /// index to raise.
+    fn values(&mut self, bound: &Bound, other: &Ir, focus: Option<&Focus>) -> Result<Option<Vec<AtomicValue>>> {
+        match self.eval(other, focus).and_then(|v| self.atomize(&v)) {
+            Err(e) if e.category() == ErrorCategory::Limit => Err(e),
+            Err(_) => Ok(None),
+            Ok(values) => Ok((!bound.single || values.len() <= 1).then_some(values)),
         }
-        let mut found = Vec::new();
-        for value in &values {
-            match text(value) {
-                Some(value) => found.extend(places.get(value).into_iter().flatten().copied()),
-                // `eq` takes untyped values for strings, which are not comparable with numbers.
-                None if key.single => return Ok(None),
-                None => match keyed.with_number(value.plain(), self.env.budget)? {
-                    Some(places) => found.extend_from_slice(places),
-                    None => return Ok(None),
-                },
+    }
+
+    /// The places of the keys that are equal to one of the values.
+    fn equal(&self, keys: &Keys, bound: &Bound, values: &[AtomicValue]) -> Result<Option<Vec<u32>>> {
+        let mut places = Vec::new();
+        if keys.is_empty() {
+            return Ok(Some(places));
+        }
+        for value in values {
+            match keys.find(ComparisonOp::Eq, value, bound.single, self.env.budget)? {
+                Some(Matches::Places(found)) => places.extend_from_slice(found),
+                Some(Matches::Keys(found)) => places.extend(found.places()),
+                None => return Ok(None),
             }
         }
-        self.spend(values.len() + found.len())?;
-        if values.len() > 1 {
-            found.sort_unstable();
-            found.dedup();
+        Ok(Some(places))
+    }
+
+    /// The keys within the bound by one of the values: `Some(None)` if there are none.
+    fn within(&self, keys: &Keys, bound: &Bound, values: &[AtomicValue]) -> Result<Option<Option<Ordered>>> {
+        let mut all: Option<Ordered> = None;
+        if keys.is_empty() {
+            return Ok(Some(None));
         }
-        Ok(Some((keyed, found)))
+        for value in values {
+            let Some(Matches::Keys(found)) = keys.find(bound.op, value, bound.single, self.env.budget)? else {
+                return Ok(None);
+            };
+            all = match all {
+                None => Some(found),
+                Some(known) => match known.join(&found) {
+                    Some(joined) => Some(joined),
+                    None => return Ok(None),
+                },
+            };
+        }
+        Ok(Some(all))
+    }
+
+    /// The places of the nodes within both bounds.
+    fn in_both(&self, keyed: &Keyed, first: &Ordered, second: &Ordered, op: ComparisonOp) -> Result<Places> {
+        if first.len() == 0 || second.len() == 0 {
+            return Ok(Places::sorted(Vec::new()));
+        }
+        let known = keyed.trees.borrow().iter().find(|tree| tree.fits(first, second)).cloned();
+        let tree = match known {
+            Some(tree) => tree,
+            None => {
+                let above = matches!(op, ComparisonOp::Gt | ComparisonOp::Ge);
+                let tree = Rc::new(Tree::new(first, second, keyed.nodes.len(), above, self.env.budget)?);
+                keyed.trees.borrow_mut().push(Rc::clone(&tree));
+                tree
+            }
+        };
+        tree.find(first, second, self.env.budget).map(Places::sorted)
     }
 
     /// The index of the candidates that fit. There is none if one of them is not a node.
@@ -561,36 +663,55 @@ impl Evaluator<'_> {
         &mut self,
         candidates: impl Iterator<Item = Option<Node>>,
         fits: impl Fn(&Node) -> bool,
-        own: &Ir,
+        key: &StepKey,
+        operands: &Operands<'_>,
     ) -> Result<Keyed> {
         let mut nodes = Vec::new();
-        let mut places: HashMap<Arc<str>, Vec<u32>> = HashMap::new();
-        let mut untyped = true;
+        let (mut first, mut second) = (Collected::default(), Collected::default());
         for candidate in candidates {
             self.spend(1)?;
-            let Some(candidate) = candidate else { return Ok(Keyed::new(nodes, None, false)) };
+            let Some(candidate) = candidate else { return Ok(Keyed::unsuitable()) };
             if !fits(&candidate) {
                 continue;
             }
-            let Ok(place) = u32::try_from(nodes.len()) else { return Ok(Keyed::new(nodes, None, false)) };
+            let Ok(place) = u32::try_from(nodes.len()) else { return Ok(Keyed::unsuitable()) };
             let focus = Focus { item: Item::Node(candidate.clone()), position: 1, size: 1 };
-            let values = match self.eval(own, Some(&focus)).and_then(|v| self.atomize(&v)) {
-                Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
-                Err(_) => return Ok(Keyed::new(nodes, None, false)),
-                Ok(values) => values,
-            };
-            for value in &values {
-                self.env.budget.spend(1 + atomic_cost(value))?;
-                untyped &= matches!(value.plain(), AtomicValue::UntypedAtomic(_));
-                let Some(value) = text(value) else { return Ok(Keyed::new(nodes, None, false)) };
-                let entry = places.entry(Arc::clone(value)).or_default();
-                if entry.last() != Some(&place) {
-                    entry.push(place);
+            if !self.collect(&mut first, &key.first, operands.first.0, &focus, place)? {
+                return Ok(Keyed::unsuitable());
+            }
+            if let (Some(bound), Some((own, _))) = (&key.second, operands.second) {
+                if !self.collect(&mut second, bound, own, &focus, place)? {
+                    return Ok(Keyed::unsuitable());
                 }
             }
             nodes.push(candidate);
             self.check_length(nodes.len())?;
         }
-        Ok(Keyed::new(nodes, Some(places), untyped))
+        let (zone, budget) = (self.env.implicit_timezone, self.env.budget);
+        let second = match key.second {
+            Some(_) => Some(second.finish(false, zone, budget)?),
+            None => None,
+        };
+        let first = first.finish(key.first.op == ComparisonOp::Eq, zone, budget)?;
+        Ok(Keyed { nodes, keys: Some((first, second)), trees: RefCell::default() })
+    }
+
+    /// Adds the keys of a node. Returns whether they are suitable.
+    fn collect(&mut self, keys: &mut Collected, bound: &Bound, own: &Ir, focus: &Focus, place: u32) -> Result<bool> {
+        let values = match self.eval(own, Some(focus)).and_then(|v| self.atomize(&v)) {
+            Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
+            Err(_) => return Ok(false),
+            Ok(values) => values,
+        };
+        if bound.single && values.len() > 1 {
+            return Ok(false);
+        }
+        for value in &values {
+            self.env.budget.spend(1 + atomic_cost(value))?;
+            if !keys.add(value, place) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }

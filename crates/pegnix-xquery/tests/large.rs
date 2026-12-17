@@ -303,6 +303,215 @@ fn paths_with_keys() {
     );
 }
 
+/// Nodes with the keys `@a` <= `@b`, some of which overlap, and others that are awkward.
+const RANGES: &str = "declare variable $g := document { <r>{ for $i in 1 to 60
+        let $a := ($i * 37) mod 53, $b := $a + ($i mod 5) * ($i mod 7) return
+        <x a='{$a}' b='{$b}' i='{$i}' h='{$a div 4}' e='{$a}e0' s='{codepoints-to-string(97 + $a mod 26)}'
+            d='{xs:date('2020-02-20') + $a * xs:dayTimeDuration('P1D')}{('', 'Z', '+14:00', '-14:00')[1 + $i mod 4]}'
+            t='{xs:date('2020-02-20') + $b * xs:dayTimeDuration('P1D')}' z='{if ($i mod 9 = 0) then 'NaN' else $b}'
+            q='{if ($i = 40) then 'x' else $a}' n='99999999999999999999999{$a}.{$i mod 3}'>{
+            if ($i mod 11 = 0) then attribute o { $a } else (), (1 to $i mod 4) ! <k>{($a + . * 9) mod 53}</k>}</x> }</r> };
+        declare variable $xs := $g/r/x;
+        declare function local:i($n) { string-join($n/@i, ' ') };";
+
+/// Comparisons with keys that are typed, for `=` and for an order.
+#[test]
+fn typed_keys() {
+    let keys = [
+        ("xs:integer(@a)", "xs:integer($v)"),
+        ("xs:integer(@a)", "xs:decimal($v) + 0.5"),
+        ("xs:integer(@a)", "xs:double($v)"),
+        ("xs:integer(@a)", "xs:untypedAtomic($v)"),
+        ("xs:integer(@a)", "string($v)"),
+        ("xs:decimal(@h)", "$v div 4"),
+        ("xs:decimal(@h)", "xs:float($v div 4)"),
+        ("xs:decimal(@n)", "xs:decimal('99999999999999999999999' || $v)"),
+        ("xs:decimal(@n)", "xs:double('99999999999999999999999' || $v)"),
+        ("xs:double(@e)", "$v"),
+        ("xs:float(@h)", "xs:double($v div 4)"),
+        ("number(@z)", "$v"),
+        ("number(@z)", "number('x')"),
+        ("number(@q)", "$v"),
+        ("number(@o)", "$v"),
+        ("xs:integer(@q)", "$v"),
+        ("@q", "$v"),
+        ("@a", "$v"),
+        ("@e", "$v"),
+        ("@z", "xs:float($v)"),
+        ("@s", "codepoints-to-string(97 + $v)"),
+        ("@s", "xs:untypedAtomic('m')[$v > 1]"),
+        ("string(@a)", "string($v)"),
+        ("string(@a)", "$v"),
+        ("xs:date(@d)", "xs:date('2020-02-20') + $v * xs:dayTimeDuration('P1D')"),
+        ("xs:date(@d)", "xs:untypedAtomic(xs:date('2020-02-20Z') + $v * xs:dayTimeDuration('P1D'))"),
+        ("@d", "xs:date('2020-02-20') + $v * xs:dayTimeDuration('P1D')"),
+        ("xs:dateTime(xs:date(@d))", "xs:dateTime('2020-02-25T13:00:00Z') + $v * xs:dayTimeDuration('PT1H')"),
+        ("xs:date(@d)", "xs:dateTime('2020-02-25T13:00:00Z')[$v > 0]"),
+        ("xs:dayTimeDuration('PT1H') * xs:integer(@a)", "$v * xs:dayTimeDuration('PT1H')"),
+        ("xs:duration('P' || $v || 'D')", "@t"),
+        ("year-from-date(xs:date(@d))", "2020 + $v mod 2"),
+        ("xs:gYear(xs:date(@d))", "xs:gYear('2020')[$v > 0]"),
+        ("xs:boolean(xs:integer(@a) mod 2)", "$v > 20"),
+        ("xs:hexBinary(string(10 + xs:integer(@a)))", "xs:hexBinary(string(10 + $v))"),
+        ("xs:QName('a' || @s)", "xs:QName('ab')[$v > 0]"),
+        ("k", "$v"),
+        ("k", "string($v)"),
+        ("k", "($v, $v + 20)"),
+        ("k", "(xs:string($v), $v)"),
+        ("k/xs:integer(.)", "$v"),
+        ("xs:integer(k)", "$v"),
+        ("xs:integer(k[1])", "$v"),
+        ("xs:integer(@a) + 3", "$v"),
+        ("-xs:integer(@a)", "-$v"),
+        ("3 - xs:integer(@a)", "(-$v, 2)"),
+        ("xs:integer(@a)", "()"),
+        ("string-length(k[1])", "$v mod 3"),
+        ("@none", "$v"),
+        ("number(@none)", "$v"),
+        (".", "string($v)"),
+        ("xs:integer(k[1])", "($v to $v + 5)"),
+        // There is an index when the type of the value changes.
+        ("@a", "((string($v))[$v < 8], ($v)[$v >= 8])"),
+        ("xs:integer(@a)", "(($v)[$v < 8], (string($v))[$v >= 8])"),
+        ("xs:integer(@a)", "(($v)[$v < 8], (xs:untypedAtomic($v))[$v >= 8])"),
+        ("xs:integer(@a)", "(($v)[$v < 8], (xs:untypedAtomic('x'))[$v >= 8])"),
+        ("xs:date(@d)", "((xs:date('2020-03-01'))[$v < 8], ($v)[$v >= 8])"),
+    ];
+    for (key, value) in keys {
+        for op in ["=", "<", "<=", ">", ">=", "!=", "eq", "lt", "le", "gt", "ge", "ne"] {
+            for query in [
+                format!("string-join(for $v in (0 to 12, 50) return local:i($g/r/x[{key} {op} {value}]), '|')"),
+                format!("string-join(for $v in (0 to 12, 50) return local:i($xs[{value} {op} {key}]), '|')"),
+                format!("for $v in (0 to 12, 50) return exists($g/r/x[{key} {op} {value}])"),
+                format!(
+                    "for $v in (0 to 12, 50) return string((for $x in $g/r/x where $x/({key}) {op} {value} return $x)[1]/@i)"
+                ),
+                format!("for $v in (0 to 12, 50) return count($xs[{key} {op} {value}][k])"),
+                format!("for $v in (0 to 12, 50) return some $x in $xs satisfies $x/({key}) {op} {value}"),
+            ] {
+                same(&format!("{RANGES} {query}"));
+            }
+        }
+    }
+}
+
+/// Keys with the types of a schema.
+#[test]
+fn keys_of_schemas() {
+    let schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
+        <xs:simpleType name='size'><xs:restriction base='xs:integer'/></xs:simpleType>
+        <xs:element name='r'><xs:complexType><xs:sequence><xs:element name='x' maxOccurs='unbounded'><xs:complexType>
+        <xs:attribute name='i' type='xs:string'/><xs:attribute name='a' type='size'/><xs:attribute name='b' type='xs:decimal'/>
+        <xs:attribute name='d' type='xs:date'/><xs:attribute name='l' type='xs:NMTOKENS'/>
+        </xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+    let schema = pegnix_xml::parse_str(schema, &pegnix_xml::ParseOptions::default()).unwrap();
+    let builder = Query::builder().schema(&schema.root());
+    let mut values = 0;
+    for condition in [
+        "@a = $v",
+        "@a < $v",
+        "@a le $v",
+        "@a = string($v)",
+        "@a = xs:untypedAtomic($v)",
+        "@b > $v",
+        "@b = $v + 0.5",
+        "@a <= $v and @b > $v",
+        "@b ge $v and @a lt $v + 4",
+        "@d = xs:date('2020-01-01') + $v * xs:dayTimeDuration('P1D')",
+        "@d > xs:date('2020-01-01') + $v * xs:dayTimeDuration('P1D')",
+        "@l = string($v)",
+        "@l = $v",
+        "@l eq string($v)",
+    ] {
+        let query = |plain: &str| {
+            let query = format!(
+                "{plain} import schema default element namespace ''; let $g := validate {{ <r>{{ for $i in 1 to 60
+                 let $a := ($i * 37) mod 53 return <x i='{{$i}}' a='{{$a}}' b='{{$a + $i mod 4 + 0.5}}' l='{{$a}} {{$i}}'
+                 d='{{xs:date('2020-01-01') + $a * xs:dayTimeDuration('P1D')}}'/> }}</r> }}
+                 for $v in 0 to 20 return ('|', $g/x[{condition}]/string(@i), count($g/x[{condition}]))"
+            );
+            common::run_with(builder.clone(), &query).unwrap_or_else(|e| e.code().local_name().to_owned())
+        };
+        let found = query("");
+        values += usize::from(found.contains('|'));
+        assert_eq!(found, query(PLAIN), "{condition}");
+    }
+    assert!(values >= 9, "{values}");
+}
+
+/// Many nodes within a bound are found one after the other.
+#[test]
+fn wide_ranges() {
+    let data = "let $g := <r>{(1 to 300) ! <x i='{.}' a='{(. * 37) mod 101}'>{
+            (1 to . mod 3) ! <k>{(. * 41) mod 103}</k>}</x>}</r>, $xs := $g/x return";
+    for key in ["xs:integer(@a)", "@a/number(.)", "xs:integer(k[1])", "k/xs:integer(.)"] {
+        for op in ["<", "<=", ">", ">=", "="] {
+            for query in [
+                format!("string-join($g/x[{key} {op} $v]/@i, ' ')"),
+                format!("string-join($xs[{key} {op} $v]/@i, ' ')"),
+                format!("string-join($xs[{key} {op} $v][2]/@i, ' ')"),
+                format!("string-join(($xs[{key} {op} $v])[position() < 4]/@i, ' ')"),
+                format!("count($g/x[{key} {op} $v][k])"),
+                format!("(for $x in $g/x where $x/({key}) {op} $v return string($x/@i))[position() < 70]"),
+                format!("for $x at $p in $xs where $x/({key}) {op} $v return $p"),
+                format!("$g/x[{key} {op} $v][last()]/string(@i)"),
+            ] {
+                same(&format!("{data} for $v in (0 to 9, 20, 50, 80, 99 to 103) return ('|', {query})"));
+            }
+        }
+    }
+}
+
+/// Two bounds.
+#[test]
+fn ranges_of_keys() {
+    let pairs = [
+        ("xs:integer(@a)", "xs:integer(@b)", "$v"),
+        ("number(@a)", "number(@z)", "$v"),
+        ("@a", "@b", "$v"),
+        ("@a", "@b", "string($v)"),
+        ("@a", "xs:integer(@b)", "$v"),
+        ("xs:date(@d)", "xs:date(@t)", "xs:date('2020-02-20') + $v * xs:dayTimeDuration('P1D')"),
+        ("xs:integer(@a)", "xs:integer(@a)", "$v"),
+        ("xs:integer(@a)", "xs:integer(@o)", "$v"),
+        ("k", "k", "$v"),
+        ("k/xs:integer(.)", "xs:integer(@b)", "$v"),
+        ("xs:integer(@b)", "k/xs:integer(.)", "($v, $v + 7)"),
+        ("xs:integer(@q)", "xs:integer(@b)", "$v"),
+        ("xs:integer(@b)", "@q", "$v"),
+        ("xs:integer(@a)", "xs:integer(@b)", "()"),
+        ("xs:integer(@a)", "xs:integer(@b)", "number('x')"),
+        ("@s", "xs:integer(@b)", "($v, 'k')[. instance of xs:string]"),
+    ];
+    for (low, high, value) in pairs {
+        for (one, other) in [("<=", ">"), ("<", ">="), (">", "<"), (">=", "<="), ("<", "<="), (">", ">="), ("lt", "ge")]
+        {
+            let both = format!("{low} {one} {value} and {high} {other} {value}");
+            let in_loop = format!("$x/({low}) {one} {value} and {value} < $x/({high}) and $x/k");
+            for query in [
+                format!("string-join(for $v in 0 to 55 return local:i($g/r/x[{both}]), '|')"),
+                format!("string-join(for $v in 0 to 55 return local:i($xs[{both}]), '|')"),
+                format!(
+                    "string-join(for $v in 0 to 55 return local:i($g/r/x[{low} {one} {value}][k][{high} {other} {value}]), '|')"
+                ),
+                format!(
+                    "string-join(for $v in 0 to 55 return local:i($xs[{low} {one} {value}][{high} {other} {value}]), '|')"
+                ),
+                format!("string-join(for $v in 0 to 55, $x in $g/r/x where {in_loop} return $x/@i, ' ')"),
+                format!("string-join(for $v in 0 to 55, $x in $xs where {in_loop} order by $x/@s return $x/@i, ' ')"),
+                format!("for $v in 0 to 55 for $x at $p in $g/r/x where {in_loop} return $p"),
+                format!("for $v in 0 to 55 return some $x in $xs satisfies ({in_loop})"),
+                format!(
+                    "string-join(for $v in 0 to 55 return $xs[@a = string($v)]/(for $x in ../x where $x/({low}) <= number(@a) \
+                         and $x/({high}) > number(@a) return $x/@i), ' ')"
+                ),
+            ] {
+                same(&format!("{RANGES} {query}"));
+            }
+        }
+    }
+}
+
 #[test]
 fn positions_and_parts() {
     for size in [0, 1, 2, 3, 40] {
@@ -400,6 +609,13 @@ fn work_grows_with_the_input() {
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a for $b in $d/a let $c := $b/@i where $a/@i = $b/@i return $c)",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r>, $s := $d/a return count(for $a in $s, $b in $s where $b/@i = $a/@i return $b)",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r>, $s := $d/a return count(for $a in $s return $s[@i = $a/@i])",
+        "let $d := <r>{(1 to $n) ! <a i='{.}' j='{. + 1}'/>}</r> return count(for $a in $d/a, $b in $d/a where xs:integer($b/@i) = xs:integer($a/@i) return $b)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}' j='{. + 1}'/>}</r> return count($d/a ! (let $i := number(@i) return $d/a[number(@i) eq $i]))",
+        "let $d := <r>{(1 to $n) ! <a i='{.}' j='{. + 1}'/>}</r> return count(for $a in $d/a, $b in $d/a where number($b/@i) <= number($a/@i) and number($b/@j) > number($a/@i) return $b)",
+        "let $d := <r>{(1 to $n) ! <a i='{.}' j='{. + 1}'/>}</r>, $s := $d/a return count($s ! (let $i := xs:integer(@i) return $s[xs:integer(@i) le $i][xs:integer(@j) gt $i]))",
+        "let $d := <r>{(1 to $n) ! <a i='{.}' j='{. + 1}'/>}</r> return count($d/a[some $b in ../a satisfies (number($b/@i) <= number(@i) and number($b/@j) > number(@i))])",
+        "let $d := <r>{(1 to $n) ! <a i='{.}' j='{. + 1}'/>}</r> return count($d/a[let $i := number(@i) return exists($d/a[number(@i) > $i])])",
+        "let $d := <r>{(1 to $n) ! <a i='{.}' j='{. + 1}'/>}</r> return count($d/a ! (let $i := number(@i) return (for $b in $d/a where number($b/@i) >= $i return $b)[1]))",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a return $d/a[not(c) and @i = $a/@i])",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count(for $a in $d/a where some $b in $d/a satisfies ($b/@i = $a/@i and not($b/c)) return $a)",
         "let $d := <r>{(1 to $n) ! <a i='{.}'/>}</r> return count($d/a ! (let $i := @i return $d/a[@i = $i + 1]))",

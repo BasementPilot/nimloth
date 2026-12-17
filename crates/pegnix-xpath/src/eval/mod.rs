@@ -11,6 +11,7 @@ pub(crate) mod function;
 mod index;
 pub(crate) mod joint;
 mod ops;
+mod order;
 pub(crate) mod parts;
 pub(crate) mod path;
 mod query;

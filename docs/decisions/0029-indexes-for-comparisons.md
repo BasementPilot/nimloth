@@ -33,9 +33,10 @@ options and no declarations.
 
 The result has to be that of the plain evaluation, with the errors:
 
-- Values are only looked up if a map can decide about them: integers, and strings, URIs and untyped
-  values under the codepoint collation; numbers against untyped values if all of these are numbers. Everything else,
-  and everything that could be an error, is left to the comparison of all pairs.
+- Values are only looked up if an index can decide about them: strings, URIs and untyped values under the codepoint
+  collation, numbers, dates and times, durations of the two ordered types, booleans and binary values. All keys
+  must be of one kind (integers and decimals are one), and untyped ones must have a value of the type that they are compared
+  with. Everything else, and everything that could be an error, is left to the comparison of all pairs.
 - Functions in `E` must be known not to see the focus. The list is short on purpose, as hosts
   add functions such as `fn:key` that do.
 - `tests/large.rs` of `pegnix-xquery` runs the same queries with a collation that has no
@@ -54,13 +55,24 @@ An index for a step with a key is for the whole path if the part in front of it 
 index and not one for each `group`. `Origin` in `eval/index.rs` says where the nodes of an index start; `..` at the
 start of a path counts as the parent, so that siblings share an index.
 
+Keys may be typed by a schema or computed from the node with casts, simple functions and constants, as in
+`xs:date(@from)`, `number(price)` or `xs:integer(@n) + 1`.
+
+For `<`, `<=`, `>` and `>=`, and for keys that are no strings, the index is sorted (`eval/order.rs`). It is searched with the
+function that the operators themselves use (`pegnix_xdm::atomic::compare`), so that there is no second definition of
+equality or order: all keys of one kind are in one order, and conversions to `xs:double` and `xs:float` keep it.
+Two bounds, as in `$x/@from <= $d and $x/@to > $d`, share one index: a tree over the order by the first key has the least rank by the
+second one of every part, and so leads to the nodes within both. Each of the bounds alone often holds for half of the nodes.
+`=` goes before bounds if a condition has both, and two bounds in opposite directions before others.
+If many nodes are within a bound, they are found one after the other, as often only the first one is needed.
+
 ## Consequences
 
 - Building an index takes steps of the budget for every value, like one pass without it.
 - An index needs memory like the values it is for, until the evaluation ends or 8 others
   were needed.
-- No index for conditions other than `=` and `eq`, for keys that are typed as anything but strings, with other collations
-  than that of codepoints, for paths with variables in the predicates before the last step (then each step has
+- No index for `!=`, for keys of several kinds (such as integers and doubles) or of types without an order
+  (`xs:QName`, `xs:gYear`), for numbers with hundreds of digits, with other collations than that of codepoints, for paths with variables in the predicates before the last step (then each step has
   its own), and for inputs that a function constructs.
 - Still proportional to the sequence for every call: `fn:index-of`, `fn:path` (it counts
   siblings), and `E/a[$i]` in a loop over `$i`.

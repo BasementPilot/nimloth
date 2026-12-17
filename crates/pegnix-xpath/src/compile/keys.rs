@@ -9,7 +9,7 @@ use pegnix_xdm::types::KindTest;
 use pegnix_xdm::{QName, namespaces};
 
 use super::infer::position_independent;
-use super::ir::{Ir, IrKind, Lookup, LookupKey, StepKey};
+use super::ir::{Bound, Ir, IrKind, Lookup, LookupKey, Sides, StepKey};
 use super::query::{ClauseIr, QueryIr};
 use crate::ast::NodeTest;
 
@@ -21,9 +21,33 @@ fn is_context_free(name: &QName, arity: usize) -> bool {
     }
     match name.local_name() {
         "current" => arity == 0,
-        "string" | "data" | "normalize-space" => arity == 1,
-        "concat" | "lower-case" | "upper-case" | "substring" | "substring-before" | "substring-after"
-        | "string-join" | "tokenize" | "distinct-values" | "replace" | "translate" => true,
+        "string" | "data" | "normalize-space" | "number" | "string-length" => arity == 1,
+        "concat"
+        | "lower-case"
+        | "upper-case"
+        | "substring"
+        | "substring-before"
+        | "substring-after"
+        | "string-join"
+        | "tokenize"
+        | "distinct-values"
+        | "replace"
+        | "translate"
+        | "abs"
+        | "floor"
+        | "ceiling"
+        | "round"
+        | "min"
+        | "max"
+        | "sum"
+        | "avg"
+        | "count"
+        | "year-from-date"
+        | "month-from-date"
+        | "day-from-date"
+        | "year-from-dateTime"
+        | "month-from-dateTime"
+        | "day-from-dateTime" => true,
         _ => false,
     }
 }
@@ -68,23 +92,77 @@ fn varies(ir: &Ir) -> bool {
     false
 }
 
-/// Whether the expression only goes down from the context node.
+/// What an expression computes a key from with casts, simple functions and constants:
+/// `@from` for `xs:date(@from)`. Every level has one such operand, so this is no recursion.
+fn source(ir: &Ir) -> &Ir {
+    let is_constant = |ir: &Ir| !varies(ir) && is_independent(ir);
+    let mut ir = ir;
+    loop {
+        ir = match &ir.kind {
+            IrKind::Cast { expr, .. } => expr,
+            IrKind::Unary { operand, .. } => operand,
+            IrKind::Arithmetic(_, a, b) if is_constant(b) => a,
+            IrKind::Arithmetic(_, a, b) if is_constant(a) => b,
+            IrKind::Call { function, args } => match args.split_first() {
+                Some((first, others)) if is_simple(function.name(), args.len()) && others.iter().all(is_constant) => {
+                    first
+                }
+                _ => return ir,
+            },
+            _ => return ir,
+        }
+    }
+}
+
+/// The same to change it.
+fn source_mut(ir: &mut Ir) -> Option<&mut Ir> {
+    let is_constant = |ir: &Ir| !varies(ir) && is_independent(ir);
+    let mut ir = ir;
+    loop {
+        // What has no such operand is the source itself.
+        let operand = match &ir.kind {
+            IrKind::Cast { .. } | IrKind::Unary { .. } => 0,
+            IrKind::Arithmetic(_, _, b) if is_constant(b) => 0,
+            IrKind::Arithmetic(_, a, _) if is_constant(a) => 1,
+            IrKind::Call { function, args }
+                if is_simple(function.name(), args.len()) && args.iter().skip(1).all(is_constant) =>
+            {
+                0
+            }
+            _ => return Some(ir),
+        };
+        ir = match &mut ir.kind {
+            IrKind::Cast { expr, .. } => expr,
+            IrKind::Unary { operand, .. } => operand,
+            IrKind::Arithmetic(_, a, b) => {
+                if operand == 0 {
+                    a
+                } else {
+                    b
+                }
+            }
+            IrKind::Call { args, .. } => args.first_mut()?,
+            _ => return None,
+        };
+    }
+}
+
+fn is_simple(name: &QName, arity: usize) -> bool {
+    arity > 0 && name.namespace() == Some(namespaces::FN) && is_context_free(name, arity)
+}
+
+/// Whether the expression only has something of the context node and those below it.
 fn is_key(ir: &Ir) -> bool {
+    goes_down(source(ir))
+}
+
+fn goes_down(ir: &Ir) -> bool {
     match &ir.kind {
         IrKind::ContextItem => true,
         IrKind::Step { axis, predicates, .. } => {
             predicates.is_empty() && matches!(axis, Axis::Attribute | Axis::Child | Axis::SelfAxis)
         }
-        IrKind::Path { lhs, rhs } => is_key(lhs) && is_key(rhs),
-        _ => false,
-    }
-}
-
-/// Whether the expression yields at most one node: an attribute with a name, or the context.
-fn is_single(ir: &Ir) -> bool {
-    match &ir.kind {
-        IrKind::ContextItem => true,
-        IrKind::Step { axis: Axis::Attribute, test, .. } => matches!(**test, NodeTest::Name(_)),
+        IrKind::Path { lhs, rhs } => goes_down(lhs) && goes_down(rhs),
         _ => false,
     }
 }
@@ -108,9 +186,70 @@ fn has_index(axis: Axis) -> bool {
     matches!(axis, Axis::Child | Axis::Descendant | Axis::DescendantOrSelf)
 }
 
-fn new_key(swapped: bool, single: bool) -> StepKey {
+fn new_key(first: Bound, second: Option<Bound>) -> StepKey {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    StepKey { id: NEXT.fetch_add(1, Ordering::Relaxed), swapped, single, whole: false }
+    StepKey { id: NEXT.fetch_add(1, Ordering::Relaxed), first, second, whole: false }
+}
+
+/// The comparison of a key, if `fits` accepts one operand as the key and the other as its value.
+fn bound(condition: &Ir, fits: &dyn Fn(&Ir, &Ir) -> bool) -> Option<Bound> {
+    let (op, a, b, single) = match &condition.kind {
+        IrKind::GeneralCompare(op, a, b) => (*op, a, b, false),
+        IrKind::ValueCompare(op, a, b) => (*op, a, b, true),
+        _ => return None,
+    };
+    if op == ComparisonOp::Ne {
+        return None;
+    }
+    if fits(a, b) {
+        return Some(Bound { op, swapped: false, single });
+    }
+    fits(b, a).then(|| Bound { op: op.swapped(), swapped: true, single })
+}
+
+fn is_below(op: ComparisonOp) -> bool {
+    matches!(op, ComparisonOp::Lt | ComparisonOp::Le)
+}
+
+/// How much an index is worth: most for `=`, then for two bounds, and then for one.
+fn worth(first: &Bound, second: Option<&Bound>) -> u32 {
+    match (first.op, second) {
+        (ComparisonOp::Eq, _) => 4,
+        (op, Some(second)) if is_below(op) != is_below(second.op) => 3,
+        (_, Some(_)) => 2,
+        (_, None) => 1,
+    }
+}
+
+/// What an index can use of a conjunction: one condition, or two that are bounds.
+type Chosen<'i> = ((&'i Ir, Bound), Option<(&'i Ir, Bound)>);
+
+fn choose<'i>(conditions: &[&'i Ir], fits: &dyn Fn(&Ir, &Ir) -> bool) -> Option<Chosen<'i>> {
+    let bounds: Vec<(&Ir, Bound)> = conditions.iter().filter_map(|c| Some((*c, bound(c, fits)?))).collect();
+    if let Some(equality) = bounds.iter().find(|(_, b)| b.op == ComparisonOp::Eq) {
+        return Some((*equality, None));
+    }
+    let (first, others) = bounds.split_first()?;
+    let opposite = others.iter().find(|(_, b)| is_below(b.op) != is_below(first.1.op));
+    Some((*first, opposite.or(others.first()).copied()))
+}
+
+/// A hint with copies of the conditions.
+fn hint_of(chosen: &Chosen<'_>) -> Option<Ir> {
+    let left = &mut MAX_COPIED.clone();
+    let ((first, _), second) = chosen;
+    let mut condition = copy(first, left)?;
+    if let Some((second, _)) = second {
+        let span = condition.span;
+        let ty = condition.ty.clone();
+        condition = Ir { kind: IrKind::And(Box::new(condition), Box::new(copy(second, left)?)), span, ty };
+    }
+    Some(hint(condition))
+}
+
+/// Whether the operands are a key and a value for a predicate.
+fn fits_predicate(own: &Ir, other: &Ir) -> bool {
+    is_key(own) && varies(other) && is_independent(other)
 }
 
 fn of_predicate(predicate: &Ir) -> Option<StepKey> {
@@ -118,18 +257,12 @@ fn of_predicate(predicate: &Ir) -> Option<StepKey> {
         IrKind::Hint(condition) => condition,
         _ => predicate,
     };
-    let (a, b, single) = match &predicate.kind {
-        IrKind::GeneralCompare(ComparisonOp::Eq, a, b) => (a, b, false),
-        IrKind::ValueCompare(ComparisonOp::Eq, a, b) => (a, b, true),
-        _ => return None,
-    };
-    let fits =
-        |own: &Ir, other: &Ir| is_key(own) && (!single || is_single(own)) && varies(other) && is_independent(other);
-    let swapped = !fits(a, b);
-    if swapped && !fits(b, a) {
-        return None;
+    if let IrKind::And(a, b) = &predicate.kind {
+        let (first, second) = (bound(a, &fits_predicate)?, bound(b, &fits_predicate)?);
+        let are_bounds = first.op != ComparisonOp::Eq && second.op != ComparisonOp::Eq;
+        return are_bounds.then(|| new_key(first, Some(second)));
     }
-    Some(new_key(swapped, single))
+    bound(predicate, &fits_predicate).map(|first| new_key(first, None))
 }
 
 /// Whether the expression contains the variable.
@@ -144,25 +277,47 @@ pub(super) fn uses(ir: &Ir, slot: usize) -> bool {
     false
 }
 
-/// Whether the expression is a path from the variable that only goes down.
+/// Whether the expression only has something of the variable and the nodes below it.
 fn is_key_of(ir: &Ir, slot: usize) -> bool {
-    match &ir.kind {
-        IrKind::LocalVar { slot: s, .. } => *s == slot,
-        IrKind::Path { lhs, rhs } => is_key_of(lhs, slot) && is_key(rhs),
-        _ => false,
+    let mut ir = source(ir);
+    while let IrKind::Path { lhs, rhs } = &ir.kind {
+        if !goes_down(rhs) {
+            return false;
+        }
+        ir = lhs;
     }
+    matches!(ir.kind, IrKind::LocalVar { slot: s, .. } if s == slot)
 }
 
-/// Makes the context item of the variable that a path starts with. There is no recursion
-/// deeper than that of [`is_key_of`].
+/// Makes the context item of the variable that the source of a key starts with.
 fn from_context(ir: &mut Ir) {
-    let context = IrKind::ContextItem;
-    match &mut ir.kind {
-        IrKind::Path { lhs, rhs } if matches!(lhs.kind, IrKind::LocalVar { .. }) => {
-            *ir = std::mem::replace(&mut **rhs, Ir::new(context, ir.span));
+    let Some(mut start) = source_mut(ir) else { return };
+    let span = start.span;
+    let context = Ir::new(IrKind::ContextItem, span);
+    while matches!(&start.kind, IrKind::Path { lhs, .. } if !matches!(lhs.kind, IrKind::LocalVar { .. })) {
+        let IrKind::Path { lhs, .. } = &mut start.kind else { return };
+        start = lhs;
+    }
+    *start = match std::mem::replace(start, context) {
+        Ir { kind: IrKind::Path { rhs, .. }, .. } => *rhs,
+        _ => Ir::new(IrKind::ContextItem, span),
+    };
+}
+
+/// The same for the keys of a condition from [`hint_of`].
+fn keys_from_context(condition: &mut Ir, chosen: &Chosen<'_>) {
+    let change = |condition: &mut Ir, bound: &Bound| {
+        if let IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) = &mut condition.kind {
+            from_context(if bound.swapped { b } else { a });
         }
-        IrKind::Path { lhs, .. } => from_context(lhs),
-        kind => *kind = context,
+    };
+    let IrKind::Hint(condition) = &mut condition.kind else { return };
+    match (&mut condition.kind, chosen) {
+        (IrKind::And(a, b), ((_, first), Some((_, second)))) => {
+            change(a, first);
+            change(b, second);
+        }
+        (_, ((_, first), _)) => change(condition, first),
     }
 }
 
@@ -192,7 +347,7 @@ fn move_condition(slot: usize, input: &mut Ir, body: &mut Ir) -> bool {
         return false;
     }
     let (a, b) = match &mut condition.kind {
-        IrKind::GeneralCompare(ComparisonOp::Eq, a, b) | IrKind::ValueCompare(ComparisonOp::Eq, a, b) => (a, b),
+        IrKind::GeneralCompare(op, a, b) | IrKind::ValueCompare(op, a, b) if *op != ComparisonOp::Ne => (a, b),
         _ => return false,
     };
     let fits =
@@ -273,24 +428,18 @@ fn copy(ir: &Ir, left: &mut usize) -> Option<Ir> {
     Some(Ir { kind, span: ir.span, ty: ir.ty.clone() })
 }
 
-/// The operands of `and`, or the condition itself.
+/// The operands of `and`, or the condition itself. Also those of hints.
 fn conjuncts(condition: &Ir) -> Vec<&Ir> {
     let mut out = Vec::new();
     let mut pending = vec![condition];
     while let Some(ir) = pending.pop() {
         match &ir.kind {
             IrKind::And(a, b) => pending.extend([&**b, &**a]),
+            IrKind::Hint(condition) => pending.push(condition),
             _ => out.push(ir),
         }
     }
     out
-}
-
-fn equality(ir: &Ir) -> Option<(&Ir, &Ir)> {
-    match &ir.kind {
-        IrKind::GeneralCompare(ComparisonOp::Eq, a, b) | IrKind::ValueCompare(ComparisonOp::Eq, a, b) => Some((a, b)),
-        _ => None,
-    }
 }
 
 fn hint(condition: Ir) -> Ir {
@@ -333,34 +482,24 @@ fn place_of_hint(input: &mut Ir) -> Option<&mut Ir> {
 /// that do not satisfy it, which XPath 3.1 §2.3.4 allows.
 fn narrow(slot: usize, input: &mut Ir, condition: &Ir, later: &[usize]) -> bool {
     let Some(place) = place_of_hint(input) else { return false };
-    for conjunct in conjuncts(condition) {
-        let Some((a, b)) = equality(conjunct) else { continue };
-        let fits = |own: &Ir, other: &Ir| {
-            is_key_of(own, slot)
-                && !uses(other, slot)
-                && !later.iter().any(|slot| uses(other, *slot))
-                && varies(other)
-                && is_independent(other)
-        };
-        let swapped = !fits(a, b);
-        if swapped && !fits(b, a) {
-            continue;
-        }
-        let Some(mut condition) = copy(conjunct, &mut MAX_COPIED.clone()) else { continue };
-        if let IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) = &mut condition.kind {
-            from_context(if swapped { b } else { a });
-        }
-        let condition = hint(condition);
-        if let IrKind::Step { predicates, .. } = &mut place.kind {
-            predicates.push(condition);
-        } else {
-            let span = place.span;
-            let base = Box::new(std::mem::replace(place, Ir::new(IrKind::ContextItem, span)));
-            *place = Ir::new(IrKind::Filter { base, predicate: Box::new(condition), key: None }, span);
-        }
-        return true;
+    let fits = |own: &Ir, other: &Ir| {
+        is_key_of(own, slot)
+            && !uses(other, slot)
+            && !later.iter().any(|slot| uses(other, *slot))
+            && varies(other)
+            && is_independent(other)
+    };
+    let Some(chosen) = choose(&conjuncts(condition), &fits) else { return false };
+    let Some(mut condition) = hint_of(&chosen) else { return false };
+    keys_from_context(&mut condition, &chosen);
+    if let IrKind::Step { predicates, .. } = &mut place.kind {
+        predicates.push(condition);
+    } else {
+        let span = place.span;
+        let base = Box::new(std::mem::replace(place, Ir::new(IrKind::ContextItem, span)));
+        *place = Ir::new(IrKind::Filter { base, predicate: Box::new(condition), key: None }, span);
     }
-    false
+    true
 }
 
 /// Whether the value is the same for every item of a loop, if it is evaluated with the focus
@@ -495,28 +634,29 @@ fn lookup(slot: usize, input: &Ir, condition: &Ir, later: &[usize]) -> Option<Bo
     if !is_fixed(input) {
         return None;
     }
-    conjuncts(condition).into_iter().find_map(|conjunct| {
-        let (a, b) = equality(conjunct)?;
-        let single = matches!(conjunct.kind, IrKind::ValueCompare(..));
-        let fits = |own: &Ir, other: &Ir| {
-            is_key_of(own, slot)
-                && !uses(other, slot)
-                && !later.iter().any(|slot| uses(other, *slot))
-                && !matches!(other.kind, IrKind::Const(_))
-                && is_independent_of_item(other)
-        };
-        let (own, other) = if fits(a, b) {
-            (a, b)
-        } else if fits(b, a) {
-            (b, a)
-        } else {
-            return None;
-        };
-        let left = &mut MAX_COPIED.clone();
+    let fits = |own: &Ir, other: &Ir| {
+        is_key_of(own, slot)
+            && !uses(other, slot)
+            && !later.iter().any(|slot| uses(other, *slot))
+            && !matches!(other.kind, IrKind::Const(_))
+            && is_independent_of_item(other)
+    };
+    let (first, second) = choose(&conjuncts(condition), &fits)?;
+    let left = &mut MAX_COPIED.clone();
+    let mut sides = |(condition, bound): (&Ir, Bound)| {
+        let (IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b)) = &condition.kind else { return None };
+        let (own, other) = if bound.swapped { (b, a) } else { (a, b) };
         let (mut own, other) = (copy(own, left)?, copy(other, left)?);
         from_context(&mut own);
-        (!single || is_single(&own)).then(|| Box::new(Lookup { key: new_key(false, single), own, other }))
-    })
+        Some(Sides { own, other })
+    };
+    let key = new_key(first.1, second.map(|(_, bound)| bound));
+    let (first, second) = (sides(first)?, second.map(&mut sides));
+    let second = match second {
+        Some(second) => Some(second?),
+        None => None,
+    };
+    Some(Box::new(Lookup { key, first, second }))
 }
 
 /// Prepares an index for a loop over `input` that only needs the items that satisfy the
@@ -581,19 +721,55 @@ pub(super) fn join_clauses(clauses: &mut [ClauseIr]) {
     }
 }
 
-/// Puts a condition in front of the predicates of a step for which there is an index, if
-/// the first one is none: a hint from elsewhere, or one for a part of a predicate with `and`.
+/// Puts a hint in front of the predicates of a step if there is a better index for a part of
+/// them, or for a hint from elsewhere, than for the first one.
 pub(super) fn arrange(axis: Axis, predicates: &mut Vec<Ir>) {
-    if !has_index(axis) || !predicates.iter().all(position_independent) || of_step(axis, predicates).is_some() {
+    if !has_index(axis) || !predicates.iter().all(position_independent) {
         return;
     }
-    if let Some(place) = predicates.iter().position(|p| matches!(p.kind, IrKind::Hint(_))) {
-        let hint = predicates.remove(place);
+    let is_hint = |p: &Ir| matches!(p.kind, IrKind::Hint(_));
+    let hint = {
+        let conditions: Vec<&Ir> = predicates.iter().flat_map(conjuncts).collect();
+        let Some(chosen) = choose(&conditions, &fits_predicate) else { return };
+        let first = predicates.iter().find(|p| !is_hint(p)).and_then(of_predicate);
+        let known = first.map_or(0, |key| worth(&key.first, key.second.as_ref()));
+        if worth(&chosen.0.1, chosen.1.as_ref().map(|(_, b)| b)) > known { hint_of(&chosen) } else { None }
+    };
+    predicates.retain(|p| !is_hint(p));
+    if let Some(hint) = hint {
         predicates.insert(0, hint);
+    }
+}
+
+/// The same for `$nodes[predicate]`, and `$nodes[a][b]` becomes `$nodes[a and b]` for two
+/// bounds.
+#[inline(never)]
+pub(super) fn arrange_filter(base: &mut Ir, predicate: &mut Ir) {
+    if matches!(predicate.kind, IrKind::Hint(_)) || !position_independent(predicate) {
         return;
     }
-    let found = predicates.iter().flat_map(conjuncts).find(|c| of_predicate(c).is_some());
-    if let Some(condition) = found.and_then(|c| copy(c, &mut MAX_COPIED.clone())) {
-        predicates.insert(0, hint(condition));
+    let span = predicate.span;
+    let nothing = || Ir::new(IrKind::ContextItem, span);
+    if let IrKind::Filter { base: inner, predicate: first, .. } = &mut base.kind {
+        let are_bounds = [&**first, &*predicate].iter().all(|p| {
+            matches!(p.kind, IrKind::GeneralCompare(..) | IrKind::ValueCompare(..))
+                && of_filter(inner, p).is_some_and(|key| key.first.op != ComparisonOp::Eq)
+        });
+        if are_bounds {
+            let ty = predicate.ty.clone();
+            let (a, b) = (std::mem::replace(&mut **first, nothing()), std::mem::replace(predicate, nothing()));
+            *predicate = Ir { kind: IrKind::And(Box::new(a), Box::new(b)), span, ty };
+            let inner = std::mem::replace(&mut **inner, nothing());
+            *base = inner;
+        }
+        return;
     }
+    if !matches!(base.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. }) || of_predicate(predicate).is_some() {
+        return;
+    }
+    let Some(hint) = choose(&conjuncts(predicate), &fits_predicate).as_ref().and_then(hint_of) else { return };
+    let ty = base.ty.or_empty();
+    let key = of_predicate(&hint);
+    let inner = Box::new(std::mem::replace(base, nothing()));
+    *base = Ir { kind: IrKind::Filter { base: inner, predicate: Box::new(hint), key }, span, ty };
 }

@@ -101,6 +101,19 @@ with the previous commit. With 80,000 orders and 16,000 customers (256 times the
 | customers in 100 groups, `/shop/region/cust`, with `order by` | 8.2 s | 0.7 s |
 | `/shop/region/cust[@id = $o/@cust]/name` | 12.1 s | 0.6 s |
 
+Typed keys and bounds, with 5,000 orders and 1,000 rates, and the new time with 80,000 and 16,000:
+
+| Query | Before | After | 256 times the pairs |
+|---|---|---|---|
+| `xs:integer($r/@id) = xs:integer($o/@cust)` | 6.8 s | 0.04 s | 0.5 s |
+| `xs:date($r/@since) eq xs:date($o/@date)` | 9.0 s | 0.08 s | 1.3 s |
+| `number($r/@from) <= number($o/@day) and number($r/@to) > number($o/@day)` | 15.9 s | 0.10 s | 1.4 s |
+| `$rates[xs:integer(@from) le $d and $d lt xs:integer(@to)]` | 4.0 s | 0.05 s | 0.6 s |
+| `some $r in /shop/rate satisfies (… <= … and … > …)` | 5.4 s | 0.07 s | 0.9 s |
+| `count(/shop/rate[xs:integer(@from) < $d])` for 1,000 orders | 1.0 s | 0.04 s | 0.5 s |
+
+What needs all pairs still takes its time, such as sorting all rates below a bound for every order.
+
 Other work did not change measurably (parsing, transformations, grouping, validation).
 
 Measured and not done: `lto = "fat"` with one codegen unit makes whole runs 7 to 16 % faster, but a release

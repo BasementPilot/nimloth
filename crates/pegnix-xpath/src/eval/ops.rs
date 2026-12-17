@@ -87,7 +87,7 @@ impl Evaluator<'_> {
     #[inline(never)]
     pub(super) fn filter(&mut self, base: &Ir, predicate: &Ir, key: Option<&StepKey>, focus: Option<&Focus>) -> Value {
         if let Some(found) = self.keyed_items(base, predicate, key, focus)? {
-            return Ok(found);
+            return self.all_filtered(found);
         }
         if let Some(item) = self.item_of_range(base, predicate, focus)? {
             return Ok(item);
