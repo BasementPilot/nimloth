@@ -439,6 +439,122 @@ fn keys_of_schemas() {
     assert!(values >= 9, "{values}");
 }
 
+const UNIONS: &str = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
+    <xs:simpleType name='number'><xs:union memberTypes='xs:integer xs:decimal xs:double'/></xs:simpleType>
+    <xs:simpleType name='numbers'><xs:list itemType='number'/></xs:simpleType>
+    <xs:simpleType name='any'><xs:union memberTypes='xs:integer xs:date xs:double xs:string'/></xs:simpleType>
+    <xs:element name='r'><xs:complexType><xs:sequence><xs:element name='x' maxOccurs='unbounded'><xs:complexType>
+    <xs:attribute name='i'/><xs:attribute name='s' type='xs:string'/><xs:attribute name='a' type='number'/><xs:attribute name='b' type='number'/>
+    <xs:attribute name='l' type='numbers'/><xs:attribute name='u' type='any'/><xs:attribute name='v' type='any'/>
+    <xs:attribute name='h' type='number'/></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+
+/// Keys of several kinds: of a union, or of nodes with a type and others without.
+#[test]
+fn mixed_keys() {
+    let schema = pegnix_xml::parse_str(UNIONS, &pegnix_xml::ParseOptions::default()).unwrap();
+    let builder = Query::builder().schema(&schema.root());
+    let data = "let $r := <r>{ for $i in 1 to 90 let $a := ($i * 37) mod 53, $b := $a + $i mod 6,
+        $as := function($n) { ($n, $n || '.0e0', $n || '.0', $n || '.5e0', $n || '.5')[1 + $i mod 5] } return
+        <x i='{$i}' s='{$a}' a='{if ($i = 77) then 'NaN' else $as($a)}' b='{$as($b)}' l='{$a} {$b}.5e0 {$b + 20}'
+           u='{($a, xs:date('2020-01-01') + $a * xs:dayTimeDuration('P1D'), $a || 'e0', 'n' || $a)[1 + $i mod 4]}'
+           v='{($a, $a || 'e0')[1 + $i mod 2]}'
+           h='{9007199254740990 + $i mod 7}{('', '.0e0', '.5')[1 + $i mod 3]}'/> }</r>,
+        $g := validate { $r }, $xs := $g/x, $all := ($xs, $r/x), $few := ($r/x[position() < 31], $xs[position() > 30])";
+    let mut values = 0;
+    for condition in [
+        "@a = $v",
+        "@a = $v + 0.5",
+        "@a = xs:double($v)",
+        "@a = xs:float($v) + 0.5",
+        "@a = xs:untypedAtomic($v)",
+        "@a = string($v)",
+        "@a = ($v, $v + 0.5, xs:double($v) + 3)",
+        "@a eq $v",
+        "@a lt xs:double($v)",
+        "@a < $v",
+        "@a <= $v + 0.5",
+        "@a > xs:double($v)",
+        "@a >= xs:untypedAtomic($v)",
+        "@a >= ($v, xs:double($v) + 0.5)",
+        "@a <= $v and @b > $v",
+        "@a < xs:double($v) and $v + 0.5 <= @b",
+        "@b ge $v and @a lt $v + 4",
+        "@a > $v and @a < 2 * $v",
+        "@l = $v",
+        "@l = $v + 0.5",
+        "@l < $v",
+        "@l > $v and @l < $v + 2",
+        "@l <= $v and @a >= xs:double($v)",
+        "@u = xs:untypedAtomic($v)",
+        "@u = xs:untypedAtomic('n' || $v)",
+        "@u = $v",
+        "@u = string($v)",
+        "@u > xs:untypedAtomic('3')",
+        "@v = $v",
+        "@v < $v",
+        "@v = xs:untypedAtomic($v)",
+        "@v = xs:date('2020-01-01')",
+        "@a = xs:double('NaN')[$v > 0]",
+        "@h = 9007199254740986 + $v",
+        "@h = xs:double(9007199254740986 + $v)",
+        "@h < 9007199254740986 + $v",
+        "@h >= xs:double(9007199254740986 + $v)",
+        "@h <= 9007199254740986 + $v and @h >= 9007199254740985 + $v",
+        "@h > xs:decimal(9007199254740986 + $v) - 0.5",
+        "@h = xs:untypedAtomic(9007199254740986 + $v)",
+        "@s = string($v)",
+        "@s < xs:untypedAtomic($v)",
+        "@s = $v",
+        "@s = (string($v)[$v < 8], $v[$v >= 8])",
+        "number(@a) = $v",
+        "xs:string(@a) = string($v)",
+    ] {
+        let of_x = condition.replace('@', "$x/@");
+        for nodes in ["$g/x", "$xs", "$all", "$few"] {
+            for body in [
+                format!("{nodes}[{condition}]/string(@i)"),
+                format!("count({nodes}[{condition}]), string(({nodes}[{condition}])[1]/@i)"),
+                format!("for $x at $p in {nodes} where {of_x} return $p"),
+                format!("(for $x in {nodes} where {of_x} and $x/@i > 4 return string($x/@i))[position() < 3]"),
+                format!("some $x in {nodes} satisfies ({of_x})"),
+            ] {
+                let query = |plain: &str| {
+                    let query = format!(
+                        "{plain} import schema default element namespace ''; {data} for $v in 0 to 20 return ('|', {body})"
+                    );
+                    common::run_with(builder.clone(), &query).unwrap_or_else(|e| e.code().local_name().to_owned())
+                };
+                let found = query("");
+                values += usize::from(found.contains('|'));
+                assert_eq!(found, query(PLAIN), "{body}");
+            }
+        }
+    }
+    assert!(values >= 600, "{values}");
+}
+
+/// The same for the number of steps.
+#[test]
+fn work_with_mixed_keys() {
+    let schema = pegnix_xml::parse_str(UNIONS, &pegnix_xml::ParseOptions::default()).unwrap();
+    for body in [
+        "count(for $o in $g/x, $x in $g/x where $x/@a = $o/@b return 1)",
+        "count(for $o in $g/x, $x in $g/x where $x/@a <= $o/@b and $x/@b >= $o/@a return 1)",
+        "count(for $o in $g/x let $b := number($o/@b) return $g/x[@a lt $b][@b gt $b])",
+        "count(for $o in $g/x let $b := $o/@b return (for $x in $g/x where $x/@a >= $b return $x)[1])",
+        "let $all := ($r/x, $g/x) return count(for $o in $g/x let $b := $o/@b return $all[@a = $b])",
+    ] {
+        let query = format!(
+            "import schema default element namespace ''; let $r := <r>{{ for $i in 1 to 4000 return
+             <x a='{{$i}}{{('', '.0e0')[1 + $i mod 2]}}' b='{{$i}}{{('', '.0e0')[1 + $i idiv 2 mod 2]}}'/> }}</r>,
+             $g := validate {{ $r }} return {body}"
+        );
+        let query = Query::builder().schema(&schema.root()).compile(&query).unwrap();
+        let limits = EvaluationLimits { max_steps: 3_000_000, ..Default::default() };
+        Execution::new(&query).limits(limits).run().unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+}
+
 /// Many nodes within a bound are found one after the other.
 #[test]
 fn wide_ranges() {

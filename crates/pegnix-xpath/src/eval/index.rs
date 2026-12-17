@@ -222,13 +222,14 @@ impl Iterator for Found {
         let place = self.places.next()?;
         self.keyed.nodes.get(place as usize).cloned()
     }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.places.size_hint()
-    }
 }
 
-impl ExactSizeIterator for Found {}
+impl Found {
+    /// The number of nodes left, or a larger one.
+    pub fn most(&self) -> usize {
+        self.places.most()
+    }
+}
 
 /// The items of a filtered variable.
 pub(super) enum Filtered {
@@ -517,7 +518,7 @@ impl Evaluator<'_> {
         Ok(match items {
             Filtered::All(items) => items,
             Filtered::Found(found) => {
-                self.spend(found.len())?;
+                self.spend(found.most())?;
                 found.map(Item::Node).collect()
             }
         })
@@ -572,21 +573,20 @@ impl Evaluator<'_> {
         let places = match (key.second, second, operands.second) {
             (Some(bound), Some(second), Some((_, other))) => {
                 let Some(others) = self.values(&bound, other, focus)? else { return Ok(None) };
-                let Some(first) = self.within(first, &key.first, &values)? else { return Ok(None) };
-                let Some(second) = self.within(second, &bound, &others)? else { return Ok(None) };
-                match (first, second) {
-                    (Some(first), Some(second)) => self.in_both(&keyed, &first, &second, bound.op)?,
-                    _ => Places::sorted(Vec::new()),
-                }
+                let budget = self.env.budget;
+                let Some(first) = first.within(key.first.op, &values, key.first.single, budget)? else {
+                    return Ok(None);
+                };
+                let Some(second) = second.within(bound.op, &others, bound.single, budget)? else { return Ok(None) };
+                self.in_both(&keyed, &first, &second, bound.op)?
             }
             _ if key.first.op == ComparisonOp::Eq => {
                 let Some(places) = self.equal(first, &key.first, &values)? else { return Ok(None) };
                 self.spend(places.len())?;
                 Places::sorted(places)
             }
-            _ => match self.within(first, &key.first, &values)? {
-                Some(Some(found)) => found.into_places(keyed.nodes.len(), self.env.budget)?,
-                Some(None) => Places::sorted(Vec::new()),
+            _ => match first.within(key.first.op, &values, key.first.single, self.env.budget)? {
+                Some(parts) => Places::of_parts(parts, keyed.nodes.len(), self.env.budget)?,
                 None => return Ok(None),
             },
         };
@@ -606,56 +606,38 @@ impl Evaluator<'_> {
     /// The places of the keys that are equal to one of the values.
     fn equal(&self, keys: &Keys, bound: &Bound, values: &[AtomicValue]) -> Result<Option<Vec<u32>>> {
         let mut places = Vec::new();
-        if keys.is_empty() {
-            return Ok(Some(places));
-        }
         for value in values {
-            match keys.find(ComparisonOp::Eq, value, bound.single, self.env.budget)? {
-                Some(Matches::Places(found)) => places.extend_from_slice(found),
-                Some(Matches::Keys(found)) => places.extend(found.places()),
-                None => return Ok(None),
+            for group in keys.groups() {
+                match group.find(ComparisonOp::Eq, value, bound.single, self.env.budget)? {
+                    Some(Matches::Places(found)) => places.extend_from_slice(found),
+                    Some(Matches::Keys(found)) => places.extend(found.places()),
+                    None => return Ok(None),
+                }
             }
         }
         Ok(Some(places))
     }
 
-    /// The keys within the bound by one of the values: `Some(None)` if there are none.
-    fn within(&self, keys: &Keys, bound: &Bound, values: &[AtomicValue]) -> Result<Option<Option<Ordered>>> {
-        let mut all: Option<Ordered> = None;
-        if keys.is_empty() {
-            return Ok(Some(None));
-        }
-        for value in values {
-            let Some(Matches::Keys(found)) = keys.find(bound.op, value, bound.single, self.env.budget)? else {
-                return Ok(None);
-            };
-            all = match all {
-                None => Some(found),
-                Some(known) => match known.join(&found) {
-                    Some(joined) => Some(joined),
-                    None => return Ok(None),
-                },
-            };
-        }
-        Ok(Some(all))
-    }
-
-    /// The places of the nodes within both bounds.
-    fn in_both(&self, keyed: &Keyed, first: &Ordered, second: &Ordered, op: ComparisonOp) -> Result<Places> {
-        if first.len() == 0 || second.len() == 0 {
-            return Ok(Places::sorted(Vec::new()));
-        }
-        let known = keyed.trees.borrow().iter().find(|tree| tree.fits(first, second)).cloned();
-        let tree = match known {
-            Some(tree) => tree,
-            None => {
-                let above = matches!(op, ComparisonOp::Gt | ComparisonOp::Ge);
-                let tree = Rc::new(Tree::new(first, second, keyed.nodes.len(), above, self.env.budget)?);
-                keyed.trees.borrow_mut().push(Rc::clone(&tree));
-                tree
+    /// The places of the nodes within both bounds, which may be for keys of several kinds.
+    fn in_both(&self, keyed: &Keyed, first: &[Ordered], second: &[Ordered], op: ComparisonOp) -> Result<Places> {
+        let budget = self.env.budget;
+        let mut places = Vec::new();
+        for first in first {
+            for second in second {
+                let known = keyed.trees.borrow().iter().find(|tree| tree.fits(first, second)).cloned();
+                let tree = match known {
+                    Some(tree) => tree,
+                    None => {
+                        let above = matches!(op, ComparisonOp::Gt | ComparisonOp::Ge);
+                        let tree = Rc::new(Tree::new(first, second, keyed.nodes.len(), above, budget)?);
+                        keyed.trees.borrow_mut().push(Rc::clone(&tree));
+                        tree
+                    }
+                };
+                places.append(&mut tree.find(first, second, budget)?);
             }
-        };
-        tree.find(first, second, self.env.budget).map(Places::sorted)
+        }
+        Ok(Places::sorted(places))
     }
 
     /// The index of the candidates that fit. There is none if one of them is not a node.

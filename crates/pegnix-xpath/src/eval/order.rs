@@ -1,8 +1,9 @@
 //! Sorted keys for indexes: what is equal to a value, below or above it (ADR 0029).
 //!
 //! The places of keys are found with the comparison of the operators themselves. That works
-//! as all keys are of one kind, for which it is an order without gaps, and as conversions of
-//! numbers to other types keep the order.
+//! as each group has keys of one kind, for which it is an order without gaps, and as conversions of
+//! numbers to other types keep the order. There is no such order for integers together with
+//! doubles: 2^53 + 1 is equal to the double 2^53, but not to the integer.
 
 use std::cell::{OnceCell, RefCell};
 use std::cmp::Ordering;
@@ -140,12 +141,48 @@ fn text(value: &AtomicValue) -> Option<&Arc<str>> {
     }
 }
 
-/// The keys of nodes.
+/// The keys of nodes, in a group for each of their kinds.
 #[derive(Debug)]
-pub(super) struct Keys {
-    /// Nothing if there are no keys.
-    kind: Option<Kind>,
-    /// Whether all keys are untyped, so that they take the type of what they are compared with.
+pub(super) struct Keys(Vec<Group>);
+
+impl Keys {
+    pub fn groups(&self) -> &[Group] {
+        &self.0
+    }
+
+    /// The keys for which `key op value` holds for one of the values, or nothing if the index
+    /// cannot tell. The operator is for an order.
+    pub fn within(
+        &self,
+        op: ComparisonOp,
+        values: &[AtomicValue],
+        single: bool,
+        budget: &WorkBudget,
+    ) -> Result<Option<Vec<Ordered>>> {
+        let mut parts: Vec<Ordered> = Vec::new();
+        for value in values {
+            for group in &self.0 {
+                let Some(Matches::Keys(found)) = group.find(op, value, single, budget)? else { return Ok(None) };
+                match parts.iter_mut().find(|part| part.id == found.id) {
+                    // One has all of the other, as both start at the same end.
+                    Some(known) if known.len() < found.len() => *known = found,
+                    Some(_) => {}
+                    None => parts.push(found),
+                }
+            }
+        }
+        parts.retain(|part| part.len() > 0);
+        Ok(Some(parts))
+    }
+}
+
+/// Keys of one kind.
+#[derive(Debug)]
+pub(super) struct Group {
+    /// Its place among the groups.
+    number: usize,
+    kind: Kind,
+    /// Whether the keys are untyped, so that they take the type of what they are compared with.
     untyped: bool,
     /// The places of strings, if they are only compared for equality.
     places: HashMap<Arc<str>, Vec<u32>>,
@@ -165,7 +202,8 @@ pub(super) enum Matches<'k> {
 
 /// A part of an order.
 pub(super) struct Ordered {
-    kind: Kind,
+    /// The group and the kind that its keys have in the order.
+    id: (usize, Kind),
     order: Rc<Order>,
     range: Range<usize>,
 }
@@ -189,18 +227,6 @@ impl Ordered {
         budget.spend_items(self.len())?;
         Ok(Places::sorted(self.places().collect()))
     }
-
-    /// Takes what another value has found too. `None` if that is of another kind.
-    pub fn join(mut self, other: &Ordered) -> Option<Ordered> {
-        if self.kind != other.kind {
-            return None;
-        }
-        // Only for bounds: one has all of the other.
-        if other.range.len() > self.range.len() {
-            self.range = other.range.clone();
-        }
-        Some(self)
-    }
 }
 
 /// From how many places on they may be found one after the other.
@@ -209,10 +235,38 @@ const MANY: usize = 64;
 /// The places of nodes in their order.
 pub(super) enum Places {
     Few(std::vec::IntoIter<u32>),
-    Many { found: Ordered, next: u32, left: usize },
+    Many {
+        found: Ordered,
+        next: u32,
+        left: usize,
+    },
+    /// Of several orders, each with its next place. A node can be in more than one.
+    Merged(Vec<(Option<u32>, Places)>),
 }
 
 impl Places {
+    pub fn of_parts(parts: Vec<Ordered>, nodes: usize, budget: &WorkBudget) -> Result<Places> {
+        let mut all = Vec::new();
+        for part in parts {
+            all.push(part.into_places(nodes, budget)?);
+        }
+        if all.len() > 1 {
+            return Ok(Places::Merged(all.into_iter().map(|mut places| (places.next(), places)).collect()));
+        }
+        Ok(all.pop().unwrap_or_else(|| Places::sorted(Vec::new())))
+    }
+
+    /// The number of places left, or more if they are in several orders.
+    pub fn most(&self) -> usize {
+        match self {
+            Places::Few(places) => places.len(),
+            Places::Many { left, .. } => *left,
+            Places::Merged(parts) => {
+                parts.iter().map(|(next, places)| usize::from(next.is_some()) + places.most()).sum()
+            }
+        }
+    }
+
     /// Each place once, even if several keys or values fit.
     pub fn sorted(mut places: Vec<u32>) -> Places {
         if !places.is_sorted_by(|a, b| a < b) {
@@ -238,64 +292,68 @@ impl Iterator for Places {
                 (*next, *left) = (place + 1, *left - 1);
                 Some(place)
             }
+            Places::Merged(parts) => {
+                let place = parts.iter().filter_map(|(next, _)| *next).min()?;
+                for (next, places) in parts {
+                    if *next == Some(place) {
+                        *next = places.next();
+                    }
+                }
+                Some(place)
+            }
         }
     }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = match self {
-            Places::Few(places) => places.len(),
-            Places::Many { left, .. } => *left,
-        };
-        (left, Some(left))
-    }
 }
-
-impl ExactSizeIterator for Places {}
 
 /// Collects keys.
 #[derive(Default)]
-pub(super) struct Collected {
+pub(super) struct Collected(Vec<Keyring>);
+
+/// The keys of a kind, untyped or not.
+struct Keyring {
+    kind: Kind,
+    untyped: bool,
     keys: Vec<(AtomicValue, u32)>,
-    kind: Option<Kind>,
-    typed: bool,
 }
 
 impl Collected {
-    /// Adds the key of a node. Returns whether it can be in an index with the others.
+    /// Adds the key of a node. Returns whether it can be in an index.
     pub fn add(&mut self, key: &AtomicValue, place: u32) -> bool {
-        let kind = Kind::of(key);
-        if kind.is_none() || self.kind.is_some() && self.kind != kind {
-            return false;
+        let key = key.plain();
+        let Some(kind) = Kind::of(key) else { return false };
+        let untyped = matches!(key, AtomicValue::UntypedAtomic(_));
+        let entry = (key.clone(), place);
+        match self.0.iter_mut().find(|group| group.kind == kind && group.untyped == untyped) {
+            Some(group) => group.keys.push(entry),
+            None => self.0.push(Keyring { kind, untyped, keys: vec![entry] }),
         }
-        self.kind = kind;
-        self.typed |= !matches!(key.plain(), AtomicValue::UntypedAtomic(_));
-        self.keys.push((key.plain().clone(), place));
         true
     }
 
     /// With `equality`, there will only be comparisons with `=`.
     pub fn finish(self, equality: bool, zone: i16, budget: &WorkBudget) -> Result<Keys> {
-        let mut keys =
-            Keys { kind: self.kind, untyped: !self.typed, places: HashMap::new(), orders: RefCell::default(), zone };
-        if equality && self.kind == Some(Kind::Text) {
-            for (key, place) in &self.keys {
+        let groups = self.0.into_iter().enumerate();
+        groups.map(|(number, keys)| Group::new(number, keys, equality, zone, budget)).collect::<Result<_>>().map(Keys)
+    }
+}
+
+impl Group {
+    fn new(number: usize, keys: Keyring, equality: bool, zone: i16, budget: &WorkBudget) -> Result<Group> {
+        let Keyring { kind, untyped, keys } = keys;
+        let mut group = Group { number, kind, untyped, places: HashMap::new(), orders: RefCell::default(), zone };
+        if equality && kind == Kind::Text {
+            for (key, place) in &keys {
                 let Some(key) = text(key) else { continue };
-                let places = keys.places.entry(Arc::clone(key)).or_default();
+                let places = group.places.entry(Arc::clone(key)).or_default();
                 if places.last() != Some(place) {
                     places.push(*place);
                 }
             }
-        } else if let Some(kind) = self.kind {
-            let order = Order::new(self.keys, zone, budget)?;
-            keys.orders.get_mut().push((kind, Some(Rc::new(order))));
+        } else {
+            let order = Order::new(keys, zone, budget)?;
+            group.orders.get_mut().push((kind, Some(Rc::new(order))));
         }
-        Ok(keys)
-    }
-}
-
-impl Keys {
-    pub fn is_empty(&self) -> bool {
-        self.kind.is_none()
+        Ok(group)
     }
 
     /// The keys for which `key op value` holds, unless the index cannot tell. With `single`,
@@ -308,7 +366,8 @@ impl Keys {
         budget: &WorkBudget,
     ) -> Result<Option<Matches<'_>>> {
         let value = value.plain();
-        let (Some(own), Some(other)) = (self.kind, Kind::of(value)) else { return Ok(None) };
+        let own = self.kind;
+        let Some(other) = Kind::of(value) else { return Ok(None) };
         budget.spend(1 + atomic_cost(value))?;
         if own == Kind::Text && other == Kind::Text && op == ComparisonOp::Eq && !self.places.is_empty() {
             let places = text(value).and_then(|value| self.places.get(value));
@@ -330,7 +389,7 @@ impl Keys {
         let Some(order) = self.order(kind, budget)? else { return Ok(None) };
         budget.spend(u64::from(order.keys.len().checked_ilog2().unwrap_or(0)))?;
         let range = order.range(op, value, self.zone);
-        Ok(Some(Matches::Keys(Ordered { kind, order, range })))
+        Ok(Some(Matches::Keys(Ordered { id: (self.number, kind), order, range })))
     }
 
     /// The order of the keys, converted to `kind` if they are untyped.
@@ -366,7 +425,7 @@ fn converted<'k>(keys: impl Iterator<Item = (&'k Arc<str>, u32)>, kind: Kind) ->
 /// to those that satisfy both without a look at all that satisfy one.
 #[derive(Debug)]
 pub(super) struct Tree {
-    kinds: (Kind, Kind),
+    ids: ((usize, Kind), (usize, Kind)),
     /// The least value below each node of the tree. The children of `i` are `2i` and `2i + 1`,
     /// and the leaves are the second half.
     least: Vec<u32>,
@@ -376,7 +435,7 @@ pub(super) struct Tree {
 
 impl Tree {
     pub fn fits(&self, first: &Ordered, second: &Ordered) -> bool {
-        self.kinds == (first.kind, second.kind)
+        self.ids == (first.id, second.id)
     }
 
     /// With `above`, the second bound is a lower one.
@@ -401,7 +460,7 @@ impl Tree {
         for i in (1..size).rev() {
             least[i] = least[2 * i].min(least[2 * i + 1]);
         }
-        Ok(Tree { kinds: (first.kind, second.kind), least, above, count })
+        Ok(Tree { ids: (first.id, second.id), least, above, count })
     }
 
     /// The places of the nodes with keys in both, in the order of the first one.

@@ -290,7 +290,7 @@ impl<'a> Evaluator<'a> {
             return Ok(None);
         }
         let contexts: Vec<Node> = if let Some(nodes) = found {
-            if nodes.len() > 1 && mode != Visit::Any {
+            if nodes.most() > 1 && mode != Visit::Any {
                 return Ok(None);
             }
             nodes.collect()
@@ -503,7 +503,7 @@ impl<'a> Evaluator<'a> {
             .ok_or_else(|| Error::new("XPTY0020", "the context item for an axis step is not a node"))?;
         if let Some(key) = key {
             if let Some(nodes) = self.keyed_nodes(key, node, axis, test, predicates)? {
-                self.spend(nodes.len())?;
+                self.spend(nodes.most())?;
                 let mut items = nodes.map(Item::Node).collect();
                 for predicate in predicates.iter().skip(1) {
                     items = self.apply_predicate(items, predicate)?;
@@ -581,7 +581,7 @@ impl<'a> Evaluator<'a> {
         followed: bool,
     ) -> Result<Sequence> {
         if let Some(nodes) = self.nodes_of_path(&origin, lhs, rhs, focus)? {
-            self.spend(nodes.len())?;
+            self.spend(nodes.most())?;
             return Ok(Sequence::from_vec(nodes.map(Item::Node).collect()));
         }
         let before = self.env.budget.spent();

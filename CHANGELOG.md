@@ -11,7 +11,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   `allowing empty` and declared types, conditions with the context item in `for` and `some`, and nodes with many parents
   (`/shop/region/customer[@id = $x]`). These took time in proportion to the product of both sides.
 - The same for keys that are typed or cast (`xs:date($r/@day) = $d`), and for `<`, `<=`, `>` and `>=`, also with two bounds
-  (`$r/@from <= $d and $r/@to > $d`).
+  (`$r/@from <= $d and $r/@to > $d`). Keys may be of several types, such as those of a union.
 
 ### Added (streaming)
 

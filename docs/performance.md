@@ -112,6 +112,14 @@ Typed keys and bounds, with 5,000 orders and 1,000 rates, and the new time with 
 | `some $r in /shop/rate satisfies (… <= … and … > …)` | 5.4 s | 0.07 s | 0.9 s |
 | `count(/shop/rate[xs:integer(@from) < $d])` for 1,000 orders | 1.0 s | 0.04 s | 0.5 s |
 
+The same with keys of a union type that are integers, decimals and doubles, with validation:
+
+| Query | Before | After | 256 times the pairs |
+|---|---|---|---|
+| `$r/@id = $o/@cust` | 8.5 s | 0.2 s | 1.1 s |
+| `$r/@from <= $o/@day and $r/@to > $o/@day` | 13.8 s | 0.2 s | 1.7 s |
+| `(for $r in /shop/rate where $r/@from > $d return $r)[1]` | 8.1 s | 0.2 s | 1.4 s |
+
 What needs all pairs still takes its time, such as sorting all rates below a bound for every order.
 
 Other work did not change measurably (parsing, transformations, grouping, validation).
