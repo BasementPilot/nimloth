@@ -37,17 +37,29 @@ passed on one by one. Where other nodes are looked for inside of one that was se
 node, `head`, `exists` and `=` at the first item that decides. Predicates never read ahead of the content.
 `PathReader` is the same with control the other way round, to read several documents alternately.
 
-**Branches** (`pegnix-xdm/src/node/tape.rs`). Where `xsl:fork`, `xsl:map` or a map constructor may need the same
-content several times, the reader gets a mark, and goes back there if another branch asks for it. What is read after a mark
-is remembered. After 8 MiB (`Transformation::remembered_part_size`) the parser gives a checkpoint, which is its state and
+**Branches** (`pegnix-xpath/src/eval/joint.rs`, `pegnix-xslt/src/run/fork.rs`). Where the branches of `xsl:fork`, or the entries
+of `xsl:map` or a map constructor, need the same content, it is read once for all of them. A branch runs up to the place
+where it reads. There it says what it looks for (`Listener`), and the next branch starts on top of it on the stack. The last one
+reads, and gives every node to those who want it. Then the branches end in the opposite order. If several want the content of the
+same node, such as a template rule and `xsl:for-each` for the same element, this happens again there. No thread and no coroutine is needed for it: each branch
+waits in one place only, the one where it reads.
+
+The first branch writes its result where it belongs. Those of the others wait in memory until it is their turn, unless they are
+written elsewhere, as with `xsl:result-document`. If such a result becomes larger than 131,072 nodes (a 64th of
+`Transformation::remembered_part_size`), its branch gives up and is executed alone afterwards, when it can write. That only happens if
+the results are written while they are made and the document can be read again, and not after the branch did something that cannot be repeated (a
+message, a result document).
+
+**Going back** (`pegnix-xdm/src/node/tape.rs`). There are branches for which this is not enough: those that gave up, those that use
+the content in a way that is not a path, branches within a branch, whose content is read for themselves first, and more than 64 of them, or
+fewer if the stack is small. For them the reader gets a mark, and goes back there. What is read after a mark
+is remembered. After 8 MiB (`remembered_part_size`) the parser gives a checkpoint, which is its state and
 the number of bytes it took, and nothing more is remembered: for the next branch the input is opened again at that
 byte. So small content is not parsed twice, and large content is not in memory. Branches that do not need
 the content cost nothing. Accumulators go back as well. The parts of a document are numbered as the nodes of one
 tree, so that a node has the same identity each time. A file that was changed in the meantime is an error
-(`FODC0002`). Input that can be read once only, such as standard input, is remembered as a whole.
-
-The alternative, running all branches alternately in one pass, needs a thread or a coroutine for each of
-them. XSLT leaves the technique open (§18.1, §19).
+(`FODC0002`). Input that can be read once only, such as standard input, is remembered as a whole, but only as long as a branch may
+still need it.
 
 **Instructions** (`pegnix-xslt/src/run/stream.rs`). `xsl:for-each`, `xsl:iterate`, `xsl:apply-templates`,
 `xsl:copy-of`, grouping by adjacent items and by patterns, and `xsl:merge` take items as they come. Accumulators
@@ -92,7 +104,8 @@ streamed with `Transformation::source_uri`; there is no global context item then
 - Of documents that are validated: elements whose type has assertions, one at a time, the key sequences of identity constraints
   that are in scope, and IDs with the references to them.
 - Documents of which a reference with a fragment identifier selects a part.
-- What several branches need of input that can be read once only.
+- The results of branches of `xsl:fork` and of entries of maps until their turn comes, as described above.
+- What branches need again of input that can be read once only, if reading once is not enough for them.
 - Results with validation, and everything within `xsl:try`, which must be able to take it back.
 - In results that are sequences, each item: one node, or a map or array that is not made as described above, for example
   by a function or in a variable. The keys of maps in JSON. All items, if no method is given and there are
@@ -106,16 +119,19 @@ declared to be streamable are an error unless the user wants something else. The
 `StylesheetBuilder::check_streamability`. So with it, `system-property('xsl:supports-streaming')` is `yes`, and without
 it `no`, although documents are streamed in both cases. `claim_streaming` is for hosts that only have documents in memory, such as the JavaScript package.
 
-What the list above keeps in memory is either what §2.12 and §18 allow, or concerns results and not the input. Input that can be read once only is
-not streamed for several branches; a host that wants that gives a way to open it again (`Resources::add_reader`).
+What the list above keeps in memory is either what §2.12 and §18 allow, or concerns results and not the input. Branches that
+need input that can be read once only share one pass; only if that is not possible for them, it is remembered, unless
+the host gives a way to open it again (`Resources::add_reader`).
 
 ## Consequences
 
 - A copy of a document without some elements takes 9 MB of memory for an input of 137 MB and for one of 697 MB. In
   memory, the first takes 1.1 GB. The time is 1.5 to 3.5 times that of the execution in
   memory, as nodes are created one by one.
-- `xsl:fork` with three branches that need all of a document of 249 MB takes 20 MB, and three passes of 10 seconds. `group-by`
+- `xsl:fork` with three branches that need all of a document of 213 MB takes 20 MB, and 13 to 18 seconds. Three passes took 24 to 26, and
+  one branch alone takes 5. From standard input it takes 9 MB; remembering the document took 2.3 GB. `group-by`
   and `last()` take what their items do.
+- If several branches fail, the error is not always that of the first one.
 - Results with the method `html`, with indentation and a document type declaration, as an array in JSON and with
   `adaptive` take 9 MB for the document of 249 MB (results of 91 to 288 MB), and a JSON map with 1.6 million keys 140 MB.
 - With validation, 10 MB are used for documents of 49 and 249 MB, also with assertions on each of their records, and 48 and 316 MB with a key of 0.5 and 2.5 million

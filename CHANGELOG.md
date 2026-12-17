@@ -14,8 +14,9 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   all methods, also with indentation and a document type declaration. For `json`, so are the maps and arrays of
   `xsl:map` and of constructors in expressions. `PartWriter` and `ItemWriter` of `pegnix-xml` do that for
   documents and sequences, and `PartSink` of `pegnix-xpath` receives values in parts.
-- Branches of `xsl:fork` and entries of maps that need the same content of a streamed document read it
-  again if it is large, instead of keeping it in memory (`Transformation::remembered_part_size`). For input that
+- Branches of `xsl:fork` and entries of maps that need the same content of a streamed document share one pass through it.
+  Where that is not possible, such as for results that are too large to wait, large content is read
+  again instead of being kept in memory (`Transformation::remembered_part_size`). For input that
   can be read once only there is `Resources::add_reader_once`.
 - Validation while a document is read: `validation` and `type` of `xsl:source-document` and `xsl:merge-source`
   no longer need it in memory. `Schema::validate_source` of `pegnix-xsd` does that for any `NodeSource`.

@@ -236,6 +236,10 @@ impl NodeSource for Stripping {
         let (program, package, open) = (Arc::clone(&self.program), self.package, self.open.clone());
         Some(Box::new(StrippingLater { source, program, package, open }))
     }
+
+    fn can_resume(&self) -> bool {
+        self.source.can_resume()
+    }
 }
 
 /// The same from a place in the document.

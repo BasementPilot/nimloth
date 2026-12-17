@@ -106,6 +106,11 @@ pub trait NodeSource: Send {
     fn checkpoint(&self) -> Option<Box<dyn Resume>> {
         None
     }
+
+    /// Whether there will be [checkpoints](NodeSource::checkpoint).
+    fn can_resume(&self) -> bool {
+        false
+    }
 }
 
 /// A place in a document that can be read again from there.
@@ -816,6 +821,11 @@ impl StreamHandle {
         let marked = self.0.mark().inspect_err(|error| self.0.fail(error.clone()))?;
         Ok(marked.map(|(node, mark)| Again { reader: Arc::clone(&self.0), node, mark }))
     }
+
+    /// Whether the content of a node is read from this document.
+    pub fn reads(&self, node: &Node) -> bool {
+        node.open_part().and_then(|p| p.reader.as_ref()).is_some_and(|r| Arc::ptr_eq(r, &self.0))
+    }
 }
 
 /// A node whose content several branches can go through, one after the other.
@@ -826,6 +836,16 @@ pub struct Again {
 }
 
 impl Again {
+    /// The node.
+    pub fn node(&self) -> &Node {
+        &self.node
+    }
+
+    /// Whether the document can be read again without all of it being remembered.
+    pub fn can_resume(&self) -> bool {
+        self.reader.lock().tapes.can_resume()
+    }
+
     /// Another branch starts, the last one or not. What the one before read can be
     /// read again now. All nodes are still reported to `watch`.
     ///
@@ -893,6 +913,10 @@ impl NodeSource for Ahead {
 
     fn checkpoint(&self) -> Option<Box<dyn Resume>> {
         if self.next.is_some() { None } else { self.source.checkpoint() }
+    }
+
+    fn can_resume(&self) -> bool {
+        self.source.can_resume()
     }
 }
 
@@ -1002,6 +1026,18 @@ impl Node {
     pub fn keep_if_shared(&self) {
         // The reader and the caller have it.
         if self.is_unread() && self.holders() > 2 {
+            self.keep();
+        }
+    }
+
+    /// Like [`Node::keep`], if there are more than `before` handles, and nothing
+    /// of the content was read, or all of it can be read again.
+    pub fn keep_for_others(&self, before: usize) {
+        let reader = self.open_part().filter(|p| p.rest.get().is_none()).and_then(|p| p.reader.as_ref());
+        let Some(reader) = reader.filter(|_| self.holders() > before) else { return };
+        let is_there = |o: &Open| o.progress == Progress::Fresh || o.again.is_some();
+        let is_there = reader.lock().open.iter().any(|o| o.node == *self && is_there(o));
+        if is_there {
             self.keep();
         }
     }

@@ -11,7 +11,7 @@ use pegnix_xdm::{Error, Item, Node, NodeKind, Result, Sequence};
 use pegnix_xpath::Focus;
 
 use super::stream::Place;
-use super::{Cx, Runtime};
+use super::{Cx, Frame, Runtime};
 use crate::ir::Accumulator;
 
 type TreeId = (u64, u32, u32);
@@ -208,7 +208,7 @@ impl Runtime {
     ) -> Result<Sequence> {
         let item = Item::Node(node.clone());
         for rule in declared.rules.iter().filter(|r| r.end == leave) {
-            if !self.matches(&rule.pattern, &item, &[])? {
+            if !self.matches(&rule.pattern, &item, &Frame::of(&mut []))? {
                 continue;
             }
             let cx = Cx { focus: Some(Focus::on(item)), dynamic: Rc::clone(&self.blank) };
@@ -216,7 +216,7 @@ impl Runtime {
             if let Some(place) = frame.get_mut(rule.slot) {
                 *place = value;
             }
-            let value = self.content(&rule.content, &cx, &mut frame)?;
+            let value = self.content(&rule.content, &cx, &mut Frame::of(&mut frame))?;
             return match &declared.ty {
                 Some(ty) => self.convert(value, ty, "XPTY0004"),
                 None => Ok(value),

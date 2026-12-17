@@ -75,6 +75,11 @@ impl Tapes {
         self.resumed
     }
 
+    /// Whether the source can be read again from any place.
+    pub fn can_resume(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.can_resume())
+    }
+
     pub fn next_event(&mut self) -> Result<Option<NodeEvent>> {
         while let Some(tape) = self.tapes.last_mut() {
             if let Some(event) = tape.events.get_mut(tape.next) {

@@ -235,6 +235,10 @@ impl NodeSource for Validating {
         let source = self.source.checkpoint()?;
         Some(Box::new(ValidatingLater { source, setup: Arc::clone(&self.setup), state: self.state.clone() }))
     }
+
+    fn can_resume(&self) -> bool {
+        self.source.can_resume()
+    }
 }
 
 /// The same from a place in the document.

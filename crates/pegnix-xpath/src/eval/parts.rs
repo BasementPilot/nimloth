@@ -2,8 +2,12 @@
 //! a sequence one by one, and those of the maps and arrays that constructors
 //! make part by part, so that they are never in memory as a whole.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use pegnix_xdm::{AtomicValue, Error, Item, Result};
 
+use super::joint::{Branch, Joining, weight};
 use super::{Evaluator, Focus};
 use crate::compile::ir::{Ir, IrKind};
 
@@ -72,6 +76,60 @@ impl Receiver<'_> {
     }
 }
 
+/// The value of an entry of a map that waits for those before it.
+struct Waiting {
+    key: Option<AtomicValue>,
+    items: Vec<Item>,
+    /// How much more can wait, if the content can be read again.
+    left: Option<usize>,
+    gave_up: Rc<Cell<bool>>,
+}
+
+impl PartSink for Waiting {
+    fn takes_parts(&self) -> bool {
+        false
+    }
+
+    fn item(&mut self, item: Item) -> Result<()> {
+        if let Some(left) = &mut self.left {
+            match left.checked_sub(weight(&item)) {
+                Some(less) => *left = less,
+                None => {
+                    self.gave_up.set(true);
+                    self.items = Vec::new();
+                    return Err(Error::dynamic_limit("the value of an entry is too large to wait"));
+                }
+            }
+        }
+        self.items.push(item);
+        Ok(())
+    }
+
+    fn start_map(&mut self) -> Result<()> {
+        Err(no_parts())
+    }
+
+    fn key(&mut self, _: &AtomicValue) -> Result<bool> {
+        Err(no_parts())
+    }
+
+    fn start_array(&mut self, _: bool) -> Result<()> {
+        Err(no_parts())
+    }
+
+    fn member(&mut self) -> Result<()> {
+        Err(no_parts())
+    }
+
+    fn end(&mut self) -> Result<()> {
+        Err(no_parts())
+    }
+}
+
+fn no_parts() -> Error {
+    Error::unsupported("a value that waits does not come in parts")
+}
+
 impl<'a> Evaluator<'a> {
     /// Evaluates an expression and passes on its value in parts.
     pub(crate) fn pass_on(&mut self, ir: &Ir, focus: Option<&Focus>, to: &mut Receiver<'_>) -> Result<()> {
@@ -116,19 +174,66 @@ impl<'a> Evaluator<'a> {
     #[inline(never)]
     fn pass_map(&mut self, entries: &[(Ir, Ir)], focus: Option<&Focus>, to: &mut Receiver<'_>) -> Result<()> {
         to.pass(|s| s.start_map())?;
-        // The entries may need the same content of a streamed document.
-        let mut branches = self.env.documents.branches(entries.len())?;
-        for (k, v) in entries {
-            branches.next(&mut self.watch())?;
-            let key = self.eval(k, focus)?;
-            let key = self.single_key(&key)?;
-            if !to.pass(|s| s.key(&key))? {
-                return Err(super::function::duplicate_key(&key).with_span(k.span));
+        match entries {
+            [first, others @ ..] if !others.is_empty() && self.may_read() => {
+                self.pass_joined(first, others, focus, to)?;
             }
-            self.pass_on(v, focus, to)?;
-            to.pass(|s| s.end())?;
+            _ => entries.iter().try_for_each(|entry| self.pass_entry(entry, focus, to))?,
         }
         to.pass(|s| s.end())
+    }
+
+    fn pass_entry(&mut self, (k, v): &(Ir, Ir), focus: Option<&Focus>, to: &mut Receiver<'_>) -> Result<()> {
+        let key = self.entry_key(k, focus)?;
+        start_entry(&key, k, to)?;
+        self.pass_on(v, focus, to)?;
+        to.pass(|s| s.end())
+    }
+
+    /// The entries of a map that may all need the same content of a streamed
+    /// document. The first is passed on at once, and the others afterwards.
+    #[inline(never)]
+    fn pass_joined(
+        &mut self,
+        first: &(Ir, Ir),
+        others: &[(Ir, Ir)],
+        focus: Option<&Focus>,
+        to: &mut Receiver<'_>,
+    ) -> Result<()> {
+        let (watch, guard, documents) = (self.watch(), self.guard, self.env.documents);
+        let is_tight = move || guard.is_tight();
+        let together = documents.together(&watch, &is_tight)?;
+        let left = together.can_resume().then(|| documents.waiting_size());
+        let waiting = |_| Waiting { key: None, items: Vec::new(), left, gave_up: Rc::default() };
+        let mut waiting: Vec<Waiting> = others.iter().map(waiting).collect();
+        let this = &*self;
+        let mut branches = Vec::with_capacity(others.len() + 1);
+        let at_once = |mut join: Joining<'_>| this.for_branch(join.lend()).pass_entry(first, focus, to);
+        branches.push(Branch::new(at_once, None));
+        for ((k, v), waiting) in others.iter().zip(&mut waiting) {
+            let gave_up = left.map(|_| Rc::clone(&waiting.gave_up));
+            let work = move |mut join: Joining<'_>| {
+                let mut evaluator = this.for_branch(join.lend());
+                waiting.key = Some(evaluator.entry_key(k, focus)?);
+                evaluator.pass_on(v, focus, &mut Receiver { sink: &mut *waiting, error: None })
+            };
+            branches.push(Branch::new(work, gave_up));
+        }
+        together.run(&mut branches)?;
+        drop(branches);
+        let mut again = waiting.iter().filter(|w| w.gave_up.get()).count();
+        for (entry, waiting) in others.iter().zip(waiting) {
+            if waiting.gave_up.get() {
+                again -= 1;
+                together.again(again == 0)?;
+                self.pass_entry(entry, focus, to)?;
+            } else if let Some(key) = &waiting.key {
+                start_entry(key, &entry.0, to)?;
+                waiting.items.into_iter().try_for_each(|item| to.pass(|s| s.item(item)))?;
+                to.pass(|s| s.end())?;
+            }
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -144,6 +249,13 @@ impl<'a> Evaluator<'a> {
             }
         }
         to.pass(|s| s.end())
+    }
+}
+
+fn start_entry(key: &AtomicValue, place: &Ir, to: &mut Receiver<'_>) -> Result<()> {
+    match to.pass(|s| s.key(key))? {
+        true => Ok(()),
+        false => Err(super::function::duplicate_key(key).with_span(place.span)),
     }
 }
 

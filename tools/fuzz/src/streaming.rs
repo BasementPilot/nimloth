@@ -187,7 +187,7 @@ fn instruction(rng: &mut Rng, depth: usize) -> String {
         };
     }
     let inner = body(rng, depth - 1);
-    match rng.below(24) {
+    match rng.below(28) {
         21 => format!(
             "<xsl:fork><xsl:sequence>{inner}</xsl:sequence><xsl:sequence select='1'/><xsl:sequence>{}</xsl:sequence></xsl:fork>",
             body(rng, depth - 1)
@@ -201,6 +201,27 @@ fn instruction(rng: &mut Rng, depth: usize) -> String {
             "<xsl:fork><xsl:for-each-group select=\"{p}\" group-by='name()'><g k='{{current-grouping-key()}}'>\
              <xsl:copy-of select='current-group()'/></g></xsl:for-each-group><xsl:sequence>{inner}</xsl:sequence></xsl:fork>"
         ),
+        // Branches that want the same nodes, in different ways.
+        24 | 25 => {
+            let branches: String = (0..2 + rng.below(4))
+                .map(|_| {
+                    let content = body(rng, depth - 1);
+                    let content = match rng.below(6) {
+                        0 | 1 => format!("<xsl:for-each select=\"{p}\">{content}</xsl:for-each>"),
+                        2 => format!("<xsl:apply-templates select=\"{p}\" mode='s'/>"),
+                        3 => "<xsl:apply-templates mode='s'/>".to_owned(),
+                        4 => format!("<xsl:copy-of select=\"{p}\"/>"),
+                        _ => content,
+                    };
+                    format!("<xsl:sequence>{content}</xsl:sequence>")
+                })
+                .collect();
+            format!("<xsl:fork>{branches}</xsl:fork>")
+        }
+        26 => format!(
+            "<xsl:copy-of select=\"map {{ 'a': {p}/@n/string(), 'b': copy-of({p}), 'c': {e}, 'd': count({p}) }}?*\"/>"
+        ),
+        27 => format!("<xsl:message>m</xsl:message>{inner}"),
         0..=3 => format!("<xsl:for-each select=\"{p}\">{inner}</xsl:for-each>"),
         4 => format!("<e n='{{position()}}'>{inner}</e>"),
         5 | 6 => "<xsl:apply-templates mode='s'/>".to_owned(),
@@ -399,8 +420,8 @@ impl Write for File {
     }
 }
 
-/// The result, and how many documents were streamed.
-type Outcome = Result<(Vec<u8>, usize), pegnix::Error>;
+/// The result, how many documents were streamed, and how many messages there were.
+type Outcome = Result<(Vec<u8>, usize, usize), pegnix::Error>;
 
 /// With `usize::MAX` as the size, the result is not written but serialized as a whole.
 fn transform(
@@ -426,17 +447,17 @@ fn transform(
             .remembered_part_size(remembered);
     }
     let outcome = transformation.run();
-    let streamed = outcome.streamed_documents();
+    let (streamed, messages) = (outcome.streamed_documents(), outcome.messages().len());
     let results = outcome.into_result()?;
     if size == usize::MAX {
-        return Ok((results.principal().to_bytes()?, streamed));
+        return Ok((results.principal().to_bytes()?, streamed, messages));
     }
     let bytes = files.lock().ok().and_then(|files| files.get(&None).cloned());
-    Ok((bytes.unwrap_or_default(), streamed))
+    Ok((bytes.unwrap_or_default(), streamed, messages))
 }
 
 /// Whether the stylesheet is streamable, so that there was something to compare.
-fn check(sheet: &str, document: &str, size: usize, remembered: usize) -> Result<bool, String> {
+fn check(sheet: &str, document: &str, size: usize, remembered: usize, once: bool) -> Result<bool, String> {
     let module = Document::parse(sheet).map_err(|e| e.to_string())?;
     let Ok(compiled) = Stylesheet::builder().check_streamability(true).compile(&module.root()) else {
         return Ok(false);
@@ -447,7 +468,10 @@ fn check(sheet: &str, document: &str, size: usize, remembered: usize) -> Result<
     kept.add_document(URI, parsed.as_xdm().clone());
     let mut read = Resources::new();
     let bytes = document.as_bytes().to_vec();
-    read.add_reader(URI, move || Ok(Box::new(Cursor::new(bytes.clone()))));
+    match once {
+        true => read.add_reader_once(URI, Cursor::new(bytes)),
+        false => read.add_reader(URI, move || Ok(Box::new(Cursor::new(bytes.clone())))),
+    }
     let validated = sheet.contains("xsl:source-document");
     let expected = transform(&compiled, validated, kept, usize::MAX, usize::MAX);
     let found = transform(&compiled, validated, read, size, remembered);
@@ -456,11 +480,13 @@ fn check(sheet: &str, document: &str, size: usize, remembered: usize) -> Result<
         return Ok(false);
     }
     let render = |outcome: &Outcome| match outcome {
-        Ok((bytes, _)) => String::from_utf8_lossy(bytes).into_owned(),
+        Ok((bytes, _, messages)) => format!("{} ({messages} messages)", String::from_utf8_lossy(bytes)),
         Err(e) => e.to_string(),
     };
     let same = match (&expected, &found) {
-        (Ok((expected, _)), Ok((found, streamed))) => *streamed == 1 && expected == found,
+        (Ok((expected, _, first)), Ok((found, streamed, second))) => {
+            *streamed == 1 && expected == found && first == second
+        }
         // Which of several errors is found first may differ, but nothing must
         // be called unsupported only because it is streamed.
         (Err(expected), Err(found)) => {
@@ -469,7 +495,7 @@ fn check(sheet: &str, document: &str, size: usize, remembered: usize) -> Result<
         }
         // What nobody reads is not validated either, and a predicate with typed
         // values that do not compare is not evaluated for it (XPath §2.3.4).
-        (Err(expected), Ok((_, 1))) => {
+        (Err(expected), Ok((_, 1, _))) => {
             let code = expected.code().local_name();
             validated && (code.starts_with("XTTE15") || code == "XPTY0004")
         }
@@ -497,10 +523,11 @@ pub fn run(iterations: usize, seed: u64) -> usize {
         element(&mut rng, 4, &mut document);
         let size = 1 + rng.below(4);
         let remembered = pick_size(&mut rng);
+        let once = rng.below(4) == 0;
         if let Ok(mut current) = CURRENT.lock() {
             *current = Some((std::time::Instant::now(), format!("{sheet}\n{document}")));
         }
-        let message = match catch_unwind(AssertUnwindSafe(|| check(&sheet, &document, size, remembered))) {
+        let message = match catch_unwind(AssertUnwindSafe(|| check(&sheet, &document, size, remembered, once))) {
             Ok(Ok(is_streamable)) => {
                 compared += usize::from(is_streamable);
                 continue;
@@ -509,7 +536,9 @@ pub fn run(iterations: usize, seed: u64) -> usize {
             Err(_) => "PANIC".to_owned(),
         };
         problems += 1;
-        println!("STREAMING {message}\n{sheet}\n{document}\nparts of {size}, {remembered} bytes remembered");
+        println!(
+            "STREAMING {message}\n{sheet}\n{document}\nparts of {size}, {remembered} bytes remembered, readable once: {once}"
+        );
         if problems >= 20 {
             break;
         }

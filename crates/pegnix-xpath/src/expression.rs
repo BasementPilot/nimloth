@@ -14,6 +14,7 @@ use pegnix_xdm::{CancellationToken, Error, Item, Node, PegnixCode, QName, Result
 use crate::ast::Expr;
 use crate::compile::Scope;
 use crate::compile::{self, ir::Ir};
+use crate::eval::joint::Joining;
 use crate::eval::parts::{PartSink, Receiver};
 use crate::eval::reading::PathReader;
 use crate::eval::{Documents, Environment, Evaluator, Focus, Host, StaticPart};
@@ -267,6 +268,9 @@ fn finish(
     })
 }
 
+/// The values of external variables, by index.
+type Variables<'v> = dyn Fn(usize) -> Result<Sequence> + 'v;
+
 /// What [`CompiledExpression::evaluate_until_call`] yields.
 #[derive(Debug)]
 pub enum Evaluated {
@@ -353,7 +357,25 @@ impl CompiledExpression {
         initial: Option<&Item>,
         variables: &dyn Fn(usize) -> Result<Sequence>,
     ) -> Result<Sequence> {
-        match self.evaluate_until_call(program, host, focus, initial, variables, false)? {
+        self.evaluate_joined(program, host, focus, initial, variables, Joining::alone())
+    }
+
+    /// The same for something that shares the content of a streamed document with
+    /// others.
+    ///
+    /// # Errors
+    ///
+    /// Type errors and dynamic errors.
+    pub fn evaluate_joined(
+        &self,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        focus: Option<&Focus>,
+        initial: Option<&Item>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+        join: Joining<'_>,
+    ) -> Result<Sequence> {
+        match self.evaluate_in(program, host, focus, initial, variables, (false, join))? {
             Evaluated::Value(value) => Ok(value),
             Evaluated::Call(..) => Err(Error::new("XPST0003", "internal error: a call was not expected")),
         }
@@ -376,8 +398,21 @@ impl CompiledExpression {
         variables: &dyn Fn(usize) -> Result<Sequence>,
         leave_call: bool,
     ) -> Result<Evaluated> {
+        self.evaluate_in(program, host, focus, initial, variables, (leave_call, Joining::alone()))
+    }
+
+    fn evaluate_in(
+        &self,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        focus: Option<&Focus>,
+        initial: Option<&Item>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+        (leave_call, mut join): (bool, Joining<'_>),
+    ) -> Result<Evaluated> {
         let env = program.environment(host, variables);
         let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.join = join.lend();
         evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
         let result = match leave_call {
@@ -391,7 +426,9 @@ impl CompiledExpression {
     /// the items one by one to `visit`, until that returns true. Where the
     /// expression goes through a streamed document, nothing else of it is in
     /// memory then, and `visit` gets `true` with the item: nobody knows how many
-    /// there will be. Returns whether `visit` ended it.
+    /// there will be. `join` is the content that the expression shares with others,
+    /// and `visit` gets the same for that of the item. Returns whether `visit` ended
+    /// it.
     ///
     /// # Errors
     ///
@@ -402,22 +439,24 @@ impl CompiledExpression {
         host: &Rc<dyn Host>,
         focus: Option<&Focus>,
         initial: Option<&Item>,
-        variables: &dyn Fn(usize) -> Result<Sequence>,
-        visit: &mut dyn FnMut(Item, bool) -> Result<bool>,
+        (variables, mut join): (&Variables<'_>, Joining<'_>),
+        visit: &mut dyn FnMut(Item, bool, Joining<'_>) -> Result<bool>,
     ) -> Result<bool> {
         let env = program.environment(host, variables);
         let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.join = join.lend();
         evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
         // Errors of `visit` are not those of this expression.
         let mut outer = None;
-        let result = evaluator.visit_items(&self.ir, focus, &mut |ev, item| match visit(item, ev.passing) {
-            Ok(stop) => Ok(stop),
-            Err(e) => {
-                outer = Some(e);
-                Ok(true)
-            }
-        });
+        let result =
+            evaluator.visit_joined(&self.ir, focus, &mut |ev, item, join| match visit(item, ev.passing, join) {
+                Ok(stop) => Ok(stop),
+                Err(e) => {
+                    outer = Some(e);
+                    Ok(true)
+                }
+            });
         match outer {
             Some(e) => Err(e),
             None => result.map_err(|e| self.locate(e)),
@@ -435,11 +474,12 @@ impl CompiledExpression {
         host: &Rc<dyn Host>,
         focus: Option<&Focus>,
         initial: Option<&Item>,
-        variables: &dyn Fn(usize) -> Result<Sequence>,
+        (variables, mut join): (&Variables<'_>, Joining<'_>),
         sink: &mut dyn PartSink,
     ) -> Result<()> {
         let env = program.environment(host, variables);
         let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        evaluator.join = join.lend();
         evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
         let mut receiver = Receiver { sink, error: None };

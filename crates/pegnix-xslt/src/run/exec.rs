@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use pegnix_xdm::chars::{is_ncname, trim_xml_whitespace};
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Origin, QName, Result, Sequence, XdmMap, namespaces};
-use pegnix_xpath::{Host, PartSink};
+use pegnix_xpath::{Host, Joining, PartSink};
 
 use super::tree::{CopyMode, Out, XSLT, check_copy, copy_alone};
 use super::{Cx, Frame, MessageRecord, Passed, Runtime, is_fatal};
@@ -226,9 +226,12 @@ impl Runtime {
         match instruction {
             Instr::CallTemplate(i) => {
                 let index = self.program.template_symbols.get(i.0).copied().unwrap_or(usize::MAX);
-                self.call_template(index, passed, &cx, out)
+                frame.lend(|join| self.call_template(index, passed, &cx, join, out))
             }
-            _ => self.next_rule(passed, matches!(instruction, Instr::ApplyImports(_)), &cx, out),
+            _ => {
+                let imports = matches!(instruction, Instr::ApplyImports(_));
+                frame.lend(|join| self.next_rule(passed, imports, &cx, join, out))
+            }
         }
     }
 
@@ -257,8 +260,8 @@ impl Runtime {
 
     /// An error in the test of an assertion makes it fail (§23.2).
     #[inline(never)]
-    fn holds(self: &Rc<Self>, test: &Xp, cx: &Cx, frame: &Frame) -> Result<bool> {
-        match self.test(test, cx, frame) {
+    fn holds(self: &Rc<Self>, test: &Xp, cx: &Cx, frame: &mut Frame) -> Result<bool> {
+        match self.test(test, cx, &frame.joined(Joining::alone())) {
             Err(e) if is_fatal(&e) => Err(e),
             other => Ok(other.unwrap_or(false)),
         }
@@ -329,14 +332,10 @@ impl Runtime {
         let host: Rc<dyn Host> = Rc::clone(self) as Rc<dyn Host>;
         let previous = self.current.replace(Rc::clone(&cx.dynamic));
         let package = self.package.replace(package);
-        let result = expression.pass_on_hosted(
-            &self.xpath,
-            &host,
-            cx.focus.as_ref(),
-            cx.item(),
-            &|index| self.variable(variables, index, frame),
-            flow,
-        );
+        let result = frame.lend(|join| {
+            let variable = |index| self.variable(variables, index, frame);
+            expression.pass_on_hosted(&self.xpath, &host, cx.focus.as_ref(), cx.item(), (&variable, join), flow)
+        });
         self.current.replace(previous);
         self.package.set(package);
         // Errors of a document that is read count more.
@@ -387,24 +386,6 @@ impl Runtime {
         self.simple_content(&i.content, separator.as_deref(), cx, frame)
     }
 
-    /// Instructions that may all need the same content of a streamed document.
-    #[inline(never)]
-    fn fork(self: &Rc<Self>, body: &[Instr], cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        let count = body.iter().filter(|i| !matches!(i, Instr::At(_))).count();
-        if count < 2 || !self.may_read() {
-            return self.exec(body, cx, frame, out).map(|_| ());
-        }
-        let mut branches = self.xpath.documents.branches(count)?;
-        // The place of an instruction is before it.
-        for branch in body.split_inclusive(|i| !matches!(i, Instr::At(_))) {
-            if branch.iter().any(|i| !matches!(i, Instr::At(_))) {
-                branches.next(&mut |node, left| self.watched(node, left))?;
-            }
-            self.exec(branch, cx, frame, out)?;
-        }
-        Ok(())
-    }
-
     /// Constructs an element: in the tree that is being written, or on its
     /// own if it is an item or has to be validated.
     pub(super) fn construct(
@@ -447,6 +428,10 @@ impl Runtime {
         let validates = keeps_types && !matches!(validate.how, Validation::Preserve);
         let mut own = Out::element(base);
         if let Out::Tree(tree) = &mut own {
+            if let Out::Held(held) = out {
+                let (sink, size) = held.meter();
+                tree.write_to(sink, size);
+            }
             tree.start(name, inherit, keeps_types)?;
         }
         content(&mut own)?;
@@ -567,8 +552,8 @@ impl Runtime {
             users.push(*symbol);
             for (used, body) in &set.parts {
                 self.sets_within(used, users, cx, out)?;
-                let mut frame = vec![Sequence::empty(); set.slots];
-                self.exec(body, cx, &mut frame, out)?;
+                let mut slots = vec![Sequence::empty(); set.slots];
+                self.exec(body, cx, &mut Frame::of(&mut slots), out)?;
             }
             users.pop();
         }
@@ -774,10 +759,10 @@ impl Runtime {
 
     fn copy_item(self: &Rc<Self>, i: &CopyOf, item: &Item, out: &mut Out) -> Result<()> {
         let Item::Node(node) = item else { return out.item(item, self.budget()) };
-        let before = if let Out::Items(items) = out { items.len() } else { 0 };
+        let before = out.items_so_far().map_or(0, <[Item]>::len);
         self.copy_node(node, i.namespaces, true, &i.validate, i.base.as_deref(), out)?;
         if i.accumulators {
-            if let Out::Items(items) = out {
+            if let Some(items) = out.items_so_far() {
                 for copy in items.iter().skip(before).filter_map(Item::as_node) {
                     self.keep_accumulators(&[(node.clone(), copy.clone())]);
                 }
@@ -923,6 +908,9 @@ impl Runtime {
 
     #[inline(never)]
     fn message(self: &Rc<Self>, i: &Message, default: &str, assertion: bool, cx: &Cx, frame: &mut Frame) -> Result<()> {
+        self.bind_branch();
+        // Errors do not end what reads for others.
+        let frame = &mut frame.joined(Joining::alone());
         let cx = cx.temporary();
         let mut own = Out::document(i.base.as_deref());
         for content in &i.content {
@@ -978,6 +966,8 @@ impl Runtime {
         frame: &mut Frame,
         out: &mut Out,
     ) -> Result<Flow> {
+        // Errors do not end what reads for others.
+        let frame = &mut frame.joined(Joining::alone());
         let results = self.results.borrow().len();
         let mut own = Out::items();
         self.attempts.set(self.attempts.get() + 1);

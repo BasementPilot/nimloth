@@ -246,6 +246,11 @@ impl Document {
         self.data.nodes.len()
     }
 
+    /// The number of stored nodes, and one more for every 64 bytes of text.
+    pub fn weight(&self) -> usize {
+        self.data.nodes.len() + self.data.values.iter().map(|v| v.len()).sum::<usize>() / 64
+    }
+
     /// Whether two handles refer to the same tree.
     pub fn ptr_eq(&self, other: &Document) -> bool {
         // Two parts of a streamed document are the same tree without and with its content.

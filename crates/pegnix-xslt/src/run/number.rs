@@ -24,10 +24,10 @@ pub(crate) struct Counted(HashMap<CountedKey, Rc<HashMap<u32, usize>>>);
 type CountedKey = (usize, (u64, u32, u32), Option<(u8, String)>);
 
 /// What is counted.
-struct Counting<'a> {
+struct Counting<'a, 'f> {
     number: &'a Number,
     selected: &'a Node,
-    frame: &'a Frame,
+    frame: &'a Frame<'f>,
 }
 
 /// What a format string consists of (§12.4).
@@ -146,14 +146,14 @@ impl Runtime {
         }
     }
 
-    fn counts(self: &Rc<Self>, c: &Counting<'_>, node: &Node) -> Result<bool> {
+    fn counts(self: &Rc<Self>, c: &Counting<'_, '_>, node: &Node) -> Result<bool> {
         match &c.number.count {
             Some(pattern) => self.matches(pattern, &Item::Node(node.clone()), c.frame),
             None => Ok(node.kind() == c.selected.kind() && node.name() == c.selected.name()),
         }
     }
 
-    fn starts(self: &Rc<Self>, c: &Counting<'_>, node: &Node) -> Result<bool> {
+    fn starts(self: &Rc<Self>, c: &Counting<'_, '_>, node: &Node) -> Result<bool> {
         match &c.number.from {
             _ if node.parent().is_none() => Ok(true),
             Some(pattern) => self.matches(pattern, &Item::Node(node.clone()), c.frame),
@@ -162,7 +162,7 @@ impl Runtime {
     }
 
     /// The place marker of the selected node (§12.3).
-    fn count(self: &Rc<Self>, c: &Counting<'_>) -> Result<Vec<usize>> {
+    fn count(self: &Rc<Self>, c: &Counting<'_, '_>) -> Result<Vec<usize>> {
         if c.number.level == Level::Any {
             return self.count_any(c);
         }
@@ -183,7 +183,7 @@ impl Runtime {
         found.iter().map(|node| self.position(c, node)).collect()
     }
 
-    fn cache_key(c: &Counting<'_>, place: &Node) -> Option<CountedKey> {
+    fn cache_key(c: &Counting<'_, '_>, place: &Node) -> Option<CountedKey> {
         if [&c.number.count, &c.number.from].into_iter().flatten().any(uses_locals) {
             return None;
         }
@@ -195,7 +195,7 @@ impl Runtime {
     }
 
     /// The number of a node among its siblings.
-    fn position(self: &Rc<Self>, c: &Counting<'_>, node: &Node) -> Result<usize> {
+    fn position(self: &Rc<Self>, c: &Counting<'_, '_>, node: &Node) -> Result<usize> {
         let parent = match node.parent() {
             Some(parent) if !matches!(node.kind(), NodeKind::Attribute | NodeKind::Namespace) => parent,
             _ => return Ok(1),
@@ -226,7 +226,7 @@ impl Runtime {
     }
 
     /// `level="any"`
-    fn count_any(self: &Rc<Self>, c: &Counting<'_>) -> Result<Vec<usize>> {
+    fn count_any(self: &Rc<Self>, c: &Counting<'_, '_>) -> Result<Vec<usize>> {
         let selected = c.selected.identity().1;
         // Attributes come after the element they belong to.
         let is_part = matches!(c.selected.kind(), NodeKind::Attribute | NodeKind::Namespace);

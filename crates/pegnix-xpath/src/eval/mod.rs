@@ -9,6 +9,7 @@ mod compare;
 mod construct;
 pub(crate) mod function;
 mod index;
+pub(crate) mod joint;
 mod ops;
 pub(crate) mod parts;
 pub(crate) mod path;
@@ -208,6 +209,16 @@ pub trait Host: 'static {
     fn end_call(&self, state: Rc<dyn std::any::Any>) {
         let _ = state;
     }
+    /// The state that belongs to the expression that is being evaluated, for
+    /// [`Host::change_situation`].
+    fn situation(&self) -> Box<dyn std::any::Any> {
+        Box::new(())
+    }
+    /// Goes on with another expression, which had this state, and leaves that of
+    /// the present one there.
+    fn change_situation(&self, situation: &mut dyn std::any::Any) {
+        let _ = situation;
+    }
 }
 
 pub(crate) struct Evaluator<'a> {
@@ -225,6 +236,8 @@ pub(crate) struct Evaluator<'a> {
     /// Set while items are visited that come from a document that is being
     /// read, so that their number is not known.
     pub(crate) passing: bool,
+    /// What is shared with other branches that need the same content.
+    pub(crate) join: joint::Joining<'a>,
     pub(crate) guard: pegnix_xdm::stack::StackGuard,
 }
 
@@ -260,7 +273,24 @@ impl<'a> Evaluator<'a> {
             depth: 0,
             nested_contexts: false,
             passing: false,
+            join: joint::Joining::alone(),
             guard,
+        }
+    }
+
+    /// An evaluator for a part of the expression that may read at the same time as
+    /// others.
+    fn for_branch<'b>(&'b self, join: joint::Joining<'b>) -> Evaluator<'b> {
+        Evaluator {
+            env: self.env,
+            stat: Arc::clone(&self.stat),
+            initial: self.initial.clone(),
+            locals: self.locals.clone(),
+            depth: self.depth,
+            nested_contexts: self.nested_contexts,
+            passing: self.passing,
+            join,
+            guard: self.guard,
         }
     }
 

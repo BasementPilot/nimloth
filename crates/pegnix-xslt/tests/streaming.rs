@@ -95,6 +95,14 @@ fn branches(declarations: &str, source: &str, expected: &str) {
         assert_eq!(outcome.streamed_documents(), 1);
         assert_eq!(principal(outcome).unwrap_or_else(|e| e.to_string()), expected, "{size} bytes\n{declarations}");
     }
+    // Results that are written do not wait for long.
+    for size in [0, 200, 5000] {
+        let files = Files::default();
+        let run = transformation(&sheet, readers(&[("in.xml", source)])).remembered_part_size(size);
+        let result = run.write_results(files.open()).result_part_size(1).run().into_result();
+        let found = result.map_or_else(|e| e.to_string(), |_| files.text(""));
+        assert_eq!(found, expected, "written, {size} bytes\n{declarations}");
+    }
     // Where it cannot be read again.
     let mut resources = Resources::new();
     resources.add_reader_once(&format!("{BASE}in.xml"), Cursor::new(source.as_bytes().to_vec()));
@@ -266,6 +274,24 @@ fn several_branches() {
         "5<t>Two</t>",
     );
     run("<xsl:for-each select='s/b'>{map { 1: string(p), 2: string(t) }?*}.</xsl:for-each>", "3 One.4 Two.5 Three!.");
+    // One that only keeps the node, after others read it.
+    run(
+        "<xsl:for-each select='s/b'><xsl:fork><xsl:sequence><xsl:copy-of select='node()/outermost(.//i)'/></xsl:sequence>\
+         <xsl:sequence>{node()}</xsl:sequence><xsl:sequence>{let $v := copy-of(t) return ($v, $v)/name()}</xsl:sequence></xsl:fork></xsl:for-each>",
+        "One 3t tTwo 4t t<i>!</i>Three! 5t t",
+    );
+    // What only looks at the node leaves its content for what follows.
+    run(
+        "<xsl:for-each select='s/b'><xsl:fork><xsl:sequence><a n='{self::b/@y}{@c/../name()}'/>{t}</xsl:sequence><xsl:sequence select='1'/>\
+         <xsl:sequence>{p}</xsl:sequence></xsl:fork></xsl:for-each>",
+        "<a n=\"1b\"/>One13<a n=\"1\"/>Two14<a n=\"2b\"/>Three!15",
+    );
+    // A node that one branch copies, in which it finds others, and another one reads.
+    run(
+        "<xsl:fork><xsl:sequence select='copy-of(descendant-or-self::*/*)/name()'/><xsl:sequence><xsl:for-each select='s'>{count(*)}</xsl:for-each></xsl:sequence>\
+         <xsl:sequence><xsl:for-each select='s/b'>{t}</xsl:for-each></xsl:sequence></xsl:fork>",
+        "b t p b t p b t i p3OneTwoThree!",
+    );
     // The content comes after the branches as well.
     branches(
         "<xsl:mode streamable='yes' on-no-match='shallow-copy'/><xsl:template match='b'><xsl:fork><xsl:sequence><x>{t}</x></xsl:sequence>\
@@ -322,7 +348,7 @@ fn branches_of_large_documents() {
         (
             "<xsl:fork><xsl:sequence select='count(l/e)'/><xsl:sequence select='sum(l/e/@n)'/><xsl:sequence select='5'/></xsl:fork>",
             "60000 60000 5",
-            2,
+            1,
         ),
         ("{map { 'a': 1, 'b': count(l/e), 'c': 2 }?b}", "60000", 1),
     ] {
@@ -334,10 +360,187 @@ fn branches_of_large_documents() {
         let all = item.len() * count;
         assert!(read >= passes * all && read < passes * all + all / 2, "{read} of {all}");
     }
-    // Work counts each time.
+    // So the work hardly depends on what can be remembered.
     let sheet = compile(&format!("{MODE}<xsl:template match='/'>{{map {{ 1: count(l/e), 2: count(l/e), 3: count(l/e), 4: count(l/e) }}(1)}}</xsl:template>")).unwrap();
     let steps = |size| transformation(&sheet, endless(item, Some(5000)).0).remembered_part_size(size).run().steps();
-    assert!(steps(0) > steps(usize::MAX) / 2 * 3, "{} {}", steps(0), steps(usize::MAX));
+    assert!(steps(0) < steps(usize::MAX) / 10 * 11, "{} {}", steps(0), steps(usize::MAX));
+}
+
+/// Where a result goes that is only counted.
+struct Counted(Arc<AtomicUsize>);
+
+impl Write for Counted {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.fetch_add(bytes.len(), Ordering::Relaxed);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn large_results_of_branches() {
+    // How often the document is read: results that are too large to wait are made later.
+    let (count, item) = (20_000, "<e n='1'>some text of it</e>");
+    let copy = "<xsl:for-each select='l/e'><xsl:copy-of select='.'/></xsl:for-each>";
+    let rules = "<xsl:apply-templates select='l'/>";
+    let message = "<xsl:message>once</xsl:message>";
+    for (first, second, third, passes) in [
+        (copy, "{count(l/e)}", "{sum(l/e/@n)}", 1),
+        (copy, copy, "{sum(l/e/@n)}", 2),
+        (copy, copy, rules, 3),
+        ("{count(l/e)}", "<x><xsl:copy-of select='l/e'/></x>", "1", 2),
+        // What must not happen twice: the results stay in memory.
+        (copy, &*format!("{message}{copy}"), rules, 2),
+        (copy, rules, &*format!("{copy}{message}"), 3),
+    ] {
+        let sheet = compile(&format!(
+            "<xsl:mode streamable='yes' on-no-match='shallow-copy'/><xsl:template match='/'><r><xsl:fork><xsl:sequence>{first}</xsl:sequence>\
+             <xsl:sequence>{second}</xsl:sequence><xsl:sequence>{third}</xsl:sequence></xsl:fork></r></xsl:template>"
+        ))
+        .unwrap();
+        let (resources, total) = endless(item, Some(count));
+        let written = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::clone(&written);
+        let open =
+            move |_: Option<&str>| -> std::io::Result<Box<dyn Write>> { Ok(Box::new(Counted(Arc::clone(&sink)))) };
+        let outcome = transformation(&sheet, resources).remembered_part_size(64_000).write_results(open).run();
+        let messages = outcome.messages().len();
+        outcome.into_result().unwrap();
+        let expected = principal(transformation(&sheet, endless(item, Some(count)).0).run()).unwrap().len();
+        assert_eq!(written.load(Ordering::Relaxed), expected, "{second} {third}");
+        assert!(messages <= 2 && (messages > 0) == (second.contains("once") || third.contains("once")));
+        let (read, all) = (total.load(Ordering::Relaxed), item.len() * count);
+        assert!(read >= passes * all && read < passes * all + all / 2, "{read} of {all}: {second} {third}");
+    }
+}
+
+#[test]
+fn messages_of_branches() {
+    // A message that comes before the result is too large is not repeated, whatever
+    // branch was reading then.
+    let sheet = compile(
+        "<xsl:mode streamable='yes' on-no-match='shallow-copy'/><xsl:template match='e[@n = \"2\"]'><xsl:message>{@n}</xsl:message></xsl:template>\
+         <xsl:template match='/'><r><xsl:fork><xsl:sequence select='count(l/e)'/><xsl:sequence><xsl:apply-templates select='l'/></xsl:sequence>\
+         <xsl:sequence><xsl:for-each select='l/e'><y>{.}</y></xsl:for-each></xsl:sequence></xsl:fork></r></xsl:template>",
+    )
+    .unwrap();
+    let source = format!("<l><e n='2'/>{}</l>", "<e n='1'>text</e>".repeat(500));
+    for size in [0, 64 * 20, usize::MAX] {
+        let files = Files::default();
+        let run = transformation(&sheet, readers(&[("in.xml", &source)])).remembered_part_size(size);
+        let outcome = run.write_results(files.open()).run();
+        assert_eq!(outcome.messages().len(), 1, "{size}");
+        outcome.into_result().unwrap();
+        assert_eq!(files.text("").matches("text").count(), 1000, "{size}");
+    }
+}
+
+#[test]
+fn results_per_branch() {
+    // Documents are written while others are, in one pass.
+    let sheet = compile(&format!(
+        "{MODE}<xsl:template match='/'><xsl:fork><xsl:sequence><xsl:result-document href='a'><a><xsl:copy-of select='s/b[@y = 1]/t'/></a></xsl:result-document></xsl:sequence>\
+         <xsl:sequence><xsl:result-document href='b'><b><xsl:for-each select='s/b'><xsl:copy-of select='p'/></xsl:for-each></b></xsl:result-document></xsl:sequence>\
+         <xsl:sequence><xsl:for-each select='s/b'><g k='{{@y}}'>{{t}}</g></xsl:for-each></xsl:sequence></xsl:fork></xsl:template>"
+    ))
+    .unwrap();
+    for size in [0, 500, usize::MAX] {
+        let files = Files::default();
+        let mut resources = Resources::new();
+        resources.add_reader_once(&format!("{BASE}in.xml"), Cursor::new(BOOKS.as_bytes().to_vec()));
+        let run = transformation(&sheet, Arc::new(resources)).remembered_part_size(size).output_uri(BASE);
+        run.write_results(files.open()).result_part_size(1).run().into_result().unwrap();
+        assert_eq!(files.text("a"), "<a><t>One</t><t>Two</t></a>");
+        assert_eq!(files.text("b"), "<b><p>3</p><p>4</p><p>5</p></b>");
+        assert_eq!(files.text(""), "<g k=\"1\">One</g><g k=\"1\">Two</g><g k=\"2\">Three!</g>");
+    }
+}
+
+#[test]
+fn errors_in_branches() {
+    for (first, second, code) in [
+        ("{s/b/error(xs:QName('f:a'))}", "{count(s/b)}", "a"),
+        ("{count(s/b)}", "{s/b/error(xs:QName('f:a'))}", "a"),
+        (
+            "{count(s/b)}",
+            "<xsl:for-each select='s/b'><xsl:sequence select=\"error(xs:QName('f:b'))\"/></xsl:for-each>",
+            "b",
+        ),
+        (
+            "<xsl:for-each select='s/b'><xsl:for-each select='t'>{xs:integer(.)}</xsl:for-each></xsl:for-each>",
+            "{s/b/p}",
+            "FORG0001",
+        ),
+        (
+            "{s/b/t}",
+            "<xsl:for-each select='s/b'><xsl:for-each select='t'>{xs:integer(.)}</xsl:for-each></xsl:for-each>",
+            "FORG0001",
+        ),
+        ("{s/b/t}", "{s/b/t/xs:integer(.)}", "FORG0001"),
+    ] {
+        let sheet = compile(&format!(
+            "{MODE}<xsl:template match='/'><r><xsl:fork><xsl:sequence>{first}</xsl:sequence><xsl:sequence>{second}</xsl:sequence><xsl:sequence>{{count(//p)}}</xsl:sequence></xsl:fork></r></xsl:template>"
+        ))
+        .unwrap();
+        for size in [0, usize::MAX] {
+            let files = Files::default();
+            let run = || transformation(&sheet, readers(&[("in.xml", BOOKS)])).remembered_part_size(size);
+            for outcome in [run().run(), run().write_results(files.open()).run()] {
+                assert_eq!(outcome.into_result().unwrap_err().code().local_name(), code, "{first} {second}");
+            }
+        }
+    }
+    // One that is caught does not end the others.
+    branches(
+        &format!(
+            "{MODE}<xsl:template match='/'><xsl:fork><xsl:sequence select='sum(s/b/p)'/><xsl:sequence><xsl:try><xsl:value-of select='s/b/t/xs:integer(.)'/>\
+         <xsl:catch>-</xsl:catch></xsl:try></xsl:sequence><xsl:sequence select='count(s/b)'/></xsl:fork></xsl:template>"
+        ),
+        BOOKS,
+        "12-3",
+    );
+    // Limits hold for all of them together.
+    let sheet = compile(&format!(
+        "{MODE}<xsl:template match='/'><xsl:fork><xsl:sequence select='count(l/e)'/><xsl:sequence><xsl:copy-of select='l/e'/></xsl:sequence></xsl:fork></xsl:template>"
+    ))
+    .unwrap();
+    let limits = EvaluationLimits { max_steps: 500_000, ..EvaluationLimits::default() };
+    let run = transformation(&sheet, endless("<e>text</e>", None).0).remembered_part_size(0).limits(limits);
+    let error = run.write_results(Files::default().open()).run().into_result().err().unwrap();
+    assert_eq!(error.category(), ErrorCategory::Limit, "{error}");
+}
+
+#[test]
+fn many_branches() {
+    // More than can wait at the same time, or than the stack is large enough for.
+    let sequence: String = (0..200).map(|i| format!("<xsl:sequence select='count(s/b) + {i}'/>")).collect();
+    let expected = (0..200).map(|i| (i + 3).to_string()).collect::<Vec<_>>().join(" ");
+    branches(
+        &format!("{MODE}<xsl:template match='/'><xsl:fork>{sequence}</xsl:fork></xsl:template>"),
+        BOOKS,
+        &expected,
+    );
+    let rules: String = (0..100).map(|_| "<xsl:sequence><xsl:apply-templates select='s'/></xsl:sequence>").collect();
+    branches(
+        &format!(
+            "<xsl:mode streamable='yes' on-no-match='shallow-skip'/><xsl:template match='p'>{{.}}</xsl:template><xsl:template match='/'><xsl:fork>{rules}</xsl:fork></xsl:template>"
+        ),
+        BOOKS,
+        &"345".repeat(100),
+    );
+    // Within each other.
+    let mut content = "<xsl:value-of select='.'/>".to_owned();
+    for step in ["t", "b", "s"] {
+        let each = format!("<xsl:sequence><xsl:for-each select='{step}'>{content}</xsl:for-each></xsl:sequence>");
+        content = format!("<xsl:fork>{each}<xsl:sequence>,</xsl:sequence>{each}</xsl:fork>");
+    }
+    let b = |t: &str| format!("{t},{t}");
+    let s = [b("One"), b("Two"), b("Three!")].concat();
+    let s = format!("{s},{s}");
+    branches(&format!("{MODE}<xsl:template match='/'>{content}</xsl:template>"), BOOKS, &format!("{s},{s}"));
 }
 
 #[test]

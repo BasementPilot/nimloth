@@ -117,7 +117,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] W3C XSLT 3.0 test suite (`tools/xslt-runner`), all failures explained; fuzzer
 - [x] Check of streamability on request (ADR 0030)
 - [x] Streaming: documents and results larger than the memory (ADR 0031)
-- [x] Streaming of `xsl:fork` and maps without their content in memory
+- [x] Streaming of `xsl:fork` and maps without their content in memory, in one pass for all branches
 - [x] Validation of documents while they are streamed; the streaming feature
 - [x] Results of any size for all output methods, with indentation
 

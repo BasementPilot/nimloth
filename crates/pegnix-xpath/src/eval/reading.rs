@@ -7,17 +7,18 @@
 //! evaluation looks at a node more often than that, such as in predicates, it
 //! does not [read](Documents::without_reading), and the content is kept.
 
-use std::cell::{Cell, RefCell};
+use std::any::Any;
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use pegnix_functions::FunctionDefinition;
-use pegnix_xdm::node::{Again, StreamHandle};
-use pegnix_xdm::node::{Axis, Children};
+use pegnix_xdm::node::{Axis, Children, StreamHandle};
 use pegnix_xdm::types::ItemType;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
 
+use super::joint::{Interest, Joining, Listener};
 use super::path::{document_order, matches, selected_position};
 use super::{Documents, Evaluator, Focus};
 use crate::ast::NodeTest;
@@ -30,12 +31,16 @@ const MAX_PATHS: usize = 64;
 /// How many values are aggregated at once.
 const CHUNK: usize = 4096;
 
+/// See [`Documents::set_waiting_size`].
+const WAITING: usize = 1 << 17;
+
 /// Whether expressions read streamed documents.
 #[derive(Debug, Default)]
 pub(super) struct Reading {
     /// The documents that are open.
     open: RefCell<Vec<StreamHandle>>,
     off: Cell<bool>,
+    waiting: Cell<Option<usize>>,
 }
 
 impl Documents {
@@ -61,20 +66,18 @@ impl Documents {
         !self.reading.off.get() && self.is_streaming()
     }
 
-    /// Prepares for several branches that may all need the same content, which
-    /// are evaluated one after the other.
-    ///
-    /// # Errors
-    ///
-    /// Those of the documents.
-    pub fn branches(&self, count: usize) -> Result<Branches> {
-        let mut marks = Vec::new();
-        if count > 1 && self.may_read() {
-            for stream in self.reading.open.borrow().iter() {
-                marks.extend(stream.mark()?);
-            }
-        }
-        Ok(Branches { marks, left: count, started: false })
+    pub(super) fn open_streams(&self) -> Ref<'_, Vec<StreamHandle>> {
+        self.reading.open.borrow()
+    }
+
+    /// How much of the results of branches can wait in memory until those of others
+    /// are complete, as a number of nodes.
+    pub fn set_waiting_size(&self, nodes: usize) {
+        self.reading.waiting.set(Some(nodes));
+    }
+
+    pub(super) fn waiting_size(&self) -> usize {
+        self.reading.waiting.get().unwrap_or(WAITING)
     }
 
     /// Evaluates something that is not the only one to use the nodes that it
@@ -84,31 +87,6 @@ impl Documents {
         let result = work();
         self.reading.off.set(before);
         result
-    }
-}
-
-/// Several branches with the same content of streamed documents.
-#[derive(Debug)]
-pub struct Branches {
-    marks: Vec<Again>,
-    /// How many branches are to come.
-    left: usize,
-    started: bool,
-}
-
-impl Branches {
-    /// The next branch starts. `watch` is for nodes that the one before did not
-    /// get to (see [`Again::next_branch`]).
-    ///
-    /// # Errors
-    ///
-    /// Those of the documents, and of `watch`.
-    pub fn next(&mut self, watch: &mut dyn FnMut(&Node, bool) -> Result<()>) -> Result<()> {
-        self.left = self.left.saturating_sub(1);
-        if !std::mem::replace(&mut self.started, true) {
-            return Ok(());
-        }
-        self.marks.iter().try_for_each(|mark| mark.next_branch(self.left == 0, watch))
     }
 }
 
@@ -315,6 +293,96 @@ impl<'i> PathReader<'i> {
 /// Receives nodes, and returns whether that is enough.
 type Stop<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, &Node) -> Result<bool>;
 
+/// The same with what is shared with others who want the content of the node.
+type StopJoined<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, &Node, Joining<'_>) -> Result<bool>;
+
+/// The nodes that an expression selects, for content that is read for others
+/// as well.
+struct PathListener<'l, 'a, 'i> {
+    evaluator: &'l mut Evaluator<'a>,
+    plan: &'l Plan<'i>,
+    stop: StopJoined<'l, 'a>,
+    /// The steps for the children of the open nodes.
+    levels: Vec<Vec<Active>>,
+    /// What the last node was.
+    arrival: Arrival,
+    /// Whether the node was seen where the paths start.
+    started: bool,
+    /// Whether `stop` ended it.
+    ended: bool,
+    /// The state of the program, which others change in the meantime.
+    situation: Option<Box<dyn Any>>,
+    /// Whether there are predicates.
+    evaluates: bool,
+    /// What is already known about the first node.
+    ready: Option<Interest>,
+}
+
+impl PathListener<'_, '_, '_> {
+    /// Goes to the state of the program that the expression belongs to, or back.
+    fn change_situation(&mut self) {
+        if let Some((host, own)) = self.evaluator.env.host.zip(self.situation.as_mut()) {
+            host.change_situation(&mut **own);
+        }
+    }
+
+    fn look_at(&mut self, node: &Node) -> Result<Arrival> {
+        if !std::mem::replace(&mut self.started, true) {
+            let mut arrival = Arrival::default();
+            for path in 0..self.plan.paths.len() {
+                self.evaluator.arrive(self.plan, node, path, 0, &mut arrival)?;
+            }
+            return Ok(arrival);
+        }
+        let Some(active) = self.levels.last_mut() else { return Ok(Arrival::default()) };
+        self.evaluator.spend(1 + active.len())?;
+        self.evaluator.arrival(self.plan, node, active)
+    }
+}
+
+impl Listener for PathListener<'_, '_, '_> {
+    fn arrive(&mut self, node: &Node) -> Result<Interest> {
+        if let Some(interest) = self.ready.take() {
+            return Ok(interest);
+        }
+        if self.evaluates {
+            self.change_situation();
+        }
+        let arrival = self.look_at(node);
+        if self.evaluates {
+            self.change_situation();
+        }
+        self.arrival = arrival?;
+        let takes = self.plan.select.selects(self.arrival.reached);
+        let has_content = matches!(node.kind(), NodeKind::Element | NodeKind::Document);
+        let inside = has_content && !self.arrival.active.is_empty() && !(takes && self.plan.outermost);
+        Ok(Interest { takes, inside, attributes: !self.arrival.attributes.is_empty() })
+    }
+
+    fn take(&mut self, node: &Node, mut join: Joining<'_>) -> Result<bool> {
+        let arrival = std::mem::take(&mut self.arrival);
+        self.change_situation();
+        let stop = &mut self.stop;
+        let done = self.evaluator.emit(self.plan, node, &arrival, &mut |ev, taken| stop(ev, taken, join.lend()));
+        self.change_situation();
+        self.arrival = arrival;
+        self.ended |= done?;
+        Ok(self.ended)
+    }
+
+    fn enter(&mut self) {
+        self.levels.push(std::mem::take(&mut self.arrival.active));
+    }
+
+    fn leave(&mut self) {
+        self.levels.pop();
+    }
+
+    fn is_idle(&self) -> bool {
+        self.levels.last().is_none_or(Vec::is_empty)
+    }
+}
+
 impl<'a> Evaluator<'a> {
     /// Whether expressions read streamed documents now.
     pub(super) fn may_read(&self) -> bool {
@@ -398,12 +466,54 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Calls what the language wants to know about every node.
-    pub(super) fn watch(&self) -> impl FnMut(&Node, bool) -> Result<()> + use<'a> {
+    pub(super) fn watch(&self) -> impl Fn(&Node, bool) -> Result<()> + use<'a> {
         let host = self.env.host;
         move |node, left| host.map_or(Ok(()), |h| Rc::clone(h).watch(node, left))
     }
 
     fn read_from(&mut self, plan: &Plan<'_>, origin: &Node, stop: Stop<'_, 'a>) -> Result<bool> {
+        if self.join.joins(origin) {
+            return self.read_joined(plan, origin, &mut |ev, node, _| stop(ev, node));
+        }
+        self.read_alone(plan, origin, stop)
+    }
+
+    /// Reads for others as well, if they wait for the same content.
+    #[inline(never)]
+    fn read_joined(&mut self, plan: &Plan<'_>, origin: &Node, stop: StopJoined<'_, 'a>) -> Result<bool> {
+        let mut join = std::mem::take(&mut self.join);
+        let situation = self.env.host.map(|host| host.situation());
+        let evaluates = plan.paths.iter().flat_map(|p| &p.steps).any(|s| !s.predicates.is_empty());
+        let mut listener = PathListener {
+            evaluates,
+            evaluator: self,
+            plan,
+            stop,
+            levels: Vec::new(),
+            arrival: Arrival::default(),
+            started: false,
+            ended: false,
+            situation,
+            ready: None,
+        };
+        let interest = listener.arrive(origin)?;
+        if !interest.inside {
+            // The content is still there for what comes next.
+            if interest.takes || interest.attributes {
+                listener.take(origin, join.lend())?;
+            }
+            let ended = listener.ended;
+            self.join = join;
+            return Ok(ended);
+        }
+        listener.ready = Some(interest);
+        if let Some(join) = join.at(origin) {
+            join.read(&mut listener, origin)?;
+        }
+        Ok(listener.ended)
+    }
+
+    fn read_alone(&mut self, plan: &Plan<'_>, origin: &Node, stop: Stop<'_, 'a>) -> Result<bool> {
         let mut open = Vec::new();
         if self.read_first(plan, origin, &mut open, stop)? {
             return Ok(true);
@@ -677,6 +787,41 @@ impl<'a> Evaluator<'a> {
         let result = self.visit_passing(ir, focus, stop);
         self.passing = outer;
         result
+    }
+
+    /// Visits the items of an expression like [`visit_items`](Self::visit_items). Each
+    /// comes with what is shared with others who want the content of the same node.
+    pub(crate) fn visit_joined(
+        &mut self,
+        ir: &Ir,
+        focus: Option<&Focus>,
+        stop: &mut dyn FnMut(&mut Self, Item, Joining<'_>) -> Result<bool>,
+    ) -> Result<bool> {
+        let plan = match &ir.kind {
+            IrKind::Step { .. }
+            | IrKind::Path { .. }
+            | IrKind::Set(..)
+            | IrKind::Call { .. }
+            | IrKind::Filter { .. } => self.plan(ir, focus).map_err(|e| e.with_span(ir.span))?,
+            _ => None,
+        };
+        let Some((plan, origin)) = plan.filter(|(_, origin)| self.join.joins(origin)) else {
+            // What is shared is still there if the expression does not read.
+            return self.visit_items(ir, focus, &mut |ev, item| {
+                let mut join = std::mem::take(&mut ev.join);
+                let result = stop(ev, item, join.lend());
+                ev.join = join;
+                result
+            });
+        };
+        self.enter(ir)?;
+        let outer = std::mem::replace(&mut self.passing, true);
+        let result = self.env.budget.spend(1).and_then(|()| {
+            self.read_joined(&plan, &origin, &mut |ev, node, join| stop(ev, Item::Node(node.clone()), join))
+        });
+        self.passing = outer;
+        self.depth -= 1;
+        result.map_err(|e| e.with_span(ir.span))
     }
 
     fn visit_passing(

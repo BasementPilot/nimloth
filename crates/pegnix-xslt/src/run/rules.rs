@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use pegnix_xdm::node::Axis;
 use pegnix_xdm::{Error, Item, Node, NodeKind, Result, Sequence};
-use pegnix_xpath::Focus;
+use pegnix_xpath::{Focus, Joining};
 
 use super::tree::Out;
 use super::{CurrentRule, Cx, Frame, Passed, Runtime};
@@ -65,10 +65,12 @@ impl Runtime {
         let passed = self.passed(&i.params, cx, frame)?;
         let inner = cx.for_call(i.streamable);
         let Some(select) = &i.select else {
-            return self.apply_to_children(context_node(cx)?, mode, &passed, &inner, out);
+            let node = context_node(cx)?;
+            return frame.lend(|join| self.apply_to_children(node, mode, &passed, &inner, join, out));
         };
-        self.each(select, self.program.uses_size, cx, frame, &mut |item, position, size, _| {
-            self.apply_to(Focus { item, position, size }, mode, &passed, &inner, out).map(|()| false)
+        self.each(select, self.program.uses_size, cx, frame, &mut |item, position, size, frame| {
+            let focus = Focus { item, position, size };
+            frame.lend(|join| self.apply_to(focus, mode, &passed, &inner, join, out)).map(|()| false)
         })?;
         Ok(())
     }
@@ -97,18 +99,26 @@ impl Runtime {
             self.check_typed(item, mode)?;
             let rule = self.find_rule(item, mode, Range::All)?;
             let cx = cx.focused(item.clone(), index + 1, size);
-            self.run_rule(rule, mode, passed.clone(), &cx, out)?;
+            self.run_rule(rule, mode, passed.clone(), &cx, Joining::alone(), out)?;
         }
         Ok(())
     }
 
     /// Applies templates to one item.
     #[inline(never)]
-    fn apply_to(self: &Rc<Self>, focus: Focus, mode: usize, passed: &Passed, cx: &Cx, out: &mut Out) -> Result<()> {
+    fn apply_to(
+        self: &Rc<Self>,
+        focus: Focus,
+        mode: usize,
+        passed: &Passed,
+        cx: &Cx,
+        join: Joining<'_>,
+        out: &mut Out,
+    ) -> Result<()> {
         self.check_typed(&focus.item, mode)?;
         let rule = self.find_rule(&focus.item, mode, Range::All)?;
         let cx = Cx { focus: Some(focus), dynamic: Rc::clone(&cx.dynamic) };
-        self.run_rule(rule, mode, passed.clone(), &cx, out)
+        self.run_rule(rule, mode, passed.clone(), &cx, join, out)
     }
 
     /// Applies templates to the children of a node.
@@ -119,17 +129,25 @@ impl Runtime {
         mode: usize,
         passed: &Passed,
         cx: &Cx,
+        join: Joining<'_>,
         out: &mut Out,
     ) -> Result<()> {
         self.check_stack()?;
-        self.each_child(node, &mut |item, position, size| {
-            self.apply_to(Focus { item, position, size }, mode, passed, cx, out)
+        self.each_child(node, join, &mut |item, position, size, join| {
+            self.apply_to(Focus { item, position, size }, mode, passed, cx, join, out)
         })
     }
 
     /// `xsl:next-match` and `xsl:apply-imports`
     #[inline(never)]
-    pub(super) fn next_rule(self: &Rc<Self>, passed: Passed, imports: bool, cx: &Cx, out: &mut Out) -> Result<()> {
+    pub(super) fn next_rule(
+        self: &Rc<Self>,
+        passed: Passed,
+        imports: bool,
+        cx: &Cx,
+        join: Joining<'_>,
+        out: &mut Out,
+    ) -> Result<()> {
         let name = if imports { "xsl:apply-imports" } else { "xsl:next-match" };
         let Some(rule) = cx.dynamic.rule else {
             return Err(Error::new("XTDE0560", format!("{name} is evaluated outside of a template rule")));
@@ -139,7 +157,7 @@ impl Runtime {
         };
         let range = if imports { Range::Imported(rule.index) } else { Range::After(rule.index) };
         let found = self.find_rule(&item, rule.mode, range)?;
-        self.run_rule(found, rule.mode, passed, cx, out)
+        self.run_rule(found, rule.mode, passed, cx, join, out)
     }
 
     /// `typed` of `xsl:mode` (§6.6.3)
@@ -212,7 +230,7 @@ impl Runtime {
                 if rule.precedence != found.precedence || rule.priority != found.priority {
                     break;
                 }
-                if rule.template == found.template || !self.matches(&rule.pattern, item, &[])? {
+                if rule.template == found.template || !self.matches(&rule.pattern, item, &Frame::of(&mut []))? {
                     continue;
                 }
                 let name = mode.name.as_ref().map(|n| n.lexical()).unwrap_or_else(|| "#unnamed".to_owned());
@@ -223,7 +241,7 @@ impl Runtime {
                 self.warn(message);
                 break;
             }
-            if self.matches(&rule.pattern, item, &[])? {
+            if self.matches(&rule.pattern, item, &Frame::of(&mut []))? {
                 best = Some(index);
                 if !mode.fail_on_multiple && !mode.warn_multiple {
                     break;
@@ -241,6 +259,7 @@ impl Runtime {
         mode: usize,
         passed: Passed,
         cx: &Cx,
+        join: Joining<'_>,
         out: &mut Out,
     ) -> Result<()> {
         let program = Arc::clone(&self.program);
@@ -252,14 +271,22 @@ impl Runtime {
             d.tunnel = Rc::clone(&passed.tunnel);
         });
         match rule.and_then(|r| current.rules.get(r)) {
-            Some(rule) => self.call_template(rule.template, passed, &cx, out),
-            None => self.built_in(current, mode, passed, &cx, out),
+            Some(rule) => self.call_template(rule.template, passed, &cx, join, out),
+            None => self.built_in(current, mode, passed, &cx, join, out),
         }
     }
 
     /// The built-in rules (§6.7).
     #[inline(never)]
-    fn built_in(self: &Rc<Self>, declared: &Mode, mode: usize, passed: Passed, cx: &Cx, out: &mut Out) -> Result<()> {
+    fn built_in(
+        self: &Rc<Self>,
+        declared: &Mode,
+        mode: usize,
+        passed: Passed,
+        cx: &Cx,
+        join: Joining<'_>,
+        out: &mut Out,
+    ) -> Result<()> {
         let Some(item) = cx.item().cloned() else { return Ok(()) };
         if declared.warn_no_match {
             self.warn(format!("no rule matches {}", item.describe()));
@@ -271,10 +298,10 @@ impl Runtime {
             }
             (NoMatch::DeepCopy, Item::Node(node)) => self.copy_node(node, true, true, &PRESERVE, None, out),
             (NoMatch::DeepCopy, _) => out.item(&item, self.budget()),
-            (NoMatch::ShallowCopy, Item::Node(node)) => self.shallow_copy(node, mode, &passed, cx, out),
+            (NoMatch::ShallowCopy, Item::Node(node)) => self.shallow_copy(node, mode, &passed, cx, join, out),
             (NoMatch::ShallowCopy, _) => out.item(&item, self.budget()),
             (NoMatch::DeepSkip, Item::Node(node)) if node.kind() == NodeKind::Document => {
-                self.apply_to_children(node, mode, &passed, cx, out)
+                self.apply_to_children(node, mode, &passed, cx, join, out)
             }
             (NoMatch::DeepSkip, _) => Ok(()),
             (how, Item::Node(node)) => match node.kind() {
@@ -283,7 +310,7 @@ impl Runtime {
                         let attributes: Sequence = node.axis(Axis::Attribute).map(Item::Node).collect();
                         self.apply(&attributes, mode, &passed, cx, out)?;
                     }
-                    self.apply_to_children(node, mode, &passed, cx, out)
+                    self.apply_to_children(node, mode, &passed, cx, join, out)
                 }
                 NodeKind::Text | NodeKind::Attribute if how == NoMatch::TextOnlyCopy => {
                     out.text(&node.string_value(), None)
@@ -302,11 +329,19 @@ impl Runtime {
     }
 
     #[inline(never)]
-    fn shallow_copy(self: &Rc<Self>, node: &Node, mode: usize, passed: &Passed, cx: &Cx, out: &mut Out) -> Result<()> {
-        let content = |out: &mut Out| -> Result<()> {
+    fn shallow_copy(
+        self: &Rc<Self>,
+        node: &Node,
+        mode: usize,
+        passed: &Passed,
+        cx: &Cx,
+        mut join: Joining<'_>,
+        out: &mut Out,
+    ) -> Result<()> {
+        let mut content = |out: &mut Out| -> Result<()> {
             let attributes: Sequence = node.axis(Axis::Attribute).map(Item::Node).collect();
             self.apply(&attributes, mode, passed, cx, out)?;
-            self.apply_to_children(node, mode, passed, cx, out)
+            self.apply_to_children(node, mode, passed, cx, join.lend(), out)
         };
         match node.kind() {
             NodeKind::Element => {

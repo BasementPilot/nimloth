@@ -24,8 +24,9 @@ pub mod lexer;
 pub mod parser;
 pub mod static_context;
 
+pub use eval::joint::{Branch, Joining, Together, weight};
 pub use eval::parts::PartSink;
-pub use eval::reading::{Branches, PathReader};
+pub use eval::reading::PathReader;
 pub use eval::{Documents, Focus, Host};
 pub use expression::{
     CompiledExpression, DynamicContext, Evaluated, PreparedContext, ProgramContext, TraceHandler, Traces, compile,

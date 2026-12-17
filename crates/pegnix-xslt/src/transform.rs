@@ -607,8 +607,10 @@ impl<'s> Transformation<'s> {
     }
 
     /// How much of a streamed document is in memory, in bytes, where several branches of
-    /// `xsl:fork` or entries of a map need the same content; 8 MiB by default. If there is more, it is
-    /// read again for each of them from where it comes from. That is not possible for
+    /// `xsl:fork` or entries of a map need the same content and cannot share one pass through it; 8 MiB
+    /// by default. If there is more, it is read again from where it comes from. A 64th of it is the
+    /// number of nodes that the result of a branch can have in memory until it is its turn; if it has
+    /// more, the branch is executed again later. Neither is possible for
     /// [`Resources::add_reader_once`](pegnix_functions::Resources::add_reader_once).
     #[must_use]
     pub fn remembered_part_size(mut self, bytes: usize) -> Self {
@@ -855,7 +857,7 @@ impl<'s> Transformation<'s> {
                     let message = format!("there is no value for the parameter ${}", param.name.lexical());
                     return Err(Error::new("XTDE0700", message));
                 }
-                rt.call_template(index, passed, &cx, out)
+                rt.call_template(index, passed, &cx, pegnix_xpath::Joining::alone(), out)
             }
             Start::Function(name, arguments) => {
                 let found = package.functions.get(&(name.clone(), arguments.len())).filter(|(_, v)| v.is_visible());

@@ -4,6 +4,7 @@
 pub(crate) mod accumulate;
 mod evaluate;
 pub(crate) mod exec;
+pub(crate) mod fork;
 mod group;
 pub(crate) mod keys;
 mod merge;
@@ -17,6 +18,7 @@ pub(crate) mod validate;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,7 +26,7 @@ use pegnix_functions::{FunctionContext, Transformer, convert_argument};
 use pegnix_xdm::stack::MAX_TAIL_CALLS;
 use pegnix_xdm::types::SequenceType;
 use pegnix_xdm::{AtomicValue, Error, ErrorCategory, Item, Node, QName, Result, Sequence, WorkBudget};
-use pegnix_xpath::{Focus, Host, ProgramContext};
+use pegnix_xpath::{Focus, Host, Joining, ProgramContext};
 
 use crate::home::HomeCell;
 use crate::ir::*;
@@ -129,8 +131,57 @@ impl Cx {
     }
 }
 
-/// The variables of a component being executed.
-pub(crate) type Frame = [Sequence];
+/// The variables of a component being executed, and the content of a streamed
+/// document that it shares with other branches.
+pub(crate) struct Frame<'f> {
+    slots: &'f mut [Sequence],
+    join: Cell<Joining<'f>>,
+}
+
+impl<'f> Frame<'f> {
+    pub fn new(slots: &'f mut [Sequence], join: Joining<'f>) -> Self {
+        Self { slots, join: Cell::new(join) }
+    }
+
+    /// For something that shares nothing.
+    pub fn of(slots: &'f mut [Sequence]) -> Self {
+        Self::new(slots, Joining::alone())
+    }
+
+    /// The same variables, with other content that is shared.
+    pub fn joined<'s>(&'s mut self, join: Joining<'s>) -> Frame<'s> {
+        Frame::new(self.slots, join)
+    }
+
+    /// Does something that may read what is shared.
+    pub fn lend<T>(&self, work: impl FnOnce(Joining<'_>) -> T) -> T {
+        let mut join = self.join.take();
+        let result = work(join.lend());
+        self.join.set(join);
+        result
+    }
+}
+
+impl Deref for Frame<'_> {
+    type Target = [Sequence];
+
+    fn deref(&self) -> &[Sequence] {
+        self.slots
+    }
+}
+
+impl DerefMut for Frame<'_> {
+    fn deref_mut(&mut self) -> &mut [Sequence] {
+        self.slots
+    }
+}
+
+/// What belongs to an expression that is being evaluated.
+struct Situation {
+    dynamic: Rc<Dynamic>,
+    package: usize,
+    branch: Option<Rc<fork::Meter>>,
+}
 
 /// Parameters of a call.
 #[derive(Clone, Default)]
@@ -203,6 +254,8 @@ pub(crate) struct Runtime {
     pub destination: Option<Destination>,
     /// See `Transformation::remembered_part_size`.
     pub remembered: usize,
+    /// The branch of `xsl:fork` that is being executed, if its result waits.
+    branch: RefCell<Option<Rc<fork::Meter>>>,
     /// How many `xsl:try` are being executed.
     pub attempts: Cell<usize>,
     /// How many there were.
@@ -232,6 +285,22 @@ impl Host for Runtime {
     fn end_call(&self, state: Rc<dyn Any>) {
         if let Ok(state) = state.downcast() {
             self.current.replace(state);
+        }
+    }
+
+    fn situation(&self) -> Box<dyn Any> {
+        Box::new(Situation {
+            dynamic: self.current.borrow().clone(),
+            package: self.package.get(),
+            branch: self.branch.borrow().clone(),
+        })
+    }
+
+    fn change_situation(&self, situation: &mut dyn Any) {
+        if let Some(situation) = situation.downcast_mut::<Situation>() {
+            std::mem::swap(&mut *self.current.borrow_mut(), &mut situation.dynamic);
+            situation.package = self.package.replace(situation.package);
+            std::mem::swap(&mut *self.branch.borrow_mut(), &mut situation.branch);
         }
     }
 
@@ -272,6 +341,7 @@ pub(crate) struct Setup {
 impl Runtime {
     pub fn new(setup: Setup) -> Rc<Self> {
         let globals = vec![GlobalState::New; setup.program.globals.len()];
+        setup.xpath.documents.set_waiting_size(fork::waiting_size(setup.remembered));
         Rc::new(Self {
             program: setup.program,
             main: setup.main,
@@ -304,6 +374,7 @@ impl Runtime {
             streamed: Cell::default(),
             destination: setup.destination,
             remembered: setup.remembered,
+            branch: RefCell::default(),
             attempts: Cell::default(),
             home: HomeCell::new(),
         })
@@ -354,8 +425,9 @@ impl Runtime {
         let host: Rc<dyn Host> = Rc::clone(self) as Rc<dyn Host>;
         let previous = self.current.replace(Rc::clone(&cx.dynamic));
         let package = self.package.replace(package);
-        let result = expression.evaluate_hosted(&self.xpath, &host, cx.focus.as_ref(), initial, &|index| {
-            self.variable(variables, index, frame)
+        let result = frame.lend(|join| {
+            let variable = |index| self.variable(variables, index, frame);
+            expression.evaluate_joined(&self.xpath, &host, cx.focus.as_ref(), initial, &variable, join)
         });
         self.current.replace(previous);
         self.package.set(package);
@@ -364,7 +436,7 @@ impl Runtime {
 
     /// The value of a variable of an expression.
     #[inline(never)]
-    fn variable(self: &Rc<Self>, variables: &[VarRef], index: usize, frame: &Frame) -> Result<Sequence> {
+    fn variable(self: &Rc<Self>, variables: &[VarRef], index: usize, frame: &[Sequence]) -> Result<Sequence> {
         match variables.get(index) {
             Some(VarRef::Local(slot)) => Ok(frame.get(*slot).cloned().unwrap_or_default()),
             Some(VarRef::Global(symbol)) => self.global(*symbol),
@@ -511,7 +583,7 @@ impl Runtime {
         let item = if global.package == self.main { self.global_item.borrow().clone() } else { None };
         let cx = Cx::of_function(item.map(Focus::on));
         let mut frame = vec![Sequence::empty(); global.slots];
-        self.value(&global.value, &cx, &mut frame)
+        self.value(&global.value, &cx, &mut Frame::of(&mut frame))
     }
 
     /// Parameters without which the transformation cannot start.
@@ -580,7 +652,7 @@ impl Runtime {
         }
         let mut frame = self.arguments(function, args)?;
         let cx = Cx::of_function(None);
-        let mut value = self.body(&function.body, &cx, &mut frame)?;
+        let mut value = self.body(&function.body, &cx, &mut Frame::of(&mut frame))?;
         if let Some(ty) = &function.ty {
             value = self.convert(value, ty, "XTTE0780")?;
         }
@@ -592,22 +664,36 @@ impl Runtime {
 
     /// Executes a template (§10.1) and writes its result.
     #[inline(never)]
-    pub fn call_template(self: &Rc<Self>, index: usize, passed: Passed, cx: &Cx, out: &mut Out) -> Result<()> {
-        let mut call = self.execute_template(index, passed, cx, out)?;
+    pub fn call_template(
+        self: &Rc<Self>,
+        index: usize,
+        passed: Passed,
+        cx: &Cx,
+        mut join: Joining<'_>,
+        out: &mut Out,
+    ) -> Result<()> {
+        let mut call = self.execute_template(index, passed, cx, join.lend(), out)?;
         let mut count = 0;
         while let Flow::Call(next) = call {
             count += 1;
             if count > MAX_TAIL_CALLS {
                 return Err(Error::dynamic_limit("templates call each other without end"));
             }
-            call = self.execute_template(next.template, next.passed, &next.cx, out)?;
+            call = self.execute_template(next.template, next.passed, &next.cx, join.lend(), out)?;
         }
         Ok(())
     }
 
     /// Executes a template up to a call at its end.
     #[inline(never)]
-    fn execute_template(self: &Rc<Self>, index: usize, passed: Passed, cx: &Cx, out: &mut Out) -> Result<Flow> {
+    fn execute_template(
+        self: &Rc<Self>,
+        index: usize,
+        passed: Passed,
+        cx: &Cx,
+        mut join: Joining<'_>,
+        out: &mut Out,
+    ) -> Result<Flow> {
         self.check_stack()?;
         self.budget().spend(1)?;
         let program = Arc::clone(&self.program);
@@ -626,7 +712,8 @@ impl Runtime {
             });
         }
         self.context_item(template, &mut cx)?;
-        let mut frame = vec![Sequence::empty(); template.slots];
+        let mut slots = vec![Sequence::empty(); template.slots];
+        let mut frame = Frame::new(&mut slots, join.lend());
         self.bind(template, &passed, &cx, &mut frame)?;
         drop(passed);
         let Some(ty) = &template.ty else {
@@ -702,6 +789,7 @@ impl Runtime {
     }
 
     pub fn warn(&self, message: String) {
+        self.bind_branch();
         let mut warnings = self.warnings.borrow_mut();
         if warnings.len() < 1000 {
             warnings.push(message);

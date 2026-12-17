@@ -25,9 +25,9 @@ pub(super) type Siblings = Vec<(Node, Axis, NodeTest, Rc<Vec<Node>>)>;
 const REMEMBERED: usize = 8;
 
 /// What all parts of a pattern need.
-struct Matcher<'a> {
+struct Matcher<'a, 'f> {
     runtime: &'a Rc<Runtime>,
-    frame: &'a Frame,
+    frame: &'a Frame<'f>,
     dynamic: Rc<Dynamic>,
     /// The item that is tested, for `fn:current`.
     item: &'a Item,
@@ -51,7 +51,7 @@ impl Runtime {
     }
 }
 
-impl Matcher<'_> {
+impl Matcher<'_, '_> {
     /// Whether a predicate holds for an item at a position.
     fn holds(&self, predicate: &Predicate, item: &Item, position: usize, size: usize) -> Result<bool> {
         let cx = Cx { focus: Some(Focus { item: item.clone(), position, size }), dynamic: Rc::clone(&self.dynamic) };

@@ -252,6 +252,11 @@ impl Tree {
         self.flow = Some(Flow { sink, size: size.max(1), kept: 0, started: 0, begun: false });
     }
 
+    /// Whether there is a sink that may take the content.
+    pub fn has_sink(&self) -> bool {
+        self.flow.is_some()
+    }
+
     /// Whether a sink has the content.
     pub fn is_written(&self) -> bool {
         self.flow.as_ref().is_some_and(|f| f.begun)

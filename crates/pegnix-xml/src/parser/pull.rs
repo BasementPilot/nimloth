@@ -197,6 +197,10 @@ impl NodeSource for DocumentReader {
         self.reopen.as_ref()?;
         Some(Box::new(Checkpoint(self.with_input(Box::new(std::io::empty())))))
     }
+
+    fn can_resume(&self) -> bool {
+        self.reopen.is_some()
+    }
 }
 
 /// A reader without its input.

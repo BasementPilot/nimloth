@@ -11,7 +11,7 @@ use pegnix_functions::{Interner, ResourceReader};
 use pegnix_xdm::node::WeakDocument;
 use pegnix_xdm::{Error, Item, Node, NodeKind, NodeSource, Result, Sequence, StreamedDocument};
 use pegnix_xml::{DocumentReader, ParseOptions};
-use pegnix_xpath::{Focus, Host, PathReader};
+use pegnix_xpath::{Focus, Host, Joining, PathReader};
 
 use super::accumulate::{Shared, Values};
 use super::group::{Group, collation_of, within_group};
@@ -228,6 +228,7 @@ impl Runtime {
         let host: Rc<dyn Host> = Rc::clone(self) as Rc<dyn Host>;
         // The instructions for an item change the variables.
         let own = frame.to_vec();
+        let mut join = frame.join.take();
         let previous = self.current.replace(Rc::clone(&cx.dynamic));
         let outer = self.package.replace(package);
         let mut position = 0;
@@ -237,8 +238,8 @@ impl Runtime {
             &host,
             cx.focus.as_ref(),
             cx.item(),
-            &|index| self.variable(variables, index, &own),
-            &mut |item, passing| {
+            (&|index| self.variable(variables, index, &own), join.lend()),
+            &mut |item, passing, mut join| {
                 let is_streamed = item.as_node().is_some_and(Node::is_streamed);
                 if !(is_streamed && passing) && sized {
                     self.xpath.limits.check_sequence_length(waiting.len() + 1)?;
@@ -250,7 +251,7 @@ impl Runtime {
                 // The expression goes on later.
                 let current = self.current.replace(Rc::clone(&previous));
                 let package = self.package.replace(outer);
-                let result = visit(item, position, position, frame);
+                let result = visit(item, position, position, &mut frame.joined(join.lend()));
                 self.current.replace(current);
                 self.package.set(package);
                 result
@@ -258,6 +259,7 @@ impl Runtime {
         );
         self.current.replace(previous);
         self.package.set(outer);
+        frame.join.set(join);
         self.settle()?;
         if result? {
             return Ok(true);
@@ -270,7 +272,8 @@ impl Runtime {
     pub fn each_child(
         self: &Rc<Self>,
         node: &Node,
-        visit: &mut dyn FnMut(Item, usize, usize) -> Result<()>,
+        mut join: Joining<'_>,
+        visit: &mut dyn FnMut(Item, usize, usize, Joining<'_>) -> Result<()>,
     ) -> Result<()> {
         if !self.may_read() || !node.is_unread() {
             let children: Vec<Node> = node.children().collect();
@@ -278,16 +281,28 @@ impl Runtime {
             self.budget().spend_items(children.len())?;
             let size = children.len();
             for (index, child) in children.into_iter().enumerate() {
-                visit(Item::Node(child), index + 1, size)?;
+                visit(Item::Node(child), index + 1, size, Joining::alone())?;
             }
             return Ok(());
+        }
+        let branch = self.branch.borrow().clone();
+        let shared = join.lend().children(node, &mut |child, position, join| {
+            self.settle()?;
+            // Another branch may be the one that reads.
+            let reading = self.branch.replace(branch.clone());
+            let result = visit(Item::Node(child), position, position, join);
+            self.branch.replace(reading);
+            result
+        });
+        if let Some(read) = shared {
+            return read.and_then(|()| self.settle());
         }
         let mut children = node.read_children();
         let mut position = 0;
         while let Some(child) = children.next(&mut |node, left| Rc::clone(self).watch(node, left))? {
             self.settle()?;
             position += 1;
-            visit(Item::Node(child), position, position)?;
+            visit(Item::Node(child), position, position, Joining::alone())?;
         }
         self.settle()
     }
@@ -583,7 +598,7 @@ impl Runtime {
     /// The first value of an accumulator.
     pub(super) fn initial_value(self: &Rc<Self>, declared: &crate::ir::Accumulator, root: &Node) -> Result<Sequence> {
         let cx = Cx { focus: Some(Focus::on(Item::Node(root.clone()))), dynamic: Rc::clone(&self.blank) };
-        let value = self.eval(&declared.initial, &cx, &[])?;
+        let value = self.eval(&declared.initial, &cx, &Frame::of(&mut []))?;
         match &declared.ty {
             Some(ty) => self.convert(value, ty, "XPTY0004"),
             None => Ok(value),

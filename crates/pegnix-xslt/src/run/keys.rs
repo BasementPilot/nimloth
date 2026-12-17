@@ -10,7 +10,7 @@ use pegnix_xdm::node::Axis;
 use pegnix_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
 use pegnix_xpath::Focus;
 
-use super::{Cx, Runtime};
+use super::{Cx, Frame, Runtime};
 
 /// A part of the arguments of a function call.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -146,12 +146,12 @@ impl Runtime {
         let compatible = declared.definitions.iter().any(|d| d.compatible);
         for definition in &declared.definitions {
             let item = Item::Node(node.clone());
-            if !self.matches(&definition.pattern, &item, &[])? {
+            if !self.matches(&definition.pattern, &item, &Frame::of(&mut []))? {
                 continue;
             }
             let cx = Cx { focus: Some(Focus::on(item)), dynamic: Rc::clone(&self.blank) };
             let mut frame = vec![Sequence::empty(); definition.slots];
-            let value = self.content(&definition.content, &cx, &mut frame)?;
+            let value = self.content(&definition.content, &cx, &mut Frame::of(&mut frame))?;
             let mut numbers = Vec::new();
             for value in self.atomize(&value)? {
                 let value = if compatible { AtomicValue::string(value.string_value()) } else { value };

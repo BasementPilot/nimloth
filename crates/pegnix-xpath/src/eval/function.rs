@@ -8,6 +8,7 @@ use pegnix_xdm::schema::Variety;
 use pegnix_xdm::types::{ItemType, Occurrence, SequenceType};
 use pegnix_xdm::{AtomicType, AtomicValue, Error, FunctionItem, Item, QName, Result, SchemaType, Sequence};
 
+use super::joint::{Branch, Joining};
 use super::{Evaluator, Focus, StaticPart};
 use crate::ast::CastTarget;
 use crate::compile::ir::{InlineFunctionDef, Ir, IrKind, LookupKey};
@@ -528,18 +529,50 @@ impl Evaluator<'_> {
     #[inline(never)]
     fn map_constructor(&mut self, entries: &[(Ir, Ir)], focus: Option<&Focus>) -> Result<Sequence> {
         let mut map = pegnix_xdm::XdmMap::new();
-        // The entries may need the same content of a streamed document.
-        let mut branches = self.env.documents.branches(entries.len())?;
+        if entries.len() > 1 && self.may_read() {
+            for ((k, _), (key, value)) in entries.iter().zip(self.joined_entries(entries, focus)?) {
+                if !map.insert_new(key.clone(), value) {
+                    return Err(duplicate_key(&key).with_span(k.span));
+                }
+            }
+            return Ok(Sequence::one(Item::Map(map)));
+        }
         for (k, v) in entries {
-            branches.next(&mut self.watch())?;
-            let key = self.eval(k, focus)?;
-            let key = self.single_key(&key)?;
+            let key = self.entry_key(k, focus)?;
             let value = self.eval(v, focus)?;
             if !map.insert_new(key.clone(), value) {
                 return Err(duplicate_key(&key).with_span(k.span));
             }
         }
         Ok(Sequence::one(Item::Map(map)))
+    }
+
+    pub(super) fn entry_key(&mut self, key: &Ir, focus: Option<&Focus>) -> Result<AtomicValue> {
+        let key = self.eval(key, focus)?;
+        self.single_key(&key)
+    }
+
+    /// The entries of a map that may all need the same content of a streamed
+    /// document.
+    #[inline(never)]
+    fn joined_entries(&self, entries: &[(Ir, Ir)], focus: Option<&Focus>) -> Result<Vec<(AtomicValue, Sequence)>> {
+        let (watch, guard) = (self.watch(), self.guard);
+        let is_tight = move || guard.is_tight();
+        let together = self.env.documents.together(&watch, &is_tight)?;
+        let mut found: Vec<Option<(AtomicValue, Sequence)>> = vec![None; entries.len()];
+        let branch = |((k, v), place): (&'_ (Ir, Ir), &mut Option<_>), mut join: Joining<'_>| {
+            let mut evaluator = self.for_branch(join.lend());
+            let key = evaluator.entry_key(k, focus)?;
+            *place = Some((key, evaluator.eval(v, focus)?));
+            Ok(())
+        };
+        let branch = &branch;
+        let branches = entries
+            .iter()
+            .zip(&mut found)
+            .map(|(entry, place)| Branch::new(move |join: Joining<'_>| branch((entry, &mut *place), join), None));
+        together.run(&mut branches.collect::<Vec<_>>())?;
+        Ok(found.into_iter().flatten().collect())
     }
 
     #[inline(never)]

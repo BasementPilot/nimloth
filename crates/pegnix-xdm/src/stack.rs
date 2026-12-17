@@ -40,6 +40,11 @@ impl StackGuard {
         Self { base, budget: left.map_or(budget, |left| budget.min(left)) }
     }
 
+    /// Whether more than half of the budget is used.
+    pub fn is_tight(&self) -> bool {
+        self.base.abs_diff(current_position()) > self.budget / 2
+    }
+
     /// Whether the stack has grown beyond the budget since creation.
     /// Works whichever direction the stack grows.
     pub fn exhausted(&self) -> bool {

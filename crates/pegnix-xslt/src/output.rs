@@ -478,7 +478,7 @@ impl Format {
         let out = match out {
             Out::Tree(tree) => return finished(*tree),
             Out::Parts(flow) => return flow.finish(),
-            items @ Out::Items(_) => items,
+            items @ (Out::Items(_) | Out::Held(_)) => items,
         };
         let separator = match &self.params.item_separator {
             Some(separator) if builds_tree => separator,
@@ -793,6 +793,7 @@ impl Runtime {
         if cx.dynamic.temporary {
             return Err(Error::new("XTDE1480", "xsl:result-document is evaluated while a temporary tree is written"));
         }
+        self.bind_branch();
         let format = self.format_for(i, cx, frame)?;
         let href = self.optional_avt(&i.href, cx, frame)?.unwrap_or_else(|| Arc::from(""));
         let href = trim_xml_whitespace(&href);

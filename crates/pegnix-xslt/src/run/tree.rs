@@ -9,6 +9,7 @@ pub(crate) use pegnix_xdm::node::construct::{
 };
 use pegnix_xdm::{DocumentBuilder, Item, LoneNode, Node, QName, Result, SchemaType, Sequence, WorkBudget};
 
+use super::fork::Held;
 use crate::output::ItemFlow;
 
 /// Where instructions write their results.
@@ -19,6 +20,8 @@ pub(crate) enum Out {
     Tree(Box<Tree>),
     /// A result that is a sequence and is written while it is constructed.
     Parts(Box<ItemFlow>),
+    /// A sequence that waits until what comes before it is complete.
+    Held(Held),
 }
 
 impl Out {
@@ -48,6 +51,7 @@ impl Out {
             Out::Items(items) => items.is_empty(),
             Out::Tree(tree) => tree.is_empty(),
             Out::Parts(flow) => flow.is_empty(),
+            Out::Held(held) => held.items.is_empty(),
         }
     }
 
@@ -58,6 +62,25 @@ impl Out {
             Out::Items(items) => Ok(Sequence::from_vec(items)),
             Out::Tree(tree) => Ok(Sequence::one(Item::Node(tree.finish()?))),
             Out::Parts(flow) => Ok(flow.finish()?.0),
+            Out::Held(held) => Ok(Sequence::from_vec(held.items)),
+        }
+    }
+
+    /// The items, if they stay as they are.
+    pub fn items_so_far(&self) -> Option<&[Item]> {
+        match self {
+            Out::Items(items) => Some(items),
+            Out::Held(held) => Some(&held.items),
+            Out::Tree(_) | Out::Parts(_) => None,
+        }
+    }
+
+    /// Whether what is written need not stay in memory.
+    pub fn is_passed_on(&self) -> bool {
+        match self {
+            Out::Items(_) => false,
+            Out::Tree(tree) => tree.has_sink(),
+            Out::Parts(_) | Out::Held(_) => true,
         }
     }
 
@@ -69,6 +92,7 @@ impl Out {
             }
             Out::Tree(tree) => tree.item(item, budget),
             Out::Parts(flow) => flow.item(item),
+            Out::Held(held) => held.push(item.clone()),
         }
     }
 
@@ -79,6 +103,7 @@ impl Out {
             Out::Items(items) => items.push(Item::Node(node)),
             Out::Tree(_) => {}
             Out::Parts(flow) => flow.item(&Item::Node(node))?,
+            Out::Held(held) => held.push(Item::Node(node))?,
         }
         Ok(())
     }
