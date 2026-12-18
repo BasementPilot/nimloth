@@ -6,7 +6,8 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ### Added
 
-- The package for JavaScript is on npm: `npm install nimloth`.
+- The package for JavaScript is on npm: `npm install nimloth`. Its first version there is 0.1.1, with the code of
+  Nimloth 0.1.0.
 
 ## [0.1.0] - 2026-12-18
 

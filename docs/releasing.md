@@ -65,6 +65,9 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
    npm publish
    ```
 
+   npm shows the email address of the account in the public data of every version: use one that may be public. If npm
+   puts the version under "Staged Packages" of the account, it has to be approved there.
+
    A version on npm can never be used again either, also not after `npm unpublish`.
 
 ## Afterwards
