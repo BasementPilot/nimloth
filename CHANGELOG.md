@@ -4,6 +4,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Fixed (file URIs)
+
+- The URIs of documents from files have no `.` and `..` on all systems. On Linux and macOS,
+  `document-uri` gave `file:///a/../b.xml` for the path `/a/../b.xml`, which is not the URI that a reference to the same file has.
+
 ### Changed (name)
 
 - The project is called Nimloth now, and no longer Pegnix. Nothing works differently, but all names are new: the crates

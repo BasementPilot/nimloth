@@ -476,6 +476,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs a temporary directory")]
     fn files_that_change() {
         let path = std::env::temp_dir().join(format!("nimloth-again-{}.txt", std::process::id()));
         let name = path.display().to_string();

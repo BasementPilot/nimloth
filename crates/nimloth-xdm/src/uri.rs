@@ -174,6 +174,9 @@ pub fn resolve(base: &str, reference: &str) -> Option<String> {
 
 /// Converts an absolute file-system path to a `file:` URI, percent-encoding
 /// characters that are not allowed in a URI path.
+///
+/// The URI has no `.` and `..`, so that it is the same as that of a reference to the file from
+/// another document (RFC 3986 §5.2.4). Windows removes them from absolute paths, other systems do not.
 pub fn file_path_to_uri(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     let normalized = normalized.strip_prefix("//?/").unwrap_or(&normalized);
@@ -181,7 +184,14 @@ pub fn file_path_to_uri(path: &str) -> String {
     if !normalized.starts_with('/') {
         out.push('/');
     }
-    for b in normalized.bytes() {
+    // `..` cannot lead out of a drive.
+    let (drive, rest) = match normalized.as_bytes() {
+        [d, b':', b'/', ..] if d.is_ascii_alphabetic() => normalized.split_at(2),
+        _ => ("", normalized),
+    };
+    let dotted = rest.split('/').any(|segment| matches!(segment, "." | ".."));
+    let path = if dotted { remove_dot_segments(rest) } else { rest.to_owned() };
+    for b in drive.bytes().chain(path.bytes()) {
         if b.is_ascii_alphanumeric() || b"/-._~:!$&'()*+,;=@".contains(&b) {
             out.push(char::from(b));
         } else {
@@ -288,6 +298,10 @@ mod tests {
     fn files() {
         assert_eq!(file_path_to_uri("D:\\a b\\c.xml"), "file:///D:/a%20b/c.xml");
         assert_eq!(file_path_to_uri("/tmp/x.xml"), "file:///tmp/x.xml");
+        assert_eq!(file_path_to_uri("/a/tests/../b/./x..y/.z"), "file:///a/b/x..y/.z");
+        assert_eq!(file_path_to_uri("/../../x"), "file:///x");
+        assert_eq!(file_path_to_uri("/a/.."), "file:///");
+        assert_eq!(file_path_to_uri("\\\\?\\D:\\..\\a\\..\\x.xml"), "file:///D:/x.xml");
         assert!(is_absolute("file:///x"));
         assert!(!is_absolute("a/b"));
     }

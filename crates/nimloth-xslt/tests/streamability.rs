@@ -712,8 +712,9 @@ fn large_constructs() {
     limited(&rule(&format!("{{{nested}}}"))).unwrap();
     let union = format!("b{}", " | b".repeat(60));
     limited(&rule(&format!("<xsl:for-each select='{union}'>{{.}}</xsl:for-each>"))).unwrap();
-    // As deep as documents can be.
-    let deep = format!("{}{}", "<i>".repeat(4_000), "</i>".repeat(4_000));
+    // As deep as documents can be, or as the stack of programs in WebAssembly permits.
+    let depth = if cfg!(target_family = "wasm") { 400 } else { 4_000 };
+    let deep = format!("{}{}", "<i>".repeat(depth), "</i>".repeat(depth));
     limited(&rule(&deep)).unwrap();
     let few = compile_with(checked().max_steps(600), &rule(&format!("{{self::node(){steps}}}"))).map(|_| ());
     assert_eq!(few.unwrap_err().category(), ErrorCategory::Limit);

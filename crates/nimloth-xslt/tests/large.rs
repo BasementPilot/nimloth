@@ -72,6 +72,8 @@ fn positions_belong_to_one_tree() {
 
 #[test]
 fn work_grows_with_the_input() {
+    // The calls that are in each other need a large stack, which programs in WebAssembly do not have.
+    let last = if cfg!(target_family = "wasm") { 200 } else { 4_000 };
     let source = format!("<r>{}</r>", (1..=4_000).map(|i| format!("<a i='{i}'/>")).collect::<String>());
     for (rules, end) in [
         ("<xsl:template match='a[3]'>x</xsl:template><xsl:template match='a[last()]'>y</xsl:template>", "xy"),
@@ -84,19 +86,21 @@ fn work_grows_with_the_input() {
         (
             "<xsl:function name='f:t'><xsl:param name='s'/><xsl:param name='n'/>
             <xsl:sequence select='if (empty($s)) then $n else f:t(tail($s), $n + 1)'/></xsl:function>
-          <xsl:template match='/'>{f:t(//a, 0)}</xsl:template>",
-            "4000",
+          <xsl:template match='/'>{f:t(//a[@i le LAST], 0)}</xsl:template>",
+            "LAST",
         ),
         (
             "<xsl:template name='t'><xsl:param name='s'/><xsl:param name='n'/><xsl:choose>
             <xsl:when test='$s'><xsl:call-template name='t'><xsl:with-param name='s' select='$s[position() gt 1]'/>
               <xsl:with-param name='n' select='$n + 1'/></xsl:call-template></xsl:when>
             <xsl:otherwise>{$n}</xsl:otherwise></xsl:choose></xsl:template>
-          <xsl:template match='/'><xsl:call-template name='t'><xsl:with-param name='s' select='//a'/>
+          <xsl:template match='/'><xsl:call-template name='t'><xsl:with-param name='s' select='//a[@i le LAST]'/>
             <xsl:with-param name='n' select='0'/></xsl:call-template></xsl:template>",
-            "4000",
+            "LAST",
         ),
     ] {
-        assert_eq!(transform(rules, &source, 2_000_000).unwrap_or_else(|e| panic!("{rules}: {e}")), end, "{rules}");
+        let (rules, end) =
+            (rules.replace("[@i le LAST]", &format!("[@i &lt;= {last}]")), end.replace("LAST", &last.to_string()));
+        assert_eq!(transform(&rules, &source, 2_000_000).unwrap_or_else(|e| panic!("{rules}: {e}")), end, "{rules}");
     }
 }

@@ -114,11 +114,9 @@ fn codes(text: &str) -> BTreeSet<String> {
 }
 
 #[test]
+#[cfg_attr(target_family = "wasm", ignore = "needs the sources")]
 fn every_code_is_raised_and_tested() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
-    if !root.join("crates").is_dir() {
-        return; // The tests run without the sources, such as in WebAssembly.
-    }
     let mut files = Vec::new();
     rust_files(&root.join("crates"), &mut files);
     rust_files(&root.join("tests").join("integration").join("tests"), &mut files);
