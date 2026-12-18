@@ -9,7 +9,6 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["xquery", "xml", "query"]
 categories = ["parser-implementations", "text-processing"]
-publish.workspace = true
 
 [dependencies]
 nimloth-xdm.workspace = true

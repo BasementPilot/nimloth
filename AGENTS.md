@@ -171,3 +171,4 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   `nimloth_xdm::stack::on_this_stack`
 - Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`
+- Releases: `docs/releasing.md`, `.github/workflows/release.yml`; changes before 0.1.0: `docs/development-log.md`

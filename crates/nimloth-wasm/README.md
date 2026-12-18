@@ -13,7 +13,8 @@ node --expose-gc test/run.mjs
 ```
 
 The package is the directory `js`: `nimloth.js`, `wasi.js`, `wire.js`, the types in
-`nimloth.d.ts`, and `nimloth.wasm`. It is not published.
+`nimloth.d.ts`, and `nimloth.wasm`. It is not on npm; every
+[release](https://github.com/BasementPilot/nimloth/releases) has it as a file for `npm install ./nimloth-0.1.0-javascript.tgz`.
 
 ## Use
 

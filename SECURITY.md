@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Fixes are made for the newest version. Nimloth is in early development, and there are no releases with longer support.
+Fixes are made for the newest version. There are no releases with longer support.
 
 ## Reporting a vulnerability
 

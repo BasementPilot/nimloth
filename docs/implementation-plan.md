@@ -4,8 +4,8 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-Milestones 0 to 12 are done. Publishing crates and the JavaScript package needs a
-decision of the maintainer. Groups A to L are done, except for
+Milestones 0 to 12 are done. Release 0.1.0 is prepared ([releasing.md](releasing.md)); publishing is done by the
+maintainer. Groups A to L are done, except for
 sending the reports of J3.
 
 ## Plan for the known limitations

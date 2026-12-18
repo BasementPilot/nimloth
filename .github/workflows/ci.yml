@@ -57,11 +57,9 @@ jobs:
             echo "Cargo.lock has third-party crates"
             exit 1
           fi
-      # Nothing is published: crates can only be packaged together if they could be.
       - name: Every crate can be packaged
         run: |
-          sed -i 's/^publish = false/publish = true/' Cargo.toml
-          cargo package --workspace --allow-dirty --locked \
+          cargo package --workspace --locked --exclude nimloth-wasm \
             --exclude nimloth-integration-tests --exclude qt3-runner --exclude xsd-runner --exclude xml-runner \
             --exclude xslt-runner --exclude nimloth-bench --exclude nimloth-fuzz --exclude nimloth-unicode-gen
 

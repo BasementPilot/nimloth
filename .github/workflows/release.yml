@@ -1,0 +1,135 @@
+name: Release
+
+# A tag such as v0.1.0 makes a draft of a release. Started by hand, it only builds the files.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_STRIP: "symbols"
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        name: The versions agree
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          package=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' crates/nimloth-wasm/package.json)
+          echo "Cargo.toml: $version, package.json: $package, ref: $GITHUB_REF"
+          test -n "$version"
+          test "$version" = "$package"
+          grep -qF "## [$version] - " CHANGELOG.md
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  program:
+    name: Program (${{ matrix.target }})
+    needs: version
+    strategy:
+      matrix:
+        include:
+          # An older system, so that the program runs on older ones too.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: nimloth-${{ needs.version.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --no-self-update
+      - run: cargo build --release --locked -p nimloth-cli --target ${{ matrix.target }}
+      - name: It runs
+        # The Intel program cannot be relied on to run on the ARM machine that builds it.
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: test "$(target/${{ matrix.target }}/release/nimloth xpath 'sum(1 to 4)')" = 10
+      - name: Archive
+        run: |
+          mkdir -p "dist/$NAME"
+          cp crates/nimloth-cli/README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md "dist/$NAME/"
+          cp -r LICENSES "dist/$NAME/"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "../target/${{ matrix.target }}/release/nimloth.exe" "$NAME/"
+            7z a -bso0 "$NAME.zip" "$NAME"
+          else
+            cp "../target/${{ matrix.target }}/release/nimloth" "$NAME/"
+            tar czf "$NAME.tar.gz" "$NAME"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  javascript:
+    name: Package for JavaScript
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+      - run: rustup toolchain install stable --profile minimal --target wasm32-wasip2 --no-self-update
+      - run: node crates/nimloth-wasm/build.mjs
+      - run: node --expose-gc crates/nimloth-wasm/test/run.mjs
+      - name: Archive
+        run: |
+          cp -r LICENSES THIRD-PARTY.md crates/nimloth-wasm/
+          cd crates/nimloth-wasm
+          npm pack
+          mv nimloth-*.tgz "nimloth-${{ needs.version.outputs.version }}-javascript.tgz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nimloth-javascript
+          path: crates/nimloth-wasm/*.tgz
+          if-no-files-found: error
+
+  draft:
+    name: Draft of the release
+    if: github.ref_type == 'tag'
+    needs: [version, program, javascript]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS)
+          # The section of the version, with links that work outside of the repository.
+          awk -v start="## [$VERSION] - " 'index($0, "## [") == 1 { on = index($0, start) == 1; next } /^\[[^]]*\]: / { on = 0 } on' \
+            CHANGELOG.md | sed -E "s#\]\(([A-Za-z][A-Za-z/._-]*\.md)\)#](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/\1)#g" > notes.md
+          test -s notes.md
+          gh release create "v$VERSION" dist/* --draft --verify-tag --title "Nimloth $VERSION" --notes-file notes.md

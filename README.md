@@ -15,32 +15,33 @@ Nimloth has an XPath 3.1 engine, an XML Schema 1.1 validator, an XSLT 3.0
 processor and an XQuery 3.1 processor, for Rust, the command line, and as
 WebAssembly for JavaScript.
 
-> **Status:** early development (0.1.0). The XPath 3.1 language and the
-> F&O 3.1 function library are implemented; every applicable QT3 test passes,
-> also those for the optional namespace axis. XML Schema 1.1 is implemented
-> and passes 99.4 % of the applicable tests of the W3C XSD test suite; the
-> reason for every other result is documented. XSLT 3.0 is implemented and
-> passes 99.3 % of the applicable tests of the W3C XSLT suite; the others are
-> explained as well. Documents can be larger than the memory, also where several
-> branches of `xsl:fork` need them. XQuery 3.1 is implemented with all optional features
-> except static typing, and every applicable QT3 test passes. Unsupported features fail
-> with the explicit error `nmlt:NMLT0002`. Nimloth does **not** claim
-> compliance with any of them. See [CONFORMANCE.md](CONFORMANCE.md).
+> **Status:** first release (0.1.0). The languages are implemented and tested with the official W3C test suites:
+>
+> | Language | Applicable tests passed |
+> |---|---|
+> | XPath 3.1 | 100 % |
+> | XQuery 3.1 (without static typing) | 100 % |
+> | XSLT 3.0 | 99.3 % |
+> | XML Schema 1.1 | 99.4 % |
+>
+> Nimloth is new and not widely used yet, and interfaces can still change before 1.0. What is missing fails with a clear
+> error (`nmlt:NMLT0002`) instead of a wrong result. [CONFORMANCE.md](CONFORMANCE.md) explains every remaining test; the
+> results are no official certification, and Nimloth does **not** claim compliance.
 
 ## Installation
 
-Nimloth is not on crates.io yet. Until then, depend on the repository (Rust 1.85 or newer):
-
-```toml
-[dependencies]
-nimloth = { git = "https://github.com/BasementPilot/nimloth" }
+```
+cargo add nimloth
 ```
 
-The command line program:
+It needs Rust 1.85 or newer. The command line program:
 
 ```
-cargo install --git https://github.com/BasementPilot/nimloth nimloth-cli
+cargo install nimloth-cli
 ```
+
+The [releases](https://github.com/BasementPilot/nimloth/releases) have it ready to run for Windows, Linux and macOS, and
+the package for JavaScript.
 
 ## Is it for you?
 

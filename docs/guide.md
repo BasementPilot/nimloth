@@ -6,11 +6,9 @@ How to use the crate `nimloth` in a program. The complete reference is the docum
 
 ## Installation
 
-Nimloth is not on crates.io yet. Until then, depend on the repository:
-
 ```toml
 [dependencies]
-nimloth = { git = "https://github.com/BasementPilot/nimloth" }
+nimloth = "0.1"
 ```
 
 It needs Rust 1.85 or newer, and nothing else: there are no dependencies, no build scripts and no features to choose.

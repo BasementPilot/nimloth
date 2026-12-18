@@ -27,6 +27,7 @@ edition = "2024"
 rust-version = "1.85"
 repository = "https://github.com/BasementPilot/nimloth"
 license = "MIT OR Apache-2.0"
+# For tools, tests and the WebAssembly module. The other crates do not inherit it.
 publish = false
 
 # Nimloth has a strict zero third-party dependency policy.

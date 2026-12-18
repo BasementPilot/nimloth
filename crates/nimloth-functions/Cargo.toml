@@ -10,7 +10,6 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["xpath", "xquery", "xslt", "collation", "regex"]
 categories = ["text-processing", "internationalization"]
-publish.workspace = true
 
 [dependencies]
 nimloth-xdm.workspace = true

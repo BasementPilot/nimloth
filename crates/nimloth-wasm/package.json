@@ -9,7 +9,7 @@
     ".": { "types": "./js/nimloth.d.ts", "default": "./js/nimloth.js" },
     "./nimloth.wasm": "./js/nimloth.wasm"
   },
-  "files": ["js"],
+  "files": ["js", "LICENSE-MIT", "LICENSE-APACHE", "LICENSES", "THIRD-PARTY.md"],
   "sideEffects": false,
   "scripts": {
     "build": "node build.mjs",
