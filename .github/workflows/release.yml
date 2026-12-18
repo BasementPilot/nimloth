@@ -98,7 +98,6 @@ jobs:
       - run: node --expose-gc crates/nimloth-wasm/test/run.mjs
       - name: Archive
         run: |
-          cp -r LICENSES THIRD-PARTY.md crates/nimloth-wasm/
           cd crates/nimloth-wasm
           npm pack
           mv nimloth-*.tgz "nimloth-${{ needs.version.outputs.version }}-javascript.tgz"

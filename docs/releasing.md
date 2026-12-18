@@ -55,10 +55,21 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
    The workflow "Release" builds the programs and the package for JavaScript and makes a **draft** on GitHub. Look at it and
    publish it there.
 
+4. Publish the package for JavaScript, from the tagged commit. `npm` builds the module itself (see
+   [its README](../crates/nimloth-wasm/README.md)), and asks to confirm in the browser or for a one-time password:
+
+   ```
+   npm login
+   cd crates/nimloth-wasm
+   npm publish --dry-run
+   npm publish
+   ```
+
+   A version on npm can never be used again either, also not after `npm unpublish`.
+
 ## Afterwards
 
 - `cargo install nimloth-cli` and `nimloth xpath "1 + 2"` in an empty directory
+- `npm install nimloth` in another one
 - The documentation on <https://docs.rs/nimloth>
 - Delete the token if it is not needed any more
-
-The package for JavaScript is not on npm: `package.json` is `private`, and the release on GitHub has it as a file.

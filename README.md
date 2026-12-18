@@ -147,7 +147,7 @@ Exit codes: 0 success, 1 error in an expression, query or stylesheet, or invalid
 [`crates/nimloth-wasm`](crates/nimloth-wasm/README.md) runs in browsers, Node.js, Deno and Bun:
 
 ```js
-import { load } from "./js/nimloth.js";
+import { load } from "nimloth";                 // npm install nimloth
 
 const nimloth = await load();
 const books = nimloth.parse("<books><book price='42'>Rust</book></books>");

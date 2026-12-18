@@ -1,9 +1,16 @@
 {
   "name": "nimloth",
   "version": "0.1.0",
-  "private": true,
   "description": "XPath 3.1, XML Schema 1.1, XSLT 3.0 and XQuery 3.1 as WebAssembly",
-  "license": "MIT OR Apache-2.0",
+  "keywords": ["xml", "xpath", "xslt", "xquery", "xsd", "xml-schema", "wasm", "webassembly"],
+  "homepage": "https://github.com/BasementPilot/nimloth/tree/main/crates/nimloth-wasm#readme",
+  "bugs": "https://github.com/BasementPilot/nimloth/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BasementPilot/nimloth.git",
+    "directory": "crates/nimloth-wasm"
+  },
+  "license": "(MIT OR Apache-2.0) AND Unicode-3.0 AND BSD-3-Clause",
   "type": "module",
   "exports": {
     ".": { "types": "./js/nimloth.d.ts", "default": "./js/nimloth.js" },
@@ -13,6 +20,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "node build.mjs",
+    "prepack": "node build.mjs --notices",
     "test": "node --expose-gc test/run.mjs"
   }
 }

@@ -10,3 +10,6 @@
 /tests/conformance/xslt30-test/
 # Built by crates/nimloth-wasm/build.mjs.
 /crates/nimloth-wasm/js/nimloth.wasm
+# Copied by the same for the package.
+/crates/nimloth-wasm/LICENSES/
+/crates/nimloth-wasm/THIRD-PARTY.md

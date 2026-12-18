@@ -1,25 +1,22 @@
-# nimloth-wasm
+# Nimloth for JavaScript
 
-Nimloth for JavaScript: XPath 3.1, XML Schema 1.1, XSLT 3.0 and XQuery 3.1 in browsers,
+XPath 3.1, XML Schema 1.1, XSLT 3.0 and XQuery 3.1 in browsers,
 Node.js, Deno and Bun. One WebAssembly module and three scripts, no dependencies.
 
-## Building
-
-Needs the target `wasm32-wasip2` (`rustup target add wasm32-wasip2`) and Node.js:
+## Installation
 
 ```sh
-node build.mjs            # writes js/nimloth.wasm
-node --expose-gc test/run.mjs
+npm install nimloth
 ```
 
-The package is the directory `js`: `nimloth.js`, `wasi.js`, `wire.js`, the types in
-`nimloth.d.ts`, and `nimloth.wasm`. It is not on npm; every
-[release](https://github.com/BasementPilot/nimloth/releases) has it as a file for `npm install ./nimloth-0.1.0-javascript.tgz`.
+The package consists of `nimloth.js`, `wasi.js`, `wire.js`, the types for TypeScript in `nimloth.d.ts`, and
+`nimloth.wasm` (6 MB), which must be next to them. Without npm, take them from a
+[release](https://github.com/BasementPilot/nimloth/releases).
 
 ## Use
 
 ```js
-import { load } from "./js/nimloth.js";
+import { load } from "nimloth";
 
 const nimloth = await load();      // or load(url), load(response), load(bytes)
 
@@ -43,7 +40,7 @@ const query = nimloth.compileQuery("declare variable $n external; (1 to $n) ! <i
 query.execute(null, { variables: { n: 3 } }).text;
 ```
 
-`nimloth.transform(…)` and `nimloth.query(…)` do both at once. `js/nimloth.d.ts` describes
+`nimloth.transform(…)` and `nimloth.query(…)` do both at once. `nimloth.d.ts` describes
 every option; unknown ones are errors.
 
 ### Values
@@ -94,7 +91,7 @@ All are `NimlothError` with `code` (such as `XPST0003`), `category`, `reason`, `
 
 Give `maxSteps` to every call. Calls are synchronous: to keep a page responsive or to end
 a call from outside, run Nimloth in a worker and end that with `terminate()`.
-See [docs/security.md](../../docs/security.md).
+See [docs/security.md](https://github.com/BasementPilot/nimloth/blob/main/docs/security.md).
 
 ### Memory
 
@@ -116,11 +113,23 @@ const nimloth = await load(undefined, { stack: 5 * 2 ** 20 });       // in the w
 
 ## In a browser
 
-`node test/serve.mjs` serves the tests on <http://localhost:8017/test/index.html>. The
-content security policy of a page needs `'wasm-unsafe-eval'` in `script-src`.
+The content security policy of a page needs `'wasm-unsafe-eval'` in `script-src`.
 
-How it works, and why there is no `unsafe`: [ADR 0025](../../docs/decisions/0025-webassembly-without-unsafe.md).
+## Building
+
+In a clone of the [repository](https://github.com/BasementPilot/nimloth), with Rust, the target `wasm32-wasip2`
+(`rustup target add wasm32-wasip2`) and Node.js, in `crates/nimloth-wasm`:
+
+```sh
+node build.mjs            # writes js/nimloth.wasm
+node --expose-gc test/run.mjs
+node test/serve.mjs       # the tests in a browser: http://localhost:8017/test/index.html
+```
+
+How it works, and why there is no `unsafe`: [ADR 0025](https://github.com/BasementPilot/nimloth/blob/main/docs/decisions/0025-webassembly-without-unsafe.md).
 
 ## License
 
-MIT or Apache-2.0, at your option.
+MIT or Apache-2.0, at your option. The module has tables that are generated from data of Unicode, Inc. (Unicode License V3)
+and the WHATWG (BSD 3-Clause), and definitions from documents of the W3C. The notices are in `THIRD-PARTY.md` and
+`LICENSES`, which are part of the package.

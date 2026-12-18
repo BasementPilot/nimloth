@@ -4,6 +4,10 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added
+
+- The package for JavaScript is on npm: `npm install nimloth`.
+
 ## [0.1.0] - 2026-12-18
 
 The first release. It has no dependencies and no `unsafe` code, and needs Rust 1.85.
