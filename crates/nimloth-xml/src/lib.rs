@@ -23,6 +23,7 @@
 //! yields an error — never a panic. See [`ParseOptions`].
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod decode;
 mod dtd;
@@ -53,12 +54,22 @@ pub use sink::{Attribute, Sink};
 pub use xinclude::find_by_pointer;
 
 /// Parses a document from raw bytes, detecting the encoding.
+///
+/// # Errors
+///
+/// `nmlt:NMLT0003` if the document is not well-formed, `nmlt:NMLT0001` if it exceeds a limit of the
+/// options, and `nmlt:NMLT0002` for an external entity that no resolver loads.
 pub fn parse_document(bytes: &[u8], options: &ParseOptions) -> Result<Document> {
     parse_document_within(bytes, options, &options.budget())
 }
 
 /// Like [`parse_document`], with steps from `budget`, which replaces the
 /// step limit and the cancellation token of the options.
+///
+/// # Errors
+///
+/// Those of [`parse_document`]; `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if
+/// it was cancelled.
 pub fn parse_document_within(bytes: &[u8], options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
     budget.spend_text(bytes.len())?;
     let text = decode::decode(bytes)?;
@@ -66,17 +77,33 @@ pub fn parse_document_within(bytes: &[u8], options: &ParseOptions, budget: &Work
 }
 
 /// Parses a document from a string (any encoding declaration is ignored).
+///
+/// # Errors
+///
+/// `nmlt:NMLT0003` if the document is not well-formed, `nmlt:NMLT0001` if it exceeds a limit of the
+/// options, and `nmlt:NMLT0002` for an external entity that no resolver loads.
 pub fn parse_str(text: &str, options: &ParseOptions) -> Result<Document> {
     parse_str_within(text, options, &options.budget())
 }
 
 /// Like [`parse_str`], with steps from `budget`, which replaces the step
 /// limit and the cancellation token of the options.
+///
+/// # Errors
+///
+/// Those of [`parse_str`]; `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it
+/// was cancelled.
 pub fn parse_str_within(text: &str, options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
     build(text.strip_prefix('\u{FEFF}').unwrap_or(text), options, budget)
 }
 
 /// Parses a document from raw bytes and streams events into `sink`.
+///
+/// # Errors
+///
+/// `nmlt:NMLT0003` if the document is not well-formed, `nmlt:NMLT0001` if it exceeds a limit of the
+/// options, and `nmlt:NMLT0002` for an external entity that no resolver loads. Errors of the sink
+/// are passed on.
 pub fn parse_events(bytes: &[u8], options: &ParseOptions, sink: &mut dyn Sink) -> Result<()> {
     let budget = options.budget();
     budget.spend_text(bytes.len())?;
@@ -108,3 +135,8 @@ fn read(
     };
     Ok((document, violations))
 }
+
+/// The examples in README.md are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

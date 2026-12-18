@@ -209,7 +209,7 @@ fn messages_and_assertions() {
 fn the_same_documents_and_limits() {
     gives(&format!("{}?output", options("'initial-template': $q('uses')")), "d");
     let mut limited = context(&Arc::default());
-    limited.set_limits(EvaluationLimits { max_steps: 2_000, ..EvaluationLimits::default() });
+    limited.set_limits(EvaluationLimits::default().max_steps(2_000));
     let endless = "transform(map { 'stylesheet-text': '<a xsl:version=\"3.0\" b=\"{count((1 to 100000) ! (. + 1))}\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"/>', 'source-node': $d })";
     let e = evaluate(endless, &limited).unwrap_err();
     assert_eq!(e.category(), ErrorCategory::Limit, "{e}");

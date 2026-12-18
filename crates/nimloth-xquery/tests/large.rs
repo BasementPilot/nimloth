@@ -550,7 +550,7 @@ fn work_with_mixed_keys() {
              $g := validate {{ $r }} return {body}"
         );
         let query = Query::builder().schema(&schema.root()).compile(&query).unwrap();
-        let limits = EvaluationLimits { max_steps: 3_000_000, ..Default::default() };
+        let limits = EvaluationLimits::default().max_steps(3_000_000);
         Execution::new(&query).limits(limits).run().unwrap_or_else(|e| panic!("{body}: {e}"));
     }
 }
@@ -698,7 +698,7 @@ fn arrays_share_members() {
 /// Steps for a query about `$n` items.
 fn steps(query: &str, n: u64, max_steps: u64) -> Result<String, nimloth_xdm::Error> {
     let query = Query::parse(&format!("declare variable $n := {n}; {query}")).unwrap();
-    Execution::new(&query).limits(EvaluationLimits { max_steps, ..Default::default() }).run()?.serialize()
+    Execution::new(&query).limits(EvaluationLimits::default().max_steps(max_steps)).run()?.serialize()
 }
 
 #[test]
@@ -795,7 +795,7 @@ fn forms_of_joins() {
         assert_eq!(found, plain, "{body}");
         // The work is proportional to the input, not to its square.
         let query = Query::parse(&form(&format!("count(({body}))"), 4000)).unwrap();
-        let limits = EvaluationLimits { max_steps: 2_500_000, ..Default::default() };
+        let limits = EvaluationLimits::default().max_steps(2_500_000);
         Execution::new(&query).limits(limits).run().unwrap_or_else(|e| panic!("{body}: {e}"));
     }
 }
@@ -876,6 +876,6 @@ fn guards_of_indexes() {
         declare function local:slow($a) { sum(for $i in 1 to 1000 return $i * 0) + xs:integer($a/@n) };
         for $i in 1 to 5 return (some $x in $s satisfies local:slow($x) = $i)";
     let query = Query::parse(slow).unwrap();
-    let limits = EvaluationLimits { max_steps: 1_000_000, ..Default::default() };
+    let limits = EvaluationLimits::default().max_steps(1_000_000);
     Execution::new(&query).limits(limits).run().unwrap();
 }

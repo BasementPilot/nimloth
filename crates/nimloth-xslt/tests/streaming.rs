@@ -507,7 +507,7 @@ fn errors_in_branches() {
         "{MODE}<xsl:template match='/'><xsl:fork><xsl:sequence select='count(l/e)'/><xsl:sequence><xsl:copy-of select='l/e'/></xsl:sequence></xsl:fork></xsl:template>"
     ))
     .unwrap();
-    let limits = EvaluationLimits { max_steps: 500_000, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_steps(500_000);
     let run = transformation(&sheet, endless("<e>text</e>", None).0).remembered_part_size(0).limits(limits);
     let error = run.write_results(Files::default().open()).run().into_result().err().unwrap();
     assert_eq!(error.category(), ErrorCategory::Limit, "{error}");
@@ -567,7 +567,7 @@ fn size_of_the_focus() {
     ))
     .unwrap();
     let (resources, total) = endless("<e>text</e>", None);
-    let limits = EvaluationLimits { max_steps: 3_000_000, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_steps(3_000_000);
     assert_eq!(principal(transformation(&sheet, resources).limits(limits).run()).unwrap(), "333");
     assert!(total.load(Ordering::Relaxed) < 1 << 20);
 }
@@ -782,13 +782,13 @@ fn documents_without_end() {
         let sheet = compile(&format!("{MODE}<xsl:template match='/'>{content}</xsl:template>")).unwrap();
         let (resources, total) = endless(item, None);
         // Something that goes on would end with an error.
-        let limits = EvaluationLimits { max_steps: 3_000_000, ..EvaluationLimits::default() };
+        let limits = EvaluationLimits::default().max_steps(3_000_000);
         let found = principal(transformation(&sheet, resources).limits(limits).run());
         assert_eq!(found.unwrap_or_else(|e| e.to_string()), expected, "{content}");
         assert!(total.load(Ordering::Relaxed) < 1 << 20, "{content}");
     }
     let sheet = compile(&format!("{MODE}<xsl:template match='/'>{{count(l/e)}}</xsl:template>")).unwrap();
-    let limits = EvaluationLimits { max_steps: 1_000_000, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_steps(1_000_000);
     let error = principal(transformation(&sheet, endless(item, None).0).limits(limits).run()).unwrap_err();
     assert_eq!(error.category(), ErrorCategory::Limit, "{error}");
 }

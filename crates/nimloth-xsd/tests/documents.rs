@@ -12,7 +12,7 @@ use nimloth_xsd::Schema;
 const XS: &str = "xmlns:xs='http://www.w3.org/2001/XMLSchema'";
 
 fn at(uri: &str, text: &str) -> Document {
-    let options = ParseOptions { document_uri: Some(uri.to_owned()), ..ParseOptions::default() };
+    let options = ParseOptions::default().document_uri(uri.to_owned());
     parse_str(text, &options).unwrap()
 }
 

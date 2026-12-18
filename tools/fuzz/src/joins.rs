@@ -349,7 +349,7 @@ fn condition(rng: &mut Rng, (xs, ys): (&[&str], &[&str]), depth: usize) -> (Stri
 
 impl Setting {
     fn run(&self, query: &str, document: usize) -> Result<(String, u64), Error> {
-        let limits = EvaluationLimits { max_steps: MAX_STEPS, ..Default::default() };
+        let limits = EvaluationLimits::default().max_steps(MAX_STEPS);
         let query = Query::builder().compile(query)?;
         let run = Execution::new(&query).source(self.documents[document].clone()).limits(limits);
         let outcome = run.max_stack_bytes(8 << 20).run()?;

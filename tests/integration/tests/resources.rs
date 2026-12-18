@@ -151,11 +151,9 @@ fn external_entities() {
     // A validated document keeps the base URIs.
     let xsd = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r'/></xs:schema>";
     let schema = nimloth::Schema::builder().schema(&Document::parse(xsd).unwrap()).build().unwrap();
-    let options = nimloth::ParseOptions {
-        document_uri: Some("http://example.org/base/r.xml".into()),
-        resolver: Some(Arc::new(Entities)),
-        ..nimloth::ParseOptions::default()
-    };
+    let options = nimloth::ParseOptions::default()
+        .document_uri("http://example.org/base/r.xml".to_owned())
+        .resolver(Some(Arc::new(Entities)));
     let document = Document::parse_with(&text("e.xml"), &options).unwrap();
     let validated = schema.validate(&document).unwrap();
     let bases = XPath::compile("string-join(//*/base-uri(), ' ')").unwrap();

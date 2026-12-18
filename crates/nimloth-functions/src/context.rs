@@ -5,6 +5,7 @@ use nimloth_xdm::{Error, Item, Result, Sequence, WorkBudget};
 /// Configurable limits that protect against runaway evaluation.
 ///
 /// Exceeding a limit raises `err:XPDY0130`.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvaluationLimits {
     /// Maximum nesting depth of expression evaluation.
@@ -39,7 +40,43 @@ impl Default for EvaluationLimits {
     }
 }
 
+/// The methods that are called like an option set it and leave the others unchanged.
 impl EvaluationLimits {
+    /// Sets [`max_depth`](Self#structfield.max_depth).
+    #[must_use]
+    pub fn max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    /// Sets [`max_sequence_length`](Self#structfield.max_sequence_length).
+    #[must_use]
+    pub fn max_sequence_length(mut self, max_sequence_length: usize) -> Self {
+        self.max_sequence_length = max_sequence_length;
+        self
+    }
+
+    /// Sets [`max_string_length`](Self#structfield.max_string_length).
+    #[must_use]
+    pub fn max_string_length(mut self, max_string_length: usize) -> Self {
+        self.max_string_length = max_string_length;
+        self
+    }
+
+    /// Sets [`max_stack_bytes`](Self#structfield.max_stack_bytes).
+    #[must_use]
+    pub fn max_stack_bytes(mut self, max_stack_bytes: usize) -> Self {
+        self.max_stack_bytes = max_stack_bytes;
+        self
+    }
+
+    /// Sets [`max_steps`](Self#structfield.max_steps).
+    #[must_use]
+    pub fn max_steps(mut self, max_steps: u64) -> Self {
+        self.max_steps = max_steps;
+        self
+    }
+
     /// Checks a sequence length against the limit.
     pub fn check_sequence_length(&self, len: usize) -> Result<()> {
         if len > self.max_sequence_length {

@@ -96,7 +96,7 @@
 //! ```
 
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod document;
 mod schema;
@@ -128,3 +128,8 @@ pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 
 /// The Nimloth version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The examples in README.md are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

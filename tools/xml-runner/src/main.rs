@@ -156,7 +156,7 @@ enum Parsed {
 fn compare_with_reader(path: &Path, options: &ParseOptions) -> Result<(), String> {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let uri = nimloth::uri::file_path_to_uri(&absolute.display().to_string());
-    let options = ParseOptions { document_uri: Some(uri.clone()), skip_unknown_entities: false, ..options.clone() };
+    let options = options.clone().document_uri(uri.clone()).skip_unknown_entities(false);
     let whole = Document::from_file_with(path, &options);
     let read = || -> Result<String, Error> {
         let file = std::fs::File::open(path).map_err(|e| Error::new("FODC0002", e.to_string()))?;
@@ -225,8 +225,7 @@ fn judge(test: &Node, base: &str, resolver: &Arc<dyn ResourceResolver>) -> (Stat
     let not_well_formed = attribute(test, "TYPE").is_some_and(|t| t == "not-wf");
     // A document can refer to entities that its DTD does not declare. That is
     // only a violation of validity; processors leave them out.
-    let options =
-        ParseOptions { resolver: Some(Arc::clone(resolver)), skip_unknown_entities: true, ..ParseOptions::default() };
+    let options = ParseOptions::default().resolver(Some(Arc::clone(resolver))).skip_unknown_entities(true);
     let outcome = match (parse(&path, &options), not_well_formed) {
         (Parsed::Unsupported(e), _) => return (Status::Unsupported, e),
         (Parsed::Other(e), _) => (Status::Fail, e),
@@ -272,7 +271,7 @@ fn judge(test: &Node, base: &str, resolver: &Arc<dyn ResourceResolver>) -> (Stat
 
 fn run(root: &Path, filter: Option<&str>) -> Result<Vec<TestResult>, Error> {
     let resolver: Arc<dyn ResourceResolver> = Arc::new(FileResolver::new(root)?);
-    let options = ParseOptions { resolver: Some(Arc::clone(&resolver)), ..ParseOptions::default() };
+    let options = ParseOptions::default().resolver(Some(Arc::clone(&resolver)));
     let catalog = Document::from_file_with(root.join("xmlconf.xml"), &options)?;
     let mut results = Vec::new();
     for test in catalog.root().axis(Axis::Descendant) {

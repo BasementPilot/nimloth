@@ -119,3 +119,7 @@ const nimloth = await load(undefined, { stack: 5 * 2 ** 20 });       // in the w
 content security policy of a page needs `'wasm-unsafe-eval'` in `script-src`.
 
 How it works, and why there is no `unsafe`: [ADR 0025](../../docs/decisions/0025-webassembly-without-unsafe.md).
+
+## License
+
+MIT or Apache-2.0, at your option.

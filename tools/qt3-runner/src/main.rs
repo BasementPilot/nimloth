@@ -118,7 +118,7 @@ fn with_modules(modules: &[Module], env: &Environment) -> QueryBuilder {
 }
 
 fn limits() -> EvaluationLimits {
-    EvaluationLimits { max_sequence_length: 2_000_000, max_string_length: 64 << 20, ..EvaluationLimits::default() }
+    EvaluationLimits::default().max_sequence_length(2_000_000).max_string_length(64 << 20)
 }
 
 fn run_expression(expression: &str, env: &Environment, modules: &[Module]) -> Outcome {
@@ -203,10 +203,10 @@ fn run_query(text: &str, env: &Environment, modules: &[Module]) -> Outcome {
         builder = builder.decimal_format(format_name, format.clone());
     }
     // As other processors do, queries write an XML declaration by default.
-    builder = builder.output(nimloth::OutputParams { omit_xml_declaration: false, ..Default::default() });
+    builder = builder.output(nimloth::OutputParams::default().omit_xml_declaration(false));
     let resources = Arc::new(resources(env));
     let query = builder.resources(Arc::clone(&resources)).compile(text)?;
-    let limits = EvaluationLimits { max_sequence_length: 12_000_000, ..limits() };
+    let limits = limits().max_sequence_length(12_000_000);
     let mut run = Execution::new(&query).limits(limits).resources(resources).context_item(env.context_item.clone());
     for (variable, value) in &env.variables {
         run = run.variable(name(variable), value.clone());

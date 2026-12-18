@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+keywords = ["xml", "xdm", "xpath", "data-model"]
+categories = ["data-structures", "text-processing"]
 publish.workspace = true
 
 [dependencies]

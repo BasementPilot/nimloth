@@ -8,6 +8,7 @@ use nimloth_xdm::{CancellationToken, WorkBudget};
 use crate::resolver::ResourceResolver;
 
 /// Options controlling parsing and its resource limits.
+#[non_exhaustive]
 #[derive(Clone)]
 pub struct ParseOptions {
     /// Maximum element nesting depth.
@@ -67,6 +68,107 @@ pub struct ParseOptions {
     /// gives the same, but the document can be valid against a schema that does
     /// not know these attributes.
     pub xinclude_fixup: bool,
+}
+
+/// Every method sets one option and returns the rest unchanged.
+impl ParseOptions {
+    /// Sets [`max_depth`](Self#structfield.max_depth).
+    #[must_use]
+    pub fn max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    /// Sets [`max_entity_expansions`](Self#structfield.max_entity_expansions).
+    #[must_use]
+    pub fn max_entity_expansions(mut self, max_entity_expansions: usize) -> Self {
+        self.max_entity_expansions = max_entity_expansions;
+        self
+    }
+
+    /// Sets [`max_expanded_bytes`](Self#structfield.max_expanded_bytes).
+    #[must_use]
+    pub fn max_expanded_bytes(mut self, max_expanded_bytes: usize) -> Self {
+        self.max_expanded_bytes = max_expanded_bytes;
+        self
+    }
+
+    /// Sets [`max_entity_nesting`](Self#structfield.max_entity_nesting).
+    #[must_use]
+    pub fn max_entity_nesting(mut self, max_entity_nesting: usize) -> Self {
+        self.max_entity_nesting = max_entity_nesting;
+        self
+    }
+
+    /// Sets [`document_uri`](Self#structfield.document_uri).
+    #[must_use]
+    pub fn document_uri(mut self, document_uri: impl Into<Option<String>>) -> Self {
+        self.document_uri = document_uri.into();
+        self
+    }
+
+    /// Sets [`base_uri`](Self#structfield.base_uri).
+    #[must_use]
+    pub fn base_uri(mut self, base_uri: impl Into<Option<String>>) -> Self {
+        self.base_uri = base_uri.into();
+        self
+    }
+
+    /// Sets [`resolver`](Self#structfield.resolver).
+    #[must_use]
+    pub fn resolver(mut self, resolver: Option<Arc<dyn ResourceResolver>>) -> Self {
+        self.resolver = resolver;
+        self
+    }
+
+    /// Sets [`max_steps`](Self#structfield.max_steps).
+    #[must_use]
+    pub fn max_steps(mut self, max_steps: u64) -> Self {
+        self.max_steps = max_steps;
+        self
+    }
+
+    /// Sets [`cancellation`](Self#structfield.cancellation).
+    #[must_use]
+    pub fn cancellation(mut self, cancellation: impl Into<Option<CancellationToken>>) -> Self {
+        self.cancellation = cancellation.into();
+        self
+    }
+
+    /// Sets [`line_numbers`](Self#structfield.line_numbers).
+    #[must_use]
+    pub fn line_numbers(mut self, line_numbers: bool) -> Self {
+        self.line_numbers = line_numbers;
+        self
+    }
+
+    /// Sets [`skip_unknown_entities`](Self#structfield.skip_unknown_entities).
+    #[must_use]
+    pub fn skip_unknown_entities(mut self, skip_unknown_entities: bool) -> Self {
+        self.skip_unknown_entities = skip_unknown_entities;
+        self
+    }
+
+    /// Sets [`skip_element_whitespace`](Self#structfield.skip_element_whitespace).
+    #[must_use]
+    pub fn skip_element_whitespace(mut self, skip_element_whitespace: bool) -> Self {
+        self.skip_element_whitespace = skip_element_whitespace;
+        self
+    }
+
+    /// Sets [`xinclude`](Self#structfield.xinclude).
+    #[must_use]
+    pub fn xinclude(mut self, xinclude: bool) -> Self {
+        self.xinclude = xinclude;
+        self
+    }
+
+    /// Sets [`xinclude_fixup`](Self#structfield.xinclude_fixup).
+    #[must_use]
+    pub fn xinclude_fixup(mut self, xinclude_fixup: bool) -> Self {
+        self.xinclude_fixup = xinclude_fixup;
+        self
+    }
 }
 
 impl Default for ParseOptions {

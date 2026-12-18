@@ -131,12 +131,22 @@ impl WorkBudget {
     }
 
     /// Takes one step for each of `count` items.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if there are not enough steps left, `nmlt:NMLT0008` if the work was
+    /// cancelled.
     #[inline]
     pub fn spend_items(&self, count: usize) -> Result<()> {
         self.spend(count as u64)
     }
 
     /// Takes the steps for processing `bytes` bytes of text.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if there are not enough steps left, `nmlt:NMLT0008` if the work was
+    /// cancelled.
     #[inline]
     pub fn spend_text(&self, bytes: usize) -> Result<()> {
         self.spend(text_cost(bytes))

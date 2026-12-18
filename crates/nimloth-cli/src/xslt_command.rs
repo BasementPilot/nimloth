@@ -6,9 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use nimloth::xslt::{Outcome, Results, Stylesheet, TransformFunction, Transformation};
-use nimloth::{
-    AtomicValue, Error, EvaluationLimits, Item, NimlothCode, ParseOptions, QName, Result, Sequence, XmlVersion, uri,
-};
+use nimloth::{AtomicValue, Error, EvaluationLimits, Item, NimlothCode, QName, Result, Sequence, XmlVersion, uri};
 
 use crate::Status;
 use crate::args::{Parsed, Spec, parse};
@@ -271,7 +269,7 @@ fn transform(
         .allow_unescaped_output(given.has("--unescaped"))
         .check_streamability(given.has("--check-streamability"));
     let mut transformer = TransformFunction::new();
-    let modules = ParseOptions { line_numbers: true, xinclude: false, ..parsing.clone() };
+    let modules = parsing.clone().line_numbers(true).xinclude(false);
     for path in given.all("--package") {
         let package = load(path, &modules)?.root();
         builder = builder.package(package.clone());
@@ -312,7 +310,7 @@ fn transform(
         let _ = writeln!(stderr, "warning: {warning}");
     }
 
-    let limits = EvaluationLimits { max_depth: 100_000, max_steps, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_depth(100_000).max_steps(max_steps);
     let mut run = Transformation::new(&compiled)
         .limits(limits)
         .resources(resources)

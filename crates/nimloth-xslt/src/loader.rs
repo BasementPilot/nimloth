@@ -611,7 +611,7 @@ pub(crate) fn read_document(resources: &Resources, uri: &str, budget: &WorkBudge
     if let Some(document) = resources.document(uri) {
         return Ok(document);
     }
-    let options = ParseOptions { document_uri: Some(uri.to_owned()), line_numbers: true, ..resources.parse_options() };
+    let options = resources.parse_options().document_uri(uri.to_owned()).line_numbers(true);
     read_document_with(resources, uri, &options, budget)
 }
 

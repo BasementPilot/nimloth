@@ -32,7 +32,7 @@
 //! Specification: <https://www.w3.org/TR/xquery-31/>.
 
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod compile;
 mod function;
@@ -46,3 +46,8 @@ mod schemas;
 pub use compile::decode;
 pub use function::ModuleFunction;
 pub use query::{Execution, Outcome, Query, QueryBuilder};
+
+/// The examples in README.md are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

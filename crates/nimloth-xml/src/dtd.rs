@@ -33,6 +33,10 @@ impl DtdValidation {
 
     /// The document if it is valid, else an error with the first violation
     /// (`nmlt:NMLT0007`).
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0007` if the document is not valid.
     pub fn into_document(self) -> Result<Document> {
         let Some(first) = self.violations.first() else { return Ok(self.document) };
         let error = Error::nimloth(NimlothCode::InvalidDocument, format!("{}: {}", first.constraint, first.message));
@@ -49,12 +53,21 @@ impl DtdValidation {
 /// Errors are only for documents that are not well-formed or cannot be
 /// checked. That needs the whole DTD and all entities, so `nmlt:NMLT0002` is
 /// raised if [`ParseOptions::resolver`] does not provide one.
+///
+/// # Errors
+///
+/// Those of [`parse_document`](crate::parse_document).
 pub fn validate_document(bytes: &[u8], options: &ParseOptions, max_violations: usize) -> Result<DtdValidation> {
     validate_document_within(bytes, options, max_violations, &options.budget())
 }
 
 /// Like [`validate_document`], with steps from `budget`, which replaces the
 /// step limit and the cancellation token of the options.
+///
+/// # Errors
+///
+/// Those of [`validate_document`]; `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008`
+/// if it was cancelled.
 pub fn validate_document_within(
     bytes: &[u8],
     options: &ParseOptions,

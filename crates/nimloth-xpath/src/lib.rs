@@ -15,6 +15,7 @@
 //! Specification: <https://www.w3.org/TR/xpath-31/>.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 pub mod ast;
 mod compile;
@@ -34,3 +35,8 @@ pub use expression::{
 };
 pub use nimloth_functions::EvaluationLimits;
 pub use static_context::StaticContext;
+
+/// The examples in README.md are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

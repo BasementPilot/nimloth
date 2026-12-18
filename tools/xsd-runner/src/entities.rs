@@ -25,7 +25,7 @@ pub fn allow(suite: &Path) -> Result<()> {
 
 /// The options for parsing documents of the suite.
 pub fn options() -> ParseOptions {
-    ParseOptions { resolver: RESOLVER.get().cloned(), ..ParseOptions::default() }
+    ParseOptions::default().resolver(RESOLVER.get().cloned())
 }
 
 /// Reads a document of the suite.

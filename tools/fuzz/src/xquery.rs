@@ -179,12 +179,8 @@ fn is_limit(e: &Error) -> bool {
 impl Setting {
     /// The result as text, and the steps.
     fn run(&self, query: &Query, max_steps: u64) -> Result<(String, u64), Error> {
-        let limits = EvaluationLimits {
-            max_steps,
-            max_sequence_length: 100_000,
-            max_string_length: 1 << 20,
-            ..Default::default()
-        };
+        let limits =
+            EvaluationLimits::default().max_steps(max_steps).max_sequence_length(100_000).max_string_length(1 << 20);
         let run = Execution::new(query).source(self.source.clone()).resources(Arc::clone(&self.resources));
         let outcome = run.limits(limits).max_stack_bytes(8 << 20).run()?;
         Ok((outcome.serialize().unwrap_or_else(|e| e.to_string()), outcome.steps()))
@@ -375,7 +371,7 @@ pub fn expensive(steps: u64, allowed: Duration) -> usize {
             }
         };
         let start = Instant::now();
-        let limits = EvaluationLimits { max_steps: steps, max_sequence_length: 5_000_000, ..Default::default() };
+        let limits = EvaluationLimits::default().max_steps(steps).max_sequence_length(5_000_000);
         let run = Execution::new(&query).source(setting.source.clone()).resources(Arc::clone(&setting.resources));
         let outcome = run.limits(limits).run().map_or_else(|e| e.to_string(), |_| "finished".to_owned());
         let elapsed = start.elapsed();

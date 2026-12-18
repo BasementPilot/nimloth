@@ -58,7 +58,7 @@ fn deep_unary_and_predicates() {
 
 fn deep_document(depth: usize) -> Document {
     let xml = format!("{}x{}", "<a>".repeat(depth), "</a>".repeat(depth));
-    Document::parse_with(&xml, &ParseOptions { max_depth: depth + 1, ..ParseOptions::default() }).unwrap()
+    Document::parse_with(&xml, &ParseOptions::default().max_depth(depth + 1)).unwrap()
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn first_items_are_enough() {
     assert!(error_of("exists(for $i in (0, 1) return 1 idiv $i)").is("FOAR0001"));
     assert!(error_of("head((1 to 9)[(1, 2)])").is("FORG0006"));
     // Without a first item the work is limited, and so is the nesting.
-    let options = nimloth::EvaluationLimits { max_steps: 100_000, ..Default::default() };
+    let options = nimloth::EvaluationLimits::default().max_steps(100_000);
     let endless = XPath::compile("exists((1 to 3000000000)[. lt 0])").unwrap();
     assert!(endless.context().limits(options).evaluate().unwrap_err().is("XPDY0130"));
     let deep = format!("exists({}1{})", "(1, 2)[exists(".repeat(12), ")]".repeat(12));

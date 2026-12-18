@@ -36,6 +36,12 @@ pub(crate) struct Regex {
 /// whole strings.
 pub struct SchemaPattern(Regex);
 
+impl std::fmt::Debug for SchemaPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SchemaPattern").finish_non_exhaustive()
+    }
+}
+
 impl SchemaPattern {
     /// Compiles a pattern (`FORX0002` if it is invalid).
     pub fn new(pattern: &str) -> Result<Self> {
@@ -51,6 +57,10 @@ impl SchemaPattern {
     }
 
     /// Like [`SchemaPattern::matches`], but takes its steps from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
     pub fn matches_within(&self, text: &str, budget: &WorkBudget) -> Result<bool> {
         let chars: Vec<char> = text.chars().collect();
         Ok(self.0.find(&chars, 0, budget)?.is_some())

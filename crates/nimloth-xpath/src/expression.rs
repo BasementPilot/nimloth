@@ -37,6 +37,19 @@ pub struct DynamicContext {
     trace: Option<Arc<TraceHandler>>,
 }
 
+impl std::fmt::Debug for DynamicContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynamicContext")
+            .field("context_item", &self.context_item)
+            .field("variables", &self.variables)
+            .field("limits", &self.limits)
+            .field("implicit_timezone", &self.implicit_timezone)
+            .field("current_date_time", &self.current_date_time)
+            .field("resources", &self.resources)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DynamicContext {
     /// An empty dynamic context: no context item, no variables.
     pub fn new() -> Self {
@@ -63,7 +76,7 @@ impl DynamicContext {
     pub fn of_call(context: &dyn FunctionContext, traces: &Traces) -> Result<Self> {
         let budget = context.budget();
         let mut new = Self::new();
-        new.set_limits(EvaluationLimits { max_steps: budget.remaining(), ..context.limits().clone() });
+        new.set_limits(context.limits().clone().max_steps(budget.remaining()));
         new.set_cancellation(budget.cancellation().cloned());
         new.set_resources(Arc::new(context.resources().cloned().unwrap_or_default()));
         new.set_current_date_time(Some(context.current_date_time().clone()));
@@ -112,6 +125,10 @@ impl DynamicContext {
 
     /// Sets the implicit timezone in minutes east of UTC (default 0, UTC).
     /// Must be within ±14 hours.
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0005` for more than 14 hours.
     pub fn set_implicit_timezone(&mut self, minutes: i16) -> Result<()> {
         if !(-14 * 60..=14 * 60).contains(&minutes) {
             return Err(Error::nimloth(NimlothCode::InvalidArgument, format!("invalid implicit timezone {minutes}")));
@@ -164,18 +181,29 @@ impl fmt::Debug for CompiledExpression {
 }
 
 /// Parses and statically analyzes an expression.
+///
+/// # Errors
+///
+/// A static error (`XPST0003` for wrong syntax, `XPST0008` for a name that is not declared,
+/// `XPST0017` for an unknown function and others) or a type error (`XPTY0004`), with its place in
+/// the source.
 pub fn compile(source: &str, context: &StaticContext) -> Result<CompiledExpression> {
     compile_within(source, context, &context.budget())
 }
 
 /// Like [`compile`], with steps from `budget`, which replaces the step limit
 /// and the cancellation token of the context.
+///
+/// # Errors
+///
+/// Those of [`compile`]; `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was
+/// cancelled.
 pub fn compile_within(source: &str, context: &StaticContext, budget: &WorkBudget) -> Result<CompiledExpression> {
     PreparedContext::new(context.clone()).compile(source, budget, &|_| false)
 }
 
 /// A static context that many expressions share.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PreparedContext {
     context: StaticContext,
     stat: Arc<StaticPart>,
@@ -274,6 +302,7 @@ type Variables<'v> = dyn Fn(usize) -> Result<Sequence> + 'v;
 /// What [`CompiledExpression::evaluate_until_call`] yields.
 #[derive(Debug)]
 pub enum Evaluated {
+    /// The value.
     Value(Sequence),
     /// The value is that of a call: the number of the function and the
     /// converted arguments.
@@ -297,6 +326,11 @@ impl CompiledExpression {
     }
 
     /// Evaluates the expression.
+    ///
+    /// # Errors
+    ///
+    /// A type error or dynamic error of the expression (such as `FOAR0001` for a division by zero),
+    /// or `err:XPDY0130` if a limit is exceeded.
     pub fn evaluate(&self, context: &DynamicContext) -> Result<Sequence> {
         let budget = WorkBudget::new(context.limits.max_steps).with_cancellation(context.cancellation.clone());
         self.evaluate_within(context, &budget)
@@ -305,6 +339,11 @@ impl CompiledExpression {
     /// Evaluates the expression with steps from `budget`, which can be
     /// shared by several evaluations. It replaces the step limit and the
     /// cancellation token of the context.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`CompiledExpression::evaluate`]; `err:XPDY0130` if the budget has no steps left,
+    /// `nmlt:NMLT0008` if it was cancelled.
     pub fn evaluate_within(&self, context: &DynamicContext, budget: &WorkBudget) -> Result<Sequence> {
         if let (Some(item), Some(expected)) = (&context.context_item, &self.context_item_type) {
             if !expected.matches_within(&Sequence::one(item.clone()), budget)? {
@@ -569,7 +608,7 @@ impl CompiledExpression {
 
 /// Values and labels of `fn:trace` in a program that runs on a thread of its
 /// own, for the handler of the expression that started it.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub struct Traces(Arc<std::sync::Mutex<Vec<Trace>>>);
 
 type Trace = (Sequence, Option<String>);
@@ -620,6 +659,16 @@ pub struct ProgramContext {
     pub trace: Option<Arc<TraceHandler>>,
     /// The documents loaded so far.
     pub documents: Documents,
+}
+
+impl std::fmt::Debug for ProgramContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgramContext")
+            .field("limits", &self.limits)
+            .field("implicit_timezone", &self.implicit_timezone)
+            .field("now", &self.now)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProgramContext {

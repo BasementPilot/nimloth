@@ -450,7 +450,7 @@ type Names<'a> = dyn Fn(&str, bool) -> Result<Vec<QName>> + 'a;
 
 impl Format {
     fn new() -> Self {
-        let mut params = OutputParams { omit_xml_declaration: false, ..OutputParams::default() };
+        let mut params = OutputParams::default().omit_xml_declaration(false);
         complete_output(&mut params);
         Self { params, ..Self::default() }
     }

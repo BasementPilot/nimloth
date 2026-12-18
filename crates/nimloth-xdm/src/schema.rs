@@ -30,6 +30,12 @@ pub struct ValueContext<'a> {
     pub budget: &'a WorkBudget,
 }
 
+impl std::fmt::Debug for ValueContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValueContext").field("budget", &self.budget).finish_non_exhaustive()
+    }
+}
+
 impl<'a> ValueContext<'a> {
     /// Combines the two.
     pub fn new(resolve: &'a Resolver<'a>, budget: &'a WorkBudget) -> Self {
@@ -55,7 +61,7 @@ pub trait SimpleType: Send + Sync {
 }
 
 /// What the values of a type look like.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Variety {
     /// `xs:anyType`, `xs:untyped` and other unconstrained complex types.
     Any,
@@ -72,7 +78,7 @@ pub enum Variety {
 }
 
 /// The content of a complex type.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Content {
     /// No children at all.
     Empty,
@@ -459,6 +465,7 @@ fn builtins() -> &'static HashMap<&'static str, Arc<SchemaType>> {
 }
 
 /// A value with a user-defined type annotation.
+#[derive(Debug)]
 pub struct AnnotatedValue {
     /// The value as an instance of the nearest built-in type.
     pub value: AtomicValue,
@@ -467,6 +474,7 @@ pub struct AnnotatedValue {
 }
 
 /// A declaration in a substitution group.
+#[derive(Debug)]
 pub struct ElementMember {
     /// The declared name.
     pub name: QName,

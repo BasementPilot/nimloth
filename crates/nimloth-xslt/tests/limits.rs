@@ -60,13 +60,13 @@ fn calls_at_the_end_of_templates() {
     common::fails(typed, "<r/>", "XTTE0505");
     // Without end.
     let endless = "<xsl:template match='/' name='t'><xsl:call-template name='t'/></xsl:template>";
-    let limits = EvaluationLimits { max_steps: 100_000, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_steps(100_000);
     assert_eq!(category(endless, limits), ErrorCategory::Limit);
 }
 
 #[test]
 fn steps() {
-    let limits = || EvaluationLimits { max_steps: 10_000, ..EvaluationLimits::default() };
+    let limits = || EvaluationLimits::default().max_steps(10_000);
     for body in [
         "<xsl:for-each select='1 to 1000000'><a/></xsl:for-each>",
         "<xsl:iterate select='1 to 1000000'><xsl:next-iteration/></xsl:iterate>",
@@ -106,7 +106,7 @@ fn deep_stylesheets_and_sources() {
         format!("<xsl:template match='/'>{}{}</xsl:template>", "<xsl:if test='1'>".repeat(n), "</xsl:if>".repeat(n))
     };
     gives(&deep(200), "<r/>", "");
-    let parse = nimloth_xml::ParseOptions { max_depth: 200_001, ..nimloth_xml::ParseOptions::default() };
+    let parse = nimloth_xml::ParseOptions::default().max_depth(200_001);
     let parse = |text: &str| nimloth_xml::parse_str(text, &parse).unwrap().root();
     let error = Stylesheet::builder().compile(&parse(&common::sheet(&deep(150_000)))).unwrap_err();
     assert_eq!(error.category(), ErrorCategory::Limit);

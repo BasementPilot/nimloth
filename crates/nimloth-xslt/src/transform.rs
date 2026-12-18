@@ -55,9 +55,7 @@ impl Stylesheet {
     ///
     /// Parse errors and static errors.
     pub fn parse(text: &str) -> Result<Stylesheet> {
-        Self::builder().compile(
-            &nimloth_xml::parse_str(text, &ParseOptions { line_numbers: true, ..ParseOptions::default() })?.root(),
-        )
+        Self::builder().compile(&nimloth_xml::parse_str(text, &ParseOptions::default().line_numbers(true))?.root())
     }
 
     /// What is suspicious about the stylesheet, but not an error.
@@ -723,7 +721,7 @@ impl<'s> Transformation<'s> {
                     .with_stream(&stream, |root| self.execute_with(rt, None, Some(&Sequence::one(Item::Node(root)))));
             }
         }
-        let options = ParseOptions { document_uri: Some(uri.clone()), line_numbers: true, ..options };
+        let options = options.document_uri(uri.clone()).line_numbers(true);
         let source = Item::Node(crate::loader::read_document_with(&rt.xpath.resources, uri, &options, rt.budget())?);
         self.execute_with(rt, mode.is_none().then_some(&source), Some(&Sequence::one(source.clone())))
     }

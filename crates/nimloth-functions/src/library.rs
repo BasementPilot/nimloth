@@ -195,6 +195,12 @@ pub struct FunctionLibrary {
     functions: HashMap<QName, Vec<Arc<FunctionDefinition>>>,
 }
 
+impl std::fmt::Debug for FunctionLibrary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FunctionLibrary").field("names", &self.functions.len()).finish_non_exhaustive()
+    }
+}
+
 impl FunctionLibrary {
     /// An empty library.
     pub fn new() -> Self {

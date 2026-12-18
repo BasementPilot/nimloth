@@ -324,11 +324,7 @@ pub fn run() -> usize {
                 continue;
             }
         };
-        let limits = EvaluationLimits {
-            max_sequence_length: 5_000_000,
-            max_string_length: 32 << 20,
-            ..EvaluationLimits::default()
-        };
+        let limits = EvaluationLimits::default().max_sequence_length(5_000_000).max_string_length(32 << 20);
         let mut evaluation = expression.context().document(&document).limits(limits);
         for (variable, value) in &values {
             evaluation = match evaluation.variable(variable, value.clone()) {

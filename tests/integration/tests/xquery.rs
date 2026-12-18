@@ -97,7 +97,7 @@ fn maps_share_their_entries() {
 fn step_limits_reach_into_modules() {
     let query = "load-xquery-module('urn:n')?functions(QName('urn:n', 'f'))?1(1 to 100000000)";
     let query = Query::builder().resources(resources()).compile(query).unwrap();
-    let limits = nimloth::EvaluationLimits { max_steps: 100_000, ..Default::default() };
+    let limits = nimloth::EvaluationLimits::default().max_steps(100_000);
     let error = Execution::new(&query).resources(resources()).limits(limits).run().unwrap_err();
     assert_eq!(error.category(), ErrorCategory::Limit, "{error}");
 }

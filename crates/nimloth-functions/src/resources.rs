@@ -68,6 +68,12 @@ pub struct ResourceReader {
     pub again: Option<Arc<Reopen>>,
 }
 
+impl std::fmt::Debug for ResourceReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResourceReader").field("again", &self.again.is_some()).finish_non_exhaustive()
+    }
+}
+
 /// An XQuery processor for `fn:load-xquery-module`.
 pub trait ModuleLoader: Send + Sync {
     /// Loads the library module with the namespace `uri`. `options` is a
@@ -234,11 +240,7 @@ impl Resources {
 
     /// The options for parsing a document.
     pub fn parse_options(&self) -> ParseOptions {
-        ParseOptions {
-            resolver: self.entity_resolver.clone(),
-            skip_unknown_entities: self.skip_unknown_entities,
-            ..ParseOptions::default()
-        }
+        ParseOptions::default().resolver(self.entity_resolver.clone()).skip_unknown_entities(self.skip_unknown_entities)
     }
 
     /// Whether `xi:include` elements in the documents that `fn:doc`,
@@ -265,12 +267,10 @@ impl Resources {
 
     /// The options for the documents that expressions ask for.
     pub fn source_options(&self) -> ParseOptions {
-        ParseOptions {
-            xinclude: self.xinclude,
-            xinclude_fixup: !self.without_xinclude_fixup,
-            skip_element_whitespace: self.skip_element_whitespace,
-            ..self.parse_options()
-        }
+        self.parse_options()
+            .xinclude(self.xinclude)
+            .xinclude_fixup(!self.without_xinclude_fixup)
+            .skip_element_whitespace(self.skip_element_whitespace)
     }
 
     /// Sets the environment variables visible to
@@ -373,7 +373,7 @@ impl Resources {
             let parsed = std::fs::read(format!("{dir}{name}"))
                 .map_err(|e| Error::new("FODC0002", format!("cannot read {name}: {e}")))
                 .and_then(|bytes| {
-                    let options = ParseOptions { document_uri: Some(file_uri), ..self.source_options() };
+                    let options = self.source_options().document_uri(file_uri);
                     nimloth_xml::parse_document_within(&bytes, &options, budget).map_err(|e| match must_pass(&e) {
                         true => e,
                         false => Error::new("FODC0002", format!("cannot parse {name}: {}", e.message())),

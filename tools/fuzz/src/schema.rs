@@ -702,7 +702,7 @@ fn check_instance(schema: &Schema, text: &str) -> Result<bool, String> {
     let Ok(validation) = schema.assess(&document, &ValidationOptions::default()) else { return Ok(false) };
     // A step limit can only lead to its error, never to another judgement.
     for max_steps in [text.len() as u64 / 40, text.len() as u64 / 8, 1_000_000] {
-        match schema.assess(&document, &ValidationOptions { max_steps, ..ValidationOptions::default() }) {
+        match schema.assess(&document, &ValidationOptions::default().max_steps(max_steps)) {
             Err(e) if e.is("XPDY0130") => {}
             Ok(v) if v.violations() == validation.violations() => {}
             other => return Err(format!("{other:?} with {max_steps} steps instead of {validation:?}")),

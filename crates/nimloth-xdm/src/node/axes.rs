@@ -117,6 +117,12 @@ pub struct AxisIter {
     state: State,
 }
 
+impl std::fmt::Debug for AxisIter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AxisIter").field("document", &self.doc).finish_non_exhaustive()
+    }
+}
+
 impl AxisIter {
     pub(crate) fn new(node: &Node, axis: Axis) -> Self {
         let doc = node.document().clone();

@@ -28,7 +28,7 @@ fn source(text: &str) -> Box<dyn NodeSource> {
         let rest = bytes.get(from as usize..).unwrap_or_default().to_vec();
         Ok(Box::new(Cursor::new(rest)) as Box<dyn Read + Send>)
     };
-    let options = ParseOptions { line_numbers: true, ..ParseOptions::default() };
+    let options = ParseOptions::default().line_numbers(true);
     Box::new(DocumentReader::new(open(0).unwrap(), &options).unwrap().reopening(Arc::new(open)))
 }
 

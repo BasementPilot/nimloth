@@ -138,7 +138,7 @@ fn setting() -> Option<Setting> {
 const MAX_STEPS: u64 = 300_000;
 
 fn limits(max_steps: u64) -> EvaluationLimits {
-    EvaluationLimits { max_steps, max_sequence_length: 100_000, max_string_length: 1 << 20, ..Default::default() }
+    EvaluationLimits::default().max_steps(max_steps).max_sequence_length(100_000).max_string_length(1 << 20)
 }
 
 type Compiled = Result<Stylesheet, nimloth::Error>;
@@ -353,7 +353,7 @@ pub fn expensive(steps: u64, allowed: Duration) -> usize {
             }
         };
         let start = Instant::now();
-        let limits = EvaluationLimits { max_steps: steps, max_sequence_length: 5_000_000, ..Default::default() };
+        let limits = EvaluationLimits::default().max_steps(steps).max_sequence_length(5_000_000);
         let run = Transformation::new(&compiled).source(setting.source.clone());
         let outcome = run.resources(Arc::clone(&setting.resources)).limits(limits).run();
         let spent = outcome.steps();

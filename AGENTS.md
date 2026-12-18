@@ -13,12 +13,8 @@ Current focus: **XPath 3.1** with its foundations (XDM, XML parsing, F&O),
 
 The project is called **Nimloth**, for good: crates and folders `nimloth-*`, modules `nimloth_*`, the program
 `nimloth`, environment variables `NIMLOTH_*`, its own errors `nmlt:NMLT0001` and so on in the namespace
-`urn:nimloth:errors`. It was called Pegnix (`PGNX` in errors) until December 2026; do not use that name for
-anything new. Motto: "Born in Franconia. Forged in Rust." The origin of the name is told in README.md
+`urn:nimloth:errors`. Motto: "Born in Franconia. Forged in Rust." The origin of the name is told in README.md
 and nowhere else; no fictional terms in APIs.
-
-Related projects: **Tengwa** (layout, XSL-FO; formerly RegniType) and **Telchar** (PDF; formerly Duerwerk). Nimloth must stay
-usable without them and never depends on them (docs/architecture.md, "Ecosystem").
 
 ## Non-negotiable rules
 
@@ -113,6 +109,10 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
 
 ## Where things are
 
+- For users: README.md, `docs/guide.md` (its examples are tests), `crates/nimloth/examples/`; the README.md of every crate is
+  tested as well. Copies of the licenses in the crates must equal those in the root (`tests/integration/tests/packages.rs`)
+- Options (`ParseOptions`, `OutputParams`, `EvaluationLimits`, `ValidationOptions`) are `#[non_exhaustive]`: a new field needs a
+  method of the same name
 - Error codes and `Error` type: `crates/nimloth-xdm/src/error.rs`
 - Atomic types, casting, comparison, arithmetic: `crates/nimloth-xdm/src/atomic/`
 - Node store and axes: `crates/nimloth-xdm/src/node/`

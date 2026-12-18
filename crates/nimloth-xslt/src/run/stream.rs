@@ -89,13 +89,12 @@ impl Runtime {
         let Some(input) = self.xpath.resources.reader(uri) else { return Ok(None) };
         self.read.borrow_mut().insert(uri.to_owned());
         let ResourceReader { input, again } = input.map_err(|e| Error::new("FODC0002", e))?;
-        let options = ParseOptions {
-            document_uri: Some(uri.to_owned()),
-            line_numbers: true,
-            max_steps: self.budget().remaining().min(options.max_steps),
-            cancellation: self.budget().cancellation().cloned(),
-            ..options
-        };
+        let max_steps = self.budget().remaining().min(options.max_steps);
+        let options = options
+            .document_uri(uri.to_owned())
+            .line_numbers(true)
+            .max_steps(max_steps)
+            .cancellation(self.budget().cancellation().cloned());
         let mut reader = DocumentReader::new(input, &options)?;
         if let Some(again) = again {
             reader = reader.reopening(again);

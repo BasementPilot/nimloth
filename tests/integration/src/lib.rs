@@ -36,3 +36,8 @@ pub fn eval(document: &Document, xpath: &str) -> Result<String> {
         .collect::<Vec<_>>()
         .join(" "))
 }
+
+/// The examples of the user guide are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guide.md")]
+struct Guide;

@@ -63,7 +63,7 @@ pub(crate) fn include(
     if !concerns(&document) {
         return Ok(document);
     }
-    let options = ParseOptions { xinclude: false, ..options.clone() };
+    let options = options.clone().xinclude(false);
     let mut includer = Includer {
         options: &options,
         budget,
@@ -433,7 +433,7 @@ impl Includer<'_> {
             Err(e) => return Err(within(location, e)),
         };
         drop(bytes);
-        let options = ParseOptions { document_uri: Some(location.to_owned()), base_uri: None, ..self.options.clone() };
+        let options = self.options.clone().document_uri(location.to_owned()).base_uri(None::<String>);
         let document = crate::build(&text, &options, self.budget).map_err(|e| within(location, e))?;
         drop(text);
         if !concerns(&document) {

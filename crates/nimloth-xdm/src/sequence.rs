@@ -164,6 +164,11 @@ impl Sequence {
     /// fails with `err:XPDY0130` for more than `max_length` values. (Nested
     /// arrays that share their members can stand for far more values than
     /// they need memory.)
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Sequence::atomize`]; `err:XPDY0130` if the budget has no steps left,
+    /// `nmlt:NMLT0008` if it was cancelled.
     pub fn atomize_within(&self, budget: &WorkBudget, max_length: usize) -> Result<Vec<AtomicValue>> {
         let mut out = Vec::with_capacity(self.len());
         for item in self.iter() {

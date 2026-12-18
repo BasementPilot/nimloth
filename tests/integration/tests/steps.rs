@@ -12,7 +12,7 @@ use nimloth::{
 const SOON: Duration = Duration::from_secs(20);
 
 fn steps(max_steps: u64) -> EvaluationLimits {
-    EvaluationLimits { max_steps, ..EvaluationLimits::default() }
+    EvaluationLimits::default().max_steps(max_steps)
 }
 
 fn run(source: &str, max_steps: u64) -> Result<Sequence, nimloth::Error> {
@@ -103,11 +103,7 @@ fn shared_arrays_cannot_explode() {
         format!("{SHARED}serialize($d, map {{ 'method': 'adaptive' }})"),
         "fold-left(1 to 60, [1], function($x, $y) { array:join(($x, $x)) })".to_owned(),
     ] {
-        let limits = EvaluationLimits {
-            max_sequence_length: 100_000,
-            max_string_length: 100_000,
-            ..EvaluationLimits::default()
-        };
+        let limits = EvaluationLimits::default().max_sequence_length(100_000).max_string_length(100_000);
         let e = XPath::compile(&source).unwrap().context().limits(limits).evaluate().unwrap_err();
         assert!(e.is("XPDY0130"), "{source}: {e}");
     }
@@ -222,7 +218,7 @@ fn schema(body: &str) -> Schema {
 
 #[test]
 fn validation_stops() {
-    let options = ValidationOptions { max_steps: 100_000, ..ValidationOptions::default() };
+    let options = ValidationOptions::default().max_steps(100_000);
     let elements = |n: usize| format!("<r>{}</r>", "<e a='1'>1</e>".repeat(n));
     let list = "<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='e' minOccurs='0' maxOccurs='unbounded'><xs:complexType><xs:simpleContent><xs:extension base='xs:int'><xs:attribute name='a' type='xs:int'/></xs:extension></xs:simpleContent></xs:complexType></xs:element></xs:sequence>";
     let cases = [
@@ -267,7 +263,7 @@ fn validation_stops() {
         assert!(start.elapsed() < SOON, "{body} took {:?}", start.elapsed());
         let token = CancellationToken::new();
         token.cancel();
-        let cancelled = ValidationOptions { cancellation: Some(token), ..ValidationOptions::default() };
+        let cancelled = ValidationOptions::default().cancellation(Some(token));
         assert_eq!(s.assess(&d, &cancelled).unwrap_err().code().local_name(), "NMLT0008", "{body}");
     }
     let s = schema(&format!("{list}</xs:complexType></xs:element>"));
@@ -311,7 +307,7 @@ fn steps_do_not_depend_on_earlier_evaluations() {
 }
 
 fn parse_options(max_steps: u64) -> ParseOptions {
-    ParseOptions { max_steps, ..ParseOptions::default() }
+    ParseOptions::default().max_steps(max_steps)
 }
 
 fn cancelled() -> CancellationToken {
@@ -340,7 +336,7 @@ fn parsing_stops() {
         let shown = &document[..60];
         let e = Document::parse_with(&document, &parse_options(20_000)).expect_err(shown);
         assert!(e.is("XPDY0130") && e.category() == ErrorCategory::Limit, "{shown}: {e}");
-        let options = ParseOptions { cancellation: Some(cancelled()), ..ParseOptions::default() };
+        let options = ParseOptions::default().cancellation(Some(cancelled()));
         let e = Document::parse_bytes(document.as_bytes(), &options).expect_err(shown);
         assert_eq!(e.code().local_name(), "NMLT0008", "{shown}");
     }

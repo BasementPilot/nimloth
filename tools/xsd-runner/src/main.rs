@@ -164,7 +164,7 @@ fn collect_parts(path: &Path, parts: &mut HashSet<PathBuf>) {
 }
 
 fn read_schema(paths: &[PathBuf], located_by: Option<&Document>) -> Result<Schema, Outcome> {
-    let options = ParseOptions { document_uri: Some(XLINK_LOCATION.to_owned()), ..ParseOptions::default() };
+    let options = ParseOptions::default().document_uri(XLINK_LOCATION.to_owned());
     let xlink = Document::parse_bytes(include_bytes!("xlink.xsd"), &options).map_err(|e| Outcome::of_error(&e))?;
     let mut builder = Schema::builder()
         .allow_file_access_with(entities::options())

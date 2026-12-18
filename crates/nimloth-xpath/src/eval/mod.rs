@@ -245,8 +245,7 @@ pub(crate) struct Evaluator<'a> {
 
 /// Evaluates a closed constant expression at compile time.
 pub(crate) fn evaluate_constant(ir: &Ir, stat: &Arc<StaticPart>, budget: &WorkBudget) -> Result<Sequence> {
-    let limits =
-        EvaluationLimits { max_sequence_length: 100_000, max_string_length: 1 << 20, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_sequence_length(100_000).max_string_length(1 << 20);
     // Folding never evaluates context-dependent expressions (see fold.rs),
     // so the clock and timezone used here are irrelevant placeholders.
     let epoch = nimloth_xdm::atomic::DateTime::from_unix_seconds(&nimloth_xdm::Decimal::ZERO, 0)?;

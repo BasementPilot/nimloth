@@ -15,6 +15,7 @@
 //! Specification: <https://www.w3.org/TR/xpath-datamodel-31/>.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod array;
 pub mod atomic;
@@ -48,3 +49,8 @@ pub use node::{
 pub use qname::QName;
 pub use schema::{SchemaComponents, SchemaType};
 pub use sequence::{Sequence, SequenceIdentity};
+
+/// The examples in README.md are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

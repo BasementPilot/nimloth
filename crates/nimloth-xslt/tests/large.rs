@@ -10,7 +10,7 @@ use nimloth_xslt::Transformation;
 
 fn transform(declarations: &str, source: &str, max_steps: u64) -> Result<String> {
     let stylesheet = compile(declarations)?;
-    let limits = EvaluationLimits { max_steps, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_steps(max_steps);
     let source = document("in.xml", source);
     Transformation::new(&stylesheet).limits(limits).source(source.root()).run().into_result()?.principal().serialize()
 }

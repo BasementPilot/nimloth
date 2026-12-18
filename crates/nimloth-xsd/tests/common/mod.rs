@@ -67,6 +67,6 @@ pub fn no(schema: &Schema, text: &str, rule: &str) {
 }
 
 pub fn lax(schema: &Schema, text: &str) -> Validation {
-    let options = ValidationOptions { root: RootMode::Lax, ..ValidationOptions::default() };
+    let options = ValidationOptions::default().root(RootMode::Lax);
     schema.assess(&doc(text), &options).unwrap()
 }

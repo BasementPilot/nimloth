@@ -101,10 +101,7 @@ pub fn resolver() -> Option<Arc<dyn ResourceResolver>> {
 
 /// Reads a document of the suite.
 pub fn read(path: &Path) -> Result<Document> {
-    Document::from_file_with(
-        path,
-        &ParseOptions { resolver: resolver(), line_numbers: true, ..ParseOptions::default() },
-    )
+    Document::from_file_with(path, &ParseOptions::default().resolver(resolver()).line_numbers(true))
 }
 
 /// The `file:` URI of a path, which may not exist.

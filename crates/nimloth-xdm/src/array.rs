@@ -184,7 +184,7 @@ impl fmt::Debug for XdmArray {
 }
 
 /// The members of an array in order, as a view and as an iterator.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Members<'a> {
     array: &'a XdmArray,
     start: usize,
@@ -192,7 +192,7 @@ pub struct Members<'a> {
 }
 
 /// Iterates over the members of an array.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct MembersIter<'a>(Members<'a>);
 
 impl<'a> Members<'a> {

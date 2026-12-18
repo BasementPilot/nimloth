@@ -265,6 +265,12 @@ pub struct PathReader<'i> {
     ready: VecDeque<Node>,
 }
 
+impl std::fmt::Debug for PathReader<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PathReader").field("open", &self.open.len()).field("ready", &self.ready).finish_non_exhaustive()
+    }
+}
+
 impl<'i> PathReader<'i> {
     pub(crate) fn new(evaluator: &mut Evaluator<'_>, ir: &'i Ir, focus: Option<&Focus>) -> Result<Option<Self>> {
         let Some((mut plan, origin)) = evaluator.plan(ir, focus)? else { return Ok(None) };

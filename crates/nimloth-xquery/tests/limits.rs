@@ -91,7 +91,7 @@ fn calls_at_the_end_of_functions() {
     assert_eq!(run(query).unwrap(), "caught");
     // Those without end are found by the steps.
     let query = Query::parse("declare function local:f($x) { local:f($x + 1) }; local:f(1)").unwrap();
-    let limits = EvaluationLimits { max_steps: 100_000, ..Default::default() };
+    let limits = EvaluationLimits::default().max_steps(100_000);
     assert_eq!(Execution::new(&query).limits(limits).run().unwrap_err().category(), ErrorCategory::Limit);
 }
 
@@ -121,7 +121,7 @@ fn steps() {
         "let $s := string-join((1 to 100000) ! 'abc') return count((1 to 100000) ! ``[`{$s}`]``)",
     ] {
         let compiled = Query::parse(query).unwrap();
-        let limits = EvaluationLimits { max_steps: 2_000_000, ..EvaluationLimits::default() };
+        let limits = EvaluationLimits::default().max_steps(2_000_000);
         let started = std::time::Instant::now();
         let error = Execution::new(&compiled).limits(limits).run().expect_err(query);
         assert_eq!(error.category(), ErrorCategory::Limit, "{query}: {error}");
@@ -139,7 +139,7 @@ fn counting_and_cancelling() {
     let outcome = Execution::new(&query).run().unwrap();
     let steps = outcome.steps();
     assert!(steps > 100);
-    let with = |max_steps| Execution::new(&query).limits(EvaluationLimits { max_steps, ..Default::default() }).run();
+    let with = |max_steps| Execution::new(&query).limits(EvaluationLimits::default().max_steps(max_steps)).run();
     assert!(with(steps).is_ok());
     assert_eq!(with(steps - 1).unwrap_err().category(), ErrorCategory::Limit);
     let token = CancellationToken::new();
@@ -153,6 +153,6 @@ fn counting_and_cancelling() {
 #[test]
 fn limits_are_not_caught() {
     let query = Query::parse("try { count(for $x in 1 to 1000000000 return $x + 1) } catch * { 'caught' }").unwrap();
-    let limits = EvaluationLimits { max_steps: 10_000, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_steps(10_000);
     assert_eq!(Execution::new(&query).limits(limits).run().unwrap_err().category(), ErrorCategory::Limit);
 }

@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use nimloth_functions::Resources;
 use nimloth_xdm::{Document, Error, NodeKind, Result, WorkBudget, namespaces, uri};
-use nimloth_xml::ParseOptions;
 use nimloth_xpath::ast::query::Import;
 use nimloth_xsd::Schema;
 
@@ -129,7 +128,7 @@ fn parse(
     budget: &WorkBudget,
 ) -> Result<Document> {
     let bytes = bytes.map_err(|e| Error::new("XQST0059", e))?;
-    let options = ParseOptions { document_uri: Some(uri.to_owned()), ..resources.parse_options() };
+    let options = resources.parse_options().document_uri(uri.to_owned());
     nimloth_xml::parse_document_within(&bytes, &options, budget)
 }
 

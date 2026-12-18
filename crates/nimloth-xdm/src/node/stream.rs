@@ -925,6 +925,12 @@ impl NodeSource for Ahead {
 /// is wanted.
 pub struct Children(Source);
 
+impl std::fmt::Debug for Children {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Children").finish_non_exhaustive()
+    }
+}
+
 enum Source {
     Tree(AxisIter),
     /// Whether reading has started is last.

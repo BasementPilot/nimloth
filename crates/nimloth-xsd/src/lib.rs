@@ -29,7 +29,7 @@
 //! <https://www.w3.org/TR/xmlschema11-2/>.
 
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod annotations;
 mod assertion;
@@ -186,6 +186,16 @@ pub struct SchemaBuilder {
     cancellation: Option<CancellationToken>,
 }
 
+impl std::fmt::Debug for SchemaBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SchemaBuilder")
+            .field("schemas", &self.schemas.len())
+            .field("available", &self.available.len())
+            .field("resolver", &self.resolver.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 impl SchemaBuilder {
     /// Adds a schema document whose components become part of the schema.
     #[must_use]
@@ -313,3 +323,8 @@ impl loader::Source for SchemaBuilder {
         }
     }
 }
+
+/// The examples in README.md are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

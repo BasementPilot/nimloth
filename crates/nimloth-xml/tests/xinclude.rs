@@ -23,12 +23,10 @@ impl ResourceResolver for Files {
 
 fn options(files: &[(&str, &[u8])]) -> ParseOptions {
     let files = files.iter().map(|(name, content)| (format!("http://t/{name}"), content.to_vec())).collect();
-    ParseOptions {
-        resolver: Some(Arc::new(Files(files))),
-        document_uri: Some("http://t/main.xml".to_owned()),
-        xinclude: true,
-        ..ParseOptions::default()
-    }
+    ParseOptions::default()
+        .resolver(Some(Arc::new(Files(files))))
+        .document_uri("http://t/main.xml".to_owned())
+        .xinclude(true)
 }
 
 fn with_files(files: &[(&str, &str)]) -> ParseOptions {
@@ -81,7 +79,7 @@ fn documents() {
     assert_eq!(serialize_node(&document.root()), "<!--1--><!--c--><a xml:base=\"http://t/a.xml\"><b/>t</a><?p d?>");
     assert_eq!(document.document_uri(), Some("http://t/main.xml"));
     // Without the option, the elements stay.
-    let options = ParseOptions { xinclude: false, ..with_files(&files) };
+    let options = with_files(&files).xinclude(false);
     let text = format!("<xi:include href=\"a.xml\" {XI}/>");
     assert!(serialize_node(&parse_str(&text, &options).unwrap().root()).contains("href"));
 }
@@ -119,7 +117,7 @@ fn parts_of_the_same_document() {
     assert!(serialize_node(&document.root()).ends_with("<a i=\"k\"/><a i=\"k\"/></x>"));
     assert_eq!(document.element_with_id("k").unwrap().axis(nimloth_xdm::node::Axis::PrecedingSibling).count(), 0);
     // Without a base URI, too.
-    let options = ParseOptions { document_uri: None, ..with_files(&[]) };
+    let options = (with_files(&[])).document_uri(None::<String>);
     let text = format!("<x {XI}><a/><xi:include href='' xpointer='element(/1/1)'/></x>");
     assert!(serialize_node(&parse_str(&text, &options).unwrap().root()).ends_with("<a/><a/></x>"));
 }
@@ -229,7 +227,7 @@ fn fallbacks() {
     fails(&with("href='bad.xml'", "f"), &files, "NMLT0003", "(in http://t/bad.xml, line 1");
     fails(&with("href='huge'", "f"), &files, "NMLT0001", "too large");
     // Without a resolver there is nothing.
-    let options = ParseOptions { resolver: None, ..with_files(&[]) };
+    let options = (with_files(&[])).resolver(None);
     let text = format!("<x {XI}>{}</x>", with("href='a.xml'", "f"));
     assert_eq!(parse_str(&text, &options).unwrap().root().string_value(), "f");
 }
@@ -266,7 +264,7 @@ fn wrong_elements() {
     let base = "<a xml:base=\"http://t/a%20%7Bb%7D\u{e4}.xml\"/>";
     assert_eq!(included("<xi:include href='a {b}\u{e4}.xml'/>", &spaces), base);
     // The line is known if it is recorded.
-    let options = ParseOptions { line_numbers: true, ..with_files(&[]) };
+    let options = (with_files(&[])).line_numbers(true);
     let error = parse_str(&format!("<x {XI}>\n<xi:include/></x>"), &options).unwrap_err();
     assert!(error.message().ends_with("(in http://t/main.xml, line 2)"), "{error}");
 }
@@ -415,7 +413,7 @@ fn bases_and_languages() {
 #[test]
 fn without_fixup() {
     let files = [("d/a.xml", "<a xml:lang='de'><b/><c xml:base='e/'><f/></c></a>")];
-    let options = ParseOptions { xinclude_fixup: false, ..with_files(&files) };
+    let options = with_files(&files).xinclude_fixup(false);
     let text = format!(
         "<x {XI}><xi:include href='d/a.xml' xpointer='element(/1/1)' set-xml-id='i'/>\
          <xi:include href='d/a.xml' xpointer='element(/1/2)'/></x>"
@@ -440,7 +438,7 @@ fn entities() {
     fails("<xi:include href='one.xml'/><xi:include href='other.xml'/>", &files, "NMLT0009", "different entities 'u'");
     // Entities that were left out.
     let files = [("s.xml", "<!DOCTYPE a SYSTEM 'none.dtd'><a>&gone;</a>")];
-    let options = ParseOptions { skip_unknown_entities: true, ..with_files(&files) };
+    let options = with_files(&files).skip_unknown_entities(true);
     let document = parse_str(&format!("<x {XI}><xi:include href='s.xml'/></x>"), &options).unwrap();
     assert_eq!(document.skipped_entities().collect::<Vec<_>>(), ["gone"]);
 }
@@ -471,7 +469,7 @@ fn limits() {
     let parts: String =
         (2..14).map(|i| format!("<a>{}</a>", format!("<xi:include xpointer='element(/1/{i})'/>").repeat(10))).collect();
     fails(&format!("{parts}<z/>"), &[], "NMLT0001", "more than 100000 inclusions");
-    let options = ParseOptions { max_entity_expansions: usize::MAX, max_expanded_bytes: 100_000, ..with_files(&[]) };
+    let options = (with_files(&[])).max_entity_expansions(usize::MAX).max_expanded_bytes(100_000);
     let error = parse_str(&format!("<x {XI}>{parts}<z/></x>"), &options).unwrap_err();
     assert_eq!(error.code().local_name(), "NMLT0001");
     // Deeper and deeper.
@@ -482,7 +480,7 @@ fn limits() {
     let files: Vec<(&str, &str)> = chain.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
     fails("<xi:include href='0.xml'/>", &files, "NMLT0001", "deeper than 32 levels");
     assert!(included("<xi:include href='4980.xml'/>", &files).contains("<z"));
-    let options = ParseOptions { max_entity_nesting: usize::MAX, ..with_files(&files) };
+    let options = with_files(&files).max_entity_nesting(usize::MAX);
     let _ = parse_str(&format!("<x {XI}><xi:include href='0.xml'/></x>"), &options).map(|_| ());
     // Elements that would be too deep only together.
     let deep = format!("{}{}", "<a>".repeat(3000), "</a>".repeat(3000));

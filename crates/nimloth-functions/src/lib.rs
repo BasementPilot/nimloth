@@ -12,6 +12,7 @@
 //! Specification: <https://www.w3.org/TR/xpath-functions-31/>.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod builtins;
 mod collation;
@@ -50,3 +51,8 @@ pub use regex::SchemaPattern;
 pub use resources::{ModuleLoader, ResourceReader, Resources, Transformer, decode_text};
 pub use signature::{FunctionSignature, parse_sequence_type};
 pub use unicode::{UNICODE_VERSION, is_alphanumeric};
+
+/// The examples in README.md are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nimloth::xquery::{Execution, ModuleFunction, Query};
 use nimloth::xslt::TransformFunction;
-use nimloth::{AtomicValue, Error, EvaluationLimits, Item, NimlothCode, ParseOptions, QName, Sequence, XmlVersion};
+use nimloth::{AtomicValue, Error, EvaluationLimits, Item, NimlothCode, QName, Sequence, XmlVersion};
 
 use crate::Status;
 use crate::args::{Spec, parse};
@@ -100,7 +100,7 @@ fn query(
     let version = given.last("--xml-version").map_or(Ok(XmlVersion::V1_0), parse_version).map_err(Failure::Usage)?;
     let parsing = options(given.last("--entities"), |name| given.has(name), max_steps)?;
     // Only documents include others.
-    let modules = ParseOptions { xinclude: false, ..parsing.clone() };
+    let modules = parsing.clone().xinclude(false);
     let mut variables: Vec<(QName, Sequence)> = Vec::new();
     for text in given.all("--var") {
         let (name, value) = pair("--var", text)?;
@@ -165,7 +165,7 @@ fn query(
         return stdout.write_all(compiled.explain().as_bytes()).map_err(cannot_write);
     }
 
-    let limits = EvaluationLimits { max_depth: 100_000, max_steps, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_depth(100_000).max_steps(max_steps);
     let mut run = Execution::new(&compiled).limits(limits).resources(resources).trace(trace);
     for (name, value) in variables {
         if !compiled.external_variables().any(|(known, _)| *known == name) {

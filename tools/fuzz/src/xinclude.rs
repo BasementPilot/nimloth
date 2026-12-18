@@ -149,7 +149,7 @@ fn check(main: &str, options: &ParseOptions, position: u64) -> Result<bool, Stri
     )?;
     let Ok(document) = Document::parse_with(main, options) else { return Ok(false) };
     let text = document.to_xml();
-    let plain = ParseOptions { xinclude: false, ..options.clone() };
+    let plain = options.clone().xinclude(false);
     let again = Document::parse_with(&text, &plain).map_err(|e| format!("{e}: the result is no document: {text}"))?;
     let nodes = |document: &Document| document.root().axis(Axis::Descendant).collect::<Vec<_>>();
     let (nodes, others) = (nodes(&document), nodes(&again));
@@ -180,12 +180,10 @@ pub fn run(iterations: usize, seed: u64) -> usize {
         let names = ["a.xml", "b.xml", "c.xml", "d/c.xml", "t", "main.xml", "d/a.xml"];
         let files: HashMap<String, String> =
             names.iter().map(|name| (format!("http://t/{name}"), document(&mut rng))).collect();
-        let options = ParseOptions {
-            resolver: Some(Arc::new(Files(files.clone()))),
-            document_uri: Some("http://t/main.xml".to_owned()),
-            xinclude: true,
-            ..ParseOptions::default()
-        };
+        let options = ParseOptions::default()
+            .resolver(Some(Arc::new(Files(files.clone()))))
+            .document_uri("http://t/main.xml".to_owned())
+            .xinclude(true);
         let position = rng.next();
         let start = Instant::now();
         let outcome = catch_unwind(AssertUnwindSafe(|| check(&main, &options, position)));

@@ -46,14 +46,12 @@ impl NodeValidation {
             NodeValidation::Type(ty) => (RootMode::Strict, ty.name.clone()),
         };
         let strict = root == RootMode::Strict && root_type.is_none();
-        let options = ValidationOptions {
-            root,
-            root_type,
-            check_ids: is_document,
-            xml_ids: true,
-            max_violations: 1,
-            ..ValidationOptions::default()
-        };
+        let options = ValidationOptions::default()
+            .root(root)
+            .root_type(root_type)
+            .check_ids(is_document)
+            .xml_ids(true)
+            .max_violations(1);
         (options, strict)
     }
 

@@ -433,7 +433,7 @@ fn transform(
 ) -> Outcome {
     let files = Files::default();
     let shared = Arc::clone(&files);
-    let limits = EvaluationLimits { max_steps: 2_000_000, ..EvaluationLimits::default() };
+    let limits = EvaluationLimits::default().max_steps(2_000_000);
     let transformation = Transformation::new(stylesheet);
     let transformation = match validated {
         true => transformation.initial_template(QName::new(Some(XSLT), "initial-template")),
@@ -463,7 +463,7 @@ fn check(sheet: &str, document: &str, size: usize, remembered: usize, once: bool
         return Ok(false);
     };
     let mut kept = Resources::new();
-    let options = ParseOptions { document_uri: Some(URI.to_owned()), ..ParseOptions::default() };
+    let options = ParseOptions::default().document_uri(URI.to_owned());
     let parsed = Document::parse_with(document, &options).map_err(|e| e.to_string())?;
     kept.add_document(URI, parsed.as_xdm().clone());
     let mut read = Resources::new();

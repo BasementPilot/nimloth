@@ -204,6 +204,12 @@ pub struct Tree {
     flow: Option<Flow>,
 }
 
+impl std::fmt::Debug for Tree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tree").field("builder", &self.builder).field("document", &self.document).finish_non_exhaustive()
+    }
+}
+
 impl Tree {
     /// Starts a tree with a document node, or one whose root is the first
     /// element.
@@ -229,6 +235,7 @@ impl Tree {
         }
     }
 
+    /// The root of the tree, with everything closed.
     pub fn finish(mut self) -> Result<Node> {
         self.complete()
     }
@@ -355,6 +362,7 @@ impl Tree {
         self.divide()
     }
 
+    /// Adds text, which merges with the text before it.
     pub fn text(&mut self, text: &str) -> Result<()> {
         self.atomic = false;
         if text.is_empty() {
@@ -374,6 +382,7 @@ impl Tree {
         Ok(())
     }
 
+    /// Adds a comment.
     pub fn comment(&mut self, text: &str) -> Result<()> {
         self.atomic = false;
         self.flush()?;
@@ -381,6 +390,7 @@ impl Tree {
         self.builder.comment(text)
     }
 
+    /// Adds a processing instruction.
     pub fn processing_instruction(&mut self, name: &str, data: &str) -> Result<()> {
         self.atomic = false;
         self.flush()?;
@@ -396,6 +406,7 @@ impl Tree {
         Error::new(self.rules.late, format!("{what} follows other content of its element"))
     }
 
+    /// Adds an attribute to the element that was started last.
     pub fn attribute(
         &mut self,
         name: &QName,
@@ -424,6 +435,7 @@ impl Tree {
         Ok(())
     }
 
+    /// Adds a namespace to the element that was started last.
     pub fn namespace(&mut self, prefix: Option<&str>, uri: &str) -> Result<()> {
         self.atomic = false;
         let Some(start) = &mut self.start else {
@@ -523,6 +535,7 @@ impl Tree {
         Ok(())
     }
 
+    /// Closes the element that was started last.
     pub fn end(&mut self) -> Result<()> {
         self.atomic = false;
         self.flush()?;
@@ -795,6 +808,7 @@ impl Tree {
 pub struct CopyMode {
     /// Whether copied elements keep the namespaces they do not use.
     pub namespaces: bool,
+    /// Whether the copy gets the namespaces of the element that it becomes a child of.
     pub inherit: bool,
     /// Whether type annotations are removed.
     pub strip: bool,

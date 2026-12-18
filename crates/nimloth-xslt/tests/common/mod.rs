@@ -14,7 +14,7 @@ pub const BASE: &str = "http://example.com/";
 /// Parses a document that has the URI `http://example.com/{name}`.
 pub fn document(name: &str, text: &str) -> Document {
     let uri = Some(format!("{BASE}{name}"));
-    parse_str(text, &ParseOptions { document_uri: uri, line_numbers: true, ..ParseOptions::default() }).unwrap()
+    parse_str(text, &ParseOptions::default().document_uri(uri).line_numbers(true)).unwrap()
 }
 
 /// Makes texts available as `http://example.com/{name}`.

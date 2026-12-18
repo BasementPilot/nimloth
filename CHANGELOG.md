@@ -4,18 +4,27 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added (open source)
+
+- Functions written in Rust can be called from expressions: `XPathBuilder::function`.
+- A [user guide](docs/guide.md), and examples for XML Schema, XSLT, XQuery, streaming, functions in Rust and input that is
+  not trusted, in `crates/nimloth/examples`.
+- Policies for security, contributions and stability.
+- All public types implement `Debug`, and the documentation says when the functions of `nimloth` fail.
+- Every crate has a README, keywords and the licenses of the data in it, and can be packaged on its own.
+
+### Changed (options)
+
+- `ParseOptions`, `OutputParams`, `EvaluationLimits` and `ValidationOptions` are `#[non_exhaustive]`, so that new options are
+  no breaking changes. Instead of `ParseOptions { max_depth: 100, ..Default::default() }` write
+  `ParseOptions::default().max_depth(100)`. Fields can still be read and assigned.
+- `ErrorCategory`, `NimlothCode`, `Method`, `RootMode`, `ComponentKind` and `Violation` are `#[non_exhaustive]` too: a `match`
+  needs a `_` arm.
+
 ### Fixed (file URIs)
 
 - The URIs of documents from files have no `.` and `..` on all systems. On Linux and macOS,
   `document-uri` gave `file:///a/../b.xml` for the path `/a/../b.xml`, which is not the URI that a reference to the same file has.
-
-### Changed (name)
-
-- The project is called Nimloth now, and no longer Pegnix. Nothing works differently, but all names are new: the crates
-  (`nimloth`, `nimloth-xdm` and so on), the program `nimloth`, the JavaScript package with `Nimloth` and
-  `NimlothError`, `NimlothCode` and `Error::nimloth` in Rust, and the project's own error codes: `pgnx:PGNX0001` to
-  `PGNX0009` in `urn:pegnix:errors` are `nmlt:NMLT0001` to `NMLT0009` in `urn:nimloth:errors`. Entries below use the
-  new names.
 
 ### Changed (joins)
 

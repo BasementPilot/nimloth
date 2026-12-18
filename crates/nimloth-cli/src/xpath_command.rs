@@ -145,10 +145,10 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     // Without these options the output is not collected before it is printed.
     let mut output = None;
     if parsed.flags.iter().any(|f| f == "--bom") {
-        output = Some(OutputParams { byte_order_mark: Some(true), ..OutputParams::default() });
+        output = Some(OutputParams::default().byte_order_mark(Some(true)));
     }
     if let Some((_, name)) = parsed.options.iter().rev().find(|(option, _)| option == "--encoding") {
-        let params = OutputParams { encoding: name.clone(), ..output.unwrap_or_default() };
+        let params = output.unwrap_or_default().encoding(name.clone());
         if params.encode("").is_err() {
             return usage_error(stderr, &format!("unknown encoding '{name}'"));
         }
@@ -234,12 +234,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         },
     };
 
-    let limits = nimloth::EvaluationLimits {
-        max_stack_bytes: STACK_BUDGET,
-        max_depth: 100_000,
-        max_steps,
-        ..nimloth::EvaluationLimits::default()
-    };
+    let limits =
+        nimloth::EvaluationLimits::default().max_stack_bytes(STACK_BUDGET).max_depth(100_000).max_steps(max_steps);
     // The command line may read files and see the process environment.
     let mut resources = nimloth::Resources::new();
     resources.allow_file_access(true);

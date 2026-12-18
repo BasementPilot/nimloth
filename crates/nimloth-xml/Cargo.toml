@@ -4,8 +4,11 @@ description = "Dependency-free XML 1.0 parser and serializer for Nimloth"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "(MIT OR Apache-2.0) AND Unicode-3.0 AND BSD-3-Clause"
 repository.workspace = true
+readme = "README.md"
+keywords = ["xml", "parser", "serializer", "dtd", "xinclude"]
+categories = ["parser-implementations", "encoding", "text-processing"]
 publish.workspace = true
 
 [dependencies]

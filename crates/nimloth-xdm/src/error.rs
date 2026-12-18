@@ -64,6 +64,7 @@ pub struct Location {
 
 /// The broad class of an error, following the XPath 3.1 classification
 /// (section 2.3.1) plus Nimloth-specific classes.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCategory {
     /// A static error, detected during static analysis (`XPST*`).
@@ -82,6 +83,7 @@ pub enum ErrorCategory {
 }
 
 /// Nimloth-specific error conditions in the `urn:nimloth:errors` namespace.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NimlothCode {
     /// `NMLT0001`: an evaluation or resource limit was exceeded.

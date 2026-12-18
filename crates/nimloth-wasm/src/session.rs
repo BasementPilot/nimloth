@@ -210,7 +210,7 @@ impl Session {
     }
 
     fn parse(&mut self, options: Options<'_>, exporter: &mut Exporter) -> Result<Value> {
-        let parsing = ParseOptions { line_numbers: true, ..self.parsing(&options)? };
+        let parsing = self.parsing(&options)?.line_numbers(true);
         let source = options.value("source").ok_or_else(|| wrong("there is no document"))?;
         options.finish()?;
         exporter.node(&self.document(source, "source", &parsing)?.root())
@@ -220,17 +220,15 @@ impl Session {
     /// resources of the request.
     fn parsing(&self, options: &Options<'_>) -> Result<ParseOptions> {
         let resources = self.given_resources(options)?;
-        Ok(ParseOptions {
-            document_uri: options.text("uri")?.map(str::to_owned),
-            base_uri: options.text("baseUri")?.map(str::to_owned),
-            max_steps: options.count("maxSteps")?.unwrap_or(u64::MAX),
-            resolver: resources.parse_options().resolver,
-            skip_unknown_entities: options.flag("skipUnknownEntities")?.unwrap_or(false),
-            skip_element_whitespace: options.flag("skipElementWhitespace")?.unwrap_or(false),
-            xinclude: options.flag("xinclude")?.unwrap_or(false),
-            xinclude_fixup: options.flag("xincludeFixup")?.unwrap_or(true),
-            ..ParseOptions::default()
-        })
+        Ok(ParseOptions::default()
+            .document_uri(options.text("uri")?.map(str::to_owned))
+            .base_uri(options.text("baseUri")?.map(str::to_owned))
+            .max_steps(options.count("maxSteps")?.unwrap_or(u64::MAX))
+            .resolver(resources.parse_options().resolver)
+            .skip_unknown_entities(options.flag("skipUnknownEntities")?.unwrap_or(false))
+            .skip_element_whitespace(options.flag("skipElementWhitespace")?.unwrap_or(false))
+            .xinclude(options.flag("xinclude")?.unwrap_or(false))
+            .xinclude_fixup(options.flag("xincludeFixup")?.unwrap_or(true)))
     }
 
     /// Properties of a node that did not come with it.
@@ -349,21 +347,19 @@ impl Session {
     }
 
     fn limits(&self, options: &Options<'_>) -> Result<EvaluationLimits> {
-        Ok(EvaluationLimits {
-            max_depth: 100_000,
-            max_steps: options.count("maxSteps")?.unwrap_or(u64::MAX),
-            max_stack_bytes: self.stack,
-            ..EvaluationLimits::default()
-        })
+        Ok(EvaluationLimits::default()
+            .max_depth(100_000)
+            .max_steps(options.count("maxSteps")?.unwrap_or(u64::MAX))
+            .max_stack_bytes(self.stack))
     }
 
     fn schema(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
         let resources = self.given_resources(&options)?;
-        let parsing = ParseOptions { resolver: resources.parse_options().resolver, ..ParseOptions::default() };
+        let parsing = ParseOptions::default().resolver(resources.parse_options().resolver);
         let mut builder = Schema::builder();
         let uri = options.text("uri")?.map(str::to_owned);
         for document in options.list("documents")? {
-            let parsing = ParseOptions { document_uri: uri.clone(), ..parsing.clone() };
+            let parsing = parsing.clone().document_uri(uri.clone());
             builder = builder.schema(&self.document(document, "documents", &parsing)?);
         }
         if let Some(steps) = options.count("maxSteps")? {
@@ -376,7 +372,7 @@ impl Session {
                 return Some(Ok(node.document().clone().into()));
             }
             let bytes = resources.bytes(uri)?.ok()?;
-            let options = ParseOptions { document_uri: Some(uri.to_owned()), ..parsing.clone() };
+            let options = parsing.clone().document_uri(uri.to_owned());
             Some(Document::parse_bytes(&bytes, &options))
         });
         let schema = builder.build()?;
@@ -397,15 +393,14 @@ impl Session {
         let document = options.value("document").unwrap_or(&Value::Null);
         let document = self.document(document, "document", &ParseOptions::default())?;
         let defaults = ValidationOptions::default();
-        let settings = ValidationOptions {
-            root: if options.flag("lax")?.unwrap_or(false) { RootMode::Lax } else { RootMode::Strict },
-            root_type: options.text("rootType")?.map(|text| name(text, &[])).transpose()?,
-            check_ids: options.flag("checkIds")?.unwrap_or(defaults.check_ids),
-            xml_ids: options.flag("xmlIds")?.unwrap_or(defaults.xml_ids),
-            max_violations: max_violations(&options)?.unwrap_or(defaults.max_violations),
-            max_steps: options.count("maxSteps")?.unwrap_or(defaults.max_steps),
-            ..defaults
-        };
+        let settings = defaults
+            .clone()
+            .root(if options.flag("lax")?.unwrap_or(false) { RootMode::Lax } else { RootMode::Strict })
+            .root_type(options.text("rootType")?.map(|text| name(text, &[])).transpose()?)
+            .check_ids(options.flag("checkIds")?.unwrap_or(defaults.check_ids))
+            .xml_ids(options.flag("xmlIds")?.unwrap_or(defaults.xml_ids))
+            .max_violations(max_violations(&options)?.unwrap_or(defaults.max_violations))
+            .max_steps(options.count("maxSteps")?.unwrap_or(defaults.max_steps));
         options.finish()?;
         let validation = schema.assess(&document, &settings)?;
         let violations = validation.violations().iter().map(|violation| {
@@ -500,13 +495,9 @@ impl Session {
 
     fn stylesheet(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
         let resources = self.given_resources(&options)?;
-        let others = ParseOptions {
-            line_numbers: true,
-            resolver: resources.parse_options().resolver,
-            ..ParseOptions::default()
-        };
+        let others = ParseOptions::default().line_numbers(true).resolver(resources.parse_options().resolver);
         let uri = options.text("uri")?;
-        let parsing = ParseOptions { document_uri: uri.map(str::to_owned), ..others.clone() };
+        let parsing = others.clone().document_uri(uri.map(str::to_owned));
         let mut builder = Stylesheet::builder().resources(resources).xml_version(xml_version(&options)?);
         if let Some(uri) = uri {
             builder = builder.base_uri(uri);
@@ -628,7 +619,7 @@ impl Session {
 
     fn query(&mut self, options: Options<'_>) -> Result<Value> {
         let resources = self.given_resources(&options)?;
-        let parsing = ParseOptions { resolver: resources.parse_options().resolver, ..ParseOptions::default() };
+        let parsing = ParseOptions::default().resolver(resources.parse_options().resolver);
         let version = xml_version(&options)?;
         let mut builder = Query::builder().resources(resources).xml_version(version);
         let namespaces = options.texts("namespaces")?;

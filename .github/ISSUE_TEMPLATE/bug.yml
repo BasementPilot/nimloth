@@ -1,0 +1,33 @@
+name: Bug
+description: A wrong result, a wrong error, a crash, or something slow
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Vulnerabilities do not belong here. Please report them under "Security", "Report a vulnerability".
+  - type: textarea
+    id: input
+    attributes:
+      label: Input
+      description: The smallest document and expression, stylesheet, query or schema that shows the problem, and how you run it
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: With the section of the specification, if you know it
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit, and system
+    validations:
+      required: true

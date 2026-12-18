@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use nimloth::{Document, Item, Method, OutputParams, ParseOptions, XPath, serialize_adaptive, serialize_to_bytes};
 
 fn params(encoding: &str) -> OutputParams {
-    OutputParams { encoding: encoding.to_owned(), omit_xml_declaration: false, ..OutputParams::default() }
+    OutputParams::default().encoding(encoding.to_owned()).omit_xml_declaration(false)
 }
 
 fn item(document: &Document) -> [Item; 1] {
@@ -16,7 +16,7 @@ fn item(document: &Document) -> [Item; 1] {
 #[test]
 fn byte_order_marks() {
     let bytes = |encoding: &str, byte_order_mark| {
-        OutputParams { byte_order_mark, ..params(encoding) }.encode("a\u{1F600}").unwrap()
+        params(encoding).byte_order_mark(byte_order_mark).encode("a\u{1F600}").unwrap()
     };
     let emoji = [0xF0, 0x9F, 0x98, 0x80];
     assert_eq!(bytes("UTF-8", None), [&b"a"[..], &emoji].concat());
@@ -31,7 +31,7 @@ fn byte_order_marks() {
     assert_eq!(bytes("UTF-32", None), [0, 0, 0xFE, 0xFF, 0, 0, 0, 0x61, 0, 1, 0xF6, 0]);
     // No mark exists for these.
     for encoding in ["ISO-8859-1", "US-ASCII"] {
-        let p = OutputParams { byte_order_mark: Some(true), ..params(encoding) };
+        let p = params(encoding).byte_order_mark(Some(true));
         assert_eq!(p.encode("a").unwrap(), b"a", "{encoding}");
     }
 }
@@ -42,7 +42,7 @@ fn documents_survive() {
     let document = Document::parse(source).unwrap();
     for encoding in ["UTF-8", "UTF-16", "UTF-16LE", "UTF-16BE", "ISO-8859-1", "US-ASCII"] {
         for mark in [None, Some(true)] {
-            let p = OutputParams { byte_order_mark: mark, ..params(encoding) };
+            let p = params(encoding).byte_order_mark(mark);
             let bytes = serialize_to_bytes(&item(&document), &p).unwrap();
             let again = Document::parse_bytes(&bytes, &ParseOptions::default()).expect(encoding);
             assert_eq!(again.to_xml(), source, "{encoding}");
@@ -60,10 +60,10 @@ fn characters_without_representation() {
     assert_eq!(code("<\u{E9}/>", &params("US-ASCII")), "SERE0008");
     assert_eq!(code("<a><!--\u{E9}--></a>", &params("US-ASCII")), "SERE0008");
     assert_eq!(code("<a/>", &params("EBCDIC")), "SESU0007");
-    let text = OutputParams { method: Method::Text, ..params("ISO-8859-1") };
+    let text = (params("ISO-8859-1")).method(Method::Text);
     assert_eq!(code("<a>\u{20AC}</a>", &text), "SERE0008");
     // Character maps are applied after escaping.
-    let mapped = OutputParams { character_map: [('x', "\u{20AC}".to_owned())].into(), ..params("US-ASCII") };
+    let mapped = (params("US-ASCII")).character_map([('x', "\u{20AC}".to_owned())].into());
     assert_eq!(code("<a>x</a>", &mapped), "SERE0008");
     assert_eq!(params("EBCDIC").encode("").unwrap_err().code().local_name(), "SESU0007");
 }

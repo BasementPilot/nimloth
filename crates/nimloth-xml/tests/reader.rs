@@ -35,12 +35,10 @@ fn options() -> ParseOptions {
         ("http://x/e.ent", "<?xml encoding='UTF-8'?>\n<e xml:base='sub/'>from outside<?pi there?></e>tail"),
         ("http://x/d.dtd", "<!ATTLIST b later CDATA 'default'><!ENTITY more '<b>&lt;</b>'>"),
     ]);
-    ParseOptions {
-        document_uri: Some("http://x/doc.xml".to_owned()),
-        resolver: Some(Arc::new(Texts(texts))),
-        line_numbers: true,
-        ..ParseOptions::default()
-    }
+    ParseOptions::default()
+        .document_uri("http://x/doc.xml".to_owned())
+        .resolver(Some(Arc::new(Texts(texts))))
+        .line_numbers(true)
 }
 
 /// All that can be seen of a tree.
@@ -267,11 +265,11 @@ fn limits() {
         document.check()
     };
     assert_eq!(open(&options(), deep.as_bytes()).unwrap_err().code().local_name(), "NMLT0001");
-    let few = ParseOptions { max_steps: 1000, ..options() };
+    let few = options().max_steps(1000);
     let text = format!("<a>{}</a>", "<b/>".repeat(5000));
     assert_eq!(open(&few, text.as_bytes()).unwrap_err().code().local_name(), "XPDY0130");
     open(&options(), text.as_bytes()).unwrap();
-    let include = ParseOptions { xinclude: true, ..options() };
+    let include = options().xinclude(true);
     let error = DocumentReader::new(Box::new(Slow(Vec::new(), 0, 1)), &include).unwrap_err();
     assert_eq!(error.code().local_name(), "NMLT0002");
 }

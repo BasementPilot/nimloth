@@ -108,7 +108,7 @@ fn validated(env: &Environment, source: &Node, document: Document) -> Result<Doc
         _ => return Ok(document),
     };
     let schema = env.schema.as_ref().ok_or("validation without a schema")?;
-    let options = ValidationOptions { root, ..ValidationOptions::default() };
+    let options = ValidationOptions::default().root(root);
     schema.assess(&document, &options).and_then(nimloth::Validation::into_document).map_err(|e| e.to_string())
 }
 

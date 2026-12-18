@@ -164,7 +164,7 @@ fn deep_nesting_is_bounded_without_stack_overflow() {
     let doc = format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth));
     let e = parse(&doc).unwrap_err();
     assert_eq!(e.code().local_name(), "NMLT0001");
-    let options = ParseOptions { max_depth: 200_000, ..ParseOptions::default() };
+    let options = ParseOptions::default().max_depth(200_000);
     assert!(parse_str(&doc, &options).is_ok());
 }
 

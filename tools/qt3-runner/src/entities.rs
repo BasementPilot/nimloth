@@ -30,7 +30,7 @@ pub fn resolver() -> Option<Arc<dyn ResourceResolver>> {
 
 /// The options for parsing documents of the suite.
 pub fn options() -> ParseOptions {
-    ParseOptions { resolver: resolver(), ..ParseOptions::default() }
+    ParseOptions::default().resolver(resolver())
 }
 
 /// Reads a document of the suite.
@@ -40,6 +40,6 @@ pub fn read(path: &Path) -> Result<Document> {
 
 /// The same with a URI of its own.
 pub fn read_as(path: &Path, uri: &str) -> Result<Document> {
-    let options = ParseOptions { base_uri: Some(uri.to_owned()), document_uri: Some(uri.to_owned()), ..options() };
+    let options = options().base_uri(uri.to_owned()).document_uri(uri.to_owned());
     Document::from_file_with(path, &options)
 }

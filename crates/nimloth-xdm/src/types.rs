@@ -456,6 +456,10 @@ impl SequenceType {
     }
 
     /// Like [`SequenceType::matches`], but takes its steps from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
     pub fn matches_within(&self, sequence: &Sequence, budget: &WorkBudget) -> Result<bool> {
         self.spend_matching(sequence, budget)?;
         Ok(self.matches(sequence))

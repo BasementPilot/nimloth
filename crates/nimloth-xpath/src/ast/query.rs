@@ -243,7 +243,7 @@ pub struct OrderKey {
 }
 
 /// A main or library module.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Module {
     /// The prefix and namespace of a library module.
     pub library: Option<(Arc<str>, Arc<str>)>,

@@ -145,7 +145,7 @@ fn check_reader(text: &str, options: &ParseOptions) {
 
 /// Leaving out white space in element content changes nothing else.
 fn check_element_whitespace(text: &str, options: &ParseOptions) {
-    let skipping = ParseOptions { skip_element_whitespace: true, ..options.clone() };
+    let skipping = options.clone().skip_element_whitespace(true);
     match (Document::parse_with(text, options), Document::parse_with(text, &skipping)) {
         (Ok(all), Ok(skipped)) => {
             let same = skipped.to_xml() == all.to_xml();
@@ -167,13 +167,13 @@ fn check_element_whitespace(text: &str, options: &ParseOptions) {
 /// A document that refers to external entities, all with the text `entity`.
 fn parse_with_entity(entity: &str, options: &ParseOptions) {
     let resolver: Arc<dyn ResourceResolver> = Arc::new(Fuzzed(entity.to_owned()));
-    let options = ParseOptions { resolver: Some(resolver), ..options.clone() };
+    let options = options.clone().resolver(Some(resolver));
     for document in [
         "<!DOCTYPE a SYSTEM 'd'><a>&e;&f;</a>",
         "<!DOCTYPE a [<!ENTITY % n SYSTEM 'n'><!ENTITY f 'f'>%n;]><a x='&f;'>&e;</a>",
         "<!DOCTYPE a [<!ENTITY e SYSTEM 'e'><!ENTITY f 'f'>]><a>&e;</a>",
     ] {
-        let skipping = ParseOptions { skip_unknown_entities: true, ..options.clone() };
+        let skipping = options.clone().skip_unknown_entities(true);
         let complete = Document::parse_with(document, &options);
         // Leaving out entities only matters where some are not known.
         let expected = match (&complete, Document::parse_with(document, &skipping)) {
@@ -576,8 +576,8 @@ fn run(iterations: usize, seed: u64) -> usize {
          <book id='b2' price='7'><title>B</title></book></shelf></library>",
     )
     .ok();
-    let limits = EvaluationLimits { max_sequence_length: 100_000, max_string_length: 1 << 20, ..Default::default() };
-    let options = ParseOptions { max_entity_expansions: 1000, max_expanded_bytes: 1 << 20, ..Default::default() };
+    let limits = EvaluationLimits::default().max_sequence_length(100_000).max_string_length(1 << 20);
+    let options = ParseOptions::default().max_entity_expansions(1000).max_expanded_bytes(1 << 20);
     let slow = Duration::from_millis(500);
     for i in 0..iterations {
         let (kind, input) = if i % 8 == 0 {

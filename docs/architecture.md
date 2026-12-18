@@ -31,28 +31,6 @@ No cycles. Lower crates never depend on language crates.
 | `nimloth-xquery` | Modules, variables and functions of queries, schema imports, `fn:load-xquery-module` | File I/O (reads through `Resources`) |
 | `nimloth` | Ergonomic API, file access for schemas | — |
 
-## Ecosystem
-
-Nimloth is the first of three separate projects. It must stay usable on its own: no crate here
-depends on Tengwa or Telchar, and neither is part of this repository.
-
-| Project | Responsible for |
-|---|---|
-| Nimloth | XML, XPath 3.1, XSLT 3.0, XQuery 3.1, XML Schema |
-| Tengwa | Document layout, typography, XSL-FO, pagination |
-| Telchar | PDF 2.0, PDF generation and manipulation, font embedding, vector graphics |
-
-The pipeline that is planned for documents (Nimloth's part is the transformation; it does not
-interpret XSL-FO):
-
-```mermaid
-flowchart LR
-    source["XML + XSLT"] --> nimloth["Nimloth"]
-    nimloth -- "XSL-FO" --> tengwa["Tengwa"]
-    tengwa -- "positioned page content" --> telchar["Telchar"]
-    telchar --> pdf["PDF"]
-```
-
 ## Data model
 
 **Documents** (`nimloth-xdm/src/node`) are immutable arenas behind an `Arc`.

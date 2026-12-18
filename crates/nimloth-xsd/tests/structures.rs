@@ -806,7 +806,7 @@ fn constraints_after_violations() {
     assert_eq!(rules("<r><k id='1'><k id='3'/></k><f>3</f></r>"), ["cvc-complex-type.2.1 /r/k"]);
 
     // With the maximum reached, nothing else is looked for.
-    let options = ValidationOptions { max_violations: 1, ..ValidationOptions::default() };
+    let options = ValidationOptions::default().max_violations(1);
     let v = s.assess(&doc("<r><k id='x'/><k id='1'/><k id='1'/></r>"), &options).unwrap();
     assert_eq!(v.violations().len(), 1);
 }

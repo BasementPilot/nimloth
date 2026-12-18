@@ -136,8 +136,7 @@ fn endless_includes() {
             "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:include schemaLocation='{}'/></xs:schema>",
             n + 1
         );
-        parse_str(&text, &ParseOptions { document_uri: Some(format!("http://x/{n}")), ..ParseOptions::default() })
-            .unwrap()
+        parse_str(&text, &ParseOptions::default().document_uri(format!("http://x/{n}"))).unwrap()
     };
     let start = Instant::now();
     let result = Schema::builder()

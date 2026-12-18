@@ -172,12 +172,12 @@ fn reports_every_violation() {
     assert!(result.violations()[1].to_string().contains("/order/gift/count"), "{}", result.violations()[1]);
     assert_eq!(result.into_document().unwrap_err().code().local_name(), "NMLT0007");
     assert_eq!(schema.validate(&document).unwrap_err().code().local_name(), "NMLT0007");
-    let one = ValidationOptions { max_violations: 1, ..ValidationOptions::default() };
+    let one = ValidationOptions::default().max_violations(1);
     assert_eq!(schema.assess(&document, &one).unwrap().violations().len(), 1);
 
     let other = Document::parse("<other/>").unwrap();
     assert!(!schema.assess(&other, &options).unwrap().is_valid());
-    let lax = ValidationOptions { root: RootMode::Lax, ..ValidationOptions::default() };
+    let lax = ValidationOptions::default().root(RootMode::Lax);
     assert!(schema.assess(&other, &lax).unwrap().is_valid());
 }
 

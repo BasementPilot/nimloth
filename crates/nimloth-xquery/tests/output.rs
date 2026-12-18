@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use common::{gives, plain, refused, run_with};
 use nimloth_functions::Resources;
-use nimloth_xml::{OutputParams, ParseOptions, parse_str};
+use nimloth_xml::{ParseOptions, parse_str};
 use nimloth_xquery::{Execution, Query};
 
 const OUTPUT: &str = "declare namespace output = 'http://www.w3.org/2010/xslt-xquery-serialization'; ";
@@ -74,7 +74,7 @@ fn parameter_documents() {
 
 #[test]
 fn defaults_of_the_host() {
-    let params = OutputParams { omit_xml_declaration: false, item_separator: Some("|".to_owned()), ..plain() };
+    let params = plain().omit_xml_declaration(false).item_separator("|".to_owned());
     let builder = Query::builder().output(params);
     let found = run_with(builder.clone(), "1, 2").unwrap();
     assert_eq!(found, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>1|2");

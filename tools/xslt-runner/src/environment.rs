@@ -180,24 +180,20 @@ impl Environment {
             (Some(file), _) => {
                 let path = directory.join(file.split('#').next().unwrap_or_default());
                 let place = file_uri(&path);
-                let options = ParseOptions {
-                    resolver: crate::catalog::resolver(),
-                    document_uri: Some(uri.clone().unwrap_or(place)),
-                    xinclude,
-                    skip_element_whitespace: true,
-                    ..ParseOptions::default()
-                };
+                let options = ParseOptions::default()
+                    .resolver(crate::catalog::resolver())
+                    .document_uri(uri.clone().unwrap_or(place))
+                    .xinclude(xinclude)
+                    .skip_element_whitespace(true);
                 read_large(&path, &options)
             }
             (None, Some(content)) => {
-                let options = ParseOptions {
-                    resolver: crate::catalog::resolver(),
-                    xinclude,
-                    skip_element_whitespace: true,
-                    ..ParseOptions::default()
-                };
-                let options = ParseOptions { document_uri: uri.clone(), ..options };
-                let options = ParseOptions { base_uri: Some(base.to_owned()), ..options };
+                let options = ParseOptions::default()
+                    .resolver(crate::catalog::resolver())
+                    .xinclude(xinclude)
+                    .skip_element_whitespace(true);
+                let options = options.document_uri(uri.clone());
+                let options = options.base_uri(base.to_owned());
                 Document::parse_with(content.string_value().trim_start(), &options)
             }
             (None, None) => return Err("a source without file and content".to_owned()),
@@ -215,7 +211,7 @@ impl Environment {
             builder = builder.schema(schema);
         }
         let schema = builder.located_by(&document).build().map_err(|e| format!("cannot build the schema: {e}"))?;
-        let options = ValidationOptions { root: mode, ..ValidationOptions::default() };
+        let options = ValidationOptions::default().root(mode);
         let valid = schema.assess(&document, &options).and_then(nimloth::Validation::into_document);
         Ok((valid.map_err(|e| format!("the source is not valid: {e}"))?, uri))
     }

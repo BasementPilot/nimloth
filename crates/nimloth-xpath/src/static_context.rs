@@ -39,6 +39,19 @@ pub struct StaticContext {
     xml_version: XmlVersion,
 }
 
+impl std::fmt::Debug for StaticContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaticContext")
+            .field("namespaces", &self.namespaces)
+            .field("default_element_namespace", &self.default_element_namespace)
+            .field("variables", &self.variables)
+            .field("base_uri", &self.base_uri)
+            .field("default_collation", &self.default_collation)
+            .field("schema", &self.schema.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the prolog of an XQuery module can set (XQuery 3.1 §2.1.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuerySettings {

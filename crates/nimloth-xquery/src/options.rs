@@ -3,7 +3,7 @@
 use nimloth_functions::{Resources, complete_output, read_output_parameters};
 use nimloth_xdm::node::construct::{Tree, XQUERY};
 use nimloth_xdm::{Error, ErrorCategory, Node, NodeKind, QName, Result, Span, WorkBudget, XmlVersion, namespaces, uri};
-use nimloth_xml::{Method, OutputParams, ParseOptions};
+use nimloth_xml::{Method, OutputParams};
 use nimloth_xpath::StaticContext;
 
 /// The names of the parameters that options can set (Serialization 3.1 §3).
@@ -113,7 +113,7 @@ fn parameter_document(
         None => {
             let bytes = resources.bytes(&absolute).ok_or_else(|| unreadable("there is no such resource".into()))?;
             let bytes = bytes.map_err(unreadable)?;
-            let options = ParseOptions { document_uri: Some(absolute.clone()), ..resources.parse_options() };
+            let options = resources.parse_options().document_uri(absolute.clone());
             let document = nimloth_xml::parse_document_within(&bytes, &options, budget);
             document.map_err(|e| if is_limit(&e) { e } else { unreadable(e.message().to_owned()) })?.root()
         }

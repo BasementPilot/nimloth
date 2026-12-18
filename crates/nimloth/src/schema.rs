@@ -143,6 +143,7 @@ impl Validation {
 }
 
 /// Assembles a [`Schema`] from several documents.
+#[derive(Debug)]
 pub struct SchemaBuilder {
     inner: nimloth_xsd::SchemaBuilder,
 }
@@ -213,7 +214,7 @@ impl SchemaBuilder {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
                 Err(e) => return Some(Err(Error::nimloth(NimlothCode::Resource, format!("cannot read {path}: {e}")))),
             };
-            let options = ParseOptions { document_uri: Some(uri.to_owned()), ..options.clone() };
+            let options = options.clone().document_uri(uri.to_owned());
             Some(Document::parse_bytes(&bytes, &options))
         })
     }

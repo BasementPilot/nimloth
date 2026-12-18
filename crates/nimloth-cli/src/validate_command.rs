@@ -150,7 +150,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     // With locations, every document has a schema of its own.
     let shared = parse_options(entities, flag, options.max_steps).and_then(|p| match use_locations || dtd {
         true if dtd => Ok((None, p)),
-        true => Ok((None, ParseOptions { base_uri: working_directory(), ..p })),
+        true => Ok((None, p.base_uri(working_directory()))),
         false => Ok((Some(load_schema(schemas.iter().copied(), None, &p, allow_undeclared)?), p)),
     });
     let (shared, parsing) = match shared {

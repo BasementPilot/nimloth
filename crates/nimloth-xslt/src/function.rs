@@ -6,7 +6,6 @@ use nimloth_functions::{FunctionContext, Resources, Transformer, option_value, r
 use nimloth_xdm::{
     AtomicValue, Error, ErrorCategory, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, XdmMap, uri,
 };
-use nimloth_xml::ParseOptions;
 use nimloth_xpath::{DynamicContext, Traces};
 
 use crate::compile::packages::find_package;
@@ -228,7 +227,7 @@ fn principal_module(
         }
         _ => {
             let text = options.string(chosen)?.unwrap_or_default();
-            let parse = ParseOptions { base_uri: base.clone(), line_numbers: true, ..resources.parse_options() };
+            let parse = resources.parse_options().base_uri(base.clone()).line_numbers(true);
             let document = nimloth_xml::parse_document_within(text.as_bytes(), &parse, budget)?;
             Ok((document.root(), base))
         }

@@ -20,6 +20,7 @@ use nimloth_xdm::node::construct::TreePart;
 use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, WorkBudget, namespaces};
 
 /// An output method.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     /// `xml`
@@ -71,6 +72,7 @@ enum Run<'s> {
 }
 
 /// Serialization parameters (Serialization 3.1 §3).
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct OutputParams {
     /// `method`
@@ -127,6 +129,177 @@ pub struct OutputParams {
     /// escaped (`escape-uri-attributes`). This crate has no Unicode tables;
     /// without a function the values are escaped as they are.
     pub normalize_nfc: Option<fn(&str) -> String>,
+}
+
+/// Every method sets one option and returns the rest unchanged.
+impl OutputParams {
+    /// Sets [`method`](Self#structfield.method).
+    #[must_use]
+    pub fn method(mut self, method: Method) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// Sets [`indent`](Self#structfield.indent).
+    #[must_use]
+    pub fn indent(mut self, indent: bool) -> Self {
+        self.indent = indent;
+        self
+    }
+
+    /// Sets [`omit_xml_declaration`](Self#structfield.omit_xml_declaration).
+    #[must_use]
+    pub fn omit_xml_declaration(mut self, omit_xml_declaration: bool) -> Self {
+        self.omit_xml_declaration = omit_xml_declaration;
+        self
+    }
+
+    /// Sets [`standalone`](Self#structfield.standalone).
+    #[must_use]
+    pub fn standalone(mut self, standalone: impl Into<Option<bool>>) -> Self {
+        self.standalone = standalone.into();
+        self
+    }
+
+    /// Sets [`version`](Self#structfield.version).
+    #[must_use]
+    pub fn version(mut self, version: impl Into<Option<String>>) -> Self {
+        self.version = version.into();
+        self
+    }
+
+    /// Sets [`html_version`](Self#structfield.html_version).
+    #[must_use]
+    pub fn html_version(mut self, html_version: impl Into<Option<String>>) -> Self {
+        self.html_version = html_version.into();
+        self
+    }
+
+    /// Sets [`default_html_version`](Self#structfield.default_html_version).
+    #[must_use]
+    pub fn default_html_version(mut self, default_html_version: impl Into<Option<String>>) -> Self {
+        self.default_html_version = default_html_version.into();
+        self
+    }
+
+    /// Sets [`encoding`](Self#structfield.encoding).
+    #[must_use]
+    pub fn encoding(mut self, encoding: impl Into<String>) -> Self {
+        self.encoding = encoding.into();
+        self
+    }
+
+    /// Sets [`byte_order_mark`](Self#structfield.byte_order_mark).
+    #[must_use]
+    pub fn byte_order_mark(mut self, byte_order_mark: impl Into<Option<bool>>) -> Self {
+        self.byte_order_mark = byte_order_mark.into();
+        self
+    }
+
+    /// Sets [`doctype_system`](Self#structfield.doctype_system).
+    #[must_use]
+    pub fn doctype_system(mut self, doctype_system: impl Into<Option<String>>) -> Self {
+        self.doctype_system = doctype_system.into();
+        self
+    }
+
+    /// Sets [`doctype_public`](Self#structfield.doctype_public).
+    #[must_use]
+    pub fn doctype_public(mut self, doctype_public: impl Into<Option<String>>) -> Self {
+        self.doctype_public = doctype_public.into();
+        self
+    }
+
+    /// Sets [`cdata_section_elements`](Self#structfield.cdata_section_elements).
+    #[must_use]
+    pub fn cdata_section_elements(mut self, cdata_section_elements: Vec<QName>) -> Self {
+        self.cdata_section_elements = cdata_section_elements;
+        self
+    }
+
+    /// Sets [`suppress_indentation`](Self#structfield.suppress_indentation).
+    #[must_use]
+    pub fn suppress_indentation(mut self, suppress_indentation: Vec<QName>) -> Self {
+        self.suppress_indentation = suppress_indentation;
+        self
+    }
+
+    /// Sets [`item_separator`](Self#structfield.item_separator).
+    #[must_use]
+    pub fn item_separator(mut self, item_separator: impl Into<Option<String>>) -> Self {
+        self.item_separator = item_separator.into();
+        self
+    }
+
+    /// Sets [`character_map`](Self#structfield.character_map).
+    #[must_use]
+    pub fn character_map(mut self, character_map: HashMap<char, String>) -> Self {
+        self.character_map = character_map;
+        self
+    }
+
+    /// Sets [`allow_duplicate_names`](Self#structfield.allow_duplicate_names).
+    #[must_use]
+    pub fn allow_duplicate_names(mut self, allow_duplicate_names: bool) -> Self {
+        self.allow_duplicate_names = allow_duplicate_names;
+        self
+    }
+
+    /// Sets [`json_node_output_method`](Self#structfield.json_node_output_method).
+    #[must_use]
+    pub fn json_node_output_method(mut self, json_node_output_method: Method) -> Self {
+        self.json_node_output_method = json_node_output_method;
+        self
+    }
+
+    /// Sets [`include_content_type`](Self#structfield.include_content_type).
+    #[must_use]
+    pub fn include_content_type(mut self, include_content_type: bool) -> Self {
+        self.include_content_type = include_content_type;
+        self
+    }
+
+    /// Sets [`media_type`](Self#structfield.media_type).
+    #[must_use]
+    pub fn media_type(mut self, media_type: impl Into<Option<String>>) -> Self {
+        self.media_type = media_type.into();
+        self
+    }
+
+    /// Sets [`escape_uri_attributes`](Self#structfield.escape_uri_attributes).
+    #[must_use]
+    pub fn escape_uri_attributes(mut self, escape_uri_attributes: bool) -> Self {
+        self.escape_uri_attributes = escape_uri_attributes;
+        self
+    }
+
+    /// Sets [`undeclare_prefixes`](Self#structfield.undeclare_prefixes).
+    #[must_use]
+    pub fn undeclare_prefixes(mut self, undeclare_prefixes: bool) -> Self {
+        self.undeclare_prefixes = undeclare_prefixes;
+        self
+    }
+
+    /// Sets [`normalization`](Self#structfield.normalization).
+    #[must_use]
+    pub fn normalization(mut self, normalization: impl Into<Option<Normalization>>) -> Self {
+        self.normalization = normalization.into();
+        self
+    }
+
+    /// Sets [`max_length`](Self#structfield.max_length).
+    #[must_use]
+    pub fn max_length(mut self, max_length: usize) -> Self {
+        self.max_length = max_length;
+        self
+    }
+
+    /// Sets [`normalize_nfc`](Self#structfield.normalize_nfc).
+    #[must_use]
+    pub fn normalize_nfc(mut self, normalize_nfc: impl Into<Option<fn(&str) -> String>>) -> Self {
+        self.normalize_nfc = normalize_nfc.into();
+        self
+    }
 }
 
 impl Default for OutputParams {
@@ -371,6 +544,11 @@ fn not_serializable(what: &str) -> Error {
 }
 
 /// Serializes a sequence with the given parameters.
+///
+/// # Errors
+///
+/// A serialization error (`SENR0001`, `SERE0021` and others) if the items or parameters do not fit
+/// the output method, and `err:XPDY0130` beyond `max_length`.
 pub fn serialize_sequence(items: &[Item], params: &OutputParams) -> Result<String> {
     serialize_sequence_within(items, params, &WorkBudget::unlimited())
 }
@@ -386,6 +564,11 @@ pub fn serialize_to_bytes(items: &[Item], params: &OutputParams) -> Result<Vec<u
 }
 
 /// Like [`serialize_sequence`], but takes its steps from `budget`.
+///
+/// # Errors
+///
+/// Those of [`serialize_sequence`]; `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008`
+/// if it was cancelled.
 pub fn serialize_sequence_within(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<String> {
     params.max_char()?;
     match params.method {
@@ -641,19 +824,17 @@ impl PartWriter {
 
 /// The parameters for a node in a map or array of the adaptive method.
 fn adaptive_node_params(params: &OutputParams) -> OutputParams {
-    OutputParams { method: Method::Xml, item_separator: None, ..params.clone() }
+    params.clone().method(Method::Xml).item_separator(None::<String>)
 }
 
 /// The parameters for a node in JSON. Only the method is passed on; others keep
 /// their defaults (§9.1.15).
 fn json_node_params(params: &OutputParams) -> OutputParams {
-    OutputParams {
-        method: params.json_node_output_method,
-        max_length: params.max_length,
-        normalize_nfc: params.normalize_nfc,
-        default_html_version: params.default_html_version.clone(),
-        ..OutputParams::default()
-    }
+    OutputParams::default()
+        .method(params.json_node_output_method)
+        .max_length(params.max_length)
+        .normalize_nfc(params.normalize_nfc)
+        .default_html_version(params.default_html_version.clone())
 }
 
 /// A node as the adaptive method writes it (§10), with all parameters that it
@@ -1796,6 +1977,10 @@ fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut
 
 /// Pretty-prints compact JSON text (two spaces per level); fails with
 /// `XPDY0130` when the result would exceed `max_length` bytes.
+///
+/// # Errors
+///
+/// `err:XPDY0130` if the result would be too long.
 pub fn indent_json(json: &str, max_length: usize) -> Result<String> {
     let mut out = String::with_capacity(json.len() * 2);
     Indenter::default().push(json, max_length, &mut out)?;

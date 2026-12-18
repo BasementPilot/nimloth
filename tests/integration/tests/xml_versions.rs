@@ -153,7 +153,7 @@ fn characters_of_queries() {
     // Nodes in JSON are written with default parameters (Serialization 3.1 §9.1.15).
     fails(V1_1, "declare option output:method 'json'; <a>&#x7;</a>", "SERE0006");
     gives("declare option output:method 'adaptive'; <a>&#x7;</a>, '&#x7;'", "<a>&#x7;</a>\n\"\u{7}\"");
-    let params = OutputParams { version: Some("1.0".to_owned()), ..OutputParams::default() };
+    let params = OutputParams::default().version("1.0".to_owned());
     let error = run(Query::builder().xml_version(V1_1).output(params), "<a>&#x7;</a>").unwrap_err();
     assert!(error.is("SERE0006"), "{error}");
     // A document type declaration of XML 1.1 needs an XML declaration.

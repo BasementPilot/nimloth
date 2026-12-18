@@ -254,12 +254,10 @@ impl Runner<'_> {
             }
         };
         run.warnings = stylesheet.warnings().len();
-        let limits = EvaluationLimits {
-            max_sequence_length: 5_000_000,
-            max_string_length: 64 << 20,
-            max_steps: 200_000_000,
-            ..EvaluationLimits::default()
-        };
+        let limits = EvaluationLimits::default()
+            .max_sequence_length(5_000_000)
+            .max_string_length(64 << 20)
+            .max_steps(200_000_000);
         let mut transformation = Transformation::new(&stylesheet)
             .current_date_time(now()?)
             .resources(Arc::new(environment.resources(self.options.streaming)))

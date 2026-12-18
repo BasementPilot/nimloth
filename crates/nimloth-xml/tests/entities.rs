@@ -36,7 +36,7 @@ fn memory(files: &[(&str, &str)]) -> Arc<Memory> {
 }
 
 fn options(resolver: Arc<Memory>) -> ParseOptions {
-    ParseOptions { document_uri: Some(BASE.to_owned()), resolver: Some(resolver), ..ParseOptions::default() }
+    ParseOptions::default().document_uri(BASE.to_owned()).resolver(Some(resolver))
 }
 
 fn parse(text: &str, files: &[(&str, &str)]) -> Result<Document> {
@@ -403,7 +403,7 @@ fn limits() {
     let big = "x".repeat(1 << 20);
     let text = format!("<!DOCTYPE r [<!ENTITY a SYSTEM 'a'>]><r>{}</r>", "&a;".repeat(20));
     fails(&text, &[("doc/a", &big)], "NMLT0001");
-    let small = ParseOptions { max_expanded_bytes: 1000, ..options(memory(&[("doc/a", &big)])) };
+    let small = (options(memory(&[("doc/a", &big)]))).max_expanded_bytes(1000);
     let e = parse_str("<!DOCTYPE r SYSTEM 'a'><r/>", &small).unwrap_err();
     assert_eq!(e.code().local_name(), "NMLT0001");
     // Parameter entities that double in size, in values and declarations.
@@ -441,7 +441,7 @@ fn files() {
     std::fs::write(inner.join("d.dtd"), "<!ENTITY e SYSTEM 'sub/e.xml'>").unwrap();
     let uri = nimloth_xdm::uri::file_path_to_uri(&inner.join("main.xml").display().to_string());
     let resolver: Arc<dyn ResourceResolver> = Arc::new(FileResolver::new(&inner).unwrap());
-    let options = ParseOptions { document_uri: Some(uri), resolver: Some(resolver), ..ParseOptions::default() };
+    let options = ParseOptions::default().document_uri(uri).resolver(Some(resolver));
     let d = parse_str("<!DOCTYPE r SYSTEM 'd.dtd'><r>&e;</r>", &options).unwrap();
     assert_eq!(serialize_node(&d.root()), "<r><e/></r>");
     let entity = |id: &str| {
@@ -468,7 +468,7 @@ fn files() {
     let remote = "<!DOCTYPE r [<!ENTITY e SYSTEM 'http://example.org/'>]><r>&e;</r>";
     assert_eq!(parse_str(remote, &options).unwrap_err().code().local_name(), "NMLT0002");
     let small = FileResolver::new(&inner).unwrap().max_bytes(3);
-    let small = ParseOptions { resolver: Some(Arc::new(small)), ..options.clone() };
+    let small = options.clone().resolver(Some(Arc::new(small)));
     let e = parse_str("<!DOCTYPE r [<!ENTITY e SYSTEM 'sub/e.xml'>]><r>&e;</r>", &small).unwrap_err();
     assert_eq!(e.code().local_name(), "NMLT0001");
     assert_eq!(FileResolver::new(directory.join("none")).unwrap_err().code().local_name(), "NMLT0004");
@@ -552,7 +552,7 @@ fn versions_of_entities() {
     let parse = |document: &str, entity: &str| {
         let memory =
             Memory { files: HashMap::from([("urn:e".to_owned(), entity.as_bytes().to_vec())]), ..Memory::default() };
-        let options = ParseOptions { resolver: Some(Arc::new(memory)), ..ParseOptions::default() };
+        let options = ParseOptions::default().resolver(Some(Arc::new(memory)));
         let text = format!("<?xml version='{document}'?><!DOCTYPE a [<!ENTITY e SYSTEM 'urn:e'>]><a>&e;</a>");
         parse_str(&text, &options).map(|d| d.root().string_value())
     };
@@ -568,7 +568,7 @@ fn versions_of_entities() {
 }
 
 fn skipping(text: &str, files: &[(&str, &str)]) -> Result<Document> {
-    parse_str(text, &ParseOptions { skip_unknown_entities: true, ..options(memory(files)) })
+    parse_str(text, &options(memory(files)).skip_unknown_entities(true))
 }
 
 #[track_caller]
@@ -606,14 +606,14 @@ fn errors_that_unknown_entities_do_not_hide() {
     // What the resolver refuses is no unknown entity.
     assert_eq!(code("<!DOCTYPE r [<!ENTITY a SYSTEM 'forbidden'>]><r>&a;</r>"), "NMLT0004");
     // They count as expansions.
-    let options = ParseOptions { max_entity_expansions: 2, skip_unknown_entities: true, ..ParseOptions::default() };
+    let options = ParseOptions::default().max_entity_expansions(2).skip_unknown_entities(true);
     let e = parse_str("<!DOCTYPE r SYSTEM 'x'><r>&a;&a;&a;</r>", &options).map(|_| ()).unwrap_err();
     assert_eq!(e.category(), nimloth_xdm::ErrorCategory::Limit);
 }
 
 #[test]
 fn validation_does_not_leave_entities_out() {
-    let options = ParseOptions { skip_unknown_entities: true, ..options(memory(&[])) };
+    let options = (options(memory(&[]))).skip_unknown_entities(true);
     let e = nimloth_xml::validate_document("<!DOCTYPE r SYSTEM 'x.dtd'><r>&a;</r>".as_bytes(), &options, 10);
     assert_eq!(e.map(|_| ()).unwrap_err().code().local_name(), "NMLT0002");
 }
@@ -624,7 +624,7 @@ fn white_space_in_element_content() {
     let dtd = "<!ELEMENT a (b|c)*><!ELEMENT b (#PCDATA|c)*><!ELEMENT c EMPTY><!ENTITY s ' '><!ENTITY t ' t'>";
     let skips = |content: &str, expected: &str| {
         let text = format!("<!DOCTYPE a [{dtd}]><a>{content}</a>");
-        let options = ParseOptions { skip_element_whitespace: true, ..ParseOptions::default() };
+        let options = ParseOptions::default().skip_element_whitespace(true);
         let document = parse_str(&text, &options).unwrap_or_else(|e| panic!("{e}: {content}"));
         assert_eq!(serialize_node(&document.root()), format!("<a>{expected}</a>"), "{content}");
         // By default everything stays.
@@ -648,7 +648,7 @@ fn white_space_in_element_content() {
     for (subset, expected) in
         [("<!ELEMENT a (c)><!ELEMENT a ANY>", "<a><c/></a>"), ("<!ELEMENT a ANY><!ELEMENT a (c)>", "<a> <c/> </a>")]
     {
-        let options = ParseOptions { skip_element_whitespace: true, ..options(memory(&[("d", subset)])) };
+        let options = (options(memory(&[("d", subset)]))).skip_element_whitespace(true);
         let document = parse_str("<!DOCTYPE a SYSTEM '../d'><a> <c/> </a>", &options).unwrap();
         assert_eq!(serialize_node(&document.root()), expected, "{subset}");
     }

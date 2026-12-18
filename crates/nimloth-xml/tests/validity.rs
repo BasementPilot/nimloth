@@ -22,7 +22,7 @@ fn validate(text: &str) -> DtdValidation {
 
 /// Validates with the external subset `dtd`.
 fn validate_with(dtd: &'static str, text: &str) -> DtdValidation {
-    let options = ParseOptions { resolver: Some(Arc::new(Entity(dtd))), ..ParseOptions::default() };
+    let options = ParseOptions::default().resolver(Some(Arc::new(Entity(dtd))));
     validate_document(text.as_bytes(), &options, 100).unwrap_or_else(|e| panic!("{e}: {text}"))
 }
 
@@ -198,7 +198,7 @@ fn standalone_documents() {
     check("yes", "<a> </a>", constraint);
     check("no", "<a> <b t=' 1'>&e;</b></a>", "");
     // The reference is not well-formed then.
-    let options = ParseOptions { resolver: Some(Arc::new(Entity(dtd))), ..ParseOptions::default() };
+    let options = ParseOptions::default().resolver(Some(Arc::new(Entity(dtd))));
     let text = "<?xml version='1.0' standalone='yes'?><!DOCTYPE a SYSTEM 'd'><a><b d=''>&e;</b></a>";
     assert_eq!(validate_document(text.as_bytes(), &options, 1).unwrap_err().code().local_name(), "NMLT0003");
 }
@@ -216,7 +216,7 @@ fn what_cannot_be_read() {
         "<!DOCTYPE a [<!ELEMENT a ANY><!ENTITY e SYSTEM 'missing'>]><a>&e;</a>",
     ] {
         assert_eq!(code(text, &without), "NMLT0002", "{text}");
-        let resolver = ParseOptions { resolver: Some(Arc::new(Entity(""))), ..ParseOptions::default() };
+        let resolver = ParseOptions::default().resolver(Some(Arc::new(Entity(""))));
         assert_eq!(code(text, &resolver), "NMLT0002", "{text}");
     }
     assert_eq!(code("<!DOCTYPE a [<!ELEMENT a (b>]><a/>", &without), "NMLT0003");
@@ -246,7 +246,7 @@ fn results_and_limits() {
     // Steps count.
     let children = "<b/>".repeat(1000);
     let text = format!("<!DOCTYPE a [<!ELEMENT a (b|c)*><!ELEMENT b EMPTY>]><a>{children}</a>");
-    let options = ParseOptions { max_steps: 500, ..ParseOptions::default() };
+    let options = ParseOptions::default().max_steps(500);
     assert_eq!(validate_document(text.as_bytes(), &options, 1).unwrap_err().code().local_name(), "XPDY0130");
     assert!(validate(&text).is_valid());
 }

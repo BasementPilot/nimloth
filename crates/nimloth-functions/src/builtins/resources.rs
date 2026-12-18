@@ -75,7 +75,7 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
         d
     } else {
         let bytes = resources.bytes(&absolute).ok_or_else(not_found)?.map_err(|e| Error::new("FODC0002", e))?;
-        let options = ParseOptions { document_uri: Some(absolute.clone()), ..resources.source_options() };
+        let options = resources.source_options().document_uri(absolute.clone());
         let document = nimloth_xml::parse_document_within(&bytes, &options, ctx.budget()).map_err(|e| {
             if must_pass(&e) {
                 e
@@ -234,7 +234,7 @@ fn fn_parse_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
         return Ok(Sequence::empty());
     };
     let options = ctx.resources().map(|r| r.parse_options()).unwrap_or_default();
-    let options = ParseOptions { base_uri: ctx.static_base_uri().map(str::to_owned), ..options };
+    let options = options.base_uri(ctx.static_base_uri().map(str::to_owned));
     let document = nimloth_xml::parse_str_within(&text, &options, ctx.budget()).map_err(|e| parse_error(&e))?;
     Ok(Sequence::from(Item::Node(document.root())))
 }

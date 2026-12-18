@@ -145,6 +145,10 @@ impl Node {
     }
 
     /// Like [`Node::string_value`], but takes its steps from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
     pub fn string_value_within(&self, budget: &WorkBudget) -> Result<String> {
         if let Some(node) = self.with_content() {
             return node.string_value_within(budget);
@@ -192,6 +196,11 @@ impl Node {
 
     /// Like [`Node::typed_value`], but takes the steps for patterns and
     /// assertions of the type from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Node::typed_value`]; `err:XPDY0130` if the budget has no steps left,
+    /// `nmlt:NMLT0008` if it was cancelled.
     pub fn typed_value_within(&self, budget: &WorkBudget) -> Result<Vec<AtomicValue>> {
         if self.doc.data.typed.is_none() || !matches!(self.kind(), NodeKind::Element | NodeKind::Attribute) {
             return Ok(vec![self.untyped_value_within(budget)?]);
@@ -229,6 +238,10 @@ impl Node {
     }
 
     /// Like [`Node::untyped_value`], but takes its steps from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
     pub fn untyped_value_within(&self, budget: &WorkBudget) -> Result<AtomicValue> {
         Ok(self.untyped(self.string_value_within(budget)?))
     }
@@ -266,6 +279,10 @@ impl Node {
 
     /// Like [`Node::axis`], but takes the steps for finding the namespaces in
     /// scope from `budget`: there can be many declarations on ancestors.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
     pub fn axis_within(&self, axis: Axis, budget: &WorkBudget) -> Result<AxisIter> {
         if axis == Axis::Namespace && self.kind() == NodeKind::Element {
             let mut visited = 0_usize;
@@ -392,6 +409,10 @@ impl Node {
 
     /// Like [`Node::lookup_namespace`], but takes its steps from `budget`:
     /// there can be many declarations.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
     pub fn lookup_namespace_within(&self, prefix: Option<&str>, budget: &WorkBudget) -> Result<Option<String>> {
         if self.kind() != NodeKind::Element {
             return Ok(None);

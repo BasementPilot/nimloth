@@ -12,6 +12,7 @@ use crate::Collation;
 /// Gives equal values the same number (XSLT 3.0 §14.1, XQuery 3.1 §3.12.7:
 /// equal by `eq`, with `NaN` equal to itself, and different if they cannot be
 /// compared).
+#[derive(Debug)]
 pub struct Interner {
     collation: Collation,
     timezone: i16,

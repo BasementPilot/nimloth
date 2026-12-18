@@ -29,6 +29,7 @@ use crate::model::{
 use crate::wildcard::Process;
 
 /// How the document element is treated when the schema does not declare it.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RootMode {
     /// It must be declared or name its type with `xsi:type`.
@@ -39,6 +40,7 @@ pub enum RootMode {
 }
 
 /// Options for [`Schema::assess`](crate::Schema::assess).
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct ValidationOptions {
     /// Treatment of undeclared document elements.
@@ -59,6 +61,58 @@ pub struct ValidationOptions {
     pub cancellation: Option<CancellationToken>,
 }
 
+/// Every method sets one option and returns the rest unchanged.
+impl ValidationOptions {
+    /// Sets [`root`](Self#structfield.root).
+    #[must_use]
+    pub fn root(mut self, root: RootMode) -> Self {
+        self.root = root;
+        self
+    }
+
+    /// Sets [`root_type`](Self#structfield.root_type).
+    #[must_use]
+    pub fn root_type(mut self, root_type: impl Into<Option<QName>>) -> Self {
+        self.root_type = root_type.into();
+        self
+    }
+
+    /// Sets [`check_ids`](Self#structfield.check_ids).
+    #[must_use]
+    pub fn check_ids(mut self, check_ids: bool) -> Self {
+        self.check_ids = check_ids;
+        self
+    }
+
+    /// Sets [`xml_ids`](Self#structfield.xml_ids).
+    #[must_use]
+    pub fn xml_ids(mut self, xml_ids: bool) -> Self {
+        self.xml_ids = xml_ids;
+        self
+    }
+
+    /// Sets [`max_violations`](Self#structfield.max_violations).
+    #[must_use]
+    pub fn max_violations(mut self, max_violations: usize) -> Self {
+        self.max_violations = max_violations;
+        self
+    }
+
+    /// Sets [`max_steps`](Self#structfield.max_steps).
+    #[must_use]
+    pub fn max_steps(mut self, max_steps: u64) -> Self {
+        self.max_steps = max_steps;
+        self
+    }
+
+    /// Sets [`cancellation`](Self#structfield.cancellation).
+    #[must_use]
+    pub fn cancellation(mut self, cancellation: impl Into<Option<CancellationToken>>) -> Self {
+        self.cancellation = cancellation.into();
+        self
+    }
+}
+
 impl Default for ValidationOptions {
     fn default() -> Self {
         ValidationOptions {
@@ -74,6 +128,7 @@ impl Default for ValidationOptions {
 }
 
 /// A way in which a document is not valid.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
     /// The violated validation rule of the XSD specification, such as

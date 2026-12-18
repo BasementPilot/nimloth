@@ -7,6 +7,9 @@ rust-version.workspace = true
 # The schemas of the W3C have their own license, see THIRD-PARTY.md.
 license = "(MIT OR Apache-2.0) AND W3C-20150513"
 repository.workspace = true
+readme = "README.md"
+keywords = ["xsd", "xml", "schema", "validation"]
+categories = ["parser-implementations", "text-processing"]
 publish.workspace = true
 
 [dependencies]

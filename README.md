@@ -2,6 +2,10 @@
 
 *Born in Franconia. Forged in Rust.*
 
+[![CI](https://github.com/BasementPilot/nimloth/actions/workflows/ci.yml/badge.svg)](https://github.com/BasementPilot/nimloth/actions/workflows/ci.yml)
+![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-blue)
+![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue)
+
 A zero-dependency XML processing engine written in pure Rust,
 targeting XPath 3.1, XSLT 3.0 and XQuery 3.1.
 
@@ -22,6 +26,30 @@ WebAssembly for JavaScript.
 > except static typing, and every applicable QT3 test passes. Unsupported features fail
 > with the explicit error `nmlt:NMLT0002`. Nimloth does **not** claim
 > compliance with any of them. See [CONFORMANCE.md](CONFORMANCE.md).
+
+## Installation
+
+Nimloth is not on crates.io yet. Until then, depend on the repository (Rust 1.85 or newer):
+
+```toml
+[dependencies]
+nimloth = { git = "https://github.com/BasementPilot/nimloth" }
+```
+
+The command line program:
+
+```
+cargo install --git https://github.com/BasementPilot/nimloth nimloth-cli
+```
+
+## Is it for you?
+
+Nimloth fits if you need XPath, XSLT, XQuery or XML Schema in current versions, in Rust or WebAssembly, without
+libraries in C and without Java, or if documents and expressions come from others. Something else is the better choice if
+
+- you only want to read XML into structs, or need the fastest parser: a small crate for that does less and is quicker;
+- you need a processor that has been in production for years: Nimloth is new, and nobody else has tested it;
+- you need XSLT 1.0 with the extensions of libxslt, static typing, or XQuery Update.
 
 ## Quick start
 
@@ -83,6 +111,8 @@ let query = Query::parse("for $b in //book order by $b/title return <li>{data($b
 let books = Document::from_file("books.xml")?;
 println!("{}", Execution::new(&query).source(books.root()).run()?.serialize()?);
 ```
+
+More: the [user guide](docs/guide.md) and the [examples](crates/nimloth/examples).
 
 ## Command line
 
@@ -148,19 +178,6 @@ nimloth.transform(stylesheet, books, { parameters: { title: "Books" } }).text;
 
 See [docs/architecture.md](docs/architecture.md).
 
-## Related projects
-
-Nimloth is usable on its own and depends on neither of these. They are separate projects, for
-the later steps from XML to a printed document:
-
-| Project | Purpose |
-|---|---|
-| Nimloth | XML, XPath 3.1, XSLT 3.0, XQuery 3.1, XML Schema |
-| Tengwa | Document layout, typography, XSL-FO, pagination |
-| Telchar | PDF 2.0: generation, manipulation, font embedding, vector graphics |
-
-The planned pipeline is described in [docs/architecture.md](docs/architecture.md#ecosystem).
-
 ## Development
 
 ```
@@ -181,13 +198,14 @@ node crates/nimloth-wasm/build.mjs        # WebAssembly, see crates/nimloth-wasm
 node --expose-gc crates/nimloth-wasm/test/run.mjs
 ```
 
-Contributor and agent instructions: [AGENTS.md](AGENTS.md). Plan: [ROADMAP.md](ROADMAP.md).
+Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Vulnerabilities: [SECURITY.md](SECURITY.md).
+Rules and places in the code: [AGENTS.md](AGENTS.md). Plan: [ROADMAP.md](ROADMAP.md).
 
 ## Name
 
 Nimloth takes its name from the White Tree of Númenor in J.R.R. Tolkien's legendarium,
 reflecting the tree-based structure of XML documents and the navigation of their
-branches through XPath. Until December 2026 the project was called Pegnix.
+branches through XPath.
 
 ## License
 

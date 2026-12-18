@@ -108,7 +108,7 @@ impl Home {
         let args = args.into_iter().map(|a| ctx.export(a)).collect::<Result<Vec<_>>>()?;
         let budget = ctx.budget();
         let mut context = self.context.clone();
-        context.set_limits(EvaluationLimits { max_steps: budget.remaining(), ..self.limits.clone() });
+        context.set_limits(self.limits.clone().max_steps(budget.remaining()));
         context.set_cancellation(budget.cancellation().cloned());
         let traces = Traces::new();
         context.set_trace(Some(traces.handler()));

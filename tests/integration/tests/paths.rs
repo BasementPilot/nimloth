@@ -174,8 +174,7 @@ fn base_and_document_uris() {
     assert!(uri.starts_with("file:///") && uri.ends_with("/tests/fixtures/books.xml"), "{uri}");
     assert_eq!(eval(&doc, "base-uri((//book)[1]) = document-uri(/)").unwrap(), "true");
 
-    let options =
-        nimloth::ParseOptions { document_uri: Some("http://example.org/a/doc.xml".into()), ..Default::default() };
+    let options = nimloth::ParseOptions::default().document_uri("http://example.org/a/doc.xml".to_owned());
     let doc = nimloth::Document::parse_with(
         "<r xml:base='sub/'><s xml:base='../other/x.xml' k='v'><t/></s><u xml:base='http://abs.example/'/></r>",
         &options,

@@ -22,15 +22,13 @@ pub(crate) fn options(entities: Option<&str>, has: impl Fn(&str) -> bool, max_st
         }
         None => None,
     };
-    Ok(ParseOptions {
-        resolver,
-        max_steps,
-        skip_unknown_entities: has("--skip-entities"),
-        skip_element_whitespace: has("--skip-whitespace"),
-        xinclude,
-        xinclude_fixup: !has("--no-fixup"),
-        ..ParseOptions::default()
-    })
+    Ok(ParseOptions::default()
+        .resolver(resolver)
+        .max_steps(max_steps)
+        .skip_unknown_entities(has("--skip-entities"))
+        .skip_element_whitespace(has("--skip-whitespace"))
+        .xinclude(xinclude)
+        .xinclude_fixup(!has("--no-fixup")))
 }
 
 /// The `file:` URI of the working directory, with a final slash.
@@ -49,13 +47,13 @@ pub(crate) fn read(path: &str, options: &ParseOptions) -> Result<(Vec<u8>, Parse
             .map_err(|e| Error::nimloth(NimlothCode::Resource, format!("cannot read standard input: {e}")))?;
         // Entities are relative to the working directory.
         let base_uri = options.base_uri.clone().or_else(|| options.resolver.as_ref().and_then(|_| working_directory()));
-        return Ok((bytes, ParseOptions { base_uri, ..options.clone() }));
+        return Ok((bytes, options.clone().base_uri(base_uri)));
     }
     let bytes =
         std::fs::read(path).map_err(|e| Error::nimloth(NimlothCode::Resource, format!("cannot read {path}: {e}")))?;
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.into());
     let uri = nimloth::uri::file_path_to_uri(&absolute.display().to_string());
-    Ok((bytes, ParseOptions { document_uri: Some(uri), ..options.clone() }))
+    Ok((bytes, options.clone().document_uri(uri)))
 }
 
 /// Reads the document `path`, or standard input for `-`.
@@ -86,7 +84,7 @@ pub(crate) fn load_schema<'a>(
     options: &ParseOptions,
     allow_undeclared: bool,
 ) -> Result<nimloth::Schema> {
-    let options = &ParseOptions { xinclude: false, ..options.clone() };
+    let options = &options.clone().xinclude(false);
     let mut builder = nimloth::Schema::builder()
         .allow_file_access_with(options.clone())
         .max_steps(options.max_steps)

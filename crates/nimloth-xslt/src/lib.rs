@@ -20,6 +20,7 @@
 //! Specification: <https://www.w3.org/TR/xslt-30/>.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod avt;
 mod compile;
@@ -38,3 +39,8 @@ mod tree;
 pub use function::TransformFunction;
 pub use output::{ResultOpener, ResultTree};
 pub use transform::{Message, Outcome, Results, Stylesheet, StylesheetBuilder, Transformation};
+
+/// The examples in README.md are tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

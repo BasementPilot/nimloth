@@ -93,7 +93,7 @@ pub fn write(nodes: &[Node], comparison: Comparison) -> String {
 /// Parses a document or a fragment; its nodes.
 pub fn fragment(text: &str, xml_version: Option<&str>) -> Option<Vec<Node>> {
     let text = text.trim_start_matches('\u{FEFF}');
-    let options = ParseOptions { resolver: crate::catalog::resolver(), ..ParseOptions::default() };
+    let options = ParseOptions::default().resolver(crate::catalog::resolver());
     if let Ok(document) = Document::parse_with(text.trim_start(), &options) {
         return Some(document.root().children().collect());
     }

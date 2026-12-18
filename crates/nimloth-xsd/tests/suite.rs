@@ -20,7 +20,7 @@ fn bad(body: &str, rule: &str) {
 }
 
 fn at(uri: &str, text: &str) -> Document {
-    let options = ParseOptions { document_uri: Some(uri.to_owned()), ..ParseOptions::default() };
+    let options = ParseOptions::default().document_uri(uri.to_owned());
     parse_str(text, &options).unwrap()
 }
 

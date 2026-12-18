@@ -51,7 +51,7 @@ impl NodeSource for Later {
 fn streamed(schema: &Schema, path: &Path, uri: &str, how: &NodeValidation, pause: usize) -> Result<Document, Error> {
     let failed = |e: std::io::Error| Error::new("IO", e.to_string());
     let again: PathBuf = path.to_owned();
-    let options = nimloth::ParseOptions { document_uri: Some(uri.to_owned()), ..entities::options() };
+    let options = entities::options().document_uri(uri.to_owned());
     let reader = DocumentReader::new(open(path, 0).map_err(failed)?, &options)?
         .reopening(Arc::new(move |from| open(&again, from)));
     let budget = WorkBudget::unlimited();

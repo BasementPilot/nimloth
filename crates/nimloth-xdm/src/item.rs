@@ -38,6 +38,11 @@ impl Item {
     }
 
     /// Like [`Item::string_value`], but takes its steps from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Item::string_value`]; `err:XPDY0130` if the budget has no steps left,
+    /// `nmlt:NMLT0008` if it was cancelled.
     pub fn string_value_within(&self, budget: &WorkBudget) -> Result<String> {
         match self {
             Item::Node(n) => n.string_value_within(budget),
@@ -96,6 +101,11 @@ impl Item {
     }
 
     /// Like [`Item::atomize`], but takes its steps from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Item::atomize`]; `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008`
+    /// if it was cancelled.
     pub fn atomize_within(&self, budget: &WorkBudget) -> Result<AtomicValue> {
         match self {
             Item::Atomic(a) => {

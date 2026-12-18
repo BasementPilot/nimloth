@@ -136,8 +136,3 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] `nimloth-wasm`: module without `unsafe`, API for JavaScript with types (ADR 0025)
 - [x] Tests in Node.js, Deno, Bun and a browser; Rust tests, suites and fuzzer as WebAssembly
 - [ ] Publishing a package (needs a decision of the maintainer)
-
-## Ecosystem (separate projects)
-
-XML + XSLT → Nimloth → XSL-FO → Tengwa → positioned page content → Telchar → PDF. See
-docs/architecture.md. Nothing of Tengwa (layout) or Telchar (PDF) is to be done in this repository.

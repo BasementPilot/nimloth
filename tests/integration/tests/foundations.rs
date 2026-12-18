@@ -43,7 +43,7 @@ fn names_keep_their_prefixes() {
 
 #[test]
 fn lines_of_elements() {
-    let options = ParseOptions { line_numbers: true, ..ParseOptions::default() };
+    let options = ParseOptions::default().line_numbers(true);
     let text = "<!DOCTYPE r [<!ENTITY e '<i/>\n'>]>\n<r\n a=''>\n<b/>&e;<!--\n--><c/></r>";
     let document = Document::parse_with(text, &options).unwrap();
     let lines: Vec<_> = document
@@ -59,8 +59,7 @@ fn lines_of_elements() {
 
 #[test]
 fn unparsed_entities() {
-    let options =
-        ParseOptions { document_uri: Some("http://example.com/d/x.xml".to_owned()), ..ParseOptions::default() };
+    let options = ParseOptions::default().document_uri("http://example.com/d/x.xml".to_owned());
     let text = "<!DOCTYPE r [<!NOTATION n SYSTEM 'n'><!ENTITY e PUBLIC 'p' '../i.gif' NDATA n><!ENTITY e SYSTEM 'other' NDATA n>]><r/>";
     let document = Document::parse_with(text, &options).unwrap();
     let root = document.root();

@@ -42,6 +42,7 @@ pub(crate) struct SchemaDocument {
 }
 
 /// The kinds of global components. Names are unique within a kind.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ComponentKind {
     /// A simple or complex type.
