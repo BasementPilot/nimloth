@@ -4,7 +4,7 @@ Status: accepted
 
 ## Context
 
-Pegnix shall run in browsers and other JavaScript engines. The usual way is a
+Nimloth shall run in browsers and other JavaScript engines. The usual way is a
 library for `wasm32-unknown-unknown` with exported functions, for which
 `wasm-bindgen` writes the glue. That needs a third-party crate, or
 `#[unsafe(no_mangle)]` exports with raw pointers: both contradict ADR 0001 and
@@ -12,7 +12,7 @@ library for `wasm32-unknown-unknown` with exported functions, for which
 
 ## Decision
 
-- **`pegnix-wasm` is a program, not a library with exports.** It is compiled for
+- **`nimloth-wasm` is a program, not a library with exports.** It is compiled for
   `wasm32-wasip2`, whose standard library has standard input and output, a clock
   and random numbers. `main` reads a request from standard input and writes the
   response to standard output.
@@ -32,7 +32,7 @@ library for `wasm32-unknown-unknown` with exported functions, for which
   copied to JavaScript; nodes and functions stay in the module. All nodes of one
   response share one number, which the garbage collector frees
   (`FinalizationRegistry`), or `free`.
-- **The call stack is shared** (`pegnix_xdm::stack::on_this_stack`). WebAssembly has
+- **The call stack is shared** (`nimloth_xdm::stack::on_this_stack`). WebAssembly has
   no threads here, so stylesheets and queries cannot have a stack of their own
   (ADR 0022). All guards (ADR 0007) within a call measure against the same end.
 - **A trap ends the instance.** Panics and exhausted memory abort, which leaves
@@ -49,7 +49,7 @@ whose stack has 984 KiB, show how both grow:
 
 | Budget of the guards | Result |
 |---|---|
-| 576 KiB (default) | errors of Pegnix only, also with 700 KiB of native stack, and in Deno and Bun |
+| 576 KiB (default) | errors of Nimloth only, also with 700 KiB of native stack, and in Deno and Bun |
 | 900 KiB | nested instructions of a stylesheet overflow the stack of the engine |
 | 1.4 MB | most recursive programs do |
 
@@ -61,7 +61,7 @@ engine is the one that is full. Recursion at the end of a function or template d
 take any: the runtimes of XQuery and XSLT get such calls back and go on with them in a
 loop (`CompiledExpression::evaluate_until_call`, `Flow::Call`). If the
 engine's stack is full before, it throws a `RangeError`, which becomes
-`PGNX0001` like a crash. Hosts with more stack can raise the budget (option `stack`).
+`NMLT0001` like a crash. Hosts with more stack can raise the budget (option `stack`).
 
 Other programs that use the crates under WebAssembly have the 1 MiB that the linker
 gives them by default, so the crates use 512 KiB there.
@@ -80,6 +80,6 @@ gives them by default, so the crates use 512 KiB there.
   and time zones are a large part.
 - `__main_void` is a detail of wasi-libc, not a promise. The tests would show a
   change; `js/wasi.js` is the only place that knows it.
-- A call cannot be cancelled. Hosts limit the steps, or run Pegnix in a worker
+- A call cannot be cancelled. Hosts limit the steps, or run Nimloth in a worker
   that they can end.
 - Tests and the W3C suites run as WebAssembly as well (tools/wasm/README.md).

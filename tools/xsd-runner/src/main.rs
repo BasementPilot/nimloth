@@ -29,7 +29,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use pegnix::{Axis, Document, Node, ParseOptions, Schema, ValidationOptions};
+use nimloth::{Axis, Document, Node, ParseOptions, Schema, ValidationOptions};
 
 const XLINK_LOCATION: &str = "http://www.w3.org/XML/2008/06/xlink.xsd";
 
@@ -84,9 +84,9 @@ enum Outcome {
 }
 
 impl Outcome {
-    fn of_error(e: &pegnix::Error) -> Outcome {
+    fn of_error(e: &nimloth::Error) -> Outcome {
         match e.code().local_name() {
-            "PGNX0001" | "PGNX0002" | "PGNX0004" => Outcome::Unsupported(e.to_string()),
+            "NMLT0001" | "NMLT0002" | "NMLT0004" => Outcome::Unsupported(e.to_string()),
             _ => Outcome::Invalid(e.to_string()),
         }
     }

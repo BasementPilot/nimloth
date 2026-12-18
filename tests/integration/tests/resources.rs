@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use pegnix::{Document, Item, Resources, XPath};
+use nimloth::{Document, Item, Resources, XPath};
 
-fn run(expression: &str, resources: Resources) -> pegnix::Result<String> {
+fn run(expression: &str, resources: Resources) -> nimloth::Result<String> {
     let result = XPath::builder()
         .base_uri("http://example.org/base/")
         .compile(expression)?
@@ -18,7 +18,7 @@ fn run(expression: &str, resources: Resources) -> pegnix::Result<String> {
     Ok(parts.join(" "))
 }
 
-fn code(e: &pegnix::Error) -> String {
+fn code(e: &nimloth::Error) -> String {
     e.code().local_name().to_owned()
 }
 
@@ -35,7 +35,7 @@ fn sample() -> Resources {
     let items = vec![Item::Node(Document::parse("<c/>").unwrap().root())];
     r.add_collection(None, items.clone());
     r.add_collection(Some("http://example.org/base/coll"), items);
-    r.set_environment_variables(vec![("PEGNIX_TEST".into(), "yes".into())]);
+    r.set_environment_variables(vec![("NIMLOTH_TEST".into(), "yes".into())]);
     r
 }
 
@@ -99,9 +99,9 @@ fn parsing() {
 
 #[test]
 fn environment_variables() {
-    assert_eq!(run("environment-variable('PEGNIX_TEST')", sample()).unwrap(), "yes");
+    assert_eq!(run("environment-variable('NIMLOTH_TEST')", sample()).unwrap(), "yes");
     assert_eq!(run("count(environment-variable('OTHER'))", sample()).unwrap(), "0");
-    assert_eq!(run("available-environment-variables()", sample()).unwrap(), "PEGNIX_TEST");
+    assert_eq!(run("available-environment-variables()", sample()).unwrap(), "NIMLOTH_TEST");
     // Hidden unless the host exposes them.
     assert_eq!(run("count(available-environment-variables())", Resources::new()).unwrap(), "0");
 }
@@ -109,14 +109,14 @@ fn environment_variables() {
 /// Serves `e.xml` next to the base URI and refuses `no.xml`.
 struct Entities;
 
-impl pegnix::ResourceResolver for Entities {
-    fn load(&self, uri: &str, _: Option<&str>) -> pegnix::Result<Option<Vec<u8>>> {
+impl nimloth::ResourceResolver for Entities {
+    fn load(&self, uri: &str, _: Option<&str>) -> nimloth::Result<Option<Vec<u8>>> {
         match uri {
             "http://example.org/base/e.xml" => Ok(Some(b"<e><f/></e>".to_vec())),
             "http://example.org/base/no.xml" => {
-                Err(pegnix::Error::pegnix(pegnix::PegnixCode::Resource, "not permitted"))
+                Err(nimloth::Error::nimloth(nimloth::NimlothCode::Resource, "not permitted"))
             }
-            "http://example.org/base/big.xml" => Err(pegnix::Error::limit("too large")),
+            "http://example.org/base/big.xml" => Err(nimloth::Error::limit("too large")),
             _ => Ok(None),
         }
     }
@@ -141,20 +141,20 @@ fn external_entities() {
     assert_eq!(run(&parse("e.xml"), with(true)).unwrap(), "1");
     let failure = |expression: &str, resolver: bool| code(&run(expression, with(resolver)).unwrap_err());
     for name in ["e.xml", "no.xml"] {
-        assert_eq!(failure(&format!("doc('doc-{name}')"), false), "PGNX0002");
-        assert_eq!(failure(&parse(name), false), "PGNX0002");
+        assert_eq!(failure(&format!("doc('doc-{name}')"), false), "NMLT0002");
+        assert_eq!(failure(&parse(name), false), "NMLT0002");
     }
     assert_eq!(failure("doc('doc-no.xml')", true), "FODC0002");
     assert_eq!(failure(&parse("no.xml"), true), "FODC0006");
-    assert_eq!(failure("doc('doc-big.xml')", true), "PGNX0001");
-    assert_eq!(failure("doc('doc-other.xml')", true), "PGNX0002");
+    assert_eq!(failure("doc('doc-big.xml')", true), "NMLT0001");
+    assert_eq!(failure("doc('doc-other.xml')", true), "NMLT0002");
     // A validated document keeps the base URIs.
     let xsd = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r'/></xs:schema>";
-    let schema = pegnix::Schema::builder().schema(&Document::parse(xsd).unwrap()).build().unwrap();
-    let options = pegnix::ParseOptions {
+    let schema = nimloth::Schema::builder().schema(&Document::parse(xsd).unwrap()).build().unwrap();
+    let options = nimloth::ParseOptions {
         document_uri: Some("http://example.org/base/r.xml".into()),
         resolver: Some(Arc::new(Entities)),
-        ..pegnix::ParseOptions::default()
+        ..nimloth::ParseOptions::default()
     };
     let document = Document::parse_with(&text("e.xml"), &options).unwrap();
     let validated = schema.validate(&document).unwrap();

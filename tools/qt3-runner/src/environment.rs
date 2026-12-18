@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use pegnix::{Document, Item, Node, RootMode, Schema, Sequence, ValidationOptions, XPath};
+use nimloth::{Document, Item, Node, RootMode, Schema, Sequence, ValidationOptions, XPath};
 
 use crate::catalog::{attr, children};
 
@@ -28,16 +28,16 @@ pub struct Environment {
     /// The default collation, if the environment sets one.
     pub default_collation: Option<String>,
     /// Decimal formats as (EQName or `None` for the default, format).
-    pub decimal_formats: Vec<(Option<String>, pegnix::DecimalFormat)>,
+    pub decimal_formats: Vec<(Option<String>, nimloth::DecimalFormat)>,
     /// The in-scope schema definitions.
     pub schema: Option<Schema>,
     /// The schema documents, for queries that import them.
     pub schema_documents: Vec<Document>,
     /// The version of XML that expressions follow.
-    pub xml_version: pegnix::XmlVersion,
+    pub xml_version: nimloth::XmlVersion,
     /// The default language, if the test needs a certain one.
     pub default_language: Option<String>,
-    /// Set when the environment needs a feature Pegnix lacks.
+    /// Set when the environment needs a feature Nimloth lacks.
     pub unsupported: Option<String>,
 }
 
@@ -109,7 +109,7 @@ fn validated(env: &Environment, source: &Node, document: Document) -> Result<Doc
     };
     let schema = env.schema.as_ref().ok_or("validation without a schema")?;
     let options = ValidationOptions { root, ..ValidationOptions::default() };
-    schema.assess(&document, &options).and_then(pegnix::Validation::into_document).map_err(|e| e.to_string())
+    schema.assess(&document, &options).and_then(nimloth::Validation::into_document).map_err(|e| e.to_string())
 }
 
 /// Builds an environment from an `<environment>` element.
@@ -147,7 +147,7 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
             }
         };
         // Nodes from a document with a URI have it as their base URI.
-        let own = attr(&source, "uri").filter(|uri| pegnix::uri::is_absolute(uri));
+        let own = attr(&source, "uri").filter(|uri| nimloth::uri::is_absolute(uri));
         let document = match own.and_then(|uri| crate::entities::read_as(&directory.join(&file), &uri).ok()) {
             Some(own) => own,
             None => document,
@@ -210,7 +210,7 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
         }
         for query in children(&collection, "query") {
             let base = format!("{}/environment", crate::file_uri(directory));
-            let mut resources = pegnix::Resources::new();
+            let mut resources = nimloth::Resources::new();
             resources.allow_file_access(true);
             resources.set_entity_resolver(crate::entities::resolver());
             let result = XPath::builder()
@@ -294,8 +294,8 @@ pub fn load(node: &Node, directory: &Path, cache: &mut DocumentCache) -> Environ
 
 /// Reads a `<decimal-format>` element; prefixed names are resolved
 /// against the element's in-scope namespaces.
-fn decimal_format(node: &Node) -> Result<(Option<String>, pegnix::DecimalFormat), String> {
-    let mut format = pegnix::DecimalFormat::default();
+fn decimal_format(node: &Node) -> Result<(Option<String>, nimloth::DecimalFormat), String> {
+    let mut format = nimloth::DecimalFormat::default();
     let mut name = None;
     for a in node.attributes() {
         let Some(qname) = a.name() else { continue };

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use pegnix::{
+use nimloth::{
     CancellationToken, Document, ErrorCategory, EvaluationLimits, ParseOptions, Resources, Schema, Sequence,
     ValidationOptions, WorkBudget, XPath,
 };
@@ -15,7 +15,7 @@ fn steps(max_steps: u64) -> EvaluationLimits {
     EvaluationLimits { max_steps, ..EvaluationLimits::default() }
 }
 
-fn run(source: &str, max_steps: u64) -> Result<Sequence, pegnix::Error> {
+fn run(source: &str, max_steps: u64) -> Result<Sequence, nimloth::Error> {
     XPath::compile(source).unwrap().context().limits(steps(max_steps)).evaluate()
 }
 
@@ -180,11 +180,11 @@ fn cancellation() {
     let e = expression.context().cancellation(token.clone()).evaluate().unwrap_err();
     assert!(start.elapsed() < SOON);
     canceller.join().unwrap();
-    assert_eq!(e.code().local_name(), "PGNX0008");
+    assert_eq!(e.code().local_name(), "NMLT0008");
     assert_eq!(e.category(), ErrorCategory::Limit);
     // A token stays cancelled, so that nothing starts any more.
     let sum = XPath::compile("for $i in 1 to 10 return $i").unwrap();
-    assert_eq!(sum.context().cancellation(token).evaluate().unwrap_err().code().local_name(), "PGNX0008");
+    assert_eq!(sum.context().cancellation(token).evaluate().unwrap_err().code().local_name(), "NMLT0008");
     assert!(sum.context().cancellation(CancellationToken::new()).evaluate().is_ok());
 }
 
@@ -268,7 +268,7 @@ fn validation_stops() {
         let token = CancellationToken::new();
         token.cancel();
         let cancelled = ValidationOptions { cancellation: Some(token), ..ValidationOptions::default() };
-        assert_eq!(s.assess(&d, &cancelled).unwrap_err().code().local_name(), "PGNX0008", "{body}");
+        assert_eq!(s.assess(&d, &cancelled).unwrap_err().code().local_name(), "NMLT0008", "{body}");
     }
     let s = schema(&format!("{list}</xs:complexType></xs:element>"));
     assert!(s.assess(&Document::parse(&elements(100)).unwrap(), &options).unwrap().is_valid());
@@ -342,7 +342,7 @@ fn parsing_stops() {
         assert!(e.is("XPDY0130") && e.category() == ErrorCategory::Limit, "{shown}: {e}");
         let options = ParseOptions { cancellation: Some(cancelled()), ..ParseOptions::default() };
         let e = Document::parse_bytes(document.as_bytes(), &options).expect_err(shown);
-        assert_eq!(e.code().local_name(), "PGNX0008", "{shown}");
+        assert_eq!(e.code().local_name(), "NMLT0008", "{shown}");
     }
     // Small documents fit, and the limit does not hide other errors.
     let d = Document::parse_with("<r a='1'>x<e/></r>", &parse_options(100)).unwrap();
@@ -357,7 +357,7 @@ fn default_values_cannot_explode() {
     let document = |n: usize| format!("<!DOCTYPE r [<!ATTLIST e a CDATA '{value}'>]><r>{}</r>", "<e/>".repeat(n));
     let start = Instant::now();
     let e = Document::parse(&document(250_000)).unwrap_err();
-    assert_eq!((e.code().local_name(), e.category()), ("PGNX0001", ErrorCategory::Limit), "{e}");
+    assert_eq!((e.code().local_name(), e.category()), ("NMLT0001", ErrorCategory::Limit), "{e}");
     assert!(start.elapsed() < SOON, "took {:?}", start.elapsed());
     Document::parse(&document(10)).unwrap();
 
@@ -378,23 +378,23 @@ fn documents_parsed_by_functions_count() {
         let expression = XPath::builder().variable("s").unwrap().compile(call).unwrap();
         let evaluation = |n| {
             let context = expression.context().limits(steps(n)).resources(resources.clone());
-            context.variable("s", pegnix::AtomicValue::from(item.as_str())).unwrap()
+            context.variable("s", nimloth::AtomicValue::from(item.as_str())).unwrap()
         };
         let e = evaluation(30_000).evaluate().expect_err(call);
         assert!(e.is("XPDY0130"), "{call}: {e}");
         evaluation(1_000_000).evaluate().expect(call);
         let e = evaluation(u64::MAX).cancellation(cancelled()).evaluate().expect_err(call);
-        assert_eq!(e.code().local_name(), "PGNX0008", "{call}");
+        assert_eq!(e.code().local_name(), "NMLT0008", "{call}");
     }
 }
 
 #[test]
 #[cfg_attr(target_family = "wasm", ignore = "needs a temporary directory")]
 fn files_read_by_functions_count() {
-    let directory = std::env::temp_dir().join(format!("pegnix-steps-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("nimloth-steps-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("large.xml"), format!("<r>{}</r>", "<e/>".repeat(50_000))).unwrap();
-    let uri = pegnix::uri::file_path_to_uri(&directory.display().to_string());
+    let uri = nimloth::uri::file_path_to_uri(&directory.display().to_string());
     let mut resources = Resources::new();
     resources.allow_file_access(true);
     let resources = std::sync::Arc::new(resources);
@@ -424,7 +424,7 @@ fn compiling_stops() {
         let e = builder().max_steps(1_500).compile(source).expect_err(shown);
         assert!(e.is("XPDY0130") && e.category() == ErrorCategory::Limit, "{shown}: {e}");
         let e = builder().cancellation(cancelled()).compile(source).expect_err(shown);
-        assert_eq!(e.code().local_name(), "PGNX0008", "{shown}");
+        assert_eq!(e.code().local_name(), "NMLT0008", "{shown}");
         builder().compile(source).expect(shown);
     }
     // Compiling within the limit gives the same expression.
@@ -466,7 +466,7 @@ fn loading_schemas_stops() {
         let e = builder().max_steps(8_000).build().expect_err(shown);
         assert!(e.is("XPDY0130") && e.category() == ErrorCategory::Limit, "{shown}: {e}");
         let e = builder().cancellation(cancelled()).build().expect_err(shown);
-        assert_eq!(e.code().local_name(), "PGNX0008", "{shown}");
+        assert_eq!(e.code().local_name(), "NMLT0008", "{shown}");
         builder().max_steps(20_000_000).build().expect(shown);
     }
     let build = |body: &str| {
@@ -475,7 +475,7 @@ fn loading_schemas_stops() {
     };
     build("<xs:element name='r' type='xs:int' default='1'/>").unwrap();
     let e = build("<xs:element name='r' type='xs:int' default='x'/>").unwrap_err();
-    assert_eq!(e.code().local_name(), "PGNX0006", "{e}");
+    assert_eq!(e.code().local_name(), "NMLT0006", "{e}");
 }
 
 #[test]
@@ -516,7 +516,7 @@ fn compiling_can_be_cancelled_from_another_thread() {
         timer.cancel();
     });
     let e = XPath::builder().variable("x").unwrap().cancellation(token).compile(&source).unwrap_err();
-    assert_eq!(e.code().local_name(), "PGNX0008");
+    assert_eq!(e.code().local_name(), "NMLT0008");
     assert!(start.elapsed() < SOON, "took {:?}", start.elapsed());
     thread.join().unwrap();
 }

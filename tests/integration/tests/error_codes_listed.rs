@@ -89,7 +89,7 @@ const NOT_RAISED: &[(&str, &str)] = &[
 /// Codes that are there for limits of other types, which cannot be reached.
 const NOT_TESTED: &[(&str, &str)] = &[
     ("FOCA0001", "every finite number and integer fits into xs:decimal"),
-    ("XQST0075", "pegnix-xquery always has validation; only pegnix-xpath alone does not"),
+    ("XQST0075", "nimloth-xquery always has validation; only nimloth-xpath alone does not"),
 ];
 
 fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {

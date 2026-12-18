@@ -1,16 +1,16 @@
-//! Deciding whether a test applies to Pegnix, for XPath 3.1 or XQuery 3.1.
+//! Deciding whether a test applies to Nimloth, for XPath 3.1 or XQuery 3.1.
 
-use pegnix::{Node, XmlVersion};
+use nimloth::{Node, XmlVersion};
 
 use crate::catalog::{attr, children};
 
 /// Why a test does not apply.
 pub type Reason = String;
 
-/// Optional features Pegnix does not provide (QT3 feature names).
+/// Optional features Nimloth does not provide (QT3 feature names).
 const UNSUPPORTED_FEATURES: &[&str] = &["staticTyping", "xpath-1.0-compatibility", "remote_http", "olderSchemaVersion"];
 
-/// Features Pegnix provides when an expression is compiled with a schema.
+/// Features Nimloth provides when an expression is compiled with a schema.
 /// Without one it behaves as a processor that is not schema-aware, so both
 /// kinds of tests apply.
 const SCHEMA_FEATURES: &[&str] = &["schemaImport", "schemaValidation", "schemaAware", "typedData"];
@@ -65,8 +65,8 @@ pub fn check(node: &Node, xquery: bool) -> Result<(), Reason> {
                 matches!(value.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD" | "FULLY-NORMALIZED")
             }
             // Tests pinned to an older Unicode version do not apply.
-            "unicode-version" => pegnix::UNICODE_VERSION.starts_with(&format!("{value}.")),
-            // Sequences Pegnix provides (others fall back to decimal digits).
+            "unicode-version" => nimloth::UNICODE_VERSION.starts_with(&format!("{value}.")),
+            // Sequences Nimloth provides (others fall back to decimal digits).
             "format-integer-sequence" => {
                 let mut tokens = "\u{661}\u{2460}\u{2474}\u{2488}\u{391}\u{3B1}\u{4E00}".chars();
                 tokens.any(|token| value.chars().eq([token]))

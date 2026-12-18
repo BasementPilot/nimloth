@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use pegnix::{Document, FileResolver, ParseOptions, ResourceResolver, Result};
+use nimloth::{Document, FileResolver, ParseOptions, ResourceResolver, Result};
 
 /// Reads files of the suite. Some of its documents name DTDs that are not
 /// part of it; these stay unread.

@@ -69,14 +69,14 @@ jobs:
         with:
           node-version: 26
       - run: rustup toolchain install stable --profile minimal --target wasm32-wasip2 --no-self-update
-      - run: node crates/pegnix-wasm/build.mjs
-      - run: node --expose-gc crates/pegnix-wasm/test/run.mjs
+      - run: node crates/nimloth-wasm/build.mjs
+      - run: node --expose-gc crates/nimloth-wasm/test/run.mjs
       - name: Rust tests as WebAssembly (tools/wasm/README.md)
         run: |
           export RUSTFLAGS="-C link-arg=--skip-wit-component -C link-arg=-zstack-size=16777216"
           export RUSTDOCFLAGS="$RUSTFLAGS"
           export CARGO_TARGET_WASM32_WASIP2_RUNNER="node $PWD/tools/wasm/run.mjs"
-          cargo test --release --locked --target wasm32-wasip2 --workspace --exclude pegnix-cli
+          cargo test --release --locked --target wasm32-wasip2 --workspace --exclude nimloth-cli
 
   fuzz:
     name: Fuzzer
@@ -87,4 +87,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --no-self-update
-      - run: cargo run --release --locked -p pegnix-fuzz -- 400000 ${{ github.run_number }}
+      - run: cargo run --release --locked -p nimloth-fuzz -- 400000 ${{ github.run_number }}

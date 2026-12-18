@@ -1,10 +1,10 @@
-//! Basic Pegnix usage: parse a document and evaluate XPath expressions.
+//! Basic Nimloth usage: parse a document and evaluate XPath expressions.
 //!
-//! Run with `cargo run -p pegnix --example basic`.
+//! Run with `cargo run -p nimloth --example basic`.
 
-use pegnix::{Document, XPath};
+use nimloth::{Document, XPath};
 
-fn main() -> Result<(), pegnix::Error> {
+fn main() -> Result<(), nimloth::Error> {
     let document = Document::parse(r#"<books><book price="42">Rust</book><book price="7">XML</book></books>"#)?;
 
     let expensive = XPath::compile("//book[@price > 20]")?;

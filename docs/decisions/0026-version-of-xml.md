@@ -12,7 +12,7 @@ they follow; expressions cannot.
 
 ## Decision
 
-`pegnix_xdm::XmlVersion` is a part of the static context. XML 1.0 is the default, since
+`nimloth_xdm::XmlVersion` is a part of the static context. XML 1.0 is the default, since
 results with controls cannot be written as XML 1.0, and most programs that read them reject
 XML 1.1. `XPathBuilder`, `QueryBuilder` and `StylesheetBuilder` have the method
 `xml_version`, the command line tool has `--xml-version`, and JavaScript has `xmlVersion`.

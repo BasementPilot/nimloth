@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pegnix::{
+use nimloth::{
     Document, Error, Item, Node, ParseOptions, QName, Resources, RootMode, Schema, Sequence, ValidationOptions, XPath,
     uri,
 };
@@ -92,9 +92,9 @@ pub fn parameter(node: &Node, base: &str) -> Result<Parameter, String> {
     let value = match attr(node, "as").as_deref() {
         Some("xs:string") if value.len() == 1 => value
             .iter()
-            .filter_map(pegnix::Item::as_atomic)
-            .map(|a| pegnix::AtomicValue::string(a.string_value()))
-            .map(pegnix::Item::Atomic)
+            .filter_map(nimloth::Item::as_atomic)
+            .map(|a| nimloth::AtomicValue::string(a.string_value()))
+            .map(nimloth::Item::Atomic)
             .collect(),
         _ => value,
     };
@@ -216,7 +216,7 @@ impl Environment {
         }
         let schema = builder.located_by(&document).build().map_err(|e| format!("cannot build the schema: {e}"))?;
         let options = ValidationOptions { root: mode, ..ValidationOptions::default() };
-        let valid = schema.assess(&document, &options).and_then(pegnix::Validation::into_document);
+        let valid = schema.assess(&document, &options).and_then(nimloth::Validation::into_document);
         Ok((valid.map_err(|e| format!("the source is not valid: {e}"))?, uri))
     }
 

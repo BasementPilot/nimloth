@@ -1,0 +1,323 @@
+//! Runs the program: `nimloth validate` and `nimloth xpath --schema`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+struct Files(PathBuf);
+
+impl Files {
+    fn new(name: &str) -> Files {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for (file, text) in [
+            (
+                "s.xsd",
+                "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:include schemaLocation='t.xsd'/><xs:element name='r'><xs:complexType><xs:sequence><xs:element name='n' type='small' maxOccurs='9'/></xs:sequence></xs:complexType></xs:element></xs:schema>",
+            ),
+            (
+                "t.xsd",
+                "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:simpleType name='small'><xs:restriction base='xs:int'><xs:maxInclusive value='9'/></xs:restriction></xs:simpleType></xs:schema>",
+            ),
+            (
+                "bad.xsd",
+                "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r' type='q'/></xs:schema>",
+            ),
+            ("ok.xml", "<r><n>1</n><n>9</n></r>"),
+            ("no.xml", "<r><n>10</n><n>x</n></r>"),
+            ("broken.xml", "<r>"),
+            ("other.xml", "<x/>"),
+            (
+                "sub/v.xsd",
+                "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='v' type='xs:int'/></xs:schema>",
+            ),
+            (
+                "located.xml",
+                "<v xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='sub/v.xsd'>x</v>",
+            ),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        Files(dir)
+    }
+
+    /// Exit status, standard output and standard error.
+    fn run(&self, arguments: &str, input: &str) -> (i32, String, String) {
+        let (status, output, error) = self.bytes(arguments, input);
+        (status, String::from_utf8(output).unwrap().replace("\r\n", "\n"), error)
+    }
+
+    fn bytes(&self, arguments: &str, input: &str) -> (i32, Vec<u8>, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_nimloth"))
+            .args(arguments.split(' '))
+            .current_dir(&self.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The program may stop before it reads its input.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap().replace("\r\n", "\n");
+        (output.status.code().unwrap(), output.stdout, error)
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn validate() {
+    let files = Files::new("cli-validate");
+    let run = |arguments: &str| files.run(&format!("validate {arguments}"), "<r><n>3</n></r>");
+    assert_eq!(run("-s s.xsd ok.xml -"), (0, "ok.xml: valid\n-: valid\n".into(), String::new()));
+    let (status, out, _) = run("--schema s.xsd no.xml ok.xml");
+    assert_eq!(status, 1);
+    assert_eq!(out.lines().count(), 3, "{out}");
+    assert!(out.contains("(at /r/n[2])") && out.ends_with("ok.xml: valid\n"), "{out}");
+    assert_eq!(run("-s s.xsd --max-errors 1 no.xml").1.lines().count(), 1);
+    assert_eq!(run("-q -s s.xsd no.xml"), (1, String::new(), String::new()));
+    assert_eq!(run("-s s.xsd other.xml").0, 1);
+    assert_eq!(run("-s s.xsd --lax other.xml").0, 0);
+    // Only the schema.
+    assert_eq!(run("-s s.xsd"), (0, String::new(), String::new()));
+    // Unreadable documents do not hide the result of the others.
+    let (status, out, error) = run("-s s.xsd broken.xml none.xml no.xml");
+    assert_eq!((status, out.lines().count(), error.lines().count()), (3, 2, 2), "{out}{error}");
+    let (status, _, error) = run("-s bad.xsd ok.xml");
+    assert!(status == 3 && error.contains("src-resolve"), "{error}");
+}
+
+#[test]
+fn against_the_dtd() {
+    let files = Files::new("cli-dtd");
+    std::fs::write(files.0.join("v.dtd"), "<!ELEMENT v (w?)>").unwrap();
+    std::fs::write(files.0.join("d.xml"), "<!DOCTYPE v SYSTEM 'v.dtd'><v/>").unwrap();
+    let run =
+        |arguments: &str| files.run(&format!("validate {arguments}"), "<!DOCTYPE v SYSTEM 'v.dtd'>\n<v><w/>x</v>");
+    assert_eq!(run("--dtd --entities . d.xml"), (0, "d.xml: valid\n".into(), String::new()));
+    let (status, out, _) = run("--dtd --entities . - d.xml ok.xml");
+    assert_eq!((status, out.lines().count()), (1, 4), "{out}");
+    assert!(out.starts_with("-: Element Valid: ") && out.contains("(line 2, column 4)"), "{out}");
+    assert!(out.contains("ok.xml: Document Type Declaration: "), "{out}");
+    assert_eq!(run("--dtd --entities . --max-errors 1 -").1.lines().count(), 1);
+    // The DTD is needed, and only read with permission.
+    let (status, out, error) = run("--dtd d.xml");
+    assert!(status == 3 && out.is_empty() && error.contains("NMLT0002"), "{out}{error}");
+    for wrong in ["--dtd", "--dtd -s s.xsd d.xml", "--dtd --use-locations d.xml", "--dtd --lax d.xml"] {
+        assert_eq!(run(wrong).0, 2, "{wrong}");
+    }
+}
+
+#[test]
+fn locations() {
+    let files = Files::new("cli-locations");
+    let good =
+        "<v xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='sub/v.xsd'>1</v>";
+    let run = |arguments: &str| files.run(&format!("validate {arguments}"), good);
+    let (status, out, _) = run("--use-locations located.xml -");
+    assert!(status == 1 && out.contains("located.xml: cvc-") && out.ends_with("-: valid\n"), "{out}");
+    // The schemas of the user come first, and without the option alone.
+    assert!(run("-s s.xsd --use-locations located.xml").1.contains("cvc-elt.1"));
+    assert!(run("-s s.xsd located.xml").1.contains("cvc-elt.1"));
+    // Without a schema nothing is declared.
+    assert_eq!(run("--use-locations ok.xml").0, 1);
+}
+
+#[test]
+fn usage_errors() {
+    let files = Files::new("cli-usage");
+    for arguments in [
+        "ok.xml",
+        "--use-locations",
+        "-s",
+        "-s s.xsd --max-errors 0",
+        "-s s.xsd --max-errors x",
+        "-s s.xsd --max-steps 0",
+        "-s s.xsd --max-steps -5",
+        "-s - -",
+        "--nope -s s.xsd",
+    ] {
+        let (status, out, error) = files.run(&format!("validate {arguments}"), "");
+        assert!(status == 2 && out.is_empty() && !error.is_empty(), "{arguments}: {status} {out} {error}");
+    }
+    let (status, out, _) = files.run("validate --help", "");
+    assert!(status == 0 && out.contains("USAGE"));
+}
+
+#[test]
+fn schemas_written_for_xsd_1_0() {
+    let files = Files::new("undeclared");
+    let schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
+      <xs:complexType name='b'><xs:sequence><xs:any/></xs:sequence></xs:complexType>
+      <xs:element name='r'><xs:complexType><xs:complexContent><xs:restriction base='b'><xs:sequence>
+        <xs:element name='n' type='xs:int'/></xs:sequence></xs:restriction></xs:complexContent></xs:complexType></xs:element>
+      </xs:schema>";
+    std::fs::write(files.0.join("old.xsd"), schema).unwrap();
+    std::fs::write(files.0.join("one.xml"), "<r><n>1</n></r>").unwrap();
+    let (status, _, error) = files.run("validate --schema old.xsd one.xml", "");
+    assert_eq!(status, 3, "{error}");
+    let (status, output, error) = files.run("validate --allow-undeclared --schema old.xsd one.xml", "");
+    assert_eq!((status, output.as_str()), (0, "one.xml: valid\n"));
+    assert!(error.starts_with("warning: cos-content-act-restrict"), "{error}");
+    let (status, output, error) = files.run("xpath --allow-undeclared --schema old.xsd data(//n)+1 one.xml", "");
+    assert_eq!((status, output.as_str()), (0, "2\n"), "{error}");
+    assert!(error.starts_with("warning: "), "{error}");
+}
+
+#[test]
+fn xpath_with_a_schema() {
+    let files = Files::new("cli-xpath");
+    let sum = "sum(//n[.instance$of$element(*,small)])".replace('$', " ");
+    let run = |schema: &[&str], input: &str| {
+        let mut arguments = vec!["xpath"];
+        arguments.extend(schema);
+        arguments.extend([sum.as_str(), input]);
+        let output =
+            Command::new(env!("CARGO_BIN_EXE_nimloth")).args(arguments).current_dir(&files.0).output().unwrap();
+        (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap().trim().to_owned())
+    };
+    assert_eq!(run(&["-s", "s.xsd"], "ok.xml"), (0, "10".into()));
+    let (status, out) = run(&["-s", "s.xsd"], "no.xml");
+    assert!(status != 0 && out.is_empty(), "{status} {out}");
+    assert_ne!(run(&[], "ok.xml").0, 0);
+}
+
+#[test]
+fn step_limits() {
+    let files = Files::new("cli-steps");
+    let (status, out, error) = files.run("validate -s s.xsd --max-steps 3 ok.xml", "");
+    assert!(status != 0 && out.is_empty() && error.contains("XPDY0130"), "{status} {out} {error}");
+    assert_eq!(files.run("validate -s s.xsd --max-steps 100000 ok.xml", "").0, 0);
+    let long = "reverse(1\nto\n1000000000)[.=0]";
+    let (status, out, error) = files.run(&format!("xpath --max-steps 10000 {long}"), "");
+    assert!(status != 0 && out.is_empty() && error.contains("XPDY0130"), "{status} {out} {error}");
+    assert_eq!(files.run("xpath --max-steps 10000 sum(1\nto\n10)", "").1.trim(), "55");
+    for wrong in ["0", "x", "-1", "99999999999999999999999"] {
+        let (status, _, error) = files.run(&format!("xpath --max-steps {wrong} 1"), "");
+        assert!(status == 2 && error.contains("positive number"), "{wrong}: {status} {error}");
+    }
+}
+
+#[test]
+fn step_limits_for_reading() {
+    let files = Files::new("cli-steps-reading");
+    let large = format!("<r>{}</r>", "<n>1</n>".repeat(20_000));
+    let (status, out, error) = files.run("xpath --max-steps 10000 1 -", &large);
+    assert!(status != 0 && out.is_empty() && error.contains("XPDY0130"), "{status} {out} {error}");
+    assert_eq!(files.run("xpath --max-steps 1000000 count(//n) -", &large).1.trim(), "20000");
+    let types: String = (0..5_000).map(|i| format!("<xs:element name='e{i}' type='xs:int'/>")).collect();
+    let schema = format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>{types}</xs:schema>");
+    let (status, _, error) = files.run("validate -s - --max-steps 15000", &schema);
+    assert!(status == 3 && error.contains("XPDY0130"), "{status} {error}");
+    assert_eq!(files.run("validate -s - --max-steps 1000000", &schema).0, 0);
+}
+
+#[test]
+fn encodings() {
+    let files = Files::new("cli-encodings");
+    let input = "<r a='\u{FC}'>\u{20AC}</r>";
+    let (status, out, _) = files.bytes("xpath --encoding ISO-8859-1 / -", input);
+    assert_eq!(status, 0);
+    assert_eq!(out, b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r a=\"\xFC\">&#x20AC;</r>\n");
+    assert_eq!(files.bytes("xpath --encoding UTF-16 1", "").1, [0xFE, 0xFF, 0, b'1', 0, b'\n']);
+    assert_eq!(files.bytes("xpath --encoding UTF-16LE --bom 1", "").1, [b'1', 0, b'\n', 0]);
+    assert_eq!(files.bytes("xpath --bom 1,2", "").1, b"\xEF\xBB\xBF1\n2\n");
+    assert_eq!(files.bytes("xpath --encoding US-ASCII string(/),1 -", "<r>a</r>").1, b"a\n1\n");
+    let (status, out, error) = files.bytes("xpath --encoding US-ASCII string(/) -", input);
+    assert!(status == 1 && out.is_empty() && error.contains("SERE0008"), "{status} {error}");
+    let (status, _, error) = files.run("xpath --encoding EBCDIC 1", "");
+    assert!(status == 2 && error.contains("unknown encoding"), "{status} {error}");
+}
+
+#[test]
+fn traces_go_to_standard_error() {
+    let files = Files::new("cli-trace");
+    let (status, out, error) = files.run("xpath sum(trace((1,2),'n')),trace(/r) -", "<r/>");
+    assert_eq!((status, out.as_str(), error.as_str()), (0, "3\n<r/>\n", "trace: n: (1, 2)\ntrace: (<r/>)\n"));
+}
+
+#[test]
+fn external_entities() {
+    let files = Files::new("cli-entities");
+    let parts = files.0.join("parts");
+    std::fs::create_dir_all(&parts).unwrap();
+    std::fs::write(parts.join("n.xml"), "<n>7</n>").unwrap();
+    std::fs::write(parts.join("x.dtd"), "<!ENTITY small 'small'><!ATTLIST r a CDATA 'b'>").unwrap();
+    let document = "<!DOCTYPE r [<!ENTITY n SYSTEM 'parts/n.xml'><!ENTITY o SYSTEM 'ok.xml'>]><r>&n;</r>";
+    std::fs::write(files.0.join("e.xml"), document).unwrap();
+    let schema = "<!DOCTYPE xs:schema SYSTEM 'parts/x.dtd'><xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>\
+                  <xs:include schemaLocation='t.xsd'/><xs:element name='n' type='&small;'/></xs:schema>";
+    std::fs::write(files.0.join("e.xsd"), schema).unwrap();
+    // Only on request, and only from the directory.
+    let (status, _, error) = files.run("xpath string(/) e.xml", "");
+    assert!(status != 0 && error.contains("NMLT0002"), "{error}");
+    let (status, out, error) = files.run("xpath --entities parts string(/) e.xml", "");
+    assert_eq!((status, out.trim(), error.as_str()), (0, "7", ""));
+    assert_eq!(files.run("xpath --entities parts string(/) -", document).1.trim(), "7");
+    assert_eq!(files.run("xpath --entities parts doc('e.xml')//n/string()", "").1.trim(), "7");
+    let (status, _, error) = files.run("xpath --entities parts /r -", &document.replace("&n;", "&o;"));
+    assert!(status != 0 && error.contains("NMLT0004"), "{error}");
+    let (status, _, error) = files.run("xpath --entities none 1", "");
+    assert!(status != 0 && error.contains("NMLT0004"), "{error}");
+    assert_ne!(files.run("validate -s e.xsd parts/n.xml", "").0, 0);
+    assert_eq!(files.run("validate -s e.xsd --entities parts parts/n.xml", "").1, "parts/n.xml: valid\n");
+    assert_ne!(files.run("validate -s s.xsd e.xml", "").0, 0);
+    assert_eq!(files.run("validate -s s.xsd --entities parts e.xml", "").1, "e.xml: valid\n");
+}
+
+#[test]
+fn white_space_in_element_content() {
+    let files = Files::new("cli-whitespace");
+    std::fs::write(files.0.join("w.xml"), "<!DOCTYPE a [<!ELEMENT a (b)*><!ELEMENT b ANY>]><a> <b> </b> </a>").unwrap();
+    for (command, skipped) in [
+        ("xpath --skip-whitespace string-length(.) w.xml", "1"),
+        ("xpath --skip-whitespace string-length(doc('w.xml')) w.xml", "1"),
+        ("xquery --skip-whitespace -q string-length(.) w.xml", "1"),
+    ] {
+        assert_eq!(files.run(command, "").1.trim(), skipped, "{command}");
+        assert_eq!(files.run(&command.replace("--skip-whitespace ", ""), "").1.trim(), "3", "{command}");
+    }
+}
+
+#[test]
+fn inclusions() {
+    let files = Files::new("cli-xinclude");
+    let parts = files.0.join("parts");
+    std::fs::create_dir_all(&parts).unwrap();
+    std::fs::write(parts.join("n.xml"), "<n>7</n>").unwrap();
+    std::fs::write(files.0.join("secret.txt"), "secret").unwrap();
+    let xi = |attributes: &str, fallback: &str| {
+        format!("<r xmlns:xi='http://www.w3.org/2001/XInclude'><xi:include {attributes}>{fallback}</xi:include></r>")
+    };
+    std::fs::write(files.0.join("i.xml"), xi("href='parts/n.xml'", "")).unwrap();
+    // Only on request.
+    assert_eq!(files.run("xpath --entities parts count(//n) i.xml", "").1.trim(), "0");
+    for (arguments, expected) in [
+        ("xpath --entities parts --xinclude count(//n) i.xml", "1"),
+        ("xpath --entities parts --xinclude string(doc('i.xml')) i.xml", "7"),
+        ("xquery --entities parts --xinclude -q doc('i.xml')//n/text()", "7"),
+        ("xquery --entities parts --xinclude -q //n/text() i.xml", "7"),
+        ("validate -s s.xsd --entities parts --xinclude --no-fixup --lax i.xml", "i.xml: valid"),
+    ] {
+        let (status, out, error) = files.run(arguments, "");
+        let out = out.trim_start_matches("<?xml version=\"1.0\" encoding=\"UTF-8\"?>").trim();
+        assert_eq!((status, out, error.as_str()), (0, expected, ""), "{arguments}");
+    }
+    // Only from the directory.
+    let outside = xi("href='parts/../secret.txt' parse='text'", "");
+    let (status, _, error) = files.run("xpath --entities parts --xinclude string(/) -", &outside);
+    assert!(status != 0 && error.contains("NMLT0004") && !error.contains("secret,"), "{error}");
+    let fallback = xi("href='secret.txt' parse='text'", "<xi:fallback>none</xi:fallback>");
+    assert_eq!(files.run("xpath --entities parts --xinclude string(/) -", &fallback).1.trim(), "none");
+    let (status, _, error) = files.run("xpath --entities parts --xinclude string(/) -", &xi("", ""));
+    assert!(status != 0 && error.contains("NMLT0009"), "{error}");
+    let (status, _, error) = files.run("xpath --xinclude 1", "");
+    assert!(status != 0 && error.contains("--entities"), "{error}");
+}

@@ -2,7 +2,7 @@
 
 **Status:** accepted (project requirement)
 
-**Context.** Pegnix must be fully auditable, reproducible and embeddable
+**Context.** Nimloth must be fully auditable, reproducible and embeddable
 (including WebAssembly) without supply-chain exposure.
 
 **Decision.** Only std/core/alloc and internal crates. Regex engine, decimal

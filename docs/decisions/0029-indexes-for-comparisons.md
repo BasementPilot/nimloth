@@ -14,13 +14,13 @@ that, but many programs do not use them, and XPath and XQuery have none. Pattern
 Indexes are built while the program runs, where the same work comes again. There are no
 options and no declarations.
 
-- `=` with a sequence of at least 16 items (`crates/pegnix-xpath/src/eval/index.rs`): from the second
+- `=` with a sequence of at least 16 items (`crates/nimloth-xpath/src/eval/index.rs`): from the second
   comparison with the same sequence on, a set of its values answers. The last 8 sequences are
   remembered by weak references. `some $x in $s satisfies $x = E` is compiled to `$s = E`.
 - Steps with a predicate such as `[@id = E]`, where `E` does not depend on the context item: the third
   time the step is taken from the same node, its nodes are put into a map by their keys.
   `for $x in P/a where $x/@id = $y return R` is compiled to such a step
-  (`crates/pegnix-xpath/src/compile/keys.rs`).
+  (`crates/nimloth-xpath/src/compile/keys.rs`).
 - The same for `$nodes[@id = E]`, where the variable has at least 16 nodes.
 - Where such a condition cannot be moved, it is repeated as a hint (`IrKind::Hint`) in front of the other predicates, and
   also stays where it is: an operand of `and`, in predicates and `where`; a `where` after `let` or other `for`
@@ -28,7 +28,7 @@ options and no declarations.
   An index leaves out the items that do not satisfy the hint. Without one the hint is true for all.
 - `$s[$i]`, `$s[1]` and `$s[position() > n]` go to the place.
 - `count(preceding-sibling::a)` continues from the sibling that was asked last.
-- Patterns with positions (`crates/pegnix-xslt/src/run/pattern.rs`) remember the siblings of the last
+- Patterns with positions (`crates/nimloth-xslt/src/run/pattern.rs`) remember the siblings of the last
   8 steps.
 
 The result has to be that of the plain evaluation, with the errors:
@@ -38,9 +38,9 @@ The result has to be that of the plain evaluation, with the errors:
   must have a value of the type that they are compared with. Everything else, and everything that could be an error, is left to the comparison of all pairs.
 - Functions in `E` must be known not to see the focus. The list is short on purpose, as hosts
   add functions such as `fn:key` that do.
-- `pegnix-fuzz -- joins` runs random joins twice, once with the condition behind an `if`, where it has no index.
-- `tests/large.rs` of `pegnix-xquery` runs the same queries with a collation that has no
-  indexes, and compares the results. The tests there and in `pegnix-xslt` also limit the steps, so
+- `nimloth-fuzz -- joins` runs random joins twice, once with the condition behind an `if`, where it has no index.
+- `tests/large.rs` of `nimloth-xquery` runs the same queries with a collation that has no
+  indexes, and compares the results. The tests there and in `nimloth-xslt` also limit the steps, so
   that a pattern that becomes quadratic again fails.
 
 With a hint, the errors that other conditions and `let` clauses would raise for items left out are not raised. XPath 3.1
@@ -79,7 +79,7 @@ or `max`, `min`, `sum`, `avg`, `count`, `distinct-values` or `data` of one, is e
 documents are read.
 
 For `<`, `<=`, `>` and `>=`, and for keys that are no strings, the index is sorted (`eval/order.rs`). It is searched with the
-function that the operators themselves use (`pegnix_xdm::atomic::compare`), so that there is no second definition of
+function that the operators themselves use (`nimloth_xdm::atomic::compare`), so that there is no second definition of
 equality or order: all keys of one kind are in one order, and conversions to `xs:double` and `xs:float` keep it.
 Keys of several kinds, as from a union type or from nodes of which only some have a type, are in a group for each kind, and what
 the groups find is put together. If one of them cannot tell, all pairs are compared. One order for all numbers

@@ -2,9 +2,9 @@
 //! default test thread (2 MiB stack), so they also catch stack overflows.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use pegnix::{Document, ErrorCategory, ParseOptions, XPath, serialize_node};
+use nimloth::{Document, ErrorCategory, ParseOptions, XPath, serialize_node};
 
-fn error_of(source: &str) -> pegnix::Error {
+fn error_of(source: &str) -> nimloth::Error {
     match XPath::compile(source).and_then(|e| e.evaluate_without_context()) {
         Ok(v) => panic!("expected an error, got {v:?}"),
         Err(e) => e,
@@ -146,7 +146,7 @@ fn first_items_are_enough() {
     assert!(error_of("exists(for $i in (0, 1) return 1 idiv $i)").is("FOAR0001"));
     assert!(error_of("head((1 to 9)[(1, 2)])").is("FORG0006"));
     // Without a first item the work is limited, and so is the nesting.
-    let options = pegnix::EvaluationLimits { max_steps: 100_000, ..Default::default() };
+    let options = nimloth::EvaluationLimits { max_steps: 100_000, ..Default::default() };
     let endless = XPath::compile("exists((1 to 3000000000)[. lt 0])").unwrap();
     assert!(endless.context().limits(options).evaluate().unwrap_err().is("XPDY0130"));
     let deep = format!("exists({}1{})", "(1, 2)[exists(".repeat(12), ")]".repeat(12));
@@ -183,7 +183,7 @@ fn deeply_nested_arrays_and_maps_are_stack_safe() {
     let e = XPath::compile(deep_call).unwrap().evaluate_without_context().unwrap_err();
     assert!(e.is("XPDY0130"), "{e}");
     let value = XPath::compile(nested_array).unwrap().evaluate_without_context().unwrap();
-    let text = pegnix::serialize_adaptive(value.iter().next().unwrap());
+    let text = nimloth::serialize_adaptive(value.iter().next().unwrap());
     assert!(text.starts_with("[[[["));
     drop(value);
 }

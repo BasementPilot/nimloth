@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use pegnix::{
+use nimloth::{
     Axis, Document, DocumentReader, Error, FileResolver, Node, NodeKind, ParseOptions, ResourceResolver,
     StreamedDocument,
 };
@@ -155,7 +155,7 @@ enum Parsed {
 /// Reading a document in pieces must have the same result.
 fn compare_with_reader(path: &Path, options: &ParseOptions) -> Result<(), String> {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let uri = pegnix::uri::file_path_to_uri(&absolute.display().to_string());
+    let uri = nimloth::uri::file_path_to_uri(&absolute.display().to_string());
     let options = ParseOptions { document_uri: Some(uri.clone()), skip_unknown_entities: false, ..options.clone() };
     let whole = Document::from_file_with(path, &options);
     let read = || -> Result<String, Error> {
@@ -164,7 +164,7 @@ fn compare_with_reader(path: &Path, options: &ParseOptions) -> Result<(), String
         let document = StreamedDocument::open(Box::new(reader), Some(&uri), None)?;
         document.root().keep();
         document.check()?;
-        Ok(pegnix::serialize_node(document.root()))
+        Ok(nimloth::serialize_node(document.root()))
     };
     let result = catch_unwind(AssertUnwindSafe(read)).map_err(|_| "reading in pieces: panic".to_owned())?;
     match (whole, result) {
@@ -187,8 +187,8 @@ fn parse(path: &Path, options: &ParseOptions) -> Parsed {
     match result {
         Ok(d) => Parsed::Accepted(d),
         Err(e) => match e.code().local_name() {
-            "PGNX0002" => Parsed::Unsupported(e.to_string()),
-            "PGNX0003" => Parsed::Malformed(e.to_string()),
+            "NMLT0002" => Parsed::Unsupported(e.to_string()),
+            "NMLT0003" => Parsed::Malformed(e.to_string()),
             _ => Parsed::Other(e.to_string()),
         },
     }
@@ -201,7 +201,7 @@ fn validate(test: &Node, path: &Path, options: &ParseOptions) -> Result<String, 
     let result = catch_unwind(AssertUnwindSafe(|| Document::validate_file_dtd(path, options, 100)));
     let violations = match result {
         Err(_) => return Err("validation: panic".to_owned()),
-        Ok(Err(e)) if kind == "not-wf" && e.code().local_name() == "PGNX0003" => return Ok(String::new()),
+        Ok(Err(e)) if kind == "not-wf" && e.code().local_name() == "NMLT0003" => return Ok(String::new()),
         Ok(Err(e)) => return Err(format!("validation: {e}")),
         Ok(Ok(validation)) => validation.violations().iter().map(ToString::to_string).collect::<Vec<_>>().join("; "),
     };
@@ -218,8 +218,8 @@ fn judge(test: &Node, base: &str, resolver: &Arc<dyn ResourceResolver>) -> (Stat
         return (Status::NotApplicable, reason.to_owned());
     }
     let file = |name: &str| {
-        let uri = attribute(test, name).and_then(|u| pegnix::uri::resolve(base, &u))?;
-        pegnix::uri::file_uri_to_path(&uri).map(PathBuf::from)
+        let uri = attribute(test, name).and_then(|u| nimloth::uri::resolve(base, &u))?;
+        nimloth::uri::file_uri_to_path(&uri).map(PathBuf::from)
     };
     let Some(path) = file("URI") else { return (Status::Fail, "no file".to_owned()) };
     let not_well_formed = attribute(test, "TYPE").is_some_and(|t| t == "not-wf");

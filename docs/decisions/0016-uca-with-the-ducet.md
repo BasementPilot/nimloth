@@ -10,8 +10,8 @@ of version 18.0.
 
 ## Decision
 
-- `pegnix-unicode-gen --ducet` turns `allkeys.txt` into
-  `crates/pegnix-functions/src/unicode/ducet.rs`: ranges of characters with the
+- `nimloth-unicode-gen --ducet` turns `allkeys.txt` into
+  `crates/nimloth-functions/src/unicode/ducet.rs`: ranges of characters with the
   same or with consecutive weights, the contractions, and a pool of element
   lists. The file is committed, `allkeys.txt` is not.
 - `uca.rs` implements UTS #10: canonical decomposition, the longest match
@@ -37,4 +37,4 @@ of version 18.0.
   (`CollationTest_*.txt`) run.
 - The decompositions (ADR 0009) and the weights are both those of Unicode 18.0.
 - Swedish, Spanish and other languages with an order of their own need a
-  tailoring that Pegnix does not have.
+  tailoring that Nimloth does not have.

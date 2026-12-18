@@ -1,10 +1,10 @@
-//! Integration tests for Pegnix live in `tests/`; this library only hosts
+//! Integration tests for Nimloth live in `tests/`; this library only hosts
 //! shared helpers.
 
 #![forbid(unsafe_code)]
 #![allow(clippy::panic)]
 
-use pegnix::{Document, Item, Result, XPath};
+use nimloth::{Document, Item, Result, XPath};
 
 /// Loads a fixture from `tests/fixtures`.
 pub fn fixture(name: &str) -> Document {
@@ -22,7 +22,7 @@ pub fn eval(document: &Document, xpath: &str) -> Result<String> {
     Ok(result
         .iter()
         .map(|item| match item {
-            Item::Node(n) if n.kind() == pegnix::NodeKind::Attribute => n.string_value(),
+            Item::Node(n) if n.kind() == nimloth::NodeKind::Attribute => n.string_value(),
             Item::Node(n) => match n.attribute(None, "id") {
                 Some(id) => id.string_value(),
                 None => match n.name() {

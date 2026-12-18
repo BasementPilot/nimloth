@@ -1,0 +1,36 @@
+//! XPath 3.1 for Nimloth.
+//!
+//! The pipeline is: source text → [`lexer`] → [`parser`] → [`ast`] →
+//! static analysis and constant folding (IR) → evaluation → XDM result.
+//!
+//! ```
+//! use nimloth_xpath::{DynamicContext, StaticContext, compile};
+//!
+//! let expr = compile("for $x in 1 to 3 return $x * $x", &StaticContext::default()).unwrap();
+//! let result = expr.evaluate(&DynamicContext::new()).unwrap();
+//! let values: Vec<String> = result.iter().map(|i| i.string_value().unwrap()).collect();
+//! assert_eq!(values, ["1", "4", "9"]);
+//! ```
+//!
+//! Specification: <https://www.w3.org/TR/xpath-31/>.
+
+#![forbid(unsafe_code)]
+
+pub mod ast;
+mod compile;
+mod eval;
+mod expression;
+pub mod lexer;
+pub mod parser;
+pub mod static_context;
+
+pub use eval::joint::{Branch, Joining, Together, weight};
+pub use eval::parts::PartSink;
+pub use eval::reading::PathReader;
+pub use eval::{Documents, Focus, Host};
+pub use expression::{
+    CompiledExpression, DynamicContext, Evaluated, PreparedContext, ProgramContext, TraceHandler, Traces, compile,
+    compile_within,
+};
+pub use nimloth_functions::EvaluationLimits;
+pub use static_context::StaticContext;

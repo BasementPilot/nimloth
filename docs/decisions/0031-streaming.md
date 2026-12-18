@@ -13,7 +13,7 @@ aim is the same evaluator and the same results, with only the nodes being differ
 
 ## Decision
 
-**Lazy nodes** (`pegnix-xdm/src/node/stream.rs`). Every open element of a streamed document is the top
+**Lazy nodes** (`nimloth-xdm/src/node/stream.rs`). Every open element of a streamed document is the top
 of a small tree of its own, with its attributes and a link to its parent. Its content is not there
 yet. Two things can be done with it:
 
@@ -22,22 +22,22 @@ yet. Two things can be done with it:
 - Any other access, such as `children()` or the string value, reads the content into memory first. Code
   that knows nothing about streaming gets the right result and only uses more memory.
 
-The content can be started once, or once for each of several branches (see below). Another start is the error `PGNX0002`, which sticks to the document
+The content can be started once, or once for each of several branches (see below). Another start is the error `NMLT0002`, which sticks to the document
 so that nothing computed from it counts. It is a safety net: no test and no
 stylesheet of the fuzzer gets there.
 
-**Reading** (`pegnix-xml/src/feed.rs`, `parser/pull.rs`). `DocumentReader` runs the parser over a window of the
+**Reading** (`nimloth-xml/src/feed.rs`, `parser/pull.rs`). `DocumentReader` runs the parser over a window of the
 text, item by item. Every encoding is decoded in pieces. Those with several bytes for a character are cut after a
 byte that never continues one; ISO-2022-JP, which has states, after a character in ASCII.
 
-**Expressions** (`pegnix-xpath/src/eval/reading.rs`). Steps down from a node that is unread become a set of
+**Expressions** (`nimloth-xpath/src/eval/reading.rs`). Steps down from a node that is unread become a set of
 paths that are followed at the same time, so one pass finds what `b/c | .//d` selects. The items are
 passed on one by one. Where other nodes are looked for inside of one that was selected
 (`//section`), what is done with it finds its content in memory. `E[2]` ends the search after the second
 node, `head`, `exists` and `=` at the first item that decides. Predicates never read ahead of the content.
 `PathReader` is the same with control the other way round, to read several documents alternately.
 
-**Branches** (`pegnix-xpath/src/eval/joint.rs`, `pegnix-xslt/src/run/fork.rs`). Where the branches of `xsl:fork`, or the entries
+**Branches** (`nimloth-xpath/src/eval/joint.rs`, `nimloth-xslt/src/run/fork.rs`). Where the branches of `xsl:fork`, or the entries
 of `xsl:map` or a map constructor, need the same content, it is read once for all of them. A branch runs up to the place
 where it reads. There it says what it looks for (`Listener`), and the next branch starts on top of it on the stack. The last one
 reads, and gives every node to those who want it. Then the branches end in the opposite order. If several want the content of the
@@ -50,7 +50,7 @@ written elsewhere, as with `xsl:result-document`. If such a result becomes large
 the results are written while they are made and the document can be read again, and not after the branch did something that cannot be repeated (a
 message, a result document).
 
-**Going back** (`pegnix-xdm/src/node/tape.rs`). There are branches for which this is not enough: those that gave up, those that use
+**Going back** (`nimloth-xdm/src/node/tape.rs`). There are branches for which this is not enough: those that gave up, those that use
 the content in a way that is not a path, branches within a branch, whose content is read for themselves first, and more than 64 of them, or
 fewer if the stack is small. For them the reader gets a mark, and goes back there. What is read after a mark
 is remembered. After 8 MiB (`remembered_part_size`) the parser gives a checkpoint, which is its state and
@@ -61,11 +61,11 @@ tree, so that a node has the same identity each time. A file that was changed in
 (`FODC0002`). Input that can be read once only, such as standard input, is remembered as a whole, but only as long as a branch may
 still need it.
 
-**Instructions** (`pegnix-xslt/src/run/stream.rs`). `xsl:for-each`, `xsl:iterate`, `xsl:apply-templates`,
+**Instructions** (`nimloth-xslt/src/run/stream.rs`). `xsl:for-each`, `xsl:iterate`, `xsl:apply-templates`,
 `xsl:copy-of`, grouping by adjacent items and by patterns, and `xsl:merge` take items as they come. Accumulators
 are computed when nodes are entered and left, also for those that nobody asks for.
 
-**Validation** (`pegnix-xsd/src/reading.rs`). `Validating` is a source of the parts of a document that takes them from another one
+**Validation** (`nimloth-xsd/src/reading.rs`). `Validating` is a source of the parts of a document that takes them from another one
 and adds types, default values and normalized white space. It runs the same validator as for documents in
 memory, which passes its typed copy on to an `Output`: a tree, or parts. The type of an element is known at its start
 tag, so it is passed on then (§2.12). It looks ahead to the next start or end tag, because elements with
@@ -87,7 +87,7 @@ rule, so that the result does not depend on how it is written.
 Results with `build-tree="no"` (the default of `json` and `adaptive`) or an item separator are sequences. Their
 items go to an `ItemFlow`, which writes each of them with `ItemWriter`. JSON has only one item, so maps and arrays also
 come in parts there: the entries of `xsl:map`, and the constructors in an expression where its value is the result
-(`PartSink` in `pegnix-xpath`, `src/eval/parts.rs`), such as `map { 'rows': array { r ! map { … } } }`. They are not
+(`PartSink` in `nimloth-xpath`, `src/eval/parts.rs`), such as `map { 'rows': array { r ! map { … } } }`. They are not
 made as values. The keys of a map are kept, because none may come twice.
 
 **When**. A document is streamed if the stylesheet asks for it, everything that it declares to be streamable is

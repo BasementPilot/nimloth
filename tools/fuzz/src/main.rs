@@ -2,7 +2,7 @@
 //! engine. Every input must either succeed or fail with an `Error`; a panic
 //! is a bug. Slow inputs are reported too.
 //!
-//! Usage: `cargo run --release -p pegnix-fuzz -- [ITERATIONS] [SEED]`, or
+//! Usage: `cargo run --release -p nimloth-fuzz -- [ITERATIONS] [SEED]`, or
 //! `-- schema [ITERATIONS] [SEED]` for XML Schema only (a run without it
 //! spends a tenth of the iterations there), and `-- xinclude`, `-- xslt`,
 //! `-- streaming` and `-- xquery` in the same way for inclusions, stylesheets,
@@ -25,7 +25,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pegnix::{
+use nimloth::{
     Axis, Document, DocumentReader, Error, ErrorCategory, Evaluation, EvaluationLimits, NodeKind, ParseOptions,
     ResourceResolver, Sequence, StreamedDocument, WorkBudget, XPath, XmlVersion, serialize_adaptive,
 };
@@ -107,7 +107,7 @@ const DTD_FRAGMENTS: &[&str] = &[
 struct Fuzzed(String);
 
 impl ResourceResolver for Fuzzed {
-    fn load(&self, _: &str, _: Option<&str>) -> pegnix::Result<Option<Vec<u8>>> {
+    fn load(&self, _: &str, _: Option<&str>) -> nimloth::Result<Option<Vec<u8>>> {
         Ok(Some(self.0.clone().into_bytes()))
     }
 }
@@ -122,9 +122,9 @@ fn check_validation(text: &str, options: &ParseOptions) {
         }
         (Err(e), Ok(validation)) => {
             let undeclared = validation.violations().iter().any(|v| v.constraint == "Entity Declared");
-            assert!(e.code().local_name() == "PGNX0002" && undeclared, "{e}: {text}");
+            assert!(e.code().local_name() == "NMLT0002" && undeclared, "{e}: {text}");
         }
-        (Ok(_), Err(e)) => assert!(e.code().local_name() == "PGNX0002", "{e}: {text}"),
+        (Ok(_), Err(e)) => assert!(e.code().local_name() == "NMLT0002", "{e}: {text}"),
         (Err(_), Err(_)) => {}
     }
 }
@@ -137,7 +137,7 @@ fn check_reader(text: &str, options: &ParseOptions) {
         let document = StreamedDocument::open(Box::new(reader), None, None)?;
         document.root().keep();
         document.check()?;
-        Ok::<_, Error>(pegnix::serialize_node(document.root()))
+        Ok::<_, Error>(nimloth::serialize_node(document.root()))
     };
     let whole = Document::parse_bytes(text.as_bytes(), options).map(|d| d.to_xml()).map_err(|e| e.to_string());
     assert!(read().map_err(|e| e.to_string()) == whole, "another result in pieces: {text}");
@@ -181,13 +181,13 @@ fn parse_with_entity(entity: &str, options: &ParseOptions) {
                 skipping.skipped_entities().next().is_none() && complete.to_xml() == skipping.to_xml()
             }
             (Ok(_), Err(_)) => false,
-            (Err(e), Ok(_)) => e.code().local_name() == "PGNX0002",
+            (Err(e), Ok(_)) => e.code().local_name() == "NMLT0002",
             (Err(_), Err(_)) => true,
         };
         assert!(expected, "different without unknown entities: {document}");
         let Ok(document) = complete else { continue };
         // What was parsed can be written and read again.
-        let text = pegnix::serialize_node(&document.root());
+        let text = nimloth::serialize_node(&document.root());
         assert!(Document::parse(&text).is_ok(), "{text}");
         document.root().children().for_each(|n| drop(n.base_uri()));
     }
@@ -251,7 +251,7 @@ const XPATH_SEEDS: &[&str] = &[
     "map { 'a': [1, 2], 'b': map { 'c': () } }?a?2 + map:size(map:merge((map{1:2}, map{1:3})))",
     "fold-left(1 to 5, [], function($a, $x) { array:append($a, $x) })?*",
     "sort((3, 1, 2), (), function($x) { -$x }) ! string(?)(.)",
-    "function-lookup(xs:QName('fn:substring'), 2)('pegnix', 2) => upper-case()",
+    "function-lookup(xs:QName('fn:substring'), 2)('nimloth', 2) => upper-case()",
     "array:fold-right([1, 2], 0, function($m, $a) { $a + $m }) || apply(concat#2, ['x', 'y'])",
     "filter(1 to 10, function($n) { $n mod 2 = 0 }) => sum()",
     "matches('abcabc', '^(a(b)c)+\\1?$', 'i') and replace('aXbX', '(x)', '[$1]', 'i') = tokenize('a b', ' ')",

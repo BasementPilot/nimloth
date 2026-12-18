@@ -14,11 +14,11 @@ exposes none of these, and third-party crates are not allowed (ADR 0001).
 
 `tools/unicode-gen` (a dependency-free workspace binary) reads Unicode
 Character Database data and writes
-`crates/pegnix-functions/src/unicode/tables.rs`, which is committed.
+`crates/nimloth-functions/src/unicode/tables.rs`, which is committed.
 The generator reads `UnicodeData.txt`, `Blocks.txt`,
 `DerivedNormalizationProps.txt`, `SpecialCasing.txt` and
 `DerivedCoreProperties.txt` from `UCD.zip` of a Unicode release. The
-committed tables are Unicode 18.0.0 (`pegnix::UNICODE_VERSION`), like the
+committed tables are Unicode 18.0.0 (`nimloth::UNICODE_VERSION`), like the
 collation table (ADR 0016). At first they were 15.0.0, read from the files
 that ship with Perl.
 

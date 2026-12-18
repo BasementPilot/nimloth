@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pegnix::{Axis, Document, Node, ParseOptions, ResourceResolver};
+use nimloth::{Axis, Document, Node, ParseOptions, ResourceResolver};
 
 use crate::{Rng, mutate};
 
@@ -53,7 +53,7 @@ const FRAGMENTS: &[&str] = &[
 struct Files(HashMap<String, String>);
 
 impl ResourceResolver for Files {
-    fn load(&self, uri: &str, _: Option<&str>) -> pegnix::Result<Option<Vec<u8>>> {
+    fn load(&self, uri: &str, _: Option<&str>) -> nimloth::Result<Option<Vec<u8>>> {
         Ok(self.0.get(uri).map(|text| text.clone().into_bytes()))
     }
 }
@@ -135,7 +135,7 @@ fn document(rng: &mut Rng) -> String {
 
 /// What must be the same after the result was written and read again.
 fn description(node: &Node) -> String {
-    let name = node.name().map(pegnix::QName::eqname).unwrap_or_default();
+    let name = node.name().map(nimloth::QName::eqname).unwrap_or_default();
     let mut attributes: Vec<String> =
         node.attributes().filter_map(|a| a.name().map(|n| format!("{}={:?}", n.eqname(), a.string_value()))).collect();
     attributes.sort();
@@ -164,7 +164,7 @@ fn check(main: &str, options: &ParseOptions, position: u64) -> Result<bool, Stri
         if description(node) != description(other) {
             return Err(format!("{} became {}: {text}", description(node), description(other)));
         }
-        if node.kind() == pegnix::NodeKind::Element && node.base_uri() != other.base_uri() {
+        if node.kind() == nimloth::NodeKind::Element && node.base_uri() != other.base_uri() {
             return Err(format!("the base URI {:?} became {:?}: {text}", node.base_uri(), other.base_uri()));
         }
     }

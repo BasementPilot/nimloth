@@ -16,14 +16,14 @@ them at all makes documents that rely on them unusable.
   for `fn:doc`, `fn:collection` and `fn:parse-xml`.
 - `FileResolver` reads files below one directory, following symbolic links
   only within it. It does not tell missing files from forbidden ones. Nothing
-  in Pegnix accesses the network.
+  in Nimloth accesses the network.
 - The resolver gets the identifier resolved against the entity that contains
   the declaration. It can decline an entity, which then stays unread, or
   raise an error, which ends parsing.
 - Where something stays unread, the rules of XML 1.0 §5.1 for non-validating
   processors apply: declarations after a reference to an unread parameter
   entity do not count unless the document is `standalone`. A reference to an
-  entity that may be declared there raises `pgnx:PGNX0002`; Pegnix never
+  entity that may be declared there raises `nmlt:NMLT0002`; Nimloth never
   drops it silently.
 - Internal parameter entities need no resolver and are always supported.
 - External text counts toward the same limits as internal entities.
@@ -35,7 +35,7 @@ them at all makes documents that rely on them unusable.
 
 - A reference to an undeclared entity is only a validity error if there is an
   external subset or a parameter-entity reference, even if everything was
-  read. There is no text to put in place, so it raises `pgnx:PGNX0002`.
+  read. There is no text to put in place, so it raises `nmlt:NMLT0002`.
   Hosts that rather have the rest of the document set
   `ParseOptions::skip_unknown_entities`: then such references and those to
   entities that were not loaded leave nothing, and `Document::skipped_entities`

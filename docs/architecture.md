@@ -3,37 +3,59 @@
 ## Crates and dependency direction
 
 ```
-pegnix-xdm  ◄── pegnix-xml
+nimloth-xdm  ◄── nimloth-xml
     ▲   ▲
-    │   └────── pegnix-functions
+    │   └────── nimloth-functions
     │                 ▲
-    └──────────── pegnix-xpath
+    └──────────── nimloth-xpath
                       ▲
-                  pegnix-xsd
+                  nimloth-xsd
                       ▲
-            pegnix-xslt, pegnix-xquery
+            nimloth-xslt, nimloth-xquery
                       ▲
-pegnix (facade: xdm + xml + functions + xpath + xsd + xslt + xquery)
+nimloth (facade: xdm + xml + functions + xpath + xsd + xslt + xquery)
     ▲
-pegnix-cli, pegnix-wasm, tools/qt3-runner, tools/bench, tests/integration
+nimloth-cli, nimloth-wasm, tools/qt3-runner, tools/bench, tests/integration
 ```
 
 No cycles. Lower crates never depend on language crates.
 
 | Crate | Owns | Must not know about |
 |---|---|---|
-| `pegnix-xdm` | `Error`/`Span`/codes, `QName`, atomic types and operations, node arena, `Item`, `Sequence`, `SequenceType` | XML syntax, XPath syntax |
-| `pegnix-xml` | Decoding, well-formedness, namespaces, DTDs (incl. validation), `Sink` events, serialization (all string methods) | XPath |
-| `pegnix-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, `Resources`, collations, regex engine, Unicode tables, JSON parser, picture formatting, built-ins | Any expression syntax |
-| `pegnix-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator, also for the expressions of XQuery | File I/O, modules |
-| `pegnix-xsd` | Schema documents, components, content models, validation | File I/O (asks a resolver) |
-| `pegnix-xslt` | Stylesheets, packages, patterns, transformations, `fn:transform` | File I/O (reads through `Resources`, returns results as values) |
-| `pegnix-xquery` | Modules, variables and functions of queries, schema imports, `fn:load-xquery-module` | File I/O (reads through `Resources`) |
-| `pegnix` | Ergonomic API, file access for schemas | — |
+| `nimloth-xdm` | `Error`/`Span`/codes, `QName`, atomic types and operations, node arena, `Item`, `Sequence`, `SequenceType` | XML syntax, XPath syntax |
+| `nimloth-xml` | Decoding, well-formedness, namespaces, DTDs (incl. validation), `Sink` events, serialization (all string methods) | XPath |
+| `nimloth-functions` | `FunctionLibrary`, signatures, conversion rules, `FunctionContext`, `EvaluationLimits`, `Resources`, collations, regex engine, Unicode tables, JSON parser, picture formatting, built-ins | Any expression syntax |
+| `nimloth-xpath` | Lexer, parser, AST, static context, compiler/IR, evaluator, also for the expressions of XQuery | File I/O, modules |
+| `nimloth-xsd` | Schema documents, components, content models, validation | File I/O (asks a resolver) |
+| `nimloth-xslt` | Stylesheets, packages, patterns, transformations, `fn:transform` | File I/O (reads through `Resources`, returns results as values) |
+| `nimloth-xquery` | Modules, variables and functions of queries, schema imports, `fn:load-xquery-module` | File I/O (reads through `Resources`) |
+| `nimloth` | Ergonomic API, file access for schemas | — |
+
+## Ecosystem
+
+Nimloth is the first of three separate projects. It must stay usable on its own: no crate here
+depends on Tengwa or Telchar, and neither is part of this repository.
+
+| Project | Responsible for |
+|---|---|
+| Nimloth | XML, XPath 3.1, XSLT 3.0, XQuery 3.1, XML Schema |
+| Tengwa | Document layout, typography, XSL-FO, pagination |
+| Telchar | PDF 2.0, PDF generation and manipulation, font embedding, vector graphics |
+
+The pipeline that is planned for documents (Nimloth's part is the transformation; it does not
+interpret XSL-FO):
+
+```mermaid
+flowchart LR
+    source["XML + XSLT"] --> nimloth["Nimloth"]
+    nimloth -- "XSL-FO" --> tengwa["Tengwa"]
+    tengwa -- "positioned page content" --> telchar["Telchar"]
+    telchar --> pdf["PDF"]
+```
 
 ## Data model
 
-**Documents** (`pegnix-xdm/src/node`) are immutable arenas behind an `Arc`.
+**Documents** (`nimloth-xdm/src/node`) are immutable arenas behind an `Arc`.
 Nodes are stored in document order (pre-order, attributes right after their
 element). Each `NodeData` holds kind, parent index, subtree end index, interned
 name index, value index, attribute count and namespace-declaration range.
@@ -70,7 +92,7 @@ behind a checked API so it can become arbitrary precision without API change.
 3. `compile::compile` — AST → IR: variables to slots (lexical scopes),
    external variables to indices, function calls to `Arc<FunctionDefinition>`,
    `xs:T(...)` to casts, XPST0008/XPST0017 checks, unimplemented spec
-   functions to PGNX0002, constant folding (`compile/fold.rs`) that keeps the
+   functions to NMLT0002, constant folding (`compile/fold.rs`) that keeps the
    subexpression if folding raises an error.
 4. `compile::infer` — static type inference (focus, from the declared
    type of the context item, and variable types),
@@ -94,7 +116,7 @@ sorts and deduplicates node results and rejects mixed node/atomic results.
 The data model knows types only as `SchemaType` (name, base, variety, and a
 trait object for parsing and facets) and schemas only as the trait
 `SchemaComponents`; XPath and the function library depend on nothing else
-(ADR 0013). `pegnix-xsd` implements both in four stages:
+(ADR 0013). `nimloth-xsd` implements both in four stages:
 
 1. `loader` — collects schema documents through a resolver, applies `vc:`
    attributes, chameleon inclusion, `redefine` and `override`, and indexes the
@@ -116,7 +138,7 @@ when a schema imports their namespaces and no other document defines them.
 
 ## XSLT
 
-`pegnix-xslt` (ADR 0022) compiles a stylesheet in three stages and executes the last
+`nimloth-xslt` (ADR 0022) compiles a stylesheet in three stages and executes the last
 one:
 
 1. `loader` — reads modules through `Resources`, evaluates static variables and
@@ -146,7 +168,7 @@ constructors and the rest have nodes in the tree and the IR of their own. A FLWO
 expression is a chain of clauses through which each tuple goes; `order by` and
 `group by` collect them.
 
-`pegnix-xquery` compiles modules to one program:
+`nimloth-xquery` compiles modules to one program:
 
 1. `compile` finds the imported modules, also in cycles, gives numbers to
    their functions and variables, imports schemas, checks what is visible where, and
@@ -157,16 +179,16 @@ expression is a chain of clauses through which each tuple goes; `order by` and
 
 ## WebAssembly
 
-`pegnix-wasm` is a program for `wasm32-wasip2` that JavaScript calls once per request
+`nimloth-wasm` is a program for `wasm32-wasip2` that JavaScript calls once per request
 (ADR 0025): `main` reads a request, `Session` executes it and keeps documents and
-compiled programs by number, and the response has the values. `js/pegnix.js` wraps
+compiled programs by number, and the response has the values. `js/nimloth.js` wraps
 the numbers in objects, frees what the garbage collector finds, and starts a new
 instance after a crash. The other crates know nothing of JavaScript.
 
 ## Stack safety
 
 Parsing, compiling and evaluating nested expressions is recursive. Each
-phase creates a `pegnix_xdm::stack::StackGuard` that measures stack growth by
+phase creates a `nimloth_xdm::stack::StackGuard` that measures stack growth by
 comparing addresses of locals (safe Rust) and fails cleanly when the budget
 (default 512 KiB) is exceeded; fixed nesting caps bound the AST depth so that
 dropping trees stays safe. The parser uses precedence climbing so a nesting
@@ -181,7 +203,7 @@ budget.
 
 ## Diagnostics
 
-One `Error` type everywhere: code QName (`err:` or `pgnx:`), category, message,
+One `Error` type everywhere: code QName (`err:` or `nmlt:`), category, message,
 span, line/column, optional cause. Compilation and evaluation attach the span
 of the innermost failing expression and compute line/column from the source.
 
@@ -189,17 +211,17 @@ of the innermost failing expression and compute line/column from the source.
 
 - Functions: `FunctionLibrary::register` with a `FunctionSignature` and a
   `fn(&mut dyn FunctionContext, &[Sequence]) -> Result<Sequence>`; install via
-  `StaticContext::set_functions`. `pegnix-xslt` adds its functions and those of the
+  `StaticContext::set_functions`. `nimloth-xslt` adds its functions and those of the
   stylesheet like this; `FunctionDefinition::of_host` gives them the state of the
   language around the expression.
-- Parsing: `pegnix_xml::parse_events` with a custom `Sink`.
-- Resources: `Resources` (pegnix-functions) carries host-registered
+- Parsing: `nimloth_xml::parse_events` with a custom `Sink`.
+- Resources: `Resources` (nimloth-functions) carries host-registered
   documents, text resources, collections, file access and environment
   variables into the dynamic context (ADR 0012). External
   entities and DTDs of documents come from a `ResourceResolver` in
   `ParseOptions`, or from that of the `Resources` (ADR 0015).
 
-## Function library internals (pegnix-functions)
+## Function library internals (nimloth-functions)
 
 - `unicode/`: generated Unicode 18.0 tables (ADR 0009), category/block
   lookup, normalization forms.

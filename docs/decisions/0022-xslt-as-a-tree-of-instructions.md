@@ -11,8 +11,8 @@ accumulators. The specification knows optional features, among them streaming.
 
 ## Decision
 
-- **A crate of its own**, `pegnix-xslt`, above `pegnix-xsd`. The lower crates do
-  not know XSLT. They got what any host language needs: `pegnix_xpath::Host` with
+- **A crate of its own**, `nimloth-xslt`, above `nimloth-xsd`. The lower crates do
+  not know XSLT. They got what any host language needs: `nimloth_xpath::Host` with
   a value that functions of the host can get at through `FunctionContext`,
   `ProgramContext` for calls without a new dynamic context, and `hosting.rs` in
   the function library (numbers, matches and serialization without the detour of a
@@ -38,7 +38,7 @@ accumulators. The specification knows optional features, among them streaming.
   a hash table, so that the same stylesheet always gives the same error. The fuzzer
   checks that.
 - **`fn:transform`** is a trait in the function library (`Transformer`) that
-  `pegnix-xslt` implements. Without it the function raises `FOXT0004` as before, so
+  `nimloth-xslt` implements. Without it the function raises `FOXT0004` as before, so
   hosts that only use XPath do not pay for XSLT or get its access to files.
 - **Function items that leave a transformation** keep the program and start a new
   runtime when they are called (`home.rs`).

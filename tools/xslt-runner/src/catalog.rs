@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use pegnix::{Axis, Document, FileResolver, Node, NodeKind, ParseOptions, QName, ResourceResolver, Result};
+use nimloth::{Axis, Document, FileResolver, Node, NodeKind, ParseOptions, QName, ResourceResolver, Result};
 
 /// The namespace of the catalog.
 pub const NS: &str = "http://www.w3.org/2012/10/xslt-test-catalog";

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use pegnix::{AtomicValue, Document, EvaluationLimits, Item, Sequence, WorkBudget, XPath};
+use nimloth::{AtomicValue, Document, EvaluationLimits, Item, Sequence, WorkBudget, XPath};
 
 /// Steps per expression, and how long they may take at most. A step is
 /// well below a microsecond on average; some operations are dearer.
@@ -266,7 +266,7 @@ const GROWING: &[&str] = &[
     "let $d := fold-left(1 to 60, map {}, function($x, $y) { map { 1: $x, 2: $x } }) return deep-equal($d, $d)",
 ];
 
-fn variables() -> Result<Vec<(&'static str, Sequence)>, pegnix::Error> {
+fn variables() -> Result<Vec<(&'static str, Sequence)>, nimloth::Error> {
     let text = |s: String| Sequence::from(AtomicValue::string(s));
     let computed = |source: &str| XPath::compile(source)?.evaluate_without_context();
     let prefix = "p".repeat(1000);

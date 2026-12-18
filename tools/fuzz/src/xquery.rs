@@ -5,9 +5,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pegnix::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
-use pegnix::xslt::TransformFunction;
-use pegnix::{Document, Error, ErrorCategory, EvaluationLimits, Node, Resources, XmlVersion};
+use nimloth::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
+use nimloth::xslt::TransformFunction;
+use nimloth::{Document, Error, ErrorCategory, EvaluationLimits, Node, Resources, XmlVersion};
 
 use crate::{CURRENT, Rng, mutate, start_watch};
 

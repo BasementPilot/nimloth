@@ -1,6 +1,6 @@
 //! Comparing trees as if by their canonical form.
 
-use pegnix::{Axis, Document, Node, NodeKind, ParseOptions};
+use nimloth::{Axis, Document, Node, NodeKind, ParseOptions};
 
 use crate::catalog::namespaces;
 

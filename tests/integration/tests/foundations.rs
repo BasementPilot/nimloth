@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use pegnix::{Document, ParseOptions, Schema, XPath};
+use nimloth::{Document, ParseOptions, Schema, XPath};
 
 fn eval(expression: &str) -> String {
     let value = XPath::compile(expression).and_then(|e| e.evaluate_without_context());
@@ -48,7 +48,7 @@ fn lines_of_elements() {
     let document = Document::parse_with(text, &options).unwrap();
     let lines: Vec<_> = document
         .root()
-        .axis(pegnix::Axis::Descendant)
+        .axis(nimloth::Axis::Descendant)
         .filter_map(|n| Some((n.name()?.local_name().to_owned(), n.line()?)))
         .collect();
     let expected = [("r", 3), ("b", 5), ("i", 5), ("c", 6)].map(|(n, l)| (n.to_owned(), l));

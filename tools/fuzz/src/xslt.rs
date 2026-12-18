@@ -5,8 +5,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pegnix::xslt::{Stylesheet, Transformation};
-use pegnix::{Document, ErrorCategory, EvaluationLimits, Node, Resources};
+use nimloth::xslt::{Stylesheet, Transformation};
+use nimloth::{Document, ErrorCategory, EvaluationLimits, Node, Resources};
 
 use crate::{CURRENT, Rng, mutate, start_watch};
 
@@ -141,7 +141,7 @@ fn limits(max_steps: u64) -> EvaluationLimits {
     EvaluationLimits { max_steps, max_sequence_length: 100_000, max_string_length: 1 << 20, ..Default::default() }
 }
 
-type Compiled = Result<Stylesheet, pegnix::Error>;
+type Compiled = Result<Stylesheet, nimloth::Error>;
 
 impl Setting {
     fn compile(&self, sheet: &Node, steps: u64, check_streamability: bool) -> Compiled {
@@ -151,7 +151,7 @@ impl Setting {
     }
 
     /// The results or the error as text, and the steps.
-    fn transform(&self, sheet: &Stylesheet, steps: u64) -> (Result<String, pegnix::Error>, u64) {
+    fn transform(&self, sheet: &Stylesheet, steps: u64) -> (Result<String, nimloth::Error>, u64) {
         let run = Transformation::new(sheet).source(self.source.clone()).resources(Arc::clone(&self.resources));
         let outcome = run.limits(limits(steps)).max_stack_bytes(8 << 20).run();
         let steps = outcome.steps();
@@ -166,7 +166,7 @@ impl Setting {
     fn check(&self, text: &str, position: u64) -> Result<bool, String> {
         let Ok(sheet) = Document::parse(text) else { return Ok(false) };
         let sheet = sheet.root();
-        let is_limit = |e: &pegnix::Error| e.category() == ErrorCategory::Limit;
+        let is_limit = |e: &nimloth::Error| e.category() == ErrorCategory::Limit;
         let compiled = self.compile(&sheet, 1_000_000, false);
         // Checking adds one error, and nothing else.
         match (&compiled, self.compile(&sheet, 2_000_000, true)) {
@@ -182,7 +182,7 @@ impl Setting {
             (a, b) => return Err(format!("{b:?} with fewer steps for compiling instead of {a:?}")),
         }
         let Ok(compiled) = compiled else { return Ok(false) };
-        let render = |r: Result<String, pegnix::Error>| r.unwrap_or_else(|e| e.to_string());
+        let render = |r: Result<String, nimloth::Error>| r.unwrap_or_else(|e| e.to_string());
         let (result, spent) = self.transform(&compiled, MAX_STEPS);
         if spent >= MAX_STEPS || result.as_ref().is_err_and(is_limit) {
             return Ok(false);

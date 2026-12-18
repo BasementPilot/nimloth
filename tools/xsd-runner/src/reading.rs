@@ -6,10 +6,10 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pegnix::{Document, DocumentReader, Error, Node, NodeEvent, NodeKind, NodeSource, Schema, StreamedDocument};
-use pegnix_xdm::WorkBudget;
-use pegnix_xdm::node::construct::XSLT;
-use pegnix_xsd::{NodeValidation, ValidationCodes};
+use nimloth::{Document, DocumentReader, Error, Node, NodeEvent, NodeKind, NodeSource, Schema, StreamedDocument};
+use nimloth_xdm::WorkBudget;
+use nimloth_xdm::node::construct::XSLT;
+use nimloth_xsd::{NodeValidation, ValidationCodes};
 
 use crate::entities;
 
@@ -41,7 +41,7 @@ impl NodeSource for Later {
         }
     }
 
-    fn unparsed_entities(&self) -> Vec<(String, pegnix_xdm::UnparsedEntity)> {
+    fn unparsed_entities(&self) -> Vec<(String, nimloth_xdm::UnparsedEntity)> {
         self.rest.unparsed_entities()
     }
 }
@@ -51,7 +51,7 @@ impl NodeSource for Later {
 fn streamed(schema: &Schema, path: &Path, uri: &str, how: &NodeValidation, pause: usize) -> Result<Document, Error> {
     let failed = |e: std::io::Error| Error::new("IO", e.to_string());
     let again: PathBuf = path.to_owned();
-    let options = pegnix::ParseOptions { document_uri: Some(uri.to_owned()), ..entities::options() };
+    let options = nimloth::ParseOptions { document_uri: Some(uri.to_owned()), ..entities::options() };
     let reader = DocumentReader::new(open(path, 0).map_err(failed)?, &options)?
         .reopening(Arc::new(move |from| open(&again, from)));
     let budget = WorkBudget::unlimited();

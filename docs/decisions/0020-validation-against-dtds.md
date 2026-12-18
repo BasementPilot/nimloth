@@ -14,13 +14,13 @@ XML Schema, could not check them.
 ## Decision
 
 - The parser checks the constraints itself (`parser/validity.rs`), but only when
-  asked: `pegnix_xml::validate_document`, `Document::validate_dtd` and
-  `pegnix validate --dtd`. Other parsing only notes what a DTD declares.
+  asked: `nimloth_xml::validate_document`, `Document::validate_dtd` and
+  `nimloth validate --dtd`. Other parsing only notes what a DTD declares.
 - Violations are no errors of the parser. They are collected up to a number
   that the caller chooses, with the name of the constraint in the specification
   and a place. Errors are for what is not well-formed or cannot be checked.
 - Validating processors read the whole DTD and all entities (§5.1). What the
-  resolver does not provide raises `pgnx:PGNX0002`, also where parsing without
+  resolver does not provide raises `nmlt:NMLT0002`, also where parsing without
   validation goes on.
 - A reference to an undeclared entity, where that is only a validity error, is
   a violation and leaves no text.

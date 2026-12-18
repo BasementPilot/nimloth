@@ -19,6 +19,6 @@ to bound tree depth. Document walks are iterative.
 on library users); `stacker`-style segmented stacks (requires unsafe/FFI);
 level counters only (either too strict in release or unsafe in debug).
 
-**Consequences.** Deep input fails with `pgnx:PGNX0001` (compile) or
+**Consequences.** Deep input fails with `nmlt:NMLT0001` (compile) or
 `err:XPDY0130` (evaluation), never with a crash. Supported depth scales with
 build profile and budget; hosts with large stacks can raise the budget.

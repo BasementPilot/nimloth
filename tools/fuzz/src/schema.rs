@@ -13,11 +13,11 @@ use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
-use pegnix::{
+use nimloth::{
     Document, DocumentReader, Node, NodeKind, ParseOptions, Schema, StreamedDocument, ValidationOptions, WorkBudget,
 };
-use pegnix_xdm::node::construct::XSLT;
-use pegnix_xsd::{NodeValidation, ValidationCodes};
+use nimloth_xdm::node::construct::XSLT;
+use nimloth_xsd::{NodeValidation, ValidationCodes};
 
 use crate::Rng;
 
@@ -753,7 +753,7 @@ fn check_reading(schema: &Schema, text: &str, document: &Document) -> Result<(),
             let document = StreamedDocument::open(Box::new(source), None, None)?;
             document.root().keep();
             document.check()?;
-            Ok::<_, pegnix::Error>(describe(document.root()))
+            Ok::<_, nimloth::Error>(describe(document.root()))
         };
         let expected = expected.map(|root| describe(&root));
         match (&expected, read()) {
@@ -771,7 +771,7 @@ const SCHEMAS: &str = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
 
 /// Compares the judgement of the schema reader with validation against the
 /// schema for schema documents.
-fn check_syntax(schemas: &Schema, text: &str, outcome: &Result<Schema, pegnix::Error>) -> Result<(), String> {
+fn check_syntax(schemas: &Schema, text: &str, outcome: &Result<Schema, nimloth::Error>) -> Result<(), String> {
     let Ok(document) = Document::parse(text) else { return Ok(()) };
     let Ok(validation) = schemas.assess(&document, &ValidationOptions::default()) else { return Ok(()) };
     let violations: Vec<String> = validation.violations().iter().map(ToString::to_string).collect();

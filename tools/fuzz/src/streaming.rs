@@ -7,8 +7,8 @@ use std::io::{Cursor, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
-use pegnix::xslt::{Stylesheet, Transformation};
-use pegnix::{Document, ErrorCategory, EvaluationLimits, ParseOptions, QName, Resources};
+use nimloth::xslt::{Stylesheet, Transformation};
+use nimloth::{Document, ErrorCategory, EvaluationLimits, ParseOptions, QName, Resources};
 
 use crate::{CURRENT, Rng, start_watch};
 
@@ -421,7 +421,7 @@ impl Write for File {
 }
 
 /// The result, how many documents were streamed, and how many messages there were.
-type Outcome = Result<(Vec<u8>, usize, usize), pegnix::Error>;
+type Outcome = Result<(Vec<u8>, usize, usize), nimloth::Error>;
 
 /// With `usize::MAX` as the size, the result is not written but serialized as a whole.
 fn transform(
@@ -490,7 +490,7 @@ fn check(sheet: &str, document: &str, size: usize, remembered: usize, once: bool
         // Which of several errors is found first may differ, but nothing must
         // be called unsupported only because it is streamed.
         (Err(expected), Err(found)) => {
-            let unsupported = |e: &pegnix::Error| e.code().local_name() == "PGNX0002";
+            let unsupported = |e: &nimloth::Error| e.code().local_name() == "NMLT0002";
             !unsupported(found) || unsupported(expected)
         }
         // What nobody reads is not validated either, and a predicate with typed

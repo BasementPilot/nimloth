@@ -14,7 +14,7 @@ collation it supports when `fallback=yes`, which is the default.
 ## Decision
 
 UCA URIs map to a decomposition-based multi-level collation
-(`pegnix-functions/src/collation.rs`):
+(`nimloth-functions/src/collation.rs`):
 
 1. base characters after compatibility decomposition, case-folded (digits
    sort before letters; `ß` expands to `ss`);
@@ -27,7 +27,7 @@ UCA URIs map to a decomposition-based multi-level collation
 `numeric=yes` compares digit runs by value, `caseLevel=yes` adds a case
 level. `lang`, `version`, `maxVariable`, `reorder` and `normalization` are
 accepted and ignored. With `fallback=no` every UCA URI raises `FOCH0002`,
-because Pegnix cannot promise the exact DUCET order.
+because Nimloth cannot promise the exact DUCET order.
 
 The same collation objects drive `compare`, the substring functions
 (matching on collation units), `sort`, `min`/`max`, `distinct-values`,

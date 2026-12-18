@@ -5,7 +5,7 @@ measurements.
 
 ## Harness
 
-`cargo run --release -p pegnix-bench` (tools/bench) — `std::time::Instant`,
+`cargo run --release -p nimloth-bench` (tools/bench) — `std::time::Instant`,
 `std::hint::black_box`, deterministic generated workloads, median of samples.
 
 ## Current (2026-12-15, Windows, release build)
@@ -82,7 +82,7 @@ Workload: generated library with 10,000 books (855 KB).
 
 ## Joins (2026-12-17)
 
-5,000 orders joined with 1,000 customers by `$o/@cust = $c/@id`, whole run of `pegnix xquery` with parsing, side by side
+5,000 orders joined with 1,000 customers by `$o/@cust = $c/@id`, whole run of `nimloth xquery` with parsing, side by side
 with the previous commit. With 80,000 orders and 16,000 customers (256 times the pairs) the new times are 0.3 to 2.6 s.
 
 | Query | Before | After |

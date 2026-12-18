@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use pegnix_integration_tests::{eval, fixture};
+use nimloth_integration_tests::{eval, fixture};
 
 #[track_caller]
 fn check(xpath: &str, expected: &str) {
@@ -175,8 +175,8 @@ fn base_and_document_uris() {
     assert_eq!(eval(&doc, "base-uri((//book)[1]) = document-uri(/)").unwrap(), "true");
 
     let options =
-        pegnix::ParseOptions { document_uri: Some("http://example.org/a/doc.xml".into()), ..Default::default() };
-    let doc = pegnix::Document::parse_with(
+        nimloth::ParseOptions { document_uri: Some("http://example.org/a/doc.xml".into()), ..Default::default() };
+    let doc = nimloth::Document::parse_with(
         "<r xml:base='sub/'><s xml:base='../other/x.xml' k='v'><t/></s><u xml:base='http://abs.example/'/></r>",
         &options,
     )
@@ -197,7 +197,7 @@ fn base_and_document_uris() {
 /// node; they must agree with counting the full result.
 #[test]
 fn early_exit_matches_full_evaluation() {
-    let doc = pegnix_integration_tests::fixture("books.xml");
+    let doc = nimloth_integration_tests::fixture("books.xml");
     let paths = [
         "//book",
         "//book[@id = 'nope']",
@@ -215,7 +215,7 @@ fn early_exit_matches_full_evaluation() {
         "//@*",
     ];
     for p in paths {
-        let full = pegnix_integration_tests::eval(&doc, &format!("count({p}) > 0")).unwrap();
+        let full = nimloth_integration_tests::eval(&doc, &format!("count({p}) > 0")).unwrap();
         for (expr, expected) in [
             (format!("exists({p})"), full.clone()),
             (format!("boolean({p})"), full.clone()),
@@ -223,18 +223,18 @@ fn early_exit_matches_full_evaluation() {
             (format!("empty({p})"), if full == "true" { "false".into() } else { "true".into() }),
             (format!("not({p})"), if full == "true" { "false".into() } else { "true".into() }),
         ] {
-            assert_eq!(pegnix_integration_tests::eval(&doc, &expr).unwrap(), expected, "{expr}");
+            assert_eq!(nimloth_integration_tests::eval(&doc, &expr).unwrap(), expected, "{expr}");
         }
     }
     // Errors that full evaluation reports are still reported.
-    assert!(pegnix_integration_tests::eval(&doc, "exists((1, 2)/a)").is_err());
+    assert!(nimloth_integration_tests::eval(&doc, "exists((1, 2)/a)").is_err());
 }
 
 /// Leading `position() op N` predicates slice the axis; results must equal
 /// the general predicate evaluation (the `+ 0` defeats the shortcut).
 #[test]
 fn positional_windows_match_general_predicates() {
-    let doc = pegnix_integration_tests::fixture("books.xml");
+    let doc = nimloth_integration_tests::fixture("books.xml");
     for axis in
         ["//book/child::*", "//title/ancestor::*", "//book/preceding::*", "/descendant::*", "//author/following::*"]
     {
@@ -262,14 +262,14 @@ fn positional_windows_match_general_predicates() {
                     o => o,
                 }
             );
-            let expected = pegnix_integration_tests::eval(&doc, &slow).unwrap();
-            assert_eq!(pegnix_integration_tests::eval(&doc, &fast).unwrap(), expected, "{fast}");
-            assert_eq!(pegnix_integration_tests::eval(&doc, &swapped).unwrap(), expected, "{swapped}");
+            let expected = nimloth_integration_tests::eval(&doc, &slow).unwrap();
+            assert_eq!(nimloth_integration_tests::eval(&doc, &fast).unwrap(), expected, "{fast}");
+            assert_eq!(nimloth_integration_tests::eval(&doc, &swapped).unwrap(), expected, "{swapped}");
         }
     }
     assert_eq!(
-        pegnix_integration_tests::eval(&doc, "count(//*[position() le 1][last()])").unwrap(),
-        pegnix_integration_tests::eval(&doc, "count(//*[position() + 0 le 1][last()])").unwrap()
+        nimloth_integration_tests::eval(&doc, "count(//*[position() le 1][last()])").unwrap(),
+        nimloth_integration_tests::eval(&doc, "count(//*[position() + 0 le 1][last()])").unwrap()
     );
 }
 
@@ -277,15 +277,15 @@ fn positional_windows_match_general_predicates() {
 /// results must match the materialized evaluation (`(path, ())` defeats it).
 #[test]
 fn quantifiers_over_paths_match_full_evaluation() {
-    let doc = pegnix_integration_tests::fixture("books.xml");
+    let doc = nimloth_integration_tests::fixture("books.xml");
     for path in ["//book", "//book/title", "//title/ancestor::*", "//@*", "//book[@id = 'none']"] {
         for cond in ["exists($x/@id)", "name($x) = 'book'", "string-length(string($x)) > 3", "$x is $x"] {
             for q in ["some", "every"] {
                 let fast = format!("{q} $x in {path} satisfies {cond}");
                 let slow = format!("{q} $x in ({path}, ()) satisfies {cond}");
                 assert_eq!(
-                    pegnix_integration_tests::eval(&doc, &fast).unwrap(),
-                    pegnix_integration_tests::eval(&doc, &slow).unwrap(),
+                    nimloth_integration_tests::eval(&doc, &fast).unwrap(),
+                    nimloth_integration_tests::eval(&doc, &slow).unwrap(),
                     "{fast}"
                 );
             }
@@ -295,7 +295,7 @@ fn quantifiers_over_paths_match_full_evaluation() {
 
 /// A small deterministic generator for documents with heavily nested
 /// elements of few names.
-fn nested_document(seed: u64, nodes: usize) -> pegnix::Document {
+fn nested_document(seed: u64, nodes: usize) -> nimloth::Document {
     let mut state = seed;
     let mut next = move |n: u64| {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -317,7 +317,7 @@ fn nested_document(seed: u64, nodes: usize) -> pegnix::Document {
         xml.push_str(&format!("</{name}>"));
     }
     xml.push_str("</r>");
-    pegnix::Document::parse(&xml).unwrap()
+    nimloth::Document::parse(&xml).unwrap()
 }
 
 /// Every shortcut over paths must agree with the general evaluation, which
@@ -351,8 +351,8 @@ fn path_shortcuts_agree_on_nested_documents() {
                             let fast = template.replace("PATH", &path);
                             let slow = template.replace("PATH", &general);
                             assert_eq!(
-                                pegnix_integration_tests::eval(&doc, &fast).unwrap(),
-                                pegnix_integration_tests::eval(&doc, &slow).unwrap(),
+                                nimloth_integration_tests::eval(&doc, &fast).unwrap(),
+                                nimloth_integration_tests::eval(&doc, &slow).unwrap(),
                                 "seed {seed}: {fast}"
                             );
                         }
@@ -367,14 +367,14 @@ fn path_shortcuts_agree_on_nested_documents() {
 /// nodes once per combination of ancestors.
 #[test]
 fn nested_descendant_steps_stay_polynomial() {
-    let doc = pegnix::Document::parse(&format!("{}{}", "<a>".repeat(400), "</a>".repeat(400))).unwrap();
+    let doc = nimloth::Document::parse(&format!("{}{}", "<a>".repeat(400), "</a>".repeat(400))).unwrap();
     let path = "//a".repeat(8);
     for (expression, expected) in [
         (format!("exists({path}/b)"), "false"),
         (format!("every $x in {path} satisfies name($x) = 'a'"), "true"),
         (format!("count({path})"), "393"),
     ] {
-        assert_eq!(pegnix_integration_tests::eval(&doc, &expression).unwrap(), expected, "{expression}");
+        assert_eq!(nimloth_integration_tests::eval(&doc, &expression).unwrap(), expected, "{expression}");
     }
 }
 
@@ -405,7 +405,7 @@ fn predicates_that_are_variables() {
 #[test]
 fn namespace_axis() {
     let xml = "<a xmlns='urn:d' xmlns:p='urn:p' x='1'><b xmlns='' xmlns:p='urn:q' p:y='2'><c xmlns:z='urn:z'>t</c></b><!--n--></a>";
-    let doc = pegnix::Document::parse(xml).unwrap();
+    let doc = nimloth::Document::parse(xml).unwrap();
     let check = |xpath: &str, expected: &str| match eval(&doc, xpath) {
         Ok(v) => assert_eq!(v, expected, "{xpath}"),
         Err(e) => panic!("{xpath}: {e}"),

@@ -6,7 +6,7 @@ Status: accepted (2026-12-16)
 
 XSLT 3.0 §19 defines which constructs are guaranteed to be streamable. A processor with the streaming
 feature must accept these, and raises `XTSE3430` for others, unless the user wants something else
-(§19.10). Pegnix reads documents into memory. It can run every stylesheet, also one that
+(§19.10). Nimloth reads documents into memory. It can run every stylesheet, also one that
 declares something to be streamable that is not.
 
 ## Decision
@@ -16,7 +16,7 @@ check on. It is off by default, because without streaming the error only prevent
 running that give the right result. It is for those who write stylesheets for other processors, and
 the base for streaming later.
 
-The analysis (`crates/pegnix-xslt/src/compile/stream/`) is a pass of its own over the declarations,
+The analysis (`crates/nimloth-xslt/src/compile/stream/`) is a pass of its own over the declarations,
 after everything else was compiled. It works on the syntax trees of expressions, as the rules
 do, not on the IR, where paths have been rewritten. For every construct it finds the
 posture, the sweep and the type as a set of kinds of items (§19.1). The reason in the

@@ -1,6 +1,6 @@
 # Security notes
 
-What Pegnix does with untrusted input, which limits apply and what stays the
+What Nimloth does with untrusted input, which limits apply and what stays the
 responsibility of the host. Reviewed for milestone 8 and, for XML
 Schema, XSLT and XQuery, milestones 9 to 11 on 2026-12-16.
 
@@ -8,7 +8,7 @@ Schema, XSLT and XQuery, milestones 9 to 11 on 2026-12-16.
 
 The XML documents, the XPath expressions, the queries, the schemas and the
 stylesheets may come from an attacker.
-Pegnix must then neither crash, nor overflow the stack, nor run or allocate
+Nimloth must then neither crash, nor overflow the stack, nor run or allocate
 without bound, nor reach files, the network or the environment unless the
 host allowed it. The total time is bounded only if the host sets a step limit
 (see "Time").
@@ -22,13 +22,13 @@ All crates forbid `unsafe` and have no third-party dependencies.
 | Reading files (`fn:doc`, `fn:unparsed-text`, `fn:json-doc`, directory collections) | off | `Resources::allow_file_access(true)` |
 | Network access | does not exist | – |
 | Reading schema documents | off | `Schema::from_file`, `SchemaBuilder::allow_file_access`, or a resolver |
-| Locations in documents (`xsi:schemaLocation`) | ignored | `SchemaBuilder::located_by`, `pegnix validate --use-locations` |
+| Locations in documents (`xsi:schemaLocation`) | ignored | `SchemaBuilder::located_by`, `nimloth validate --use-locations` |
 | Environment variables | hidden | `Resources::set_environment_variables`, `expose_process_environment` |
-| External XML entities, external DTD subsets | never loaded (`PGNX0002`) | `ParseOptions::resolver`, `Resources::set_entity_resolver`, `--entities DIR` |
+| External XML entities, external DTD subsets | never loaded (`NMLT0002`) | `ParseOptions::resolver`, `Resources::set_entity_resolver`, `--entities DIR` |
 | Documents and texts of `xi:include` | elements stay as they are | `ParseOptions::xinclude`, `Resources::set_xinclude`, `--xinclude`; they come from the resolver for entities |
 | `fn:transform` | `FOXT0004` | `Resources::set_transformer` |
 | Modules, schemas and packages of stylesheets | nothing can be read | `StylesheetBuilder::resources`, `package`, `schema` |
-| Writing result documents | never: results are values | the host; `Transformation::write_results`; `pegnix xslt --output` and `--stream`, only below the directory of the principal result |
+| Writing result documents | never: results are values | the host; `Transformation::write_results`; `nimloth xslt --output` and `--stream`, only below the directory of the principal result |
 | `fn:load-xquery-module` | `FOQM0006` | `Resources::set_module_loader` |
 | Modules, schemas and parameter documents of queries | nothing can be read | `QueryBuilder::resources`, `module`, `schema` |
 
@@ -69,24 +69,24 @@ results keep the stylesheet and its resources.
 
 | Resource | Limit | Error |
 |---|---|---|
-| Stack use of parsing, compiling, evaluating | 512 KiB, measured (configurable) | `PGNX0001`, `XPDY0130` |
+| Stack use of parsing, compiling, evaluating | 512 KiB, measured (configurable) | `NMLT0001`, `XPDY0130` |
 | Evaluation depth, sequence length, string length | 512; 50,000,000; 1 GiB (configurable) | `XPDY0130` |
-| XML nesting, entity expansions, expanded text with external entities and DTDs | 4096; 100,000; 16 MiB (configurable) | `PGNX0001` |
-| Inclusions (XInclude) of a document, what they load and add, documents that include each other | 100,000; 16 MiB; 32 levels (the same options) | `PGNX0001` |
-| Default values of attributes added to a document | 16 MiB (configurable) + 64 times its length | `PGNX0001` |
+| XML nesting, entity expansions, expanded text with external entities and DTDs | 4096; 100,000; 16 MiB (configurable) | `NMLT0001` |
+| Inclusions (XInclude) of a document, what they load and add, documents that include each other | 100,000; 16 MiB; 32 levels (the same options) | `NMLT0001` |
+| Default values of attributes added to a document | 16 MiB (configurable) + 64 times its length | `NMLT0001` |
 | Regular expression nesting, program size | 200; 2^20 instructions | `XPDY0130` |
 | Regular expression matching | 300 million steps per input string, summed over all matches | `XPDY0130` |
 | Integer and decimal size | 2^20 bits | `FOAR0002`, `FOCA0003` |
-| Schema size after expansion | 100,000 particles per group, 10,000 union members, 1,000,000 substitutions, 1,000 derivations, 200 nested documents | `PGNX0001` |
-| Static checks of content models | 2 million steps per check, 50 million per schema | `PGNX0001` |
-| Counter states while validating | 20,000 beyond the size of the model | `PGNX0001` |
+| Schema size after expansion | 100,000 particles per group, 10,000 union members, 1,000,000 substitutions, 1,000 derivations, 200 nested documents | `NMLT0001` |
+| Static checks of content models | 2 million steps per check, 50 million per schema | `NMLT0001` |
+| Counter states while validating | 20,000 beyond the size of the model | `NMLT0001` |
 | Width modifiers in date pictures | 1,000,000 | `XPDY0130` |
-| Stack of compiling and executing stylesheets | 256 MiB on a thread of their own, measured (`Transformation::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
-| Stack of compiling and running queries | 256 MiB on a thread of their own, measured (`Execution::max_stack_bytes`) | `PGNX0001`, `XPDY0130` |
-| Stack without threads (WebAssembly) | 512 KiB, in `pegnix-wasm` 576 KiB (option `stack`), for all programs of a call together | `PGNX0001`, `XPDY0130` |
+| Stack of compiling and executing stylesheets | 256 MiB on a thread of their own, measured (`Transformation::max_stack_bytes`) | `NMLT0001`, `XPDY0130` |
+| Stack of compiling and running queries | 256 MiB on a thread of their own, measured (`Execution::max_stack_bytes`) | `NMLT0001`, `XPDY0130` |
+| Stack without threads (WebAssembly) | 512 KiB, in `nimloth-wasm` 576 KiB (option `stack`), for all programs of a call together | `NMLT0001`, `XPDY0130` |
 | Calls at the end of templates and functions of queries, which take no stack | 10 million in a row | `XPDY0130` |
 | Sequence and string length with 32-bit addresses | 10,000,000; 256 MiB | `XPDY0130` |
-| `fn:transform` within `fn:transform` | 16 | `PGNX0001` |
+| `fn:transform` within `fn:transform` | 16 | `NMLT0001` |
 | Serialized output, indented JSON | string length limit, checked while writing; for results that are written in parts, it applies to each part | `XPDY0130` |
 
 Walks over documents, JSON, nested maps and arrays, serialization and regex
@@ -124,7 +124,7 @@ work on input from others, and neither is active by default:
   `fn:transform` count for the caller.
   For XQuery: `QueryBuilder::max_steps` and `Execution::limits`.
 - Cancellation from another thread: all of them take a `CancellationToken`
-  as `cancellation`. It raises `pgnx:PGNX0008`.
+  as `cancellation`. It raises `nmlt:NMLT0008`.
 
 `Document::parse_within`, `XPathBuilder::compile_within`,
 `SchemaBuilder::build_within` and `Evaluation::evaluate_within` let all of
@@ -143,7 +143,7 @@ schema).
 
 ## WebAssembly
 
-`pegnix-wasm` runs in the sandbox of the engine and imports only clocks, random
+`nimloth-wasm` runs in the sandbox of the engine and imports only clocks, random
 numbers and byte arrays for input and output: no files, no network, no environment.
 Programs see the files of the option `resources`, and documents can refer to them as
 external entities, or include them, only with `entities: true`.
@@ -153,9 +153,9 @@ external entities, or include them, only with `entities: true`.
 - A result for JavaScript has 10,000,000 items and 256 MiB of text at most, and arrays
   and maps of about 80 levels.
 - Memory ends at 4 GiB, often before. A program that needs more is interrupted, as after a bug in
-  Pegnix: the call throws an error, and the next one starts a new instance without the
+  Nimloth: the call throws an error, and the next one starts a new instance without the
   old documents and programs.
-- The stack of the engine is not visible. If it ends before the budget of Pegnix, the
+- The stack of the engine is not visible. If it ends before the budget of Nimloth, the
   same happens; the default leaves a margin (ADR 0025).
 - Documents, expressions and their results share one memory. Input of users who must not see
   each other's data needs an instance for each of them, as anywhere in one process.
@@ -177,6 +177,6 @@ external entities, or include them, only with `entities: true`.
 timeouts, and results that a step limit changes; with `-- steps` it looks for
 operations that take more time than steps;
 `tests/integration/tests/steps.rs` covers the step limit and cancellation; `tests/integration/tests/limits.rs` covers the limits above on
-threads with 2 MiB of stack; `crates/pegnix-xsd/tests/hostile.rs` covers
-schemas, `crates/pegnix-wasm/test` the JavaScript API, `crates/pegnix-xslt/tests/limits.rs` stylesheets and
-`crates/pegnix-xquery/tests/limits.rs` queries.
+threads with 2 MiB of stack; `crates/nimloth-xsd/tests/hostile.rs` covers
+schemas, `crates/nimloth-wasm/test` the JavaScript API, `crates/nimloth-xslt/tests/limits.rs` stylesheets and
+`crates/nimloth-xquery/tests/limits.rs` queries.

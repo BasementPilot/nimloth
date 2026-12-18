@@ -3,149 +3,149 @@
 version = 4
 
 [[package]]
-name = "pegnix"
+name = "nimloth"
 version = "0.1.0"
 dependencies = [
- "pegnix-functions",
- "pegnix-xdm",
- "pegnix-xml",
- "pegnix-xpath",
- "pegnix-xquery",
- "pegnix-xsd",
- "pegnix-xslt",
+ "nimloth-functions",
+ "nimloth-xdm",
+ "nimloth-xml",
+ "nimloth-xpath",
+ "nimloth-xquery",
+ "nimloth-xsd",
+ "nimloth-xslt",
 ]
 
 [[package]]
-name = "pegnix-bench"
+name = "nimloth-bench"
 version = "0.1.0"
 dependencies = [
- "pegnix",
+ "nimloth",
 ]
 
 [[package]]
-name = "pegnix-cli"
+name = "nimloth-cli"
 version = "0.1.0"
 dependencies = [
- "pegnix",
+ "nimloth",
 ]
 
 [[package]]
-name = "pegnix-functions"
+name = "nimloth-functions"
 version = "0.1.0"
 dependencies = [
- "pegnix-xdm",
- "pegnix-xml",
+ "nimloth-xdm",
+ "nimloth-xml",
 ]
 
 [[package]]
-name = "pegnix-fuzz"
+name = "nimloth-fuzz"
 version = "0.1.0"
 dependencies = [
- "pegnix",
- "pegnix-xdm",
- "pegnix-xsd",
+ "nimloth",
+ "nimloth-xdm",
+ "nimloth-xsd",
 ]
 
 [[package]]
-name = "pegnix-integration-tests"
+name = "nimloth-integration-tests"
 version = "0.1.0"
 dependencies = [
- "pegnix",
+ "nimloth",
 ]
 
 [[package]]
-name = "pegnix-unicode-gen"
+name = "nimloth-unicode-gen"
 version = "0.1.0"
 dependencies = [
- "pegnix-xdm",
- "pegnix-xml",
+ "nimloth-xdm",
+ "nimloth-xml",
 ]
 
 [[package]]
-name = "pegnix-wasm"
+name = "nimloth-wasm"
 version = "0.1.0"
 dependencies = [
- "pegnix",
- "pegnix-xdm",
+ "nimloth",
+ "nimloth-xdm",
 ]
 
 [[package]]
-name = "pegnix-xdm"
+name = "nimloth-xdm"
 version = "0.1.0"
 
 [[package]]
-name = "pegnix-xml"
+name = "nimloth-xml"
 version = "0.1.0"
 dependencies = [
- "pegnix-xdm",
+ "nimloth-xdm",
 ]
 
 [[package]]
-name = "pegnix-xpath"
+name = "nimloth-xpath"
 version = "0.1.0"
 dependencies = [
- "pegnix-functions",
- "pegnix-xdm",
+ "nimloth-functions",
+ "nimloth-xdm",
 ]
 
 [[package]]
-name = "pegnix-xquery"
+name = "nimloth-xquery"
 version = "0.1.0"
 dependencies = [
- "pegnix-functions",
- "pegnix-xdm",
- "pegnix-xml",
- "pegnix-xpath",
- "pegnix-xsd",
+ "nimloth-functions",
+ "nimloth-xdm",
+ "nimloth-xml",
+ "nimloth-xpath",
+ "nimloth-xsd",
 ]
 
 [[package]]
-name = "pegnix-xsd"
+name = "nimloth-xsd"
 version = "0.1.0"
 dependencies = [
- "pegnix-functions",
- "pegnix-xdm",
- "pegnix-xml",
- "pegnix-xpath",
+ "nimloth-functions",
+ "nimloth-xdm",
+ "nimloth-xml",
+ "nimloth-xpath",
 ]
 
 [[package]]
-name = "pegnix-xslt"
+name = "nimloth-xslt"
 version = "0.1.0"
 dependencies = [
- "pegnix-functions",
- "pegnix-xdm",
- "pegnix-xml",
- "pegnix-xpath",
- "pegnix-xsd",
+ "nimloth-functions",
+ "nimloth-xdm",
+ "nimloth-xml",
+ "nimloth-xpath",
+ "nimloth-xsd",
 ]
 
 [[package]]
 name = "qt3-runner"
 version = "0.1.0"
 dependencies = [
- "pegnix",
+ "nimloth",
 ]
 
 [[package]]
 name = "xml-runner"
 version = "0.1.0"
 dependencies = [
- "pegnix",
+ "nimloth",
 ]
 
 [[package]]
 name = "xsd-runner"
 version = "0.1.0"
 dependencies = [
- "pegnix",
- "pegnix-xdm",
- "pegnix-xsd",
+ "nimloth",
+ "nimloth-xdm",
+ "nimloth-xsd",
 ]
 
 [[package]]
 name = "xslt-runner"
 version = "0.1.0"
 dependencies = [
- "pegnix",
+ "nimloth",
 ]

@@ -1,4 +1,4 @@
-# Pegnix roadmap
+# Nimloth roadmap
 
 Legend: [x] done and tested · [~] partially done · [ ] not started
 
@@ -102,7 +102,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Schema reader: include, import, redefine, override, `vc:`
 - [x] Components and their constraints, content models, UPA, restriction
 - [x] Validator: typed copies, identity constraints, assertions, alternatives
-- [x] Facade (`Schema`), `pegnix validate`, `pegnix xpath --schema`
+- [x] Facade (`Schema`), `nimloth validate`, `nimloth xpath --schema`
 - [x] Schema-aware QT3 tests; schema fuzzer with an independent oracle
 - [x] Run the W3C XSD test suite (`tools/xsd-runner`): 99.4 %, all failures explained
 - [x] Components of the schema for schemas (`xs:schema` as a type library)
@@ -113,7 +113,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Grouping, merging, iteration, sorting, numbering, accumulators, keys
 - [x] Packages, schema awareness, backwards and forwards compatible behaviour
 - [x] `xsl:evaluate`, `xsl:try`, result documents, all output methods
-- [x] `fn:transform`; facade (`pegnix::xslt`), `pegnix xslt`
+- [x] `fn:transform`; facade (`nimloth::xslt`), `nimloth xslt`
 - [x] W3C XSLT 3.0 test suite (`tools/xslt-runner`), all failures explained; fuzzer
 - [x] Check of streamability on request (ADR 0030)
 - [x] Streaming: documents and results larger than the memory (ADR 0031)
@@ -126,13 +126,18 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
       grouping, constructors, `switch`, `typeswitch`, `try`, `validate`, string constructors
 - [x] Modules, imports that form cycles, prologs, variables, annotations, options
 - [x] Schema Aware, Module, Serialization and Higher-Order Function Features
-- [x] `fn:load-xquery-module`; facade (`pegnix::xquery`), `pegnix xquery`
+- [x] `fn:load-xquery-module`; facade (`nimloth::xquery`), `nimloth xquery`
 - [x] Persistent maps (ADR 0024)
 - [x] QT3 suite for XQuery (`qt3-runner -- --xquery`), no failures; fuzzer
 - Not planned: Static Typing (optional feature, decided on 2026-12-16)
 
 ## Milestone 12 — WebAssembly
 - [x] The crates without threads and with 32-bit addresses
-- [x] `pegnix-wasm`: module without `unsafe`, API for JavaScript with types (ADR 0025)
+- [x] `nimloth-wasm`: module without `unsafe`, API for JavaScript with types (ADR 0025)
 - [x] Tests in Node.js, Deno, Bun and a browser; Rust tests, suites and fuzzer as WebAssembly
 - [ ] Publishing a package (needs a decision of the maintainer)
+
+## Ecosystem (separate projects)
+
+XML + XSLT → Nimloth → XSL-FO → Tengwa → positioned page content → Telchar → PDF. See
+docs/architecture.md. Nothing of Tengwa (layout) or Telchar (PDF) is to be done in this repository.

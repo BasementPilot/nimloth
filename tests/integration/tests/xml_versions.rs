@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use pegnix::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
-use pegnix::xslt::{Stylesheet, TransformFunction, Transformation};
-use pegnix::{Document, Error, OutputParams, Resources, XPath, XmlVersion};
+use nimloth::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
+use nimloth::xslt::{Stylesheet, TransformFunction, Transformation};
+use nimloth::{Document, Error, OutputParams, Resources, XPath, XmlVersion};
 
 use XmlVersion::{V1_0, V1_1};
 
@@ -58,7 +58,7 @@ fn names_of_versions() {
     assert_eq!("1.0".parse::<XmlVersion>().unwrap(), V1_0);
     assert_eq!("1.1".parse::<XmlVersion>().unwrap(), V1_1);
     for wrong in ["", "1", "1.2", " 1.1", "2.0"] {
-        assert!(wrong.parse::<XmlVersion>().unwrap_err().to_string().contains("PGNX0005"), "{wrong}");
+        assert!(wrong.parse::<XmlVersion>().unwrap_err().to_string().contains("NMLT0005"), "{wrong}");
     }
 }
 
@@ -254,8 +254,8 @@ fn modules_of_queries() {
     assert_eq!(evaluate(V1_1, &resources, load).unwrap(), "7 10");
     assert!(evaluate(V1_0, &resources, load).unwrap_err().is("FOQM0003"));
     // Bytes may have more characters as well.
-    assert_eq!(pegnix::xquery::decode(b"'\x07'", V1_1).unwrap(), "'\u{7}'");
-    assert!(pegnix::xquery::decode(b"'\x07'", V1_0).unwrap_err().is("FOUT1190"));
+    assert_eq!(nimloth::xquery::decode(b"'\x07'", V1_1).unwrap(), "'\u{7}'");
+    assert!(nimloth::xquery::decode(b"'\x07'", V1_0).unwrap_err().is("FOUT1190"));
 }
 
 #[test]

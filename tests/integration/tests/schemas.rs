@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pegnix::{Document, RootMode, Schema, ValidationOptions, XPath};
+use nimloth::{Document, RootMode, Schema, ValidationOptions, XPath};
 
 const ORDER: &str = "
 <xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:o='urn:o' targetNamespace='urn:o' elementFormDefault='qualified'>
@@ -33,7 +33,7 @@ const INSTANCE: &str = "
   <ref>a2</ref>
 </order>";
 
-fn evaluate(schema: &Schema, document: &Document, expression: &str) -> pegnix::Result<String> {
+fn evaluate(schema: &Schema, document: &Document, expression: &str) -> nimloth::Result<String> {
     let result = XPath::builder()
         .namespace("o", "urn:o")?
         .namespace("xs", "http://www.w3.org/2001/XMLSchema")?
@@ -170,8 +170,8 @@ fn reports_every_violation() {
     assert!(!result.is_valid());
     assert_eq!(result.violations().len(), 2);
     assert!(result.violations()[1].to_string().contains("/order/gift/count"), "{}", result.violations()[1]);
-    assert_eq!(result.into_document().unwrap_err().code().local_name(), "PGNX0007");
-    assert_eq!(schema.validate(&document).unwrap_err().code().local_name(), "PGNX0007");
+    assert_eq!(result.into_document().unwrap_err().code().local_name(), "NMLT0007");
+    assert_eq!(schema.validate(&document).unwrap_err().code().local_name(), "NMLT0007");
     let one = ValidationOptions { max_violations: 1, ..ValidationOptions::default() };
     assert_eq!(schema.assess(&document, &one).unwrap().violations().len(), 1);
 
@@ -184,20 +184,20 @@ fn reports_every_violation() {
 #[test]
 fn rejected_schemas() {
     for (text, code) in [
-        ("<a/>", "PGNX0006"),
-        ("<a>", "PGNX0003"),
+        ("<a/>", "NMLT0006"),
+        ("<a>", "NMLT0003"),
         (
             "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='a' type='xs:nope'/></xs:schema>",
-            "PGNX0006",
+            "NMLT0006",
         ),
         // A type of the data model, not of XML Schema.
         (
             "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='a' type='xs:numeric'/></xs:schema>",
-            "PGNX0006",
+            "NMLT0006",
         ),
         (
             "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='a' type='xs:untypedAtomic'/></xs:schema>",
-            "PGNX0006",
+            "NMLT0006",
         ),
     ] {
         assert_eq!(Schema::parse(text).unwrap_err().code().local_name(), code, "{text}");
@@ -264,12 +264,12 @@ fn schemas_in_files() {
     load("missing.xsd").unwrap();
     load("web.xsd").unwrap();
     let code = |name: &str| load(name).unwrap_err().code().local_name().to_owned();
-    assert_eq!(code("needed.xsd"), "PGNX0006");
-    assert_eq!(code("broken.xsd"), "PGNX0003");
-    assert_eq!(code("none.xsd"), "PGNX0004");
+    assert_eq!(code("needed.xsd"), "NMLT0006");
+    assert_eq!(code("broken.xsd"), "NMLT0003");
+    assert_eq!(code("none.xsd"), "NMLT0004");
     // Without file access the location is not followed.
     let main = Document::from_file(files.0.join("main.xsd")).unwrap();
-    assert_eq!(Schema::builder().schema(&main).build().unwrap_err().code().local_name(), "PGNX0006");
+    assert_eq!(Schema::builder().schema(&main).build().unwrap_err().code().local_name(), "NMLT0006");
 }
 
 #[test]

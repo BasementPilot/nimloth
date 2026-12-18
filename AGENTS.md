@@ -5,9 +5,20 @@ conversation. Keep it accurate.
 
 ## Mission
 
-Build Pegnix: a production-grade, standards-compliant XML platform in pure Rust.
+Build Nimloth: a production-grade, standards-compliant XML platform in pure Rust.
 Current focus: **XPath 3.1** with its foundations (XDM, XML parsing, F&O),
 **XML Schema 1.1**, **XSLT 3.0** and **XQuery 3.1**, also as **WebAssembly** for JavaScript.
+
+## Name
+
+The project is called **Nimloth**, for good: crates and folders `nimloth-*`, modules `nimloth_*`, the program
+`nimloth`, environment variables `NIMLOTH_*`, its own errors `nmlt:NMLT0001` and so on in the namespace
+`urn:nimloth:errors`. It was called Pegnix (`PGNX` in errors) until December 2026; do not use that name for
+anything new. Motto: "Born in Franconia. Forged in Rust." The origin of the name is told in README.md
+and nowhere else; no fictional terms in APIs.
+
+Related projects: **Tengwa** (layout, XSL-FO; formerly RegniType) and **Telchar** (PDF; formerly Duerwerk). Nimloth must stay
+usable without them and never depends on them (docs/architecture.md, "Ecosystem").
 
 ## Non-negotiable rules
 
@@ -15,14 +26,14 @@ Current focus: **XPath 3.1** with its foundations (XDM, XML parsing, F&O),
    workspace crates. No dev-, build- or proc-macro dependencies, no git
    dependencies, no FFI, no vendored code, no shelling out to XML tools,
    no network access during build or `cargo test`. Verify with
-   `cargo tree --workspace` and `grep '^name = ' Cargo.lock` (only pegnix packages).
+   `cargo tree --workspace` and `grep '^name = ' Cargo.lock` (only nimloth packages).
 2. Stable Rust, Edition 2024, `#![forbid(unsafe_code)]` in every crate
    (also enforced by `[workspace.lints]`).
 3. No `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` in production paths
    (Clippy denies them; tests are exempt via `#![allow]` in test files).
 4. Follow the W3C specifications; never invent behaviour the spec defines.
    Use the exact W3C error codes. Unsupported features must raise
-   `pgnx:PGNX0002` — never return a wrong result silently.
+   `nmlt:NMLT0002` — never return a wrong result silently.
 5. Never present incomplete features as complete; keep CONFORMANCE.md honest.
 6. Never modify official QT3, XSD, XML or XSLT expected results; explain deviations in
    `src/deviations.txt` of the runner. Never count skipped or
@@ -49,8 +60,8 @@ Current focus: **XPath 3.1** with its foundations (XDM, XML parsing, F&O),
 
 ## Architecture in one paragraph
 
-`pegnix-xdm` (no deps) ← `pegnix-xml`, `pegnix-functions` ← `pegnix-xpath` ←
-`pegnix-xsd` ← `pegnix-xslt`, `pegnix-xquery` ← `pegnix` (facade) ← `pegnix-cli`, `pegnix-wasm`, tools. XDM is language-neutral. Functions get
+`nimloth-xdm` (no deps) ← `nimloth-xml`, `nimloth-functions` ← `nimloth-xpath` ←
+`nimloth-xsd` ← `nimloth-xslt`, `nimloth-xquery` ← `nimloth` (facade) ← `nimloth-cli`, `nimloth-wasm`, tools. XDM is language-neutral. Functions get
 the dynamic context through the `FunctionContext` trait. XPath pipeline:
 lexer → parser (names resolved against the static context) → AST → compiler
 (variables → slots, functions → registry, constant folding) → IR →
@@ -72,13 +83,13 @@ After each meaningful increment:
    parser and `cargo run --release -p xml-runner`, and for everything that
    stylesheets use `cargo run --release -p xslt-runner`, also with `-- --streaming`)
    and the fuzzer after parser/evaluator changes:
-   `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
+   `cargo run --release -p nimloth-fuzz -- 400000 <seed>` (must report no problems);
    after schema changes also `-- schema 60000 <seed>`, after XInclude changes `-- xinclude 200000 <seed>`, after XSLT changes `-- xslt 100000 <seed>` and `-- streaming 200000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after changes of indexes `-- joins 200000 <seed>`, after new functions or
    operators add them to `tools/fuzz/src/steps.rs` and run `-- steps`
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
-   After changes of `crates/pegnix-wasm`, the stack or anything that uses threads, files or
-   the clock: `node crates/pegnix-wasm/build.mjs` and
-   `node --expose-gc crates/pegnix-wasm/test/run.mjs`; the Rust tests and the suites also run as
+   After changes of `crates/nimloth-wasm`, the stack or anything that uses threads, files or
+   the clock: `node crates/nimloth-wasm/build.mjs` and
+   `node --expose-gc crates/nimloth-wasm/test/run.mjs`; the Rust tests and the suites also run as
    WebAssembly (tools/wasm/README.md).
    `.github/workflows/` runs steps 1 to 5 and the fuzzer for every push, and the
    suites weekly or on demand.
@@ -86,12 +97,12 @@ After each meaningful increment:
 
 Every feature needs positive, negative, edge-case and error-code tests.
 Recursive code must either be iterative or check the measured stack budget
-(`pegnix_xdm::stack::StackGuard`); tests in `tests/integration/tests/limits.rs`
+(`nimloth_xdm::stack::StackGuard`); tests in `tests/integration/tests/limits.rs`
 run on 2 MiB test threads and catch regressions. Keep frames of recursive
 functions small (delegate match arms to helper methods). Python or other
 scripted edits on Windows must write UTF-8 with `\n` line endings.
 Work that grows with a value must take steps from the `WorkBudget`
-(`pegnix-xdm/src/budget.rs`, ADR 0014); handlers of errors must pass on those of
+(`nimloth-xdm/src/budget.rs`, ADR 0014); handlers of errors must pass on those of
 the category `Limit`.
 Put specification references in comments where behaviour is subtle.
 
@@ -102,61 +113,61 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
 
 ## Where things are
 
-- Error codes and `Error` type: `crates/pegnix-xdm/src/error.rs`
-- Atomic types, casting, comparison, arithmetic: `crates/pegnix-xdm/src/atomic/`
-- Node store and axes: `crates/pegnix-xdm/src/node/`
-- XML parser: `crates/pegnix-xml/src/parser/` (DTDs: `dtd.rs`,
+- Error codes and `Error` type: `crates/nimloth-xdm/src/error.rs`
+- Atomic types, casting, comparison, arithmetic: `crates/nimloth-xdm/src/atomic/`
+- Node store and axes: `crates/nimloth-xdm/src/node/`
+- XML parser: `crates/nimloth-xml/src/parser/` (DTDs: `dtd.rs`,
   validation: `validity.rs` and `content_model.rs`, ADR 0020; encodings: `src/decode.rs` and
   `src/encodings/`, tables
   generated by `tools/unicode-gen`); external
-  entities: `crates/pegnix-xml/src/resolver.rs` (ADR 0015); XInclude: `src/xinclude.rs` and
+  entities: `crates/nimloth-xml/src/resolver.rs` (ADR 0015); XInclude: `src/xinclude.rs` and
   `src/xinclude/pointer.rs` (ADR 0027)
 - Version of XML that expressions follow (ADR 0026): `XmlVersion` in
-  `crates/pegnix-xdm/src/chars.rs`; use `allows` of the one in the context instead of
+  `crates/nimloth-xdm/src/chars.rs`; use `allows` of the one in the context instead of
   `is_xml_char` wherever strings come into being
-- Built-in functions: `crates/pegnix-functions/src/builtins/` (register in `mod.rs`;
+- Built-in functions: `crates/nimloth-functions/src/builtins/` (register in `mod.rs`;
   list of all spec function names in `known.rs`)
-- XPath grammar: `crates/pegnix-xpath/src/parser/`; IR/compiler: `src/compile/`;
+- XPath grammar: `crates/nimloth-xpath/src/parser/`; IR/compiler: `src/compile/`;
   evaluator: `src/eval/` (first items without the rest: `stream.rs`, ADR 0021; streamed documents:
   `reading.rs`, ADR 0031; indexes:
   `index.rs`, `order.rs` and `src/compile/keys.rs`, ADR 0029; functions that cannot see the focus are listed there)
-- Regex engine: `crates/pegnix-functions/src/regex/`; Unicode tables:
-  `crates/pegnix-functions/src/unicode/` (regenerate with `tools/unicode-gen`)
-- Time zones: `crates/pegnix-functions/src/zones/` (also generated by
+- Regex engine: `crates/nimloth-functions/src/regex/`; Unicode tables:
+  `crates/nimloth-functions/src/unicode/` (regenerate with `tools/unicode-gen`)
+- Time zones: `crates/nimloth-functions/src/zones/` (also generated by
   `tools/unicode-gen`, ADR 0017); names and number words of languages:
-  `crates/pegnix-functions/src/languages/` (likewise, ADR 0018)
-- Collations: `crates/pegnix-functions/src/collation.rs`, `uca.rs` and `tailoring.rs`
+  `crates/nimloth-functions/src/languages/` (likewise, ADR 0018)
+- Collations: `crates/nimloth-functions/src/collation.rs`, `uca.rs` and `tailoring.rs`
   (languages; rules generated by `tools/unicode-gen`, ADR 0019); resources:
-  `crates/pegnix-functions/src/resources.rs`; serializer:
-  `crates/pegnix-xml/src/output.rs`
-- XML Schema: `crates/pegnix-xsd/src/`: `loader.rs` (documents, include/import/
+  `crates/nimloth-functions/src/resources.rs`; serializer:
+  `crates/nimloth-xml/src/output.rs`
+- XML Schema: `crates/nimloth-xsd/src/`: `loader.rs` (documents, include/import/
   redefine/override), `syntax.rs` (schema for schemas), `build/` (components and
   their constraints), `content.rs` (content models, UPA, restriction),
   `schemas.xsd` (built-in components for schema documents), `facets.rs`, `identity.rs`, `assertion.rs`, `validate.rs`. The data model only
-  knows `SchemaType` and the `SchemaComponents` trait (`pegnix-xdm/src/schema.rs`)
-- XSLT: `crates/pegnix-xslt/src/` (ADR 0022): `loader.rs` (modules, static
+  knows `SchemaType` and the `SchemaComponents` trait (`nimloth-xdm/src/schema.rs`)
+- XSLT: `crates/nimloth-xslt/src/` (ADR 0022): `loader.rs` (modules, static
   expressions), `syntax.rs` (which elements and attributes there are), `compile/`
   (declarations, instructions, patterns, packages; `stream/`: streamability, ADR 0030) to `ir.rs`, `run/` (execution),
   `output.rs` (result documents), `transform.rs` (API), `function.rs`
   (`fn:transform`), `home.rs` (function items that leave a transformation)
-- XQuery (ADR 0023): the expressions are in `crates/pegnix-xpath/src/` (`ast/query.rs`,
+- XQuery (ADR 0023): the expressions are in `crates/nimloth-xpath/src/` (`ast/query.rs`,
   `parser/{prolog,flwor,construct}.rs`, `compile/query.rs`, `eval/{query,construct}.rs`);
-  modules and the API in `crates/pegnix-xquery/src/`: `query.rs` (API), `compile.rs`
+  modules and the API in `crates/nimloth-xquery/src/`: `query.rs` (API), `compile.rs`
   (modules, imports), `run.rs` (variables, functions), `options.rs` (serialization),
   `schemas.rs`, `function.rs` (`fn:load-xquery-module`), `home.rs`
-- Streaming (ADR 0031): nodes `crates/pegnix-xdm/src/node/stream.rs`; one pass for several branches `crates/pegnix-xpath/src/eval/joint.rs` and `crates/pegnix-xslt/src/run/fork.rs`, going back for them `node/tape.rs`; validation `crates/pegnix-xsd/src/reading.rs`, with the validator of `validate.rs` and
-  `identity/checker.rs`; reading `crates/pegnix-xml/src/feed.rs`
-  and `src/parser/pull.rs`; paths `crates/pegnix-xpath/src/eval/reading.rs`; instructions and accumulators
-  `crates/pegnix-xslt/src/run/stream.rs`; writing in parts `TreeSink` in `node/construct.rs`, `PartWriter` in
-  `crates/pegnix-xml/src/output.rs`, with indentation in `output/layout.rs` and sequences and JSON in `output/items.rs`
-  (values in parts: `crates/pegnix-xpath/src/eval/parts.rs`, `ItemFlow` in `crates/pegnix-xslt/src/output.rs`). Content can be read once: evaluate what looks at nodes twice with `Documents::together` or
+- Streaming (ADR 0031): nodes `crates/nimloth-xdm/src/node/stream.rs`; one pass for several branches `crates/nimloth-xpath/src/eval/joint.rs` and `crates/nimloth-xslt/src/run/fork.rs`, going back for them `node/tape.rs`; validation `crates/nimloth-xsd/src/reading.rs`, with the validator of `validate.rs` and
+  `identity/checker.rs`; reading `crates/nimloth-xml/src/feed.rs`
+  and `src/parser/pull.rs`; paths `crates/nimloth-xpath/src/eval/reading.rs`; instructions and accumulators
+  `crates/nimloth-xslt/src/run/stream.rs`; writing in parts `TreeSink` in `node/construct.rs`, `PartWriter` in
+  `crates/nimloth-xml/src/output.rs`, with indentation in `output/layout.rs` and sequences and JSON in `output/items.rs`
+  (values in parts: `crates/nimloth-xpath/src/eval/parts.rs`, `ItemFlow` in `crates/nimloth-xslt/src/output.rs`). Content can be read once: evaluate what looks at nodes twice with `Documents::together` or
   `without_reading`
-- Maps: `crates/pegnix-xdm/src/map.rs` (ADR 0024); arrays: `src/array.rs` (ADR 0028); construction of trees for XSLT and
-  XQuery: `crates/pegnix-xdm/src/node/construct.rs`
-- WebAssembly (ADR 0025): `crates/pegnix-wasm/`: `src/session.rs` (requests), `src/convert.rs`
-  (values), `src/wire.rs` and `js/wire.js` (format), `js/pegnix.js` and `js/pegnix.d.ts` (API),
+- Maps: `crates/nimloth-xdm/src/map.rs` (ADR 0024); arrays: `src/array.rs` (ADR 0028); construction of trees for XSLT and
+  XQuery: `crates/nimloth-xdm/src/node/construct.rs`
+- WebAssembly (ADR 0025): `crates/nimloth-wasm/`: `src/session.rs` (requests), `src/convert.rs`
+  (values), `src/wire.rs` and `js/wire.js` (format), `js/nimloth.js` and `js/nimloth.d.ts` (API),
   `js/wasi.js` (what the standard library needs), `test/suite.mjs`; a new option needs a place in
   the session, the types and the tests. One stack for nested programs:
-  `pegnix_xdm::stack::on_this_stack`
+  `nimloth_xdm::stack::on_this_stack`
 - Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`

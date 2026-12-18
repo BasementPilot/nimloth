@@ -15,7 +15,7 @@ one infoset to another, and leaves open when that happens.
   `ResourceResolver` of the same options: whoever decides about entities decides about
   inclusions. The default is to leave `xi:include` elements as they are.
 - The parser builds the document first. If it has elements of the XInclude namespace,
-  a second one is built from it (`crates/pegnix-xml/src/xinclude.rs`). Validation against a
+  a second one is built from it (`crates/nimloth-xml/src/xinclude.rs`). Validation against a
   DTD comes before that, and events are those of the document itself. Documents without such
   elements cost one look at their names.
 - An included document is processed on its own before it is copied, because pointers refer
@@ -33,7 +33,7 @@ one infoset to another, and leaves open when that happens.
   `fn:document` and `fn:collection` read. Stylesheets, schemas and modules are programs, and
   `xi:include` in them can be meant for the result, so they stay as they are. So does
   what `fn:parse-xml` gets, which the program has itself.
-- Wrong inclusions have a code of their own, `pgnx:PGNX0009`: the documents can be
+- Wrong inclusions have a code of their own, `nmlt:NMLT0009`: the documents can be
   well-formed.
 - `xinclude_fixup: false` leaves out `xml:base` and `xml:lang`, which many schemas do not
   permit. The specification allows this (§4.7). Base URIs stay right, as the data model

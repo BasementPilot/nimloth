@@ -1,6 +1,6 @@
 //! A dependency-free benchmark harness.
 //!
-//! Run with `cargo run --release -p pegnix-bench`. Workloads are generated
+//! Run with `cargo run --release -p nimloth-bench`. Workloads are generated
 //! deterministically, so results are comparable across runs on the same
 //! machine. Benchmarks are kept separate from correctness tests.
 
@@ -9,7 +9,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use pegnix::{Document, XPath};
+use nimloth::{Document, XPath};
 
 /// Runs `f` repeatedly for about `budget` and reports the median of
 /// per-iteration times over several samples.
@@ -42,7 +42,7 @@ fn library(n: usize) -> String {
     s
 }
 
-fn main() -> Result<(), pegnix::Error> {
+fn main() -> Result<(), nimloth::Error> {
     let budget = Duration::from_millis(500);
     let xml = library(10_000);
     println!("workload: library with 10,000 books ({} bytes)", xml.len());

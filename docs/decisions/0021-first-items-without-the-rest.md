@@ -8,7 +8,7 @@ Sequences are vectors (ADR 0004), and expressions compute all of their items.
 Ranges had exceptions where they are counted, sliced, compared or iterated by
 `for`. The question was whether sequences should be lazy in general.
 
-Measured with `cargo run --release -p pegnix-bench`, for 1,000,000 integers on
+Measured with `cargo run --release -p nimloth-bench`, for 1,000,000 integers on
 the machine of the maintainer:
 
 | Expression | Before | After |

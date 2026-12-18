@@ -12,7 +12,7 @@ stack on long inputs.
 
 ## Decision
 
-`pegnix-functions/src/regex/`: the pattern is parsed into a tree (bounded
+`nimloth-functions/src/regex/`: the pattern is parsed into a tree (bounded
 nesting, limit error beyond), compiled to a small instruction set and run
 by a backtracking machine with an explicit job stack:
 

@@ -11,7 +11,7 @@ because an expression asked for them.
 
 ## Decision
 
-A `Resources` value (in `pegnix-functions`, re-exported by the facade) is
+A `Resources` value (in `nimloth-functions`, re-exported by the facade) is
 attached to the dynamic context (`Evaluation::resources`). By default it is
 empty: every resource function reports the resource as unavailable
 (`FODC0002`, `FOUT1170`), and no environment variables exist. Hosts opt in:

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pegnix::{Document, Node, NodeKind};
+use nimloth::{Document, Node, NodeKind};
 
 /// The QT3 catalog namespace.
 pub const QT3_NS: &str = "http://www.w3.org/2010/09/qt-fots-catalog";

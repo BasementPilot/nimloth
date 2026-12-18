@@ -1,6 +1,6 @@
 # Conformance
 
-Pegnix does **not** claim conformance with any specification. This file records
+Nimloth does **not** claim conformance with any specification. This file records
 what is implemented, how it is tested, and the measured results.
 
 ## QT3 results (XPath 3.1 and XQuery 3.1)
@@ -12,7 +12,7 @@ Run on 2026-12-16 against a shallow clone of `w3c/qt3tests` (master) with
 |---|---|---|
 | Passed | 22,382 | 31,402 |
 | Failed | 0 | 0 |
-| Unsupported (feature not implemented, `PGNX0002`, or unsupported environment) | 0 | 0 |
+| Unsupported (feature not implemented, `NMLT0002`, or unsupported environment) | 0 | 0 |
 | Not applicable (other language, optional features, other spec versions) | 9,439 | 419 |
 | **Total in catalog** | **31,821** | **31,821** |
 
@@ -20,7 +20,7 @@ Pass rate over applicable tests (pass + fail + unsupported): 100.0 % for both.
 
 Of the 419 tests that do not apply to XQuery, most are for earlier versions of XQuery or
 for XPath, 75 for the Static Typing Feature, and 37 for XSD 1.0 as the only version. The
-33 tests that only apply to XML 1.1 run with that version as an option (ADR 0026). Others require that a feature is absent which Pegnix has. The report of the
+33 tests that only apply to XML 1.1 run with that version as an option (ADR 0026). Others require that a feature is absent which Nimloth has. The report of the
 runner lists all reasons.
 
 The runner lets documents load external entities and DTDs from the suite's
@@ -50,7 +50,7 @@ declarations themselves are not compared. `serialization-matches`,
 `assert-serialization` and `assert-serialization-error` serialize the result
 with `fn:serialize` and default parameters; the runner declares the
 `serialization` feature. Any
-outcome raising `PGNX0002` is counted as unsupported, never as pass or fail.
+outcome raising `NMLT0002` is counted as unsupported, never as pass or fail.
 
 ## Coverage matrix
 
@@ -99,25 +99,25 @@ Notes say how something works. What is missing is in "Known limitations" below.
 
 ## Known limitations
 
-What Pegnix does not do although a specification describes it. The last column is the
+What Nimloth does not do although a specification describes it. The last column is the
 entry in [docs/implementation-plan.md](docs/implementation-plan.md).
 
 | Limitation | What happens | Allowed by the specification | Plan |
 |---|---|---|---|
-| References to undeclared entities, where that is only a validity error, without validation | `PGNX0002` by default, as there is no text to put in place. On request they are left out, and the document says which ones (`ParseOptions::skip_unknown_entities`, ADR 0015) | Only on request: such a document is well-formed (XML 1.0 §4.1) | E |
-| Documents in EBCDIC and other rare encodings, such as UTF-7, HZ and EUC-TW | `PGNX0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | E |
+| References to undeclared entities, where that is only a validity error, without validation | `NMLT0002` by default, as there is no text to put in place. On request they are left out, and the document says which ones (`ParseOptions::skip_unknown_entities`, ADR 0015) | Only on request: such a document is well-formed (XML 1.0 §4.1) | E |
+| Documents in EBCDIC and other rare encodings, such as UTF-7, HZ and EUC-TW | `NMLT0002`; `FOUT1190` for `unparsed-text` | Yes, XML 1.0 §4.3.3 | E |
 | Output in other encodings than UTF-8, UTF-16, UTF-32, ISO-8859-1 and US-ASCII | `SESU0007` | Yes, Serialization §5.1.3 | E |
 | Names and number words in other languages than Danish, Dutch, English, French, German, Italian, Norwegian (Bokmål and Nynorsk), Polish, Portuguese (Brazil and Portugal), Spanish and Swedish | English, marked with `[Language: en]` in dates | Yes, F&O §4.6.1, §9.8.4 | E |
-| A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `PGNX0002` in validation | Left open by XSD 1.1 | E |
+| A defaulted `xs:QName` or `xs:NOTATION` value that cannot be written in the document: without a namespace where there is a default one, or with a pattern for a prefix that means something else there | `NMLT0002` in validation | Left open by XSD 1.1 | E |
 | Streaming in XSLT: what stays in memory | Documents are processed while they are read, also with validation (ADR 0031). In memory are the items of the groups of `group-by` and of instructions where `last()` is used, the results of branches of `xsl:fork` until their turn comes, what such branches need again of input that can be read once only and cannot share (such as an `xsl:fork` within another one), elements whose schema type has assertions, keys and IDs, results with validation or within `xsl:try`, and the keys of maps in JSON. Constructs that are declared to be streamable and are not run in memory, unless the host asks for the error (`StylesheetBuilder::check_streamability`, ADR 0030); only then `system-property('xsl:supports-streaming')` is `yes` | Yes, XSLT §2.12, §19.10 | E |
 | Streaming in JavaScript | The WebAssembly module gets documents as a whole, and `system-property('xsl:supports-streaming')` is `no` | Yes, XSLT §27.5 | E |
 | `disable-output-escaping` | Ignored unless the host allows it (`StylesheetBuilder::allow_unescaped_output`) | Yes, XSLT §26.2 | E |
 | Static Typing Feature | Only certain type errors are static | Yes, optional | not planned |
-| Limits for depth, length, numbers and work | `XPDY0130`, `PGNX0001`, `FOAR0002` and others | Yes | E |
+| Limits for depth, length, numbers and work | `XPDY0130`, `NMLT0001`, `FOAR0002` and others | Yes | E |
 
 Apart from the suites, `tests/integration/tests/error_codes_listed.rs` checks that every error code of
-the specifications is raised and tested or has a reason, and `tests/rules.rs` of `pegnix-xslt` and
-`pegnix-xquery` has examples for their rules.
+the specifications is raised and tested or has a reason, and `tests/rules.rs` of `nimloth-xslt` and
+`nimloth-xquery` has examples for their rules.
 
 Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 56 of the
 XSLT suite fail for reasons that are explained in their sections.
@@ -148,7 +148,7 @@ count as failures, and expected results are used as they are.
   has no global declaration. XSD 1.1 §3.4.6.4 does not allow this; the
   expectation is that of XSD 1.0 (W3C bug 4067). A schema written for XSD
   1.0 may therefore be rejected. On request it is accepted, with a warning for each
-  such type (`SchemaBuilder::allow_undeclared`, `pegnix validate --allow-undeclared`,
+  such type (`SchemaBuilder::allow_undeclared`, `nimloth validate --allow-undeclared`,
   `allowUndeclared`). With `xsd-runner -- --allow-undeclared` these 195 tests
   pass, and no other result changes. Imports in stylesheets and queries do not have this option.
 - 38 are marked as queried or disputed in the suite itself (patterns of
@@ -192,7 +192,7 @@ automaton, and the schema reader with the schema for schema documents.
   the schema, but the typed value does not.
 - An `xs:assert` without `test` is an error, as is the circular
   substitution group that XSD 1.0 already forbade.
-- Limits (`PGNX0001`): 1,000 derivation steps, 200 nested schema documents,
+- Limits (`NMLT0001`): 1,000 derivation steps, 200 nested schema documents,
   100,000 particles in a group, 10,000 members of a union, 1,000,000
   substitution group memberships, 20,000 simultaneous counter states, and a
   budget for the static checks of content models. Occurrence bounds
@@ -235,12 +235,12 @@ Beyond that the documents are read with one option that is not the default:
 Unsupported are tests whose documents come from the network, do not
 exist or are not valid against their DTD or schema. Not applicable are tests for
 streaming (2,900), for categories of characters in Unicode 6.0 and 9.0 (1,580), for
-XSLT 1.0 or 2.0 only, and for properties that Pegnix does not have or cannot switch
+XSLT 1.0 or 2.0 only, and for properties that Nimloth does not have or cannot switch
 off.
 
 ### Tests for streaming
 
-Pegnix has the streaming feature if the host asks for the check of streamability (`XTSE3430`). The
+Nimloth has the streaming feature if the host asks for the check of streamability (`XTSE3430`). The
 numbers above are without it, so its 2,900 tests do not count there.
 With `cargo run --release -p xslt-runner -- --streaming` they run with the check, and documents are
 processed while they are read. In 2,561 of them at least one document was (2026-12-17):
@@ -354,7 +354,7 @@ with and without validation, of XML 1.0, fifth edition, and XML 1.1:
 | Unsupported | 0 |
 | Not applicable (earlier editions, optional errors, documents against Namespaces in XML) | 359 |
 
-Not well-formed documents must be rejected with `pgnx:PGNX0003`, all others
+Not well-formed documents must be rejected with `nmlt:NMLT0003`, all others
 accepted, with the expected canonical output where the suite has one
 (without notations and the version, which the data model does not have). Every document is
 also parsed without access to external entities, and validated against its DTD:
@@ -369,7 +369,7 @@ entities are left out (`skip_unknown_entities`), as one test expects.
 
 Documents include others, parts of them and texts if the host asks for it
 (`ParseOptions::xinclude`, ADR 0027); what is included comes from its resolver. The W3C has no
-current test suite for it. Our own tests are in `crates/pegnix-xml/tests/xinclude.rs`, and the fuzzer
+current test suite for it. Our own tests are in `crates/nimloth-xml/tests/xinclude.rs`, and the fuzzer
 checks that results can be written and read again with the same base URIs and namespaces.
 The one XSLT test that needs it expects what Xerces does instead of the specification, as
 the test itself says.
@@ -384,7 +384,7 @@ What the specification leaves open:
 - Unparsed entities of included documents are all taken, as the data model does not know which
   ones attributes refer to; different ones with the same name are an error.
 - `xml:base` is absolute. The host can do without `xml:base` and `xml:lang` (`xinclude_fixup`).
-- Fatal errors are `PGNX0009`, resource errors without a fallback `PGNX0004`.
+- Fatal errors are `NMLT0009`, resource errors without a fallback `NMLT0004`.
 
 ## WebAssembly
 
@@ -400,13 +400,13 @@ the same versions as above:
 | XSLT 3.0 | 8,872 | 8,873 | 1 test recurses deeper than the stack allows |
 
 There are no threads, so stylesheets and queries have the 512 KiB of the crates instead of
-256 MiB (576 KiB in `pegnix-wasm`, 200 to 350 nested calls of functions or templates; the host can
+256 MiB (576 KiB in `nimloth-wasm`, 200 to 350 nested calls of functions or templates; the host can
 set more). Calls at the end of a function or a named template take no stack. This test
 raises `XPDY0130`; no result is wrong.
 
 ## Static analysis
 
-Pegnix does not implement the optional Static Typing Feature (QT3 tests that
+Nimloth does not implement the optional Static Typing Feature (QT3 tests that
 depend on `staticTyping` are not applicable), neither for XPath nor for XQuery. It does infer a static type for
 every subexpression and, as permitted by XPath 3.1 §2.3.1, reports a type
 error (`XPTY0004`, `XPTY0019`, `XPTY0020`) during static analysis when an
@@ -495,23 +495,23 @@ Dynamic errors (such as division by zero) are never raised statically.
   Unprefixed names in casts to `xs:QName` are in the default element namespace
   (F&O §18.2).
 - Statically known namespaces: xml, xs, xsi, fn, math, map, array, err.
-- Pegnix error namespace `urn:pegnix:errors`: PGNX0001 limit exceeded,
-  PGNX0002 unsupported, PGNX0003 malformed XML, PGNX0004 resource error,
-  PGNX0005 invalid API argument, PGNX0006 invalid schema, PGNX0007 document
-  not valid against its schema or DTD, PGNX0008 cancelled, PGNX0009 wrong inclusions (XInclude).
-- Evaluation limits raise `err:XPDY0130` (with a `pgnx:PGNX0001` cause):
+- Nimloth error namespace `urn:nimloth:errors`: NMLT0001 limit exceeded,
+  NMLT0002 unsupported, NMLT0003 malformed XML, NMLT0004 resource error,
+  NMLT0005 invalid API argument, NMLT0006 invalid schema, NMLT0007 document
+  not valid against its schema or DTD, NMLT0008 cancelled, NMLT0009 wrong inclusions (XInclude).
+- Evaluation limits raise `err:XPDY0130` (with a `nmlt:NMLT0001` cause):
   depth 512, sequence length 50,000,000, string length 1 GiB, stack budget 512 KiB.
   With 32-bit addresses: 10,000,000 items and 256 MiB.
   The number of steps is not limited unless the host sets `max_steps`, which
   also exists for parsing, compiling, loading schemas and validation.
-- Compilation limits raise `pgnx:PGNX0001`: stack budget 512 KiB (configurable
+- Compilation limits raise `nmlt:NMLT0001`: stack budget 512 KiB (configurable
   with `XPathBuilder::stack_budget`), nesting 200 (parser) / 400 (compiler).
   With the default budget, release builds accept about 120 levels of nested
   parentheses or function calls and operator chains of 200+ terms; debug builds
   about 30 and 80. The CLI uses a 64 MiB budget.
 - A document that declares version 1.1 follows the rules of XML 1.1 and
   Namespaces in XML 1.1; any other version counts as 1.0. An XML 1.0 document
-  cannot refer to an entity that declares version 1.1 (`pgnx:PGNX0003`).
+  cannot refer to an entity that declares version 1.1 (`nmlt:NMLT0003`).
 - Literals and the strings that functions make (`codepoints-to-string`, `json-to-xml`,
   `unparsed-text` and so on) have the characters of XML 1.0, or those of XML 1.1 if the
   host chooses it (`xml_version` of the builders, ADR 0026). Documents follow the version
@@ -523,14 +523,14 @@ Dynamic errors (such as division by zero) are never raised statically.
   GBK, GB18030 and Big5 as the Encoding Standard of the WHATWG has them, which
   follows Windows where there are several mappings. Bytes without a character
   are an error.
-- XML limits raise `pgnx:PGNX0001`: depth 4096, 100,000 entity expansions,
+- XML limits raise `nmlt:NMLT0001`: depth 4096, 100,000 entity expansions,
   16 MiB expanded text, entity nesting 32.
 - Entities referenced but only declarable in an unread external DTD subset
-  or parameter entity raise `pgnx:PGNX0002` (not a well-formedness error, XML
+  or parameter entity raise `nmlt:NMLT0002` (not a well-formedness error, XML
   1.0 §4.1), as do external entities that the resolver does not provide.
 - Content models of DTDs that are not deterministic, and several declarations of
   one attribute or entity, are not reported: XML 1.0 leaves that to the processor.
-- A reference to an undeclared entity raises `pgnx:PGNX0002` where XML 1.0
+- A reference to an undeclared entity raises `nmlt:NMLT0002` where XML 1.0
   only calls for a validity error, since there is no text for it (ADR 0015).
   With validation it is a violation instead.
 - A parameter entity referred to within a declaration may contain the end of it

@@ -1,6 +1,6 @@
-//! Whether a test applies to Pegnix.
+//! Whether a test applies to Nimloth.
 
-use pegnix::{Node, XPath};
+use nimloth::{Node, XPath};
 
 use crate::catalog::{attr, child, elements, local_name};
 
@@ -103,14 +103,14 @@ fn satisfied(node: &Node, streaming: bool) -> Result<bool, String> {
         }
         "on-multiple-match" => value == "recover",
         // "Dependent on a certain Unicode version", says the schema of the catalog.
-        "unicode-version" => pegnix::UNICODE_VERSION.starts_with(value.as_str()),
+        "unicode-version" => nimloth::UNICODE_VERSION.starts_with(value.as_str()),
         "collation_uri" | "statically_known_collations" => value != "http://www.w3.org/xslts/collation/caseblind",
         _ => return Err(format!("unknown dependency {kind}")),
     })
 }
 
-/// What the specification leaves to processors, and Pegnix to the host: every
-/// test gets what it depends on, and Pegnix's default where it says nothing.
+/// What the specification leaves to processors, and Nimloth to the host: every
+/// test gets what it depends on, and Nimloth's default where it says nothing.
 #[derive(Clone, Default)]
 pub struct Choices {
     /// `disable-output-escaping` has an effect.

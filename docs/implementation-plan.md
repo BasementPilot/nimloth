@@ -79,7 +79,7 @@ repository. Sizes: S, M, L, XL. Order: K, then a decision about L.
 All done: G1 (QT3 tests for `infoset-dtd` and years before year 1: 29 and 34 more
 passes), G2 (`xslt-runner -- --streaming` runs only the tests for streaming, also in the
 weekly workflow) and G3 (36 failures there; all are explained in
-`tools/xslt-runner/src/streaming.txt`, none is a mistake of Pegnix).
+`tools/xslt-runner/src/streaming.txt`, none is a mistake of Nimloth).
 
 ### H. XML 1.1 in values and queries
 
@@ -96,7 +96,7 @@ take no stack), I6 (case mappings of Unicode 18.0) and I7 (XInclude 1.1, ADR 002
 ### J. Review of explained failures
 
 - J1, done: readers who did not know the first answers read the 66 reasons of XSLT and 50 of
-  XML Schema once more. Two were mistakes of Pegnix and are corrected: the code of items that no
+  XML Schema once more. Two were mistakes of Nimloth and are corrected: the code of items that no
   result can have (`SENR0001`), and unknown instructions without a fallback, which are static errors.
   Two were choices of the host that now exist or that the runner did not use. The others
   stay, some with a more exact reason.

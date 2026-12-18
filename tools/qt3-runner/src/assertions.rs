@@ -1,19 +1,19 @@
 //! Evaluating QT3 result assertions.
 
-use pegnix::{Item, NodeKind, Sequence, XPath};
+use nimloth::{Item, NodeKind, Sequence, XPath};
 
 use crate::catalog::{attr, child};
 use crate::{Outcome, Verdict};
-use pegnix::Node;
+use nimloth::Node;
 
 /// The directory of the test set being run (for `assert-xml file=`).
 static DIRECTORY: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
 /// The serialization parameters of the query whose result is checked.
-static OUTPUT: std::sync::Mutex<Option<pegnix::OutputParams>> = std::sync::Mutex::new(None);
+static OUTPUT: std::sync::Mutex<Option<nimloth::OutputParams>> = std::sync::Mutex::new(None);
 
 /// Sets the serialization parameters; expressions have none.
-pub fn set_output(params: Option<pegnix::OutputParams>) {
+pub fn set_output(params: Option<nimloth::OutputParams>) {
     if let Ok(mut p) = OUTPUT.lock() {
         *p = params;
     }
@@ -21,9 +21,9 @@ pub fn set_output(params: Option<pegnix::OutputParams>) {
 
 /// The serialized result of a query, or of an expression with the default
 /// parameters.
-fn serialized(result: &Sequence) -> Result<String, pegnix::Error> {
+fn serialized(result: &Sequence) -> Result<String, nimloth::Error> {
     if let Some(params) = OUTPUT.lock().ok().and_then(|p| p.clone()) {
-        return pegnix::serialize_sequence(result.as_slice(), &params);
+        return nimloth::serialize_sequence(result.as_slice(), &params);
     }
     let compiled = XPath::builder().variable("result")?.compile("serialize($result)")?;
     let value = compiled.context().variable("result", result.clone())?.evaluate()?;
@@ -61,20 +61,20 @@ fn check(expression: &str, result: &Sequence, namespaces: &[(String, String)]) -
         .and_then(|e| e.evaluate())
         .map_err(|e| format!("assertion '{expression}' raised {e}"))?;
     match value.as_slice() {
-        [Item::Atomic(pegnix::AtomicValue::Boolean(b))] => Ok(*b),
+        [Item::Atomic(nimloth::AtomicValue::Boolean(b))] => Ok(*b),
         other => Ok(Sequence::from_vec(other.to_vec()).effective_boolean_value().unwrap_or(false)),
     }
 }
 
 /// The nodes that the serialization of `node` parses to.
-fn untyped(node: &pegnix::Node) -> Vec<Item> {
-    parsed(&pegnix::serialize_node(node)).unwrap_or_else(|| vec![Item::Node(node.clone())])
+fn untyped(node: &nimloth::Node) -> Vec<Item> {
+    parsed(&nimloth::serialize_node(node)).unwrap_or_else(|| vec![Item::Node(node.clone())])
 }
 
 /// The nodes that serialized XML parses to.
 fn parsed(text: &str) -> Option<Vec<Item>> {
     let text = text.split_once("?>").filter(|_| text.starts_with("<?xml ")).map_or(text, |(_, rest)| rest);
-    let document = pegnix::Document::parse(&format!("<qt3-wrapper>{text}</qt3-wrapper>")).ok()?;
+    let document = nimloth::Document::parse(&format!("<qt3-wrapper>{text}</qt3-wrapper>")).ok()?;
     Some(document.root().children().next()?.children().map(Item::Node).collect())
 }
 
@@ -84,7 +84,7 @@ fn describe(result: &Sequence) -> String {
         .take(10)
         .map(|i| match i {
             Item::Atomic(a) => format!("{a:?}"),
-            other => pegnix::serialize_adaptive(other),
+            other => nimloth::serialize_adaptive(other),
         })
         .collect();
     format!("({})", parts.join(", "))
@@ -96,10 +96,10 @@ fn verdict(ok: bool, message: impl FnOnce() -> String) -> Verdict {
 
 /// Evaluates the assertion element `assertion` against the outcome.
 pub fn evaluate(assertion: &Node, outcome: &Outcome, namespaces: &[(String, String)]) -> Verdict {
-    // A feature Pegnix does not support yet never counts as pass or fail,
+    // A feature Nimloth does not support yet never counts as pass or fail,
     // whatever the expected result is.
     if let Err(e) = outcome {
-        if e.code().local_name() == "PGNX0002" {
+        if e.code().local_name() == "NMLT0002" {
             return Verdict::Unsupported(e.to_string());
         }
     }
@@ -153,7 +153,7 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome, namespaces: &[(String, Stri
         _ => {
             let result = match outcome {
                 Ok(r) => r,
-                Err(e) if e.code().local_name() == "PGNX0002" => return Verdict::Unsupported(e.to_string()),
+                Err(e) if e.code().local_name() == "NMLT0002" => return Verdict::Unsupported(e.to_string()),
                 // Options for the serialization can be read before.
                 Err(e) if name == "assert-serialization-error" => {
                     let code = attr(assertion, "code").unwrap_or_default();
@@ -170,7 +170,7 @@ pub fn evaluate(assertion: &Node, outcome: &Outcome, namespaces: &[(String, Stri
 
 /// Whether an error code matches the expected code: a local name in the
 /// `err` namespace, or an EQName `Q{uri}local`.
-fn error_matches(actual: &pegnix::QName, expected: &str) -> bool {
+fn error_matches(actual: &nimloth::QName, expected: &str) -> bool {
     match expected.strip_prefix("Q{").and_then(|r| r.split_once('}')) {
         Some((uri, local)) => actual.local_name() == local && actual.namespace().unwrap_or("") == uri,
         None => actual.local_name() == expected,
@@ -184,7 +184,7 @@ fn element_children(node: &Node) -> Vec<Node> {
 fn as_verdict(r: Result<bool, String>, message: impl FnOnce() -> String) -> Verdict {
     match r {
         Ok(ok) => verdict(ok, message),
-        Err(e) if e.contains("PGNX0002") => Verdict::Unsupported(e),
+        Err(e) if e.contains("NMLT0002") => Verdict::Unsupported(e),
         Err(e) => Verdict::Fail(e),
     }
 }
@@ -199,9 +199,11 @@ fn value_assertion(
     let fail = || format!("{name} '{text}' failed; result {}", describe(result));
     match name {
         "assert" => as_verdict(check(text, result, namespaces), fail),
-        "assert-true" => verdict(matches!(result.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))]), fail),
+        "assert-true" => {
+            verdict(matches!(result.as_slice(), [Item::Atomic(nimloth::AtomicValue::Boolean(true))]), fail)
+        }
         "assert-false" => {
-            verdict(matches!(result.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(false))]), fail)
+            verdict(matches!(result.as_slice(), [Item::Atomic(nimloth::AtomicValue::Boolean(false))]), fail)
         }
         "assert-empty" => verdict(result.is_empty(), fail),
         "assert-count" => verdict(text.trim().parse::<usize>().is_ok_and(|n| n == result.len()), fail),
@@ -247,7 +249,7 @@ fn value_assertion(
             // Compare structurally: parse the expected fragment and use
             // fn:deep-equal against the result nodes.
             let wrapped = format!("<qt3-wrapper>{expected}</qt3-wrapper>");
-            let Ok(doc) = pegnix::Document::parse(&wrapped) else {
+            let Ok(doc) = nimloth::Document::parse(&wrapped) else {
                 return Verdict::Unsupported("assert-xml fragment does not parse".into());
             };
             let Some(wrapper) = doc.root().children().next() else {
@@ -290,7 +292,7 @@ fn value_assertion(
             let markup = |s: &Sequence| -> Vec<(NodeKind, String, String)> {
                 s.iter()
                     .filter_map(|i| i.as_node())
-                    .flat_map(|n| n.axis(pegnix::Axis::DescendantOrSelf).collect::<Vec<_>>())
+                    .flat_map(|n| n.axis(nimloth::Axis::DescendantOrSelf).collect::<Vec<_>>())
                     .filter(|n| matches!(n.kind(), NodeKind::Comment | NodeKind::ProcessingInstruction))
                     .map(|n| (n.kind(), n.name().map(|q| q.lexical()).unwrap_or_default(), n.string_value()))
                     .collect()
@@ -301,7 +303,7 @@ fn value_assertion(
             let lexical = |s: &Sequence| -> Vec<String> {
                 s.iter()
                     .filter_map(|i| i.as_node())
-                    .flat_map(|n| n.axis(pegnix::Axis::DescendantOrSelf).collect::<Vec<_>>())
+                    .flat_map(|n| n.axis(nimloth::Axis::DescendantOrSelf).collect::<Vec<_>>())
                     .filter(|n| n.kind() == NodeKind::Element)
                     .flat_map(|e| {
                         let mut names: Vec<String> =
@@ -314,7 +316,7 @@ fn value_assertion(
             };
             match outcome {
                 Ok(v) => verdict(
-                    matches!(v.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))])
+                    matches!(v.as_slice(), [Item::Atomic(nimloth::AtomicValue::Boolean(true))])
                         && markup(result) == markup(&expected)
                         && (ignore_prefixes || lexical(&ignore_ws(result)) == lexical(&ignore_ws(&expected))),
                     fail,
@@ -337,10 +339,10 @@ fn value_assertion(
                     .evaluate()
             });
             match outcome {
-                Ok(v) => verdict(matches!(v.as_slice(), [Item::Atomic(pegnix::AtomicValue::Boolean(true))]), || {
+                Ok(v) => verdict(matches!(v.as_slice(), [Item::Atomic(nimloth::AtomicValue::Boolean(true))]), || {
                     format!("{}; serialized {:?}", fail(), serialized(result).unwrap_or_default())
                 }),
-                Err(e) if e.code().local_name() == "PGNX0002" => Verdict::Unsupported(e.to_string()),
+                Err(e) if e.code().local_name() == "NMLT0002" => Verdict::Unsupported(e.to_string()),
                 Err(e) => Verdict::Fail(format!("serialization-matches: {e}")),
             }
         }

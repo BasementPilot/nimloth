@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use pegnix::{Document, Item, Method, OutputParams, ParseOptions, XPath, serialize_adaptive, serialize_to_bytes};
+use nimloth::{Document, Item, Method, OutputParams, ParseOptions, XPath, serialize_adaptive, serialize_to_bytes};
 
 fn params(encoding: &str) -> OutputParams {
     OutputParams { encoding: encoding.to_owned(), omit_xml_declaration: false, ..OutputParams::default() }
@@ -82,7 +82,7 @@ fn the_parameter_is_checked_in_expressions() {
 fn traced(source: &str) -> (Vec<String>, String) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
-    let show = |items: &pegnix::Sequence| items.iter().map(serialize_adaptive).collect::<Vec<_>>().join(",");
+    let show = |items: &nimloth::Sequence| items.iter().map(serialize_adaptive).collect::<Vec<_>>().join(",");
     let document = Document::parse("<r><a>1</a></r>").unwrap();
     let expression = XPath::compile(source).expect(source);
     let result = expression

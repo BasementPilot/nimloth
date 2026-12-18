@@ -11,8 +11,8 @@ what they mean. F&O asks for them with the parameters `lang` and `reorder`.
 
 ## Decision
 
-- `pegnix-unicode-gen --collations` turns the files `collation/*.xml` of the
-  CLDR into `crates/pegnix-functions/src/unicode/tailorings.rs`: the text of the
+- `nimloth-unicode-gen --collations` turns the files `collation/*.xml` of the
+  CLDR into `crates/nimloth-functions/src/unicode/tailorings.rs`: the text of the
   rules without comments, the usual kind of order of each language, and the
   first weight of each script. Only this file is committed.
 - `tailoring.rs` compiles the rules of a language when it is first used, and

@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use pegnix::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
-use pegnix::{Error, EvaluationLimits, Node, Sequence, XPath};
+use nimloth::xquery::{Execution, ModuleFunction, Query, QueryBuilder};
+use nimloth::{Error, EvaluationLimits, Node, Sequence, XPath};
 
 use catalog::{attr, child, children};
 use environment::{DocumentCache, Environment};
@@ -172,9 +172,9 @@ fn run_query(text: &str, env: &Environment, modules: &[Module]) -> Outcome {
                 .chain(&env.variable_namespaces)
                 .find(|(p, _)| p == prefix)
                 .map(|(_, uri)| uri.as_str());
-            pegnix::QName::with_prefix(Some(prefix), uri, local)
+            nimloth::QName::with_prefix(Some(prefix), uri, local)
         }
-        None => pegnix::QName::local(name),
+        None => nimloth::QName::local(name),
     };
     let mut builder = with_modules(modules, env);
     for (prefix, uri) in &env.namespaces {
@@ -197,13 +197,13 @@ fn run_query(text: &str, env: &Environment, modules: &[Module]) -> Outcome {
     }
     for (format_name, format) in &env.decimal_formats {
         let format_name = format_name.as_deref().map(|n| match n.strip_prefix("Q{").and_then(|n| n.split_once('}')) {
-            Some((uri, local)) => pegnix::QName::new(Some(uri), local),
+            Some((uri, local)) => nimloth::QName::new(Some(uri), local),
             None => name(n),
         });
         builder = builder.decimal_format(format_name, format.clone());
     }
     // As other processors do, queries write an XML declaration by default.
-    builder = builder.output(pegnix::OutputParams { omit_xml_declaration: false, ..Default::default() });
+    builder = builder.output(nimloth::OutputParams { omit_xml_declaration: false, ..Default::default() });
     let resources = Arc::new(resources(env));
     let query = builder.resources(Arc::clone(&resources)).compile(text)?;
     let limits = EvaluationLimits { max_sequence_length: 12_000_000, ..limits() };
@@ -217,21 +217,21 @@ fn run_query(text: &str, env: &Environment, modules: &[Module]) -> Outcome {
 }
 
 /// The documents and texts of an environment.
-fn resources(env: &Environment) -> pegnix::Resources {
-    let mut resources = pegnix::Resources::new();
+fn resources(env: &Environment) -> nimloth::Resources {
+    let mut resources = nimloth::Resources::new();
     resources.allow_file_access(true);
     resources.set_entity_resolver(entities::resolver());
     if let Some(language) = &env.default_language {
         // Any other value would be an error of the catalog.
         let _ = resources.set_default_language(language);
     }
-    resources.set_transformer(Some(Arc::new(pegnix::xslt::TransformFunction::new())));
+    resources.set_transformer(Some(Arc::new(nimloth::xslt::TransformFunction::new())));
     let base = env.static_base_uri.as_deref().filter(|u| *u != "#UNDEFINED");
     let absolute = |uri: &str| -> String {
-        if pegnix::uri::is_absolute(uri) {
+        if nimloth::uri::is_absolute(uri) {
             uri.to_owned()
         } else {
-            base.and_then(|b| pegnix::uri::resolve(b, uri)).unwrap_or_else(|| uri.to_owned())
+            base.and_then(|b| nimloth::uri::resolve(b, uri)).unwrap_or_else(|| uri.to_owned())
         }
     };
     for (uri, resource) in &env.resources {
@@ -276,7 +276,7 @@ struct Runner {
     /// The URI of the test set file being run: the default static base URI.
     current_base: Option<String>,
     /// For tests that need a schema-aware processor but no declarations.
-    empty_schema: Option<pegnix::Schema>,
+    empty_schema: Option<nimloth::Schema>,
 }
 
 impl Runner {
@@ -419,7 +419,7 @@ fn run(options: Options) -> Result<(), String> {
         verbose: options.verbose,
         xquery: options.xquery,
         current_base: None,
-        empty_schema: pegnix::Schema::parse("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'/>").ok(),
+        empty_schema: nimloth::Schema::parse("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'/>").ok(),
     };
     for env in children(&catalog.element, "environment") {
         if let Some(name) = attr(&env, "name") {

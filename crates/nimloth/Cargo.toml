@@ -1,0 +1,25 @@
+[package]
+name = "nimloth"
+description = "A zero-dependency XML processing engine written in pure Rust, targeting XPath 3.1, XSLT 3.0 and XQuery 3.1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+nimloth-xdm.workspace = true
+nimloth-xml.workspace = true
+nimloth-xpath.workspace = true
+nimloth-functions.workspace = true
+nimloth-xsd.workspace = true
+nimloth-xslt.workspace = true
+nimloth-xquery.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "basic"
+path = "../../examples/basic.rs"

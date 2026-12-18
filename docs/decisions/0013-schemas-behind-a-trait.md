@@ -7,14 +7,14 @@ Status: accepted (milestone 9)
 Typed trees and user-defined types affect the data model, the function
 library and XPath. XML Schema itself needs XPath (assertions, type
 alternatives, identity constraints), so the crate that implements it must sit
-above `pegnix-xpath`, and the lower crates cannot refer to it.
+above `nimloth-xpath`, and the lower crates cannot refer to it.
 
 ## Decision
 
-`pegnix-xdm` defines what the others need to know: `SchemaType` (name, base,
+`nimloth-xdm` defines what the others need to know: `SchemaType` (name, base,
 variety, and a `SimpleType` object that parses text), the type
 annotation of nodes, and the trait `SchemaComponents` that finds types and
-declarations by name. `pegnix-xsd` implements them; the static context of an
+declarations by name. `nimloth-xsd` implements them; the static context of an
 expression holds an optional `Arc<dyn SchemaComponents>`.
 
 Validation returns a new, typed document and never changes the original.

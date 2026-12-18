@@ -1,0 +1,20 @@
+[package]
+name = "nimloth-cli"
+description = "Command-line interface for Nimloth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+nimloth.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "nimloth"
+path = "src/main.rs"
+doc = false

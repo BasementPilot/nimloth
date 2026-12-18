@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use pegnix::xquery::{Execution, ModuleFunction, Query};
-use pegnix::xslt::{Stylesheet, TransformFunction, Transformation};
-use pegnix::{Document, ErrorCategory, Resources, Schema, XPath};
+use nimloth::xquery::{Execution, ModuleFunction, Query};
+use nimloth::xslt::{Stylesheet, TransformFunction, Transformation};
+use nimloth::{Document, ErrorCategory, Resources, Schema, XPath};
 
 const MODULE: &str = "module namespace n = 'urn:n'; declare function n:f($x) { <a>{$x}</a> };";
 
@@ -97,7 +97,7 @@ fn maps_share_their_entries() {
 fn step_limits_reach_into_modules() {
     let query = "load-xquery-module('urn:n')?functions(QName('urn:n', 'f'))?1(1 to 100000000)";
     let query = Query::builder().resources(resources()).compile(query).unwrap();
-    let limits = pegnix::EvaluationLimits { max_steps: 100_000, ..Default::default() };
+    let limits = nimloth::EvaluationLimits { max_steps: 100_000, ..Default::default() };
     let error = Execution::new(&query).resources(resources()).limits(limits).run().unwrap_err();
     assert_eq!(error.category(), ErrorCategory::Limit, "{error}");
 }

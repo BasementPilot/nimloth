@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
-use pegnix::xquery::{Execution, Query};
-use pegnix::{Document, Error, ErrorCategory, EvaluationLimits, Node};
+use nimloth::xquery::{Execution, Query};
+use nimloth::{Document, Error, ErrorCategory, EvaluationLimits, Node};
 
 use crate::{CURRENT, Rng, start_watch};
 
@@ -355,7 +355,7 @@ impl Setting {
         let outcome = run.max_stack_bytes(8 << 20).run()?;
         let mut text = String::new();
         for item in outcome.value().iter() {
-            let _ = write!(text, "{} ", pegnix::serialize_adaptive(item));
+            let _ = write!(text, "{} ", nimloth::serialize_adaptive(item));
         }
         Ok((text, outcome.steps()))
     }

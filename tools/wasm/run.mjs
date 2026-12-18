@@ -3,7 +3,7 @@
 // runners of the W3C suites (see README.md here).
 
 import { readFileSync } from "node:fs";
-import { Program } from "../../crates/pegnix-wasm/js/wasi.js";
+import { Program } from "../../crates/nimloth-wasm/js/wasi.js";
 import { files } from "./files.mjs";
 
 const [, , file, ...args] = process.argv;
@@ -38,7 +38,7 @@ const program = new Program(new WebAssembly.Module(readFileSync(file)), (program
   };
 });
 
-const needsInput = process.env.PEGNIX_STDIN === "1";
+const needsInput = process.env.NIMLOTH_STDIN === "1";
 try {
   const { status, output, messages } = program.run(needsInput ? readFileSync(0) : new Uint8Array(0));
   process.stdout.write(output);

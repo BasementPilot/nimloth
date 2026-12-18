@@ -4,6 +4,14 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Changed (name)
+
+- The project is called Nimloth now, and no longer Pegnix. Nothing works differently, but all names are new: the crates
+  (`nimloth`, `nimloth-xdm` and so on), the program `nimloth`, the JavaScript package with `Nimloth` and
+  `NimlothError`, `NimlothCode` and `Error::nimloth` in Rust, and the project's own error codes: `pgnx:PGNX0001` to
+  `PGNX0009` in `urn:pegnix:errors` are `nmlt:NMLT0001` to `NMLT0009` in `urn:nimloth:errors`. Entries below use the
+  new names.
+
 ### Changed (joins)
 
 - Indexes for many more joins (ADR 0029): FLWOR expressions with `order by`, `group by`, `let` before `where` or several
@@ -17,7 +25,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   `(path)[@id = $x]`, `item[@id = $x][1]`, inputs with `|` and `,`, and sequences of atomic values.
 - Operands that are the same for every item, as in `/r/a[@n = /r/b/@n]` and `/r/a[@n = max(/r/a/@n)]`, are evaluated once and not
   for every item.
-- `pegnix-fuzz -- joins` compares random joins with and without indexes.
+- `nimloth-fuzz -- joins` compares random joins with and without indexes.
 
 ### Fixed (joins)
 
@@ -32,21 +40,21 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   `Outcome::streamed_documents` says whether it happened.
 - `Transformation::write_results` and `result_part_size`: results are written while they are constructed, with
   all methods, also with indentation and a document type declaration. For `json`, so are the maps and arrays of
-  `xsl:map` and of constructors in expressions. `PartWriter` and `ItemWriter` of `pegnix-xml` do that for
-  documents and sequences, and `PartSink` of `pegnix-xpath` receives values in parts.
+  `xsl:map` and of constructors in expressions. `PartWriter` and `ItemWriter` of `nimloth-xml` do that for
+  documents and sequences, and `PartSink` of `nimloth-xpath` receives values in parts.
 - Branches of `xsl:fork` and entries of maps that need the same content of a streamed document share one pass through it.
   Where that is not possible, such as for results that are too large to wait, large content is read
   again instead of being kept in memory (`Transformation::remembered_part_size`). For input that
   can be read once only there is `Resources::add_reader_once`.
 - Validation while a document is read: `validation` and `type` of `xsl:source-document` and `xsl:merge-source`
-  no longer need it in memory. `Schema::validate_source` of `pegnix-xsd` does that for any `NodeSource`.
+  no longer need it in memory. `Schema::validate_source` of `nimloth-xsd` does that for any `NodeSource`.
 - `system-property('xsl:supports-streaming')` is `yes` with `StylesheetBuilder::check_streamability`, or as
   `claim_streaming` says, and `fn:transform` accepts `supports-streaming` in `requested-properties`.
 - Documents in UTF-32 and encodings with several bytes for a character are also decoded while they are read.
 - `last()` only lets the instruction wait for all items where it is used, not every one in the stylesheet.
-- `pegnix xslt --stream` does both for a file or standard input.
+- `nimloth xslt --stream` does both for a file or standard input.
 - `DocumentReader` and `StreamedDocument`: documents as nodes that are read when they are needed.
-- `pegnix-fuzz -- streaming` compares streamed transformations with those in memory.
+- `nimloth-fuzz -- streaming` compares streamed transformations with those in memory.
 - An error in a document that is streamed, such as one in its syntax, is not caught by an `xsl:try` within the
   instruction that reads it, but by one around it (XSLT §18.1).
 
@@ -102,8 +110,8 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ### Added (rules of XSLT 3.0 and XQuery 3.1)
 
-- Tables with examples for the rules that say "must": `tests/rules.rs` of `pegnix-xslt` and
-  `pegnix-xquery`.
+- Tables with examples for the rules that say "must": `tests/rules.rs` of `nimloth-xslt` and
+  `nimloth-xquery`.
 
 ### Fixed (rules of XSLT 3.0)
 
@@ -122,13 +130,13 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - XQuery: schema imports that define the same component twice are `XQST0035`.
 
 ### Added (pointers)
-- `pegnix_xml::find_by_pointer`, `pegnix_xdm::uri::percent_decode`.
+- `nimloth_xml::find_by_pointer`, `nimloth_xdm::uri::percent_decode`.
 
 ### Added (XInclude)
 - XInclude 1.1: documents can include others, parts of them and texts, from the resolver of the
   host. `ParseOptions::xinclude` and `xinclude_fixup`, `Resources::set_xinclude` for documents
   that programs read, `--xinclude` and `--no-fixup` on the command line, `xinclude` and
-  `xincludeFixup` in JavaScript. Wrong inclusions are the error `PGNX0009`.
+  `xincludeFixup` in JavaScript. Wrong inclusions are the error `NMLT0009`.
 
 ### Added (choices of the host)
 - `ParseOptions::skip_unknown_entities`, `--skip-entities`, `skipUnknownEntities`: references to
@@ -144,7 +152,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Changed (recursion)
 - Functions of XQuery and named templates of XSLT that call another one or themselves as the last
   thing they do take no stack. More than 10 million such calls in a row are an error.
-- Calls need less stack. `pegnix-wasm` has 576 KiB by default, which is enough for 200 to 350
+- Calls need less stack. `nimloth-wasm` has 576 KiB by default, which is enough for 200 to 350
   nested calls and safe with the stacks that engines have.
 
 ### Changed (Unicode)
@@ -165,9 +173,9 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   the default.
 
 ### Changed (API)
-- `PegnixCode::InvalidInclusion` is new.
-- `pegnix::xquery::decode`, `pegnix_functions::decode_text` and
-  `pegnix_xpath::lexer::tokenize` need the version of XML.
+- `NimlothCode::InvalidInclusion` is new.
+- `nimloth::xquery::decode`, `nimloth_functions::decode_text` and
+  `nimloth_xpath::lexer::tokenize` need the version of XML.
 
 ### Fixed
 - `xml-to-json` finds duplicate keys if they are the same only once their escapes for
@@ -178,9 +186,9 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   reasons of its own. `qt3-runner` runs those for DTDs and for years before year 1.
 
 ### Added (WebAssembly)
-- `pegnix-wasm`: a WebAssembly module and an API for JavaScript with XPath, XML Schema, XSLT,
+- `nimloth-wasm`: a WebAssembly module and an API for JavaScript with XPath, XML Schema, XSLT,
   XQuery and validation against DTDs, for browsers, Node.js, Deno and Bun.
-- `pegnix_xdm::stack::on_this_stack` for hosts without threads.
+- `nimloth_xdm::stack::on_this_stack` for hosts without threads.
 - The test suites and the fuzzer run as WebAssembly (`tools/wasm`).
 
 ### Changed (WebAssembly)
@@ -192,11 +200,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Fixed (found with WebAssembly)
 - Schema documents whose URI has `.` or `..`, such as `a/../b.xsd`, are the same as those
   without: a schema that others include again is no longer reported as defined twice.
-- `pegnix` reports an error if it cannot start a thread, instead of ending silently.
+- `nimloth` reports an error if it cannot start a thread, instead of ending silently.
 
 ### Added (XQuery)
-- XQuery 3.1: `pegnix::xquery` with `Query` and `Execution`, and the command
-  `pegnix xquery`. All of the language with modules, schema awareness, windows,
+- XQuery 3.1: `nimloth::xquery` with `Query` and `Execution`, and the command
+  `nimloth xquery`. All of the language with modules, schema awareness, windows,
   grouping and serialization options; only the Static Typing Feature is missing.
 - `fn:load-xquery-module`, if the host sets `Resources::set_module_loader`. The
   command line tool does.
@@ -216,10 +224,10 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - Steps of validations within stylesheets count in full.
 
 ### Added (XSLT)
-- XSLT 3.0: `pegnix::xslt` with `Stylesheet` and `Transformation`, and the command
-  `pegnix xslt`. All of the language including packages, schema awareness,
+- XSLT 3.0: `nimloth::xslt` with `Stylesheet` and `Transformation`, and the command
+  `nimloth xslt`. All of the language including packages, schema awareness,
   `xsl:evaluate` and accumulators; streaming stylesheets run in memory.
-- `fn:transform`, if the host sets `Resources::set_transformer`. `pegnix xpath` does.
+- `fn:transform`, if the host sets `Resources::set_transformer`. `nimloth xpath` does.
 - `xslt-runner` for the W3C XSLT 3.0 test suite, and stylesheets in the fuzzer.
 - Importing the XML namespace needs no schema document any more.
 - `fn:format-integer` knows more numbering sequences, such as circled numbers.
@@ -245,11 +253,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Changed (default values of schemas)
 - A defaulted `xs:QName` or `xs:NOTATION` value whose prefix or default namespace
   means something else in the document gets another prefix, instead of raising
-  `PGNX0002`.
+  `NMLT0002`.
 
 ### Fixed (document type declarations)
 - What follows the end of a declaration or the start of a conditional section in a
-  parameter entity is read, instead of raising `PGNX0002`.
+  parameter entity is read, instead of raising `NMLT0002`.
 
 ### Changed (validation)
 - Violations of identity constraints and assertions are also listed for
@@ -276,7 +284,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Added (validation against DTDs)
 - `Document::validate_dtd`, `validate_file_dtd` and `validate_dtd_within` check a
   document against its document type definition, with all validity constraints of
-  XML 1.0, and `pegnix validate --dtd` does so on the command line.
+  XML 1.0, and `nimloth validate --dtd` does so on the command line.
 
 ### Fixed (encodings)
 - `encoding` in a processing instruction such as `<?xml-model ...?>` at the start
@@ -325,7 +333,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Added (schemas and expressions)
 - `Schema::annotations` and `annotations_of`: the annotations of a schema with
   the components they belong to.
-- `SchemaBuilder::located_by` and `pegnix validate --use-locations` use the
+- `SchemaBuilder::located_by` and `nimloth validate --use-locations` use the
   schema documents that `xsi:schemaLocation` in a document names. Without them
   these locations have no effect, as before.
 - `XPathBuilder::context_item` declares the type of the context item. Paths that
@@ -345,7 +353,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ### Added (output)
 - `serialize_to_bytes` and `OutputParams::encode`: output in the requested
-  encoding, with `byte_order_mark`. `pegnix xpath` has `--encoding` and `--bom`.
+  encoding, with `byte_order_mark`. `nimloth xpath` has `--encoding` and `--bom`.
 - `Evaluation::trace`: a handler for the output of `fn:trace`. The command line
   writes it to standard error.
 
@@ -414,7 +422,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - Parameter entities and conditional sections in DTDs.
 - `Document::from_file_with`, `Resources::set_entity_resolver`,
   `SchemaBuilder::allow_file_access_with`, and `--entities DIR` for
-  `pegnix xpath` and `pegnix validate`.
+  `nimloth xpath` and `nimloth validate`.
 - `tools/xml-runner` runs the W3C XML conformance test suite.
 - Nodes from external entities have the URI of the entity as base URI
   (`Node::entity_base_uri`).
@@ -436,11 +444,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Added (step limit and cancellation)
 - `EvaluationLimits::max_steps` and `ValidationOptions::max_steps` bound the
   work of evaluations and validations (`err:XPDY0130`); unlimited by default.
-- `CancellationToken` stops them from another thread (`pgnx:PGNX0008`), with
+- `CancellationToken` stops them from another thread (`nmlt:NMLT0008`), with
   `Evaluation::cancellation` and `ValidationOptions::cancellation`.
 - `WorkBudget` and `Evaluation::evaluate_within` for several evaluations that
   share a budget.
-- `--max-steps N` for `pegnix xpath` and `pegnix validate`.
+- `--max-steps N` for `nimloth xpath` and `nimloth validate`.
 
 ### Fixed (step limit and cancellation)
 - Exceeded evaluation limits have the category `Limit`. An assertion of a
@@ -453,13 +461,13 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   identity constraints takes linear time.
 
 ### Added (milestone 9: XML Schema 1.1)
-- New crate `pegnix-xsd`; `pegnix::Schema` reads schemas (`parse`,
+- New crate `nimloth-xsd`; `nimloth::Schema` reads schemas (`parse`,
   `from_file`, `builder`) and validates documents (`validate`, `assess`).
-- `pegnix validate --schema XSD FILE...` and `pegnix xpath --schema XSD`.
+- `nimloth validate --schema XSD FILE...` and `nimloth xpath --schema XSD`.
 - `XPathBuilder::schema`: user-defined types, `schema-element()`,
   `schema-attribute()`, typed values of validated documents, and
   `json-to-xml` with `validate`.
-- Error codes `PGNX0006` (schema not valid) and `PGNX0007` (document not
+- Error codes `NMLT0006` (schema not valid) and `NMLT0007` (document not
   valid).
 - The type `xs:numeric`.
 - Importing the namespace of XML Schema makes the elements and types of schema
@@ -525,7 +533,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   `format-dateTime`.
 - JSON: `parse-json`, `json-doc`, `json-to-xml`, `xml-to-json`.
 - Serialization: `serialize` with the xml, xhtml, html, text, json and
-  adaptive methods (`pegnix_xml::serialize_sequence`).
+  adaptive methods (`nimloth_xml::serialize_sequence`).
 - Resources: `Resources` (opt-in documents, text, collections, file access,
   environment variables) for `doc`, `doc-available`, `collection`,
   `uri-collection`, `unparsed-text*`, `environment-variable`,
@@ -615,25 +623,25 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ### Added
 - Cargo workspace with zero third-party dependencies and `forbid(unsafe_code)`.
-- `pegnix-xdm`: XDM items and sequences, arena node store with all axes,
+- `nimloth-xdm`: XDM items and sequences, arena node store with all axes,
   atomic types (string family, boolean, integer family, decimal, float, double,
   anyURI, QName, untypedAtomic), casting, comparison, arithmetic, sequence types,
   structured errors with W3C codes and locations.
-- `pegnix-xml`: XML 1.0 + Namespaces parser (UTF-8/16, Latin-1, ASCII; internal
+- `nimloth-xml`: XML 1.0 + Namespaces parser (UTF-8/16, Latin-1, ASCII; internal
   DTD entities and attribute defaults; security limits) and a basic serializer.
-- `pegnix-functions`: function registry, conversion rules and 87 built-in
+- `nimloth-functions`: function registry, conversion rules and 87 built-in
   `fn:`/`math:` functions (117 arity signatures); HTML ASCII case-insensitive collation.
-- `pegnix-xpath`: XPath 3.1 lexer, parser, compiler with constant folding,
+- `nimloth-xpath`: XPath 3.1 lexer, parser, compiler with constant folding,
   evaluator; `--explain` rendering.
-- `pegnix` facade: `Document`, `XPath`, `XPath::builder()`, `Expression::context()`.
-- `pegnix` CLI: `pegnix xpath` with files, stdin, namespaces, variables, `--explain`.
+- `nimloth` facade: `Document`, `XPath`, `XPath::builder()`, `Expression::context()`.
+- `nimloth` CLI: `nimloth xpath` with files, stdin, namespaces, variables, `--explain`.
 - QT3 conformance runner and benchmark harness.
 - `xml:base` support in `fn:base-uri`; RFC 3986 reference resolution;
   `fn:resolve-uri`; absolute `file:` document URIs.
 - HTML ASCII case-insensitive collation; `math:` functions.
 - Lazy handling of range expressions in `count`, `empty`, `exists`,
   `subsequence`, `for` and general comparisons.
-- `XPathBuilder::stack_budget`, `EvaluationLimits::max_stack_bytes`, `pegnix::Axis`.
+- `XPathBuilder::stack_budget`, `EvaluationLimits::max_stack_bytes`, `nimloth::Axis`.
 - Mutation fuzzer (`tools/fuzz`).
 
 ### Changed

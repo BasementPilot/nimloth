@@ -1,0 +1,17 @@
+[package]
+name = "nimloth-functions"
+description = "XPath and XQuery Functions and Operators 3.1 for Nimloth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# The Unicode tables have their own license, see THIRD-PARTY.md.
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+nimloth-xdm.workspace = true
+nimloth-xml.workspace = true
+
+[lints]
+workspace = true

@@ -11,11 +11,11 @@ contain expressions, and never the reverse.
 
 ## Decision
 
-- **The expressions are in `pegnix-xpath`**: lexer, parser, tree, compiler and
+- **The expressions are in `nimloth-xpath`**: lexer, parser, tree, compiler and
   evaluator have them, and the parser accepts them only for XQuery. A crate of its own
   for them would need a second copy of the parser and evaluator, or hooks at every
   place. XPath is as strict as before; its part of the QT3 suite runs as well.
-- **Modules are in `pegnix-xquery`**: imports, variables, functions, schemas,
+- **Modules are in `nimloth-xquery`**: imports, variables, functions, schemas,
   serialization options, `fn:load-xquery-module` and the API. It uses the host
   interface that XSLT uses.
 - **Tokens on demand.** The text in constructors has other tokens than
@@ -30,7 +30,7 @@ contain expressions, and never the reverse.
   matter. Variables are computed when they are first used, and a cycle is
   `XQDY0054`. Errors in them cannot be caught, because `try` has no say in when they are
   computed.
-- **Constructors build trees** with `pegnix-xdm/src/node/construct.rs`, which XSLT uses
+- **Constructors build trees** with `nimloth-xdm/src/node/construct.rs`, which XSLT uses
   as well. The rules that differ (adjacent values, error codes, inherited
   namespaces) are parameters. A constructor directly in another one writes into the same tree,
   instead of being copied.
@@ -39,7 +39,7 @@ contain expressions, and never the reverse.
 
 ## Consequences
 
-- `pegnix-xpath` is larger than XPath needs.
+- `nimloth-xpath` is larger than XPath needs.
 - XSLT, XPath and XQuery can be mixed: `fn:transform` and `fn:load-xquery-module` are
   traits in the function library that a host may set for all of them.
 - FLWOR expressions hold their tuples in memory where a clause needs all of them

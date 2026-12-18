@@ -11,11 +11,11 @@ parentheses of a format modifier, to the implementation.
 
 ## Decision
 
-- `pegnix-unicode-gen --languages` reads the names of months, days, halves of
+- `nimloth-unicode-gen --languages` reads the names of months, days, halves of
   the day and eras and the number rules (RBNF, UTS #35 Part 3) of Danish, Dutch,
   English, French, German, Italian, Norwegian, Polish, Portuguese, Spanish and
   Swedish from a release of the CLDR (49). The
-  generated `crates/pegnix-functions/src/languages/table.rs` is committed, the
+  generated `crates/nimloth-functions/src/languages/table.rs` is committed, the
   release is not.
 - The rules are not translated to code, but interpreted by a small engine
   (`languages/mod.rs`). The generator refuses syntax that the engine does not

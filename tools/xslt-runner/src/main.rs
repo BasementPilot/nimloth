@@ -8,7 +8,7 @@
 //! (see `tests/conformance/README.md`). Every test receives exactly one of
 //! the statuses pass, fail, known, unsupported or not-applicable; nothing is
 //! counted as passed unless its assertions were evaluated and held. Tests
-//! for the optional streaming feature do not apply, as Pegnix does not claim it.
+//! for the optional streaming feature do not apply, as Nimloth does not claim it.
 //! With `--streaming` only they are run, and documents are processed while they
 //! are read. Results are also written in parts and compared with the whole.
 
@@ -29,8 +29,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pegnix::xslt::{Outcome, Stylesheet, StylesheetBuilder, Transformation};
-use pegnix::{DateTime, Decimal, Error, EvaluationLimits, Item, Node, NodeKind, Sequence, XmlVersion};
+use nimloth::xslt::{Outcome, Stylesheet, StylesheetBuilder, Transformation};
+use nimloth::{DateTime, Decimal, Error, EvaluationLimits, Item, Node, NodeKind, Sequence, XmlVersion};
 
 use assertions::{Verdict, Yield};
 use catalog::{attr, child, children, file_uri, is, qname, read};
@@ -301,7 +301,7 @@ impl Runner<'_> {
         if let Some(node) = child(test, "initial-template") {
             let name = attr(&node, "name").unwrap_or_else(|| "xsl:initial-template".to_owned());
             let name = if name == "xsl:initial-template" {
-                pegnix::QName::new(Some("http://www.w3.org/1999/XSL/Transform"), "initial-template")
+                nimloth::QName::new(Some("http://www.w3.org/1999/XSL/Transform"), "initial-template")
             } else {
                 qname(&node, &name)
             };
@@ -378,8 +378,8 @@ impl Runner<'_> {
             serialized: run.serialized,
             schema: (!environment.schemas.is_empty())
                 .then(|| {
-                    let builder = pegnix::Schema::builder().allow_file_access();
-                    environment.schemas.iter().fold(builder, pegnix::SchemaBuilder::schema).build().ok()
+                    let builder = nimloth::Schema::builder().allow_file_access();
+                    environment.schemas.iter().fold(builder, nimloth::SchemaBuilder::schema).build().ok()
                 })
                 .flatten(),
         };
@@ -473,7 +473,7 @@ fn without_ids(text: &str) -> String {
 
 /// Runs a transformation once more, and writes its results in parts. They must
 /// be the same.
-fn compare_written(transformation: Transformation<'_>, results: &pegnix::xslt::Results) -> Result<(), String> {
+fn compare_written(transformation: Transformation<'_>, results: &nimloth::xslt::Results) -> Result<(), String> {
     /// The bytes of a result.
     struct Written(Arc<Mutex<BTreeMap<Option<String>, Vec<u8>>>>, Option<String>);
 

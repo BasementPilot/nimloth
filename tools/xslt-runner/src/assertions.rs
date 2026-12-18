@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use pegnix::xslt::{Outcome, ResultTree};
-use pegnix::{AtomicValue, Error, Item, Method, Node, NodeKind, QName, Sequence, XPath};
+use nimloth::xslt::{Outcome, ResultTree};
+use nimloth::{AtomicValue, Error, Item, Method, Node, NodeKind, QName, Sequence, XPath};
 
 use crate::canonical::{Comparison, fragment, write};
 use crate::catalog::{attr, elements, is, local_name, namespaces, qname};
@@ -28,7 +28,7 @@ pub struct Yield<'a> {
     /// Whether the result is looked at as it is serialized.
     pub serialized: bool,
     /// The schema of the environment.
-    pub schema: Option<pegnix::Schema>,
+    pub schema: Option<nimloth::Schema>,
 }
 
 impl Yield<'_> {
@@ -40,7 +40,7 @@ impl Yield<'_> {
     }
 
     fn principal(&self) -> Option<&ResultTree> {
-        self.outcome.ok().and_then(|o| o.result().ok()).map(pegnix::xslt::Results::principal)
+        self.outcome.ok().and_then(|o| o.result().ok()).map(nimloth::xslt::Results::principal)
     }
 }
 
@@ -57,12 +57,12 @@ fn short(text: &str) -> String {
 }
 
 fn is_unsupported(error: &Error) -> bool {
-    error.code().local_name() == "PGNX0002"
+    error.code().local_name() == "NMLT0002"
 }
 
 /// Evaluates an assertion about a test.
 pub fn evaluate(assertion: &Node, results: &Yield<'_>) -> Verdict {
-    // What Pegnix does not support counts neither as pass nor as failure,
+    // What Nimloth does not support counts neither as pass nor as failure,
     // whatever the expected result is.
     if let Some(e) = results.error().filter(|e| is_unsupported(e)) {
         return Verdict::Unsupported(e.to_string());
@@ -124,7 +124,7 @@ fn evaluate_on(assertion: &Node, results: &Yield<'_>, tree: Option<&ResultTree>)
         "assert-result-document" => {
             let Some(Ok(all)) = results.outcome.ok().map(Outcome::result) else { return unexpected(results) };
             let uri = attr(assertion, "uri").unwrap_or_default();
-            let absolute = results.output_uri.and_then(|b| pegnix::uri::resolve(b, &uri)).unwrap_or(uri);
+            let absolute = results.output_uri.and_then(|b| nimloth::uri::resolve(b, &uri)).unwrap_or(uri);
             let Some(tree) = all.secondary().iter().find(|t| t.uri() == Some(absolute.as_str())) else {
                 let known: Vec<&str> = all.secondary().iter().filter_map(ResultTree::uri).collect();
                 return Verdict::Fail(format!("there is no result {absolute}, only {known:?}"));
@@ -300,7 +300,7 @@ fn serialization(assertion: &Node, text: &str, tree: &ResultTree, results: &Yiel
 }
 
 fn describe(result: &Sequence) -> String {
-    let parts: Vec<String> = result.iter().take(10).map(pegnix::serialize_adaptive).collect();
+    let parts: Vec<String> = result.iter().take(10).map(nimloth::serialize_adaptive).collect();
     short(&parts.join(", "))
 }
 
@@ -400,7 +400,7 @@ fn on_value(assertion: &Node, result: &Sequence, tree: Option<&ResultTree>, resu
                 if result.iter().all(|i| matches!(i, Item::Node(n) if n.kind() != NodeKind::Attribute)) {
                     result.iter().filter_map(Item::as_node).cloned().collect()
                 } else {
-                    let text = pegnix::serialize_sequence(result.as_slice(), &pegnix::OutputParams::default());
+                    let text = nimloth::serialize_sequence(result.as_slice(), &nimloth::OutputParams::default());
                     text.ok().and_then(|t| fragment(&t, version.as_deref())).unwrap_or_default()
                 };
             let comparison = Comparison { ignore_prefixes: is(assertion, "ignore-prefixes", "true") };

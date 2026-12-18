@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pegnix::{Document, Expression, XPath};
+use nimloth::{Document, Expression, XPath};
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -11,8 +11,8 @@ fn assert_send_sync<T: Send + Sync>() {}
 fn compiled_expressions_and_documents_are_thread_safe() {
     assert_send_sync::<Expression>();
     assert_send_sync::<Document>();
-    assert_send_sync::<pegnix::Sequence>();
-    assert_send_sync::<pegnix::Error>();
+    assert_send_sync::<nimloth::Sequence>();
+    assert_send_sync::<nimloth::Error>();
 }
 
 #[test]
@@ -66,9 +66,9 @@ fn errors_carry_locations_and_categories() {
     let e = XPath::compile("1 +\n  )").unwrap_err();
     assert!(e.is("XPST0003"));
     assert_eq!(e.location().unwrap().line, 2);
-    assert_eq!(e.category(), pegnix::ErrorCategory::Static);
+    assert_eq!(e.category(), nimloth::ErrorCategory::Static);
     let e = XPath::compile("1 div 0").unwrap().evaluate_without_context().unwrap_err();
-    assert_eq!(e.category(), pegnix::ErrorCategory::Dynamic);
+    assert_eq!(e.category(), nimloth::ErrorCategory::Dynamic);
     assert!(e.location().is_some());
 }
 

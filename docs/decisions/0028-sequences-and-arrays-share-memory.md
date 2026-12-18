@@ -15,7 +15,7 @@ steps copied or looked at all items, so that the work grew with the square of th
   `fn:subsequence` and `$s[position() > n]` yield such parts. A part that is smaller than half of
   the memory it would keep alive is a copy instead; the copies of a whole recursion
   together are then at most as long as the sequence.
-- `XdmArray` (`crates/pegnix-xdm/src/array.rs`) is one block up to 128 members, and a list of shared
+- `XdmArray` (`crates/nimloth-xdm/src/array.rs`) is one block up to 128 members, and a list of shared
   blocks above that. `append`, `put`, `tail` and `subarray` copy a block and the list of
   blocks, not the members.
 - Values that already have the required type are passed on as they are. For `item()*` only the number
