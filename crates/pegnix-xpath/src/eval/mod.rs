@@ -133,6 +133,7 @@ pub struct Documents {
     by_uri: std::cell::RefCell<HashMap<String, pegnix_xdm::Node>>,
     indexes: index::Indexes,
     steps: index::Steps,
+    kept: index::KeptValues,
     counted: index::Counted,
     reading: reading::Reading,
 }

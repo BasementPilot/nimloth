@@ -73,7 +73,7 @@ After each meaningful increment:
    stylesheets use `cargo run --release -p xslt-runner`, also with `-- --streaming`)
    and the fuzzer after parser/evaluator changes:
    `cargo run --release -p pegnix-fuzz -- 400000 <seed>` (must report no problems);
-   after schema changes also `-- schema 60000 <seed>`, after XInclude changes `-- xinclude 200000 <seed>`, after XSLT changes `-- xslt 100000 <seed>` and `-- streaming 200000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after new functions or
+   after schema changes also `-- schema 60000 <seed>`, after XInclude changes `-- xinclude 200000 <seed>`, after XSLT changes `-- xslt 100000 <seed>` and `-- streaming 200000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after changes of indexes `-- joins 200000 <seed>`, after new functions or
    operators add them to `tools/fuzz/src/steps.rs` and run `-- steps`
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
    After changes of `crates/pegnix-wasm`, the stack or anything that uses threads, files or

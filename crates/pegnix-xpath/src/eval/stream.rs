@@ -168,7 +168,7 @@ impl<'a> Evaluator<'a> {
         let Some(nodes) = nodes else { return Ok(None) };
         for node in nodes {
             self.spend(1)?;
-            if stop(self, Item::Node(node))? {
+            if stop(self, node)? {
                 return Ok(Some(true));
             }
         }
@@ -197,7 +197,7 @@ impl<'a> Evaluator<'a> {
             Filtered::Found(nodes) => {
                 for node in nodes {
                     self.spend(1)?;
-                    if stop(self, Item::Node(node))? {
+                    if stop(self, node)? {
                         return Ok(Some(true));
                     }
                 }

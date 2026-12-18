@@ -201,6 +201,8 @@ impl Evaluator<'_> {
 
     #[inline(never)]
     pub(super) fn general_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        // What is read is compared while it is read.
+        let (a, b) = if self.may_read() { (a.unkept(), b.unkept()) } else { (a, b) };
         if let Some(result) = self.compare_with_range(op, a, b, focus)? {
             return Ok(Sequence::from(result));
         }
@@ -304,6 +306,7 @@ impl Evaluator<'_> {
 
     #[inline(never)]
     pub(super) fn value_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
+        let (a, b) = if self.may_read() { (a.unkept(), b.unkept()) } else { (a, b) };
         let l = self.eval_operand(a, focus)?;
         let r = self.eval_operand(b, focus)?;
         compare::value(op, &l, &r, self.env.implicit_timezone, self.stat.collation.as_ref(), self.comparison_limits())
@@ -444,7 +447,7 @@ impl Evaluator<'_> {
         focus: Option<&Focus>,
     ) -> Value {
         if let Some(lookup) = lookup {
-            return self.some_looked_up(slot, input, lookup, body, focus);
+            return self.quantified_looked_up(every, slot, (input, lookup), body, focus);
         }
         // Over a path of axis steps the bound nodes are visited without
         // building the sequence; their order does not change the result of
@@ -463,19 +466,26 @@ impl Evaluator<'_> {
         Ok(Sequence::from(stopped != every))
     }
 
-    /// `some $x in input satisfies body` with a lookup for a condition in the body.
+    /// The same with a lookup for a condition that decisive items satisfy.
     #[inline(never)]
-    fn some_looked_up(&mut self, slot: usize, input: &Ir, lookup: &Lookup, body: &Ir, focus: Option<&Focus>) -> Value {
+    fn quantified_looked_up(
+        &mut self,
+        every: bool,
+        slot: usize,
+        (input, lookup): (&Ir, &Lookup),
+        body: &Ir,
+        focus: Option<&Focus>,
+    ) -> Value {
         let (found, known) = self.find_input(Some(lookup), input, focus)?;
         if let Some(found) = found {
-            let satisfied = self.visit_found(found, &mut |ev, item, _| {
+            let stopped = self.visit_found(found, &mut |ev, item, _| {
                 ev.set_local(slot, Sequence::one(item));
-                ev.ebv(body, focus)
+                Ok(ev.ebv(body, focus)? != every)
             })?;
-            return Ok(Sequence::from(satisfied));
+            return Ok(Sequence::from(stopped != every));
         }
         let before = self.env.budget.spent();
-        let result = self.quantified(false, slot, (input, None), body, focus)?;
+        let result = self.quantified(every, slot, (input, None), body, focus)?;
         self.note_work(known, self.env.budget.spent() - before);
         Ok(result)
     }

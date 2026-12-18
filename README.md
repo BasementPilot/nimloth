@@ -161,6 +161,7 @@ cargo run --release -p xml-runner        # needs the W3C XML suite, likewise
 cargo run --release -p xslt-runner       # needs the W3C XSLT suite, likewise
 cargo run --release -p pegnix-bench
 cargo run --release -p pegnix-fuzz -- 400000 1   # mutation fuzzing, must report no problems
+cargo run --release -p pegnix-fuzz -- joins 50000 1   # joins with and without indexes
 cargo run --release -p pegnix-fuzz -- steps      # time per step of expensive operations
 node crates/pegnix-wasm/build.mjs        # WebAssembly, see crates/pegnix-wasm/README.md
 node --expose-gc crates/pegnix-wasm/test/run.mjs

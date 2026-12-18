@@ -269,7 +269,7 @@ impl<'a> Evaluator<'a> {
             current = lhs;
         }
         if let Some(nodes) = found.take_if(|_| tail.is_empty()) {
-            for node in nodes {
+            for node in nodes.nodes() {
                 if stop(self, &node)? {
                     return Ok(Some(true));
                 }
@@ -293,7 +293,7 @@ impl<'a> Evaluator<'a> {
             if nodes.most() > 1 && mode != Visit::Any {
                 return Ok(None);
             }
-            nodes.collect()
+            nodes.nodes().collect()
         } else if head_is_step {
             match focus.and_then(|f| f.item.as_node()) {
                 Some(node) => vec![node.clone()],
@@ -398,7 +398,7 @@ impl<'a> Evaluator<'a> {
         let is_keyed = keyed.is_some();
         // Those of the index satisfy the first predicate.
         let predicates = predicates.get(usize::from(is_keyed)..).unwrap_or_default();
-        let mut keyed = keyed.into_iter().flatten();
+        let mut keyed = keyed.into_iter().flat_map(index::Found::nodes);
         let mut others = if is_keyed { None } else { Some(node.axis_within(*axis, self.env.budget)?) };
         let mut previous: Option<Node> = None;
         let mut scanned = 0;
@@ -504,7 +504,7 @@ impl<'a> Evaluator<'a> {
         if let Some(key) = key {
             if let Some(nodes) = self.keyed_nodes(key, node, axis, test, predicates)? {
                 self.spend(nodes.most())?;
-                let mut items = nodes.map(Item::Node).collect();
+                let mut items = nodes.collect();
                 for predicate in predicates.iter().skip(1) {
                     items = self.apply_predicate(items, predicate)?;
                 }
@@ -582,7 +582,7 @@ impl<'a> Evaluator<'a> {
     ) -> Result<Sequence> {
         if let Some(nodes) = self.nodes_of_path(&origin, lhs, rhs, focus)? {
             self.spend(nodes.most())?;
-            return Ok(Sequence::from_vec(nodes.map(Item::Node).collect()));
+            return Ok(Sequence::from_vec(nodes.collect()));
         }
         let before = self.env.budget.spent();
         let result = self.every_step(lhs, rhs, focus, followed)?;

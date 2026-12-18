@@ -145,8 +145,20 @@ fn some(slot: usize, mut input: Box<Ir>, mut body: Box<Ir>) -> IrKind {
             }
         }
     }
-    let lookup = keys::prepare(slot, &mut input, &body, &[]).and_then(keys::Prepared::into_lookup);
+    let lookup = keys::prepare(slot, &mut input, &body, &keys::Later::default()).and_then(keys::Prepared::into_lookup);
     IrKind::Quantified { every: false, slot, input, body, lookup }
+}
+
+/// `every $x in $values satisfies not(C)` only needs the values that satisfy `C`.
+fn all(slot: usize, mut input: Box<Ir>, body: Box<Ir>) -> IrKind {
+    let lookup = match &body.kind {
+        IrKind::Call { function, args } if keys::is_not(function.name()) => args
+            .first()
+            .and_then(|condition| keys::prepare(slot, &mut input, condition, &keys::Later::default()))
+            .and_then(keys::Prepared::into_lookup),
+        _ => None,
+    };
+    IrKind::Quantified { every: true, slot, input, body, lookup }
 }
 
 impl Compiler<'_> {
@@ -340,11 +352,7 @@ impl Compiler<'_> {
                 let every = *every;
                 self.bind(var, |c, slot| {
                     let body = boxed(c.compile(body)?);
-                    Ok(if every {
-                        IrKind::Quantified { every, slot, input, body, lookup: None }
-                    } else {
-                        some(slot, input, body)
-                    })
+                    Ok(if every { all(slot, input, body) } else { some(slot, input, body) })
                 })
             }
             _ => Err(Error::new("XPST0003", "internal error: unexpected expression kind")),

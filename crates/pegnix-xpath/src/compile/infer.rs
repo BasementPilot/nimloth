@@ -238,7 +238,7 @@ impl Inference<'_> {
                 }
                 StaticType::of_sequence_type(&signature.return_type)
             }
-            IrKind::Filter { base, predicate, key } => self.filter(base, predicate, key, focus)?,
+            IrKind::Filter { .. } => self.filter_expression(ir, focus)?,
             IrKind::Hint(condition) => return self.hint(condition, focus),
             IrKind::Step { axis, test, predicates, key } => {
                 if focus.is_some_and(never_node) {
@@ -278,6 +278,7 @@ impl Inference<'_> {
                 self.visit(a, focus)?;
                 self.visit(b, focus)?;
                 check_comparison(op, a, b, &span_ir)?;
+                super::keys::keep_operands(a, b);
                 StaticType::boolean()
             }
             IrKind::CompatibleCompare(_, a, b) => {
@@ -302,6 +303,7 @@ impl Inference<'_> {
                 self.visit(a, focus)?;
                 self.visit(b, focus)?;
                 check_comparison(op, a, b, &span_ir)?;
+                super::keys::keep_operands(a, b);
                 let ty = StaticType::boolean();
                 if a.ty.min_one && b.ty.min_one { ty } else { ty.or_empty() }
             }
@@ -462,6 +464,18 @@ impl Inference<'_> {
     }
 
     // These are functions of their own to keep the frame of `infer` small.
+    /// `base[predicate]`, which becomes a step with the predicate where that has an index.
+    #[inline(never)]
+    fn filter_expression(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<StaticType> {
+        let IrKind::Filter { base, predicate, key } = &mut ir.kind else { return Ok(StaticType::any()) };
+        let ty = self.filter(base, predicate, key, focus)?;
+        if super::keys::move_into_step(base, predicate) {
+            let step = std::mem::replace(&mut **base, Ir::new(IrKind::ContextItem, ir.span));
+            ir.kind = step.kind;
+        }
+        Ok(ty)
+    }
+
     #[inline(never)]
     fn filter(
         &mut self,

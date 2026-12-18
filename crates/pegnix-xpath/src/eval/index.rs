@@ -156,10 +156,10 @@ impl Indexes {
     }
 }
 
-/// The nodes that a step reaches from one node, by their keys.
+/// The nodes that a step reaches from one node, or the items of a sequence, by their keys.
 #[derive(Debug)]
 pub(super) struct Keyed {
-    nodes: Vec<Node>,
+    items: Vec<Item>,
     /// Nothing if the keys are not for an index.
     keys: Option<(Keys, Option<Keys>)>,
     /// For conditions with two bounds.
@@ -168,7 +168,7 @@ pub(super) struct Keyed {
 
 impl Keyed {
     fn unsuitable() -> Keyed {
-        Keyed { nodes: Vec::new(), keys: None, trees: RefCell::default() }
+        Keyed { items: Vec::new(), keys: None, trees: RefCell::default() }
     }
 }
 
@@ -191,12 +191,23 @@ impl<'i> Operands<'i> {
             _ => predicate,
         };
         Some(match (&predicate.kind, &key.second) {
-            (IrKind::And(a, b), Some(second)) => {
+            (IrKind::And(a, b) | IrKind::Or(a, b), Some(second)) => {
                 Operands { first: sides(a, &key.first)?, second: Some(sides(b, second)?) }
             }
             _ => Operands { first: sides(predicate, &key.first)?, second: None },
         })
     }
+}
+
+/// The values of expressions that give the same for every item of a loop.
+#[derive(Debug, Default)]
+pub(crate) struct KeptValues(RefCell<Vec<KeptValue>>);
+
+#[derive(Debug)]
+struct KeptValue {
+    id: u64,
+    origin: Origin,
+    value: Option<Sequence>,
 }
 
 /// What the nodes of an index are selected from.
@@ -209,23 +220,31 @@ pub(super) enum Origin {
     Path(Box<Origin>),
 }
 
-/// The nodes that were looked up, in their order.
+/// The items that were looked up, in their order.
 pub(super) struct Found {
     keyed: Rc<Keyed>,
     places: Places,
 }
 
 impl Iterator for Found {
-    type Item = Node;
+    type Item = Item;
 
-    fn next(&mut self) -> Option<Node> {
+    fn next(&mut self) -> Option<Item> {
         let place = self.places.next()?;
-        self.keyed.nodes.get(place as usize).cloned()
+        self.keyed.items.get(place as usize).cloned()
     }
 }
 
 impl Found {
-    /// The number of nodes left, or a larger one.
+    /// The same where only nodes can be found.
+    pub fn nodes(self) -> impl Iterator<Item = Node> {
+        self.filter_map(|item| match item {
+            Item::Node(node) => Some(node),
+            _ => None,
+        })
+    }
+
+    /// The number of items left, or a larger one.
     pub fn most(&self) -> usize {
         self.places.most()
     }
@@ -327,8 +346,9 @@ impl Evaluator<'_> {
         let Some(predicate) = predicates.first() else { return Ok(None) };
         let origin = Origin::Node(node.clone());
         self.find_by(key, &origin, predicate, |ev, operands| {
-            let candidates = node.axis_within(axis, ev.env.budget)?.map(Some);
-            ev.keyed(candidates, |candidate| matches(test, axis, candidate), key, operands)
+            let candidates = node.axis_within(axis, ev.env.budget)?.map(Item::Node);
+            let fits = |candidate: &Item| candidate.as_node().is_some_and(|node| matches(test, axis, node));
+            ev.keyed(candidates, fits, key, operands)
         })
     }
 
@@ -422,13 +442,13 @@ impl Evaluator<'_> {
             }
             nodes.sort_unstable();
             nodes.dedup();
-            ev.keyed(nodes.into_iter().map(Some), |_| true, key, operands)
+            ev.keyed(nodes.into_iter().map(Item::Node), |_| true, key, operands)
         })?;
         let Some(mut found) = found else { return Ok(None) };
         if !others.is_empty() {
             let mut kept = Vec::new();
             for place in found.places.by_ref() {
-                let Some(node) = found.keyed.nodes.get(place as usize).cloned() else { continue };
+                let Some(Item::Node(node)) = found.keyed.items.get(place as usize).cloned() else { continue };
                 if self.selected(&node, others)? {
                     kept.push(place);
                 }
@@ -436,6 +456,44 @@ impl Evaluator<'_> {
             found.places = Places::sorted(kept);
         }
         Ok(Some(found))
+    }
+
+    /// The value of an expression that depends on nothing but the place where its path starts.
+    /// It is kept from the second time on, if it was work.
+    #[inline(never)]
+    pub(super) fn kept(&mut self, id: u64, start: &Ir, expr: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
+        if self.may_read() {
+            return self.eval(expr, focus);
+        }
+        let Some(origin) = self.start_of(start, focus)? else { return self.eval(expr, focus) };
+        let place = |entries: &[KeptValue]| entries.iter().position(|kept| kept.id == id && kept.origin == origin);
+        let known = {
+            let entries = self.env.documents.kept.0.borrow();
+            place(&entries).and_then(|place| entries.get(place)).map(|kept| kept.value.clone())
+        };
+        if let Some(Some(value)) = known {
+            self.spend(1)?;
+            return Ok(value);
+        }
+        let before = self.env.budget.spent();
+        let value = self.eval(expr, focus)?;
+        // The variable of a loop is another start each time.
+        let least = if matches!(start.kind, IrKind::LocalVar { .. }) { MIN_LENGTH as u64 } else { 2 };
+        if self.env.budget.spent() - before < least {
+            return Ok(value);
+        }
+        let mut entries = self.env.documents.kept.0.borrow_mut();
+        match place(&entries).and_then(|place| entries.get_mut(place)) {
+            Some(kept) => kept.value = Some(value.clone()),
+            None => {
+                if entries.len() == STEPS {
+                    let oldest = entries.iter().position(|kept| kept.value.is_none()).unwrap_or(0);
+                    entries.remove(oldest);
+                }
+                entries.push(KeptValue { id, origin, value: None });
+            }
+        }
+        Ok(value)
     }
 
     /// Remembers work with a key, if it was more than that for a few nodes.
@@ -463,7 +521,7 @@ impl Evaluator<'_> {
         let Some(origin) = self.start_of(input, focus)? else { return Ok((None, None)) };
         let found = self.find(key, &origin, &operands, focus, |ev| {
             let items = ev.eval(input, focus)?;
-            ev.keyed(items.iter().map(|item| item.as_node().cloned()), |_| true, key, &operands)
+            ev.keyed(items.iter().cloned(), |_| true, key, &operands)
         })?;
         Ok((found, Some((*key, origin))))
     }
@@ -476,8 +534,8 @@ impl Evaluator<'_> {
         visit: &mut dyn FnMut(&mut Self, Item, i64) -> Result<bool>,
     ) -> Result<bool> {
         for place in found.places {
-            let Some(node) = found.keyed.nodes.get(place as usize) else { continue };
-            if visit(self, Item::Node(node.clone()), i64::from(place) + 1)? {
+            let Some(item) = found.keyed.items.get(place as usize) else { continue };
+            if visit(self, item.clone(), i64::from(place) + 1)? {
                 return Ok(true);
             }
         }
@@ -502,7 +560,7 @@ impl Evaluator<'_> {
         let items = self.eval(base, focus)?;
         if let Some(identity) = items.identity().filter(|_| items.len() >= MIN_LENGTH) {
             let origin = Origin::Items(identity);
-            let candidates = || items.iter().map(|item| item.as_node().cloned());
+            let candidates = || items.iter().cloned();
             if let Some(found) =
                 self.find_by(key, &origin, predicate, |ev, operands| ev.keyed(candidates(), |_| true, key, operands))?
             {
@@ -519,12 +577,12 @@ impl Evaluator<'_> {
             Filtered::All(items) => items,
             Filtered::Found(found) => {
                 self.spend(found.most())?;
-                found.map(Item::Node).collect()
+                found.collect()
             }
         })
     }
 
-    /// The nodes from `origin` that satisfy the predicate with the key. The index is the
+    /// The items from `origin` that satisfy the predicate with the key. The index is the
     /// result of `build`.
     fn find_by(
         &mut self,
@@ -537,7 +595,7 @@ impl Evaluator<'_> {
         self.find(key, origin, &operands, None, |ev| build(ev, &operands))
     }
 
-    /// The places of the nodes from `origin` whose keys satisfy the comparisons. The values
+    /// The places of the items from `origin` whose keys satisfy the comparisons. The values
     /// have the focus.
     fn find(
         &mut self,
@@ -571,6 +629,15 @@ impl Evaluator<'_> {
         let Some(values) = self.values(&key.first, operands.first.1, focus)? else { return Ok(None) };
         self.spend(values.len())?;
         let places = match (key.second, second, operands.second) {
+            (Some(bound), Some(second), Some((_, other))) if bound.op == ComparisonOp::Eq => {
+                let Some(others) = self.values(&bound, other, focus)? else { return Ok(None) };
+                self.spend(others.len())?;
+                let Some(mut places) = self.equal(first, &key.first, &values)? else { return Ok(None) };
+                let Some(mut more) = self.equal(second, &bound, &others)? else { return Ok(None) };
+                places.append(&mut more);
+                self.spend(places.len())?;
+                Places::sorted(places)
+            }
             (Some(bound), Some(second), Some((_, other))) => {
                 let Some(others) = self.values(&bound, other, focus)? else { return Ok(None) };
                 let budget = self.env.budget;
@@ -586,7 +653,7 @@ impl Evaluator<'_> {
                 Places::sorted(places)
             }
             _ => match first.within(key.first.op, &values, key.first.single, self.env.budget)? {
-                Some(parts) => Places::of_parts(parts, keyed.nodes.len(), self.env.budget)?,
+                Some(parts) => Places::of_parts(parts, keyed.items.len(), self.env.budget)?,
                 None => return Ok(None),
             },
         };
@@ -629,7 +696,7 @@ impl Evaluator<'_> {
                     Some(tree) => tree,
                     None => {
                         let above = matches!(op, ComparisonOp::Gt | ComparisonOp::Ge);
-                        let tree = Rc::new(Tree::new(first, second, keyed.nodes.len(), above, budget)?);
+                        let tree = Rc::new(Tree::new(first, second, keyed.items.len(), above, budget)?);
                         keyed.trees.borrow_mut().push(Rc::clone(&tree));
                         tree
                     }
@@ -640,24 +707,23 @@ impl Evaluator<'_> {
         Ok(Places::sorted(places))
     }
 
-    /// The index of the candidates that fit. There is none if one of them is not a node.
+    /// The index of the candidates that fit.
     fn keyed(
         &mut self,
-        candidates: impl Iterator<Item = Option<Node>>,
-        fits: impl Fn(&Node) -> bool,
+        candidates: impl Iterator<Item = Item>,
+        fits: impl Fn(&Item) -> bool,
         key: &StepKey,
         operands: &Operands<'_>,
     ) -> Result<Keyed> {
-        let mut nodes = Vec::new();
+        let mut items = Vec::new();
         let (mut first, mut second) = (Collected::default(), Collected::default());
         for candidate in candidates {
             self.spend(1)?;
-            let Some(candidate) = candidate else { return Ok(Keyed::unsuitable()) };
             if !fits(&candidate) {
                 continue;
             }
-            let Ok(place) = u32::try_from(nodes.len()) else { return Ok(Keyed::unsuitable()) };
-            let focus = Focus { item: Item::Node(candidate.clone()), position: 1, size: 1 };
+            let Ok(place) = u32::try_from(items.len()) else { return Ok(Keyed::unsuitable()) };
+            let focus = Focus { item: candidate.clone(), position: 1, size: 1 };
             if !self.collect(&mut first, &key.first, operands.first.0, &focus, place)? {
                 return Ok(Keyed::unsuitable());
             }
@@ -666,16 +732,16 @@ impl Evaluator<'_> {
                     return Ok(Keyed::unsuitable());
                 }
             }
-            nodes.push(candidate);
-            self.check_length(nodes.len())?;
+            items.push(candidate);
+            self.check_length(items.len())?;
         }
         let (zone, budget) = (self.env.implicit_timezone, self.env.budget);
         let second = match key.second {
-            Some(_) => Some(second.finish(false, zone, budget)?),
+            Some(bound) => Some(second.finish(bound.op == ComparisonOp::Eq, zone, budget)?),
             None => None,
         };
         let first = first.finish(key.first.op == ComparisonOp::Eq, zone, budget)?;
-        Ok(Keyed { nodes, keys: Some((first, second)), trees: RefCell::default() })
+        Ok(Keyed { items, keys: Some((first, second)), trees: RefCell::default() })
     }
 
     /// Adds the keys of a node. Returns whether they are suitable.

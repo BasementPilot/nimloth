@@ -72,13 +72,14 @@ pub(crate) struct Bound {
     pub single: bool,
 }
 
-/// A step whose first predicate compares a key, or two with `and`.
+/// A step whose first predicate compares a key, or two with `and` or `or`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StepKey {
     /// Tells the step from all others.
     pub id: u64,
     pub first: Bound,
-    /// Both operators are for an order then.
+    /// Both operators are for an order, and both conditions have to hold; or both are `=`,
+    /// and one of the conditions has to hold.
     pub second: Option<Bound>,
     /// The path in front of the step always leads from the same start to the same nodes, so
     /// that one index can have those of all of them.
@@ -292,6 +293,17 @@ impl Ir {
             For { input, body, .. } | Quantified { input, body, .. } => vec![input, body],
             Let { value, body, .. } => vec![value, body],
             InstanceOf { expr, .. } | TreatAs { expr, .. } | Cast { expr, .. } | Castable { expr, .. } => vec![expr],
+        }
+    }
+
+    /// What is evaluated if the value of the expression is not kept.
+    pub fn unkept(&self) -> &Ir {
+        match &self.kind {
+            IrKind::Query(query) => match &**query {
+                super::query::QueryIr::Kept { expr, .. } => expr,
+                _ => self,
+            },
+            _ => self,
         }
     }
 

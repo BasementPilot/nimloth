@@ -27,6 +27,13 @@ pub(crate) enum QueryIr {
         clauses: Vec<ClauseIr>,
         body: Ir,
     },
+    /// The same value each time that it is evaluated with the same start of its path. That
+    /// expression is repeated here, so it is no child.
+    Kept {
+        id: u64,
+        start: Ir,
+        expr: Ir,
+    },
     Checked {
         expr: Ir,
         ty: SequenceType,
@@ -201,7 +208,7 @@ impl QueryIr {
         match self {
             QueryIr::Raise(_) => Vec::new(),
             QueryIr::Flwor { clauses, body } => clauses.iter().flat_map(ClauseIr::children).chain([body]).collect(),
-            QueryIr::Checked { expr, .. } | QueryIr::Validate { expr, .. } => vec![expr],
+            QueryIr::Checked { expr, .. } | QueryIr::Validate { expr, .. } | QueryIr::Kept { expr, .. } => vec![expr],
             QueryIr::Switch { operand, cases, default } => std::iter::once(operand)
                 .chain(cases.iter().flat_map(|(operands, body)| operands.iter().chain([body])))
                 .chain([default])
@@ -231,6 +238,7 @@ impl QueryIr {
                 let names: Vec<&str> = clauses.iter().map(ClauseIr::label).collect();
                 format!("flwor ({})", names.join(", "))
             }
+            QueryIr::Kept { .. } => "kept".into(),
             QueryIr::Checked { ty, each, .. } => format!("{}type {ty}", if *each { "item " } else { "" }),
             QueryIr::Switch { cases, .. } => format!("switch ({} cases)", cases.len()),
             QueryIr::Typeswitch { cases, .. } => format!("typeswitch ({} cases)", cases.len()),
@@ -563,6 +571,11 @@ impl Inference<'_> {
                 }
                 self.visit(body, focus)?;
                 StaticType::many(body.ty.item.clone())
+            }
+            QueryIr::Kept { start, expr, .. } => {
+                self.visit(start, focus)?;
+                self.visit(expr, focus)?;
+                expr.ty.clone()
             }
             QueryIr::Checked { expr, ty, each } => {
                 self.visit(expr, focus)?;

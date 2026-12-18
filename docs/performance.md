@@ -120,6 +120,20 @@ The same with keys of a union type that are integers, decimals and doubles, with
 | `$r/@from <= $o/@day and $r/@to > $o/@day` | 13.8 s | 0.2 s | 1.7 s |
 | `(for $r in /shop/rate where $r/@from > $d return $r)[1]` | 8.1 s | 0.2 s | 1.4 s |
 
+Other forms, with 6,000 items on both sides:
+
+| Query | Before | After |
+|---|---|---|
+| `let $id := $k/@id where $id = $o/@c` | 33.3 s | 0.14 s |
+| `where $k/@id = $o/@c or $k/z = $o/@d` | over 40 s | 0.17 s |
+| `where concat($k/@id, '\|', $k/z) = concat($o/@c, '\|', $o/@c)` | over 40 s | 0.21 s |
+| `where $k/@id/string() = $o/@c/string()` | 38.9 s | 0.14 s |
+| `every $k in /r/k satisfies not($k/@id = $o/@c)` | 27.4 s | 0.11 s |
+| `for $v in distinct-values(/r/k/@id) where $v = $o/@c` | 30.4 s | 0.11 s |
+| `/r/k[@id = $o/@c][1]` | 36.6 s | 0.12 s |
+| `/r/o[@c = /r/k/@id]` | 16.6 s | 0.09 s |
+| `/r/o[@c = max(/r/k/xs:integer(@id))]` | 15.3 s | 0.14 s |
+
 What needs all pairs still takes its time, such as sorting all rates below a bound for every order.
 
 Other work did not change measurably (parsing, transformations, grouping, validation).

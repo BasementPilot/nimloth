@@ -12,6 +12,17 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   (`/shop/region/customer[@id = $x]`). These took time in proportion to the product of both sides.
 - The same for keys that are typed or cast (`xs:date($r/@day) = $d`), and for `<`, `<=`, `>` and `>=`, also with two bounds
   (`$r/@from <= $d and $r/@to > $d`). Keys may be of several types, such as those of a union.
+- The same for keys in variables (`let $id := $c/@id where $id = $o/@customer`), keys computed with functions and operators
+  (`concat($c/@a, '|', $c/@b)`, `$c/@id/string()`), two conditions with `or`, `every … satisfies not(…)`,
+  `(path)[@id = $x]`, `item[@id = $x][1]`, inputs with `|` and `,`, and sequences of atomic values.
+- Operands that are the same for every item, as in `/r/a[@n = /r/b/@n]` and `/r/a[@n = max(/r/a/@n)]`, are evaluated once and not
+  for every item.
+- `pegnix-fuzz -- joins` compares random joins with and without indexes.
+
+### Fixed (joins)
+
+- An index no longer evaluates values that call functions of the program where an earlier `where` or another operand of
+  `and` would prevent that, which could end in endless recursion.
 
 ### Added (streaming)
 

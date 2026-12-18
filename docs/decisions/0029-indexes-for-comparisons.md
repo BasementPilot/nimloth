@@ -38,6 +38,7 @@ The result has to be that of the plain evaluation, with the errors:
   must have a value of the type that they are compared with. Everything else, and everything that could be an error, is left to the comparison of all pairs.
 - Functions in `E` must be known not to see the focus. The list is short on purpose, as hosts
   add functions such as `fn:key` that do.
+- `pegnix-fuzz -- joins` runs random joins twice, once with the condition behind an `if`, where it has no index.
 - `tests/large.rs` of `pegnix-xquery` runs the same queries with a collation that has no
   indexes, and compares the results. The tests there and in `pegnix-xslt` also limit the steps, so
   that a pattern that becomes quadratic again fails.
@@ -54,8 +55,28 @@ An index for a step with a key is for the whole path if the part in front of it 
 index and not one for each `group`. `Origin` in `eval/index.rs` says where the nodes of an index start; `..` at the
 start of a path counts as the parent, so that siblings share an index.
 
-Keys may be typed by a schema or computed from the node with casts, simple functions and constants, as in
-`xs:date(@from)`, `number(price)` or `xs:integer(@n) + 1`.
+Keys may be typed by a schema, or computed from the item with casts, operators, constants and standard functions that
+cannot see the focus, as in `xs:date(@from)`, `@id/string()` or `concat(@a, '|', @b)`. Only what is below the item counts,
+so that it has the same keys every time. Items may be atomic values too.
+
+An index computes keys for all items and values before the other conditions, also where these would keep the plain
+evaluation from getting there. So keys never call functions of the program, which could take long or run the same join
+again without end, and neither do values where another condition comes first (a `where` before, or another operand of
+`and`), nor values of `let` after such a `where`. Functions of hosts that see the focus (`is_focus_dependent`) count as
+functions that do.
+
+More forms of a condition that lead to an index:
+
+- Variables of `let` between the loop and the condition are replaced by their values, in the copy for the index only.
+- `A = B or C = D`: the index has both keys and finds the items of both. Only for two conditions with `=`.
+- `every $x in E satisfies not(C)`: only an item that satisfies `C` can decide.
+- An input `(E, F)`, `E | F`, `E except F` or `E intersect F` has the hint in its parts.
+- `(a/b)[@id = $x]` becomes `a/b[@id = $x]`, as no position is asked for. Positions may follow: `b[@id = $x][1]`.
+
+An operand of a comparison that is a fixed path from `/` or a variable, such as `/r/k/@id` in `/r/o[@c = /r/k/@id]`,
+or `max`, `min`, `sum`, `avg`, `count`, `distinct-values` or `data` of one, is evaluated twice for a start and then kept
+(`QueryIr::Kept`). The set for the long sequence then answers the comparisons. 16 such values are kept at most, and none while
+documents are read.
 
 For `<`, `<=`, `>` and `>=`, and for keys that are no strings, the index is sorted (`eval/order.rs`). It is searched with the
 function that the operators themselves use (`pegnix_xdm::atomic::compare`), so that there is no second definition of
@@ -73,7 +94,8 @@ If many nodes are within a bound, they are found one after the other, as often o
 - Building an index takes steps of the budget for every value, like one pass without it.
 - An index needs memory like the values it is for, until the evaluation ends or 8 others
   were needed.
-- No index for `!=`, for keys of types without an order
+- No index for keys computed by functions of the program, for `!=`, `is`, `or` of more than two conditions or with `<`, arithmetic that has both sides of the join
+  (`$a/@n - $b/@n = 0`), for keys of types without an order
   (`xs:QName`, `xs:gYear`), for numbers with hundreds of digits, with other collations than that of codepoints, for paths with variables in the predicates before the last step (then each step has
   its own), and for inputs that a function constructs.
 - Still proportional to the sequence for every call: `fn:index-of`, `fn:path` (it counts

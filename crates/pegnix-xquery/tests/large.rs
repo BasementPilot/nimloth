@@ -747,3 +747,135 @@ fn work_grows_with_the_input() {
     let pairs = "count(for $a in 1 to $n, $b in 1 to $n where $a + $b = 0 return 1)";
     assert!(steps(pairs, 4_000, 2_000_000).unwrap_err().is("XPDY0130"));
 }
+
+/// Forms of joins and of conditions that are the same for every item.
+const FORMS: &[&str] = &[
+    "for $o in $d/r/o, $k in $d/r/k let $id := $k/@id where $id = $o/@c return string($k/@f)",
+    "for $o in $d/r/o for $k in $d/r/k let $id := xs:integer($k/@id), $c := xs:integer($o/@c) where $id = $c return $id",
+    "for $o in $d/r/o let $x := number($o/@d) for $k in $d/r/k let $f := number($k/@f), $t := $f + 1
+       where $f <= $x and $x < $t return $f",
+    "for $o in $d/r/o, $k in $d/r/k where $k/@id = $o/@c or $k/z = $o/@d return string($k/@id)",
+    "for $o in $d/r/o where some $k in $d/r/k satisfies ($k/@id = $o/@c or $k/z = 'q') return string($o/@c)",
+    "for $o in $d/r/o return every $k in $d/r/k satisfies not($k/@id = $o/@c)",
+    "for $o in $d/r/o, $k in $d/r/k where concat($k/@id, '|', $k/z) = concat($o/@c, '|', $o/@c) return string($k/@id)",
+    "for $o in $d/r/o, $k in $d/r/k where 'x' || $k/z[1] = 'x' || $o/@c return string($k/@id)",
+    "for $o in $d/r/o, $k in $d/r/k where $k/@id/string() = $o/@c/string() return string($k/@id)",
+    "for $o in $d/r/o return $d/r/k[z/number() = $o/@c/number()]/string(@id)",
+    "for $o in $d/r/o return $d/r/k/@id[. = $o/@c]/string()",
+    "for $o in $d/r/o return $d/r/k[@id = $o/@c][1]/string(@id)",
+    "for $o in $d/r/o return ($d/r/k)[@id = $o/@c]/string(@id)",
+    "for $o in $d/r/o return ($d/r/k/z)[. = $o/@c]/string()",
+    "for $o in $d/r/o, $k in ($d/r/k | $d/r/none) where $k/@id = $o/@c return string($k/@id)",
+    "for $o in $d/r/o, $k in ($d/r/k, $d/r/none) where $k/@id = $o/@c return string($k/@id)",
+    "let $ids := distinct-values($d/r/k/@id) for $o in $d/r/o, $i in $ids where $i = $o/@c return $i",
+    "let $ids := $d/r/k/@id/xs:integer(.) for $o in $d/r/o return $ids[. = xs:integer($o/@c)]",
+    "$d/r/o[@c = $d/r/k/@id]/string(@c)",
+    "$d/r/o[@c = max($d/r/k/xs:integer(@id))]/string(@c)",
+    "$d/r/k[@f > avg($d/r/k/@f) * 1.2]/string(@id)",
+    "$d/r/k[@id eq min($d/r/o/@c) || '']/string(@id)",
+];
+
+fn form(body: &str, items: u32) -> String {
+    format!(
+        "declare function local:key($k) {{ string($k/@id) }};
+         declare variable $yes := exists((1, 2));
+         declare variable $d := document {{ <r>{{
+           for $i in 1 to {items} return (<o c='{{$i * 7919 mod {items}}}' d='{{$i}}'/>,
+             <k id='{{$i}}' f='{{$i}}'><z>{{$i}}</z><n>x{{$i}}</n></k>)
+         }}</r> }};
+         {body}"
+    )
+}
+
+#[test]
+fn forms_of_joins() {
+    for body in FORMS {
+        let found = run(&form(body, 60)).unwrap_or_else(|e| panic!("{body}: {e}"));
+        let plain = run(&format!("{PLAIN} {}", form(body, 60))).unwrap();
+        assert_eq!(found, plain, "{body}");
+        // The work is proportional to the input, not to its square.
+        let query = Query::parse(&form(&format!("count(({body}))"), 4000)).unwrap();
+        let limits = EvaluationLimits { max_steps: 2_500_000, ..Default::default() };
+        Execution::new(&query).limits(limits).run().unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+}
+
+#[test]
+fn positions_behind_keys() {
+    for body in [
+        "for $o in $d/r/o return $d/r/*[@id = $o/@c][1]/string(@id)",
+        "for $o in $d/r/o return $d/r/*[@id = $o/@c][2]/string(@id)",
+        "for $o in $d/r/o return $d/r/*[1][@id = $o/@c]/string(@id)",
+        "for $o in $d/r/o return $d//*[. = $o/@c][1]/name()",
+        "for $o in $d/r/o return $d//*[. = $o/@c][last()]/name()",
+        "for $o in $d/r/o return $d//(z | n)[. = $o/@c][last()]/name()",
+        "for $o in $d/r/o return ($d/r/k)[@id = $o/@c and position() < 9]/string(@id)",
+        "for $o in $d/r/o return ($d//*)[. = $o/@c and last() > 3]/name()",
+        "for $o in $d/r/o return ($d/r/k)[@id = $o/@c][@f > 5]/string(@id)",
+        "for $o at $p in $d/r/o, $k at $q in ($d/r/k, $d/r/o) where $k/@id = $o/@c return $p * $q",
+        "for $o in $d/r/o, $k in $d/r/k except $d/r/k[3] where $k/@id = $o/@c return string($k/@id)",
+        "for $o in $d/r/o, $k in $d/r/* intersect $d/r/k where $k/@id = $o/@c return string($k/@id)",
+    ] {
+        let found = run(&form(body, 60)).unwrap_or_else(|e| panic!("{body}: {e}"));
+        assert_eq!(found, run(&format!("{PLAIN} {}", form(body, 60))).unwrap(), "{body}");
+    }
+}
+
+/// What is kept belongs to one document, and to one value of a variable.
+#[test]
+fn kept_values() {
+    let documents =
+        "let $ds := for $n in 1 to 5 return document { <r>{ for $i in 1 to 30 return <a n='{$i * $n}'/> }</r> }";
+    for (body, expected) in [
+        (
+            "for $d in $ds, $t in 1 to 3 return string($d/r/a[@n = max($d/r/a/xs:integer(@n))]/@n)",
+            [30, 60, 90, 120, 150],
+        ),
+        ("for $d in $ds, $t in 1 to 3 return string($d/r/a[@n = max(/r/a/xs:integer(@n))]/@n)", [30, 60, 90, 120, 150]),
+        ("for $d in $ds, $t in 1 to 3 return count($d/r/a[@n > avg($d/r/a/@n)])", [15; 5]),
+    ] {
+        let expected: Vec<String> = expected.iter().flat_map(|n| vec![n.to_string(); 3]).collect();
+        assert_eq!(run(&format!("{documents} {body}")).unwrap(), expected.join(" "), "{body}");
+    }
+}
+
+/// Keys and values are computed where the plain evaluation would not get to them. Functions of
+/// the program there could call the same expression again without end, or take long.
+#[test]
+fn guards_of_indexes() {
+    let items = "declare variable $s := for $i in 1 to 20 return <a n='{$i}'/>;";
+    for (body, expected) in [
+        (
+            "declare function local:g($a) as xs:integer { let $n := xs:integer($a/@n) return
+               if ($n <= 1) then 0 else count($s[xs:integer(@n) < 5 and xs:integer(@n) < $n and local:g(.) = $n mod 2]) };
+             for $a in $s return local:g($a)",
+            "0 1 1 1 3 1 3 1 3 1 3 1 3 1 3 1 3 1 3 1",
+        ),
+        (
+            "declare function local:f($n) { count(for $x in $s where $n > 0 let $c := local:f($n - 1)
+               where $x/@n = $c return $x) };
+             for $i in (0, 0, 0, 0, 1) return local:f($i)",
+            "0 0 0 0 0",
+        ),
+        (
+            "declare function local:f($n) { count(for $x in $s where $n > 0 where $x/@n/number() = local:f($n - 1)
+               return $x) };
+             for $i in (0, 0, 0, 0, 1) return local:f($i)",
+            "0 0 0 0 0",
+        ),
+        (
+            "declare function local:f($n) { count($s[$n > 0 and @n = local:f($n - 1)]) };
+             for $i in (0, 0, 0, 0, 1) return local:f($i)",
+            "0 0 0 0 0",
+        ),
+    ] {
+        assert_eq!(run(&format!("{items} {body}")).unwrap_or_else(|e| panic!("{body}: {e}")), expected, "{body}");
+    }
+    // A key that takes long is not computed for all items where the first ones decide.
+    let slow = "declare variable $s := for $i in 1 to 20000 return <a n='{$i}'/>;
+        declare function local:slow($a) { sum(for $i in 1 to 1000 return $i * 0) + xs:integer($a/@n) };
+        for $i in 1 to 5 return (some $x in $s satisfies local:slow($x) = $i)";
+    let query = Query::parse(slow).unwrap();
+    let limits = EvaluationLimits { max_steps: 1_000_000, ..Default::default() };
+    Execution::new(&query).limits(limits).run().unwrap();
+}
