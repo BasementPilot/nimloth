@@ -79,8 +79,14 @@ A document that is not valid, or not well-formed, is an error of the instruction
 **Results**. `Transformation::write_results` gives a place to write to. Trees pass on what is complete
 (`TreeSink`), and `PartWriter` serializes it with the same code as a whole document, for every method.
 
+After the first part there are no nodes any more: each start tag, text and end goes to the serializer by itself
+(`TreeSink::markup`), which costs less than a tree that is thrown away. The serializer has one code for both, which works with these
+events; for a tree it makes them from the nodes. Small results are still trees until they end. `Transformation::text_results`
+does the same for results that stay in memory as text.
+
 *Indentation* depends on all children of an element: white space must not get next to text (Serialization
-§5.1.4). `output/layout.rs` looks at what follows a start tag, up to 256 KiB of text and nodes. If there is no
+§5.1.4). `output/layout.rs` looks at what follows a start tag, up to 256 KiB of text and nodes. Until it is known, what is
+already serialized waits, with marks at the places for white space. If there is no
 text until then, the children are indented, and no longer once text comes after all. Documents in memory follow the same
 rule, so that the result does not depend on how it is written.
 

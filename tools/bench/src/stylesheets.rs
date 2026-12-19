@@ -104,7 +104,7 @@ pub fn run(only: Option<&str>, budget: Duration) -> Result<(), Error> {
             continue;
         }
         let sheet = Stylesheet::parse(&text(version, body))?;
-        let run = Transformation::new(&sheet).source(source.root());
+        let run = Transformation::new(&sheet).source(source.root()).text_results(true);
         run.run().into_result()?;
         super::bench(name, budget, || {
             black_box(run.run().into_result().and_then(|results| results.principal().serialize()).ok());

@@ -423,7 +423,8 @@ impl Write for File {
 /// The result, how many documents were streamed, and how many messages there were.
 type Outcome = Result<(Vec<u8>, usize, usize), nimloth::Error>;
 
-/// With `usize::MAX` as the size, the result is not written but serialized as a whole.
+/// With `usize::MAX` as the size, the result is not written but serialized as a whole, and with odd
+/// ones it is kept as text.
 fn transform(
     stylesheet: &Stylesheet,
     validated: bool,
@@ -440,16 +441,18 @@ fn transform(
         false => transformation.source_uri(URI),
     };
     let mut transformation = transformation.resources(Arc::new(resources)).limits(limits);
+    let as_text = size % 2 == 1 || size == usize::MAX;
+    if !as_text {
+        transformation =
+            transformation.write_results(move |uri| Ok(Box::new(File(Arc::clone(&shared), uri.map(str::to_owned)))));
+    }
     if size != usize::MAX {
-        transformation = transformation
-            .write_results(move |uri| Ok(Box::new(File(Arc::clone(&shared), uri.map(str::to_owned)))))
-            .result_part_size(size)
-            .remembered_part_size(remembered);
+        transformation = transformation.text_results(as_text).result_part_size(size).remembered_part_size(remembered);
     }
     let outcome = transformation.run();
     let (streamed, messages) = (outcome.streamed_documents(), outcome.messages().len());
     let results = outcome.into_result()?;
-    if size == usize::MAX {
+    if as_text {
         return Ok((results.principal().to_bytes()?, streamed, messages));
     }
     let bytes = files.lock().ok().and_then(|files| files.get(&None).cloned());

@@ -272,6 +272,8 @@ XPath and XQuery on their own need the whole document in memory.
 
 - Build with `--release`; debug builds are many times slower.
 - Compile once (see above).
+- If you only serialize the results of a stylesheet, say so with `Transformation::text_results(true)`. They are then written as text
+  while they are made, without a tree.
 - `nimloth xpath --explain` and `Expression::explain` show what an expression was compiled to.
 - Joins such as `$orders[@customer = $c/@id]` use indexes by themselves. [ADR 0029](decisions/0029-indexes-for-comparisons.md) says for which forms.
 

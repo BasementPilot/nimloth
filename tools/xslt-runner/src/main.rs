@@ -469,8 +469,8 @@ fn without_ids(text: &str) -> String {
     out
 }
 
-/// Runs a transformation once more, and writes its results in parts. They must
-/// be the same.
+/// Runs a transformation again, writes its results in parts and keeps them as
+/// text. They must be the same.
 fn compare_written(transformation: Transformation<'_>, results: &nimloth::xslt::Results) -> Result<(), String> {
     /// The bytes of a result.
     struct Written(Arc<Mutex<BTreeMap<Option<String>, Vec<u8>>>>, Option<String>);
@@ -495,6 +495,19 @@ fn compare_written(transformation: Transformation<'_>, results: &nimloth::xslt::
             Ok(bytes) => expected.insert(result.uri().map(str::to_owned), bytes),
             Err(_) => return Ok(()),
         };
+    }
+    let texts = transformation.clone().text_results(true).result_part_size(1).run().into_result();
+    let texts = texts.map_err(|e| format!("an error when the results are text: {e}"))?;
+    let principal = (!texts.principal_is_absent()).then_some(texts.principal());
+    let mut found = BTreeMap::new();
+    for result in principal.into_iter().chain(texts.secondary()) {
+        found.insert(result.uri().map(str::to_owned), result.to_bytes().map_err(|e| e.to_string())?);
+    }
+    let comparable = |all: &BTreeMap<_, Vec<u8>>| -> Vec<(Option<String>, String)> {
+        all.iter().map(|(uri, bytes)| (Option::clone(uri), without_ids(&String::from_utf8_lossy(bytes)))).collect()
+    };
+    if comparable(&found) != comparable(&expected) {
+        return Err(format!("not the same as text: {:?} instead of {:?}", comparable(&found), comparable(&expected)));
     }
     let written = Arc::new(Mutex::new(BTreeMap::new()));
     let shared = Arc::clone(&written);

@@ -601,14 +601,20 @@ impl DocumentBuilder {
         None
     }
 
+    /// A builder for the same document without any nodes.
+    pub(crate) fn emptied(&self) -> Self {
+        let mut empty = Self::new();
+        empty.base_uri.clone_from(&self.base_uri);
+        empty.document_uri.clone_from(&self.document_uri);
+        empty
+    }
+
     /// Takes the tree out, with the open elements ended, and goes on with one
     /// that has nothing but these, without content. Their handles are returned.
     /// The last value says whether the innermost one had content.
     pub(crate) fn detach(&mut self) -> Result<(Document, Vec<NodeHandle>, bool)> {
         self.flush_text()?;
-        let mut rest = Self::new();
-        rest.base_uri.clone_from(&self.base_uri);
-        rest.document_uri.clone_from(&self.document_uri);
+        let mut rest = self.emptied();
         let mut handles = Vec::new();
         let mut has_content = self.nodes.len() > 1;
         for id in self.stack.iter().skip(1).map(|id| *id as usize) {

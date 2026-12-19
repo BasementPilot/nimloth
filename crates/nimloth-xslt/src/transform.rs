@@ -19,7 +19,7 @@ use crate::compile::{Available, Shared};
 use crate::function::TransformFunction;
 use crate::ir::{Mode, Program, Usage, Visibility};
 use crate::loader::document_element;
-use crate::output::{Destination, OutputChange, ResultOpener, ResultTree};
+use crate::output::{Destination, OutputChange, ResultOpener, ResultTree, Target};
 use crate::run::tree::Out;
 use crate::run::{Cx, Dynamic, MessageRecord, Passed, Runtime, Setup};
 use crate::space::counterpart;
@@ -447,6 +447,7 @@ pub struct Transformation<'s> {
     /// The URI of the source, if it is still to be read.
     source_uri: Option<String>,
     destination: Option<Arc<ResultOpener>>,
+    text_results: bool,
     part_size: usize,
     remembered: usize,
     parameters: HashMap<QName, Sequence>,
@@ -483,6 +484,7 @@ impl<'s> Transformation<'s> {
             global_item: None,
             source_uri: None,
             destination: None,
+            text_results: false,
             part_size: 1024,
             remembered: REMEMBERED,
             parameters: HashMap::new(),
@@ -705,6 +707,33 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// Whether results are only wanted as text: [`ResultTree::serialize`] and
+    /// [`ResultTree::to_bytes`] give it, and there are no trees. `false` by default. Then results are
+    /// serialized while they are constructed, which is faster and needs less memory. Errors of
+    /// serialization are errors of the transformation.
+    ///
+    /// Without effect together with [`write_results`](Self::write_results).
+    ///
+    /// ```
+    /// use nimloth_xslt::{Stylesheet, Transformation};
+    ///
+    /// let sheet = Stylesheet::parse(
+    ///     "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>
+    ///        <xsl:output method='html' indent='no'/>
+    ///        <xsl:template name='xsl:initial-template'><p>a<br/>b</p></xsl:template>
+    ///      </xsl:stylesheet>",
+    /// )?;
+    /// let results = Transformation::new(&sheet).text_results(true).run().into_result()?;
+    /// assert_eq!(results.principal().serialize()?, "<p>a<br>b</p>");
+    /// assert!(results.principal().document().is_none());
+    /// # Ok::<(), nimloth_xdm::Error>(())
+    /// ```
+    #[must_use]
+    pub fn text_results(mut self, only_text: bool) -> Self {
+        self.text_results = only_text;
+        self
+    }
+
     /// How many nodes or items of a result are in memory, at least, before
     /// [`write_results`](Self::write_results) writes them; 1024 by default.
     #[must_use]
@@ -768,6 +797,14 @@ impl<'s> Transformation<'s> {
         outcome.unwrap_or_else(Outcome::failed)
     }
 
+    /// Where the results go.
+    fn target(&self) -> Option<Target> {
+        match &self.destination {
+            Some(open) => Some(Target::Open(Arc::clone(open))),
+            None => self.text_results.then(|| Target::Text(Rc::default())),
+        }
+    }
+
     fn run_here(&self, stack: usize) -> Outcome {
         let mut xpath = match ProgramContext::new(&self.context) {
             Ok(xpath) => xpath,
@@ -785,7 +822,7 @@ impl<'s> Transformation<'s> {
             build_trees: self.build_trees,
             html_version: self.html_version.clone(),
             output_change: self.output_change.clone(),
-            destination: self.destination.clone().map(|open| Destination { open, size: self.part_size }),
+            destination: self.target().map(|target| Destination { target, size: self.part_size }),
             remembered: self.remembered,
             transformer: Arc::clone(&self.stylesheet.transformer),
         });
@@ -884,7 +921,7 @@ impl<'s> Transformation<'s> {
         let (value, written) = format.finish(out, builds_tree, self.output_uri.as_deref(), rt.budget())?;
         let mut is_absent = empty;
         let uri = self.output_uri.clone();
-        let mut principal = ResultTree { uri, value, format, principal: true, complete: true, written };
+        let mut principal = ResultTree { uri, value, format, principal: true, complete: true, written, text: None };
         let mut others: Vec<ResultTree> = rt.results.borrow_mut().drain(..).collect();
         if let Some(index) = others.iter().position(|r| r.principal) {
             principal = others.remove(index);

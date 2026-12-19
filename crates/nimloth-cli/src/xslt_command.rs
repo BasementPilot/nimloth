@@ -352,7 +352,7 @@ fn transform(
         let output = output.clone();
         run = run.write_results(move |uri| open(uri, target.as_deref(), output.as_deref()));
     }
-    let outcome = run.run();
+    let outcome = run.text_results(true).run();
     tell(&outcome, stderr);
     let in_memory = streams && outcome.streamed_documents() == 0;
     let results = outcome.into_result()?;

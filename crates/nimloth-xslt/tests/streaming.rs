@@ -904,6 +904,18 @@ fn written(declarations: &str, source: &str) -> Files {
             assert!(files.bytes(name) == whole, "{size} {declarations}");
         }
         assert!(results.principal().is_written() && results.secondary().iter().all(|r| r.is_written()));
+        // The same as text in memory.
+        let run = Transformation::new(&sheet).source(document("in.xml", source).root()).output_uri(BASE);
+        let results = run.text_results(true).result_part_size(size).run().into_result().unwrap();
+        assert_eq!(results.secondary().len(), expected.secondary().len());
+        let pairs = expected.secondary().iter().zip(results.secondary());
+        for (tree, text) in [(expected.principal(), results.principal())].into_iter().chain(pairs) {
+            assert_eq!(text.serialize().unwrap(), tree.serialize().unwrap(), "text, {size} {declarations}");
+            assert!(text.to_bytes().unwrap() == tree.to_bytes().unwrap(), "text, {size} {declarations}");
+            assert_eq!(text.output_params().method, tree.output_params().method, "text, {size} {declarations}");
+            assert_eq!(text.uri(), tree.uri());
+            assert!(text.document().is_none() && text.value().is_empty() && !text.is_written());
+        }
         if size == 1 {
             continue;
         }
@@ -1139,6 +1151,95 @@ fn serialization_in_parts() {
         <xsl:try><xsl:result-document href='r.xml'><r/></xsl:result-document><xsl:catch/></xsl:try></xsl:template>";
     let files = written(attempt, "<a/>");
     assert_eq!((files.text("").as_str(), files.text("r.xml").as_str()), ("<a>c</a>", "<r/>"));
+    // Another result for the URI of one that failed.
+    let files = written(
+        "<xsl:template match='/'><p/><xsl:try><xsl:result-document href='r.xml'><a><b/><c/>text<xsl:sequence select='1 div 0'/></a></xsl:result-document>\
+         <xsl:catch><xsl:result-document href='r.xml'><d/></xsl:result-document></xsl:catch></xsl:try></xsl:template>",
+        "<a/>",
+    );
+    assert_eq!(files.text("r.xml"), "<d/>");
+}
+
+#[test]
+fn indentation_in_parts() {
+    // White space depends on what comes later: text ends it for the element that
+    // it is in, after elements were written there.
+    let many = "<i><j>1</j><k/></i>".repeat(700);
+    for content in [
+        "<a><b/><c><d>1</d><e/></c></a>",
+        "<a><b/><c/>text<d><e/></d></a>",
+        "<a><b><c/><d/></b><xsl:text> </xsl:text><e/></a>",
+        "<a><b/><xsl:text>&#10; </xsl:text></a>",
+        "<a xml:space='preserve'><b/><c xml:space='default'><d/><e/></c></a>",
+        "<a><xsl:comment>c</xsl:comment><b/><xsl:processing-instruction name='p'>q</xsl:processing-instruction></a>",
+        "<a><b><xsl:comment>c</xsl:comment></b><b><c/><xsl:comment>c</xsl:comment>t</b></a>",
+        "<a/><b><c/></b><xsl:comment>c</xsl:comment>",
+        "<a><p>x<q><r/><s/></q>y</p><p><q><r/></q></p></a>",
+        "<a>{''}<b/>{''}</a>",
+        "<a><b xml:id=' i  j '/><c xmlns='urn:c'><d xmlns=''/></c></a>",
+        "<a><b/><xsl:value-of select=\"'&lt;x>'\" disable-output-escaping='yes'/><c/></a>",
+        &format!("<a>{many}</a>"),
+        &format!("<a><b>{many}</b>text<c>{many}</c></a>"),
+        &format!("<a>{many}text<c>{many}</c></a>"),
+    ] {
+        for output in [
+            "indent='yes'",
+            "indent='yes' omit-xml-declaration='yes' suppress-indentation='b'",
+            "indent='yes' cdata-section-elements='j b a'",
+            "indent='yes' doctype-system='a.dtd'",
+            "method='xhtml' indent='yes'",
+            "method='html' indent='yes'",
+            "indent='no'",
+        ] {
+            let standalone = output.contains("doctype") && content.starts_with("<a/><b>");
+            if standalone {
+                continue;
+            }
+            written(
+                &format!("<xsl:output {output}/><xsl:template match='/' expand-text='yes'>{content}</xsl:template>"),
+                "<a/>",
+            );
+        }
+    }
+    let files = written(
+        "<xsl:output indent='yes' omit-xml-declaration='yes'/><xsl:template match='/'><a><b><c/></b><d>x<e/></d></a></xsl:template>",
+        "<a/>",
+    );
+    assert_eq!(files.text("").trim(), "<a>\n  <b>\n    <c/>\n  </b>\n  <d>x<e/></d>\n</a>");
+}
+
+#[test]
+fn pages_in_parts() {
+    // The element `meta` for the encoding replaces those of the stylesheet.
+    let rows = "<tr><td>1</td><td><br/><b>x</b> y</td></tr>".repeat(400);
+    for head in [
+        "<head/>",
+        "<head><title>t</title></head>",
+        "<head><meta http-equiv='Content-Type' content='text/html; charset=x'/><title>t</title></head>",
+        "<head><title>t</title><meta charset='x'/><meta name='n' content='c'/></head>",
+        "",
+    ] {
+        for body in [
+            "<body><p>a<br/>b &amp; c</p></body>",
+            &format!("<body><script>a &lt; b</script><table>{rows}</table></body>"),
+        ] {
+            for output in [
+                "method='html'",
+                "method='html' indent='no' version='5'",
+                "method='xhtml' indent='no'",
+                "method='xhtml' include-content-type='no'",
+                "method='html' encoding='ISO-8859-1' escape-uri-attributes='no'",
+            ] {
+                let space = if output.contains("xhtml") { " xmlns='http://www.w3.org/1999/xhtml'" } else { "" };
+                written(
+                    &format!(
+                        "<xsl:output {output}/><xsl:template match='/'><html{space}>{head}{body}</html></xsl:template>"
+                    ),
+                    "<a/>",
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1159,6 +1260,31 @@ fn errors_of_results() {
     let run =
         Transformation::new(&sheet).source(source.root()).write_results(Files::default().open()).result_part_size(1);
     assert!(run.run().into_result().unwrap_err().is("SERE0008"));
+    // With results as text, it is an error of the transformation, whatever the size.
+    for size in [1, 1024] {
+        let run = Transformation::new(&sheet).source(source.root()).text_results(true).result_part_size(size);
+        assert!(run.run().into_result().unwrap_err().is("SERE0008"));
+    }
+    // What is written is not kept as text.
+    let sheet = compile("<xsl:template match='/'><a/></xsl:template>").unwrap();
+    let files = Files::default();
+    let run = Transformation::new(&sheet).source(source.root()).text_results(true).write_results(files.open());
+    assert!(run.run().into_result().unwrap().principal().is_written());
+    assert_eq!(files.text(""), "<a/>");
+}
+
+#[test]
+fn steps_of_large_results() {
+    // Output that goes on after the tree was given up still counts.
+    let sheet = compile(
+        "<xsl:template match='/'><a><xsl:for-each select='1 to 100000000'><b/></xsl:for-each></a></xsl:template>",
+    )
+    .unwrap();
+    let source = document("in.xml", "<a/>");
+    let limits = EvaluationLimits::default().max_steps(300_000);
+    let run = Transformation::new(&sheet).source(source.root()).text_results(true).limits(limits);
+    let error = run.run().into_result().unwrap_err();
+    assert_eq!(error.category(), nimloth_xdm::ErrorCategory::Limit, "{error}");
 }
 
 #[test]

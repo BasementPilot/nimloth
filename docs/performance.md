@@ -38,9 +38,9 @@ those of libxslt through lxml 6.2.1 on the same machine:
 
 | Stylesheet | 0.2.0 | Now | libxslt |
 |---|---|---|---|
-| `identity`: template for `@*\|node()` | 115 | 61 | 50 |
-| `table`: sorted table in HTML | 228 | 121 | 95 |
-| `rules`: several rules, parameters, white space stripped | 179 | 100 | 90 |
+| `identity`: template for `@*\|node()` | 115 | 53 | 50 |
+| `table`: sorted table in HTML | 228 | 111 | 95 |
+| `rules`: several rules, parameters, white space stripped | 179 | 92 | 90 |
 | `keys`: groups with keys | 77 | 54 | 128 |
 | `recursion`: named template that calls itself | 71 | 40 | 24 |
 | `functions`: recursive `xsl:function` | 27 | 17 | |
@@ -56,7 +56,16 @@ Profiles showed no single slow place but many small allocations:
 - `@* | node()` is not sorted, because its operands are in order one after the other. `xsl:sort` moves indices.
 - Siblings with the same rule share their context, and the searches of one regular expression in one string their memory.
 
-The number of steps (ADR 0014) has not changed. XPath gains less from this: most expressions on documents are up to 30% faster,
+The benchmark asks for text (`Transformation::text_results`), as the program `nimloth` does. Then the serializer gets start tags, texts
+and ends directly, and only the first nodes of a result become a tree (ADR 0031). On top of the rest, that makes `identity`, `table` and
+`rules` 7 to 14% faster and changes nothing for the others, whose results are small or whose time goes elsewhere. The whole program,
+with parsing, takes 109 instead of 123 ms for `identity` and 167 instead of 182 ms for `table`, with 24 instead of 27 MB and 25
+instead of 30 MB.
+
+Xalan in Java 21 is still faster after warming up. With parsing, best times in ms: `identity` 23, `table` 52, `rules` 24, `keys` 25,
+`recursion` 18. Its first run in a process takes 278 ms for `identity` and 339 ms for `table`, not counting the start of Java.
+
+The number of steps (ADR 0014) has not changed for results that are trees. XPath gains less from this: most expressions on documents are up to 30% faster,
 `sum(for $i in 1 to 100000 ...)` is about 5% slower.
 
 ## Parsing, transformations and WebAssembly (2026-12-19)

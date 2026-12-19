@@ -12,7 +12,8 @@ Version 0.2.0 has streaming in JavaScript (ADR 0032), faster parsing and streami
 report of a user it also has functions that each evaluation answers itself, a clock that can be absent, blocked functions, an analysis of
 expressions, features for the languages, stable numbers of steps, and tests on `wasm32-unknown-unknown` (ADR 0034).
 
-For 0.3.0, stylesheets, queries, Schematron and JavaScript have functions of the host (ADR 0035), and stylesheets are 1.3 to 1.9 times as fast ([performance.md](performance.md)).
+For 0.3.0, stylesheets, queries, Schematron and JavaScript have functions of the host (ADR 0035), and stylesheets are 1.3 to 2.2 times as fast ([performance.md](performance.md)),
+with results that are written without a tree (`Transformation::text_results`).
 
 Possible later, none of it decided: stylesheets that run as fast as those of compiling processors, `Schema.validate` in
 JavaScript for documents in pieces, and phases that are chosen by their condition (`when`).

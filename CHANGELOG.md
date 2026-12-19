@@ -12,11 +12,13 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - JavaScript: the option `functions` makes functions callable from XPath, XSLT, XQuery and Schematron. `streamAsync` waits for
   promises. What a function throws is the `cause` of the error.
 - JavaScript: `compileSchematron` has the option `namespaces`, for the names of functions.
+- XSLT: `Transformation::text_results` keeps results only as text. They are serialized while they are made, without a tree. The
+  program `nimloth` uses it.
 
 ### Changed
 
-- Stylesheets are 1.3 to 1.9 times as fast, depending on what they do: copies, tables and rules most, groups least. The results and the
-  numbers of steps are the same ([performance.md](docs/performance.md)).
+- Stylesheets are 1.3 to 2.2 times as fast, depending on what they do: copies, tables and rules most, groups least. The results are
+  the same ([performance.md](docs/performance.md)).
 
 ## [0.2.0] - 2026-12-19
 

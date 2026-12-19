@@ -1,6 +1,7 @@
 //! Results of transformations and their serialization (§25, §26,
 //! `xsl:result-document`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::rc::Rc;
@@ -8,7 +9,7 @@ use std::sync::Arc;
 
 use nimloth_functions::{complete_output, output_normalization, read_output_parameters};
 use nimloth_xdm::chars::{is_public_id_char, is_xml_whitespace, trim_xml_whitespace};
-use nimloth_xdm::node::construct::{TreePart, TreeSink};
+use nimloth_xdm::node::construct::{Markup, TreePart, TreeSink};
 use nimloth_xdm::{AtomicValue, Error, Item, NimlothCode, Node, NodeKind, QName, Result, Sequence, WorkBudget, uri};
 use nimloth_xml::{ItemWriter, Method, OutputParams, PartWriter, serialize_sequence, serialize_to_bytes};
 use nimloth_xpath::PartSink;
@@ -35,6 +36,8 @@ pub struct ResultTree {
     pub(crate) complete: bool,
     /// Whether it was written to where the caller wants it, and is not here.
     pub(crate) written: bool,
+    /// The serialized result, if the caller wants nothing else.
+    pub(crate) text: Option<Arc<String>>,
 }
 
 /// Opens the place where the result with a URI is to be written (see
@@ -44,15 +47,24 @@ pub type ResultOpener = dyn Fn(Option<&str>) -> io::Result<Box<dyn Write>> + Sen
 /// Where results go while they are constructed.
 #[derive(Clone)]
 pub(crate) struct Destination {
-    pub open: Arc<ResultOpener>,
+    pub target: Target,
     /// How many nodes are written at once.
     pub size: usize,
 }
 
-impl Destination {
-    fn open(&self, uri: Option<&str>) -> Result<Box<dyn Write>> {
-        (self.open)(uri).map_err(|e| not_written(uri, &e))
-    }
+/// A serialized result and its method.
+type Text = (String, Method);
+
+#[derive(Clone)]
+pub(crate) enum Target {
+    /// What the function opens for their URIs.
+    Open(Arc<ResultOpener>),
+    /// The texts of those that were written in parts, with their methods.
+    Text(Rc<RefCell<HashMap<Option<String>, Text>>>),
+}
+
+fn open(opener: &ResultOpener, uri: Option<&str>) -> Result<Box<dyn Write>> {
+    opener(uri).map_err(|e| not_written(uri, &e))
 }
 
 fn not_written(uri: Option<&str>, error: &io::Error) -> Error {
@@ -66,13 +78,25 @@ struct Place {
     destination: Destination,
     uri: Option<String>,
     out: Option<Box<dyn Write>>,
+    /// What was written if only the text is wanted, and the method.
+    text: Option<Text>,
 }
 
 impl Place {
+    /// Writes what the writer has.
+    fn take(&mut self, writer: &mut PartWriter) -> Result<()> {
+        if let Target::Open(_) = self.destination.target {
+            return self.put(&writer.take_bytes()?);
+        }
+        let part = writer.take_text()?;
+        self.text.get_or_insert_with(|| (String::new(), writer.method())).0.push_str(&part);
+        Ok(())
+    }
+
     fn put(&mut self, bytes: &[u8]) -> Result<()> {
-        if self.out.is_none() {
+        if let (None, Target::Open(opener)) = (&self.out, &self.destination.target) {
             self.rt.check_unread(self.uri.as_deref())?;
-            self.out = Some(self.destination.open(self.uri.as_deref())?);
+            self.out = Some(open(&**opener, self.uri.as_deref())?);
         }
         match &mut self.out {
             Some(out) => out.write_all(bytes).map_err(|e| not_written(self.uri.as_deref(), &e)),
@@ -81,6 +105,10 @@ impl Place {
     }
 
     fn finish(&mut self) -> Result<()> {
+        if let (Some(text), Target::Text(texts)) = (self.text.take(), &self.destination.target) {
+            // Not before: after an error, another one can be constructed for the same URI.
+            texts.borrow_mut().insert(self.uri.clone(), text);
+        }
         match &mut self.out {
             Some(out) => out.flush().map_err(|e| not_written(self.uri.as_deref(), &e)),
             None => Ok(()),
@@ -298,13 +326,28 @@ impl TreeSink for Sink {
 
     fn write(&mut self, part: &TreePart) -> Result<()> {
         let Some(writer) = &mut self.writer else { return Ok(()) };
-        let bytes = writer.write(part, self.place.rt.budget())?;
-        self.place.put(&bytes)
+        writer.part(part, self.place.rt.budget())?;
+        self.place.take(writer)
+    }
+
+    fn takes_markup(&self) -> bool {
+        self.divides_text()
+    }
+
+    fn markup(&mut self, markup: &Markup<'_>) -> Result<()> {
+        let Some(writer) = &mut self.writer else { return Ok(()) };
+        self.place.rt.budget().spend(1)?;
+        writer.markup(markup)?;
+        if writer.waiting() < self.place.destination.size.saturating_mul(BYTES_PER_NODE) {
+            return Ok(());
+        }
+        self.place.take(writer)
     }
 
     fn finish(&mut self) -> Result<()> {
-        let Some(writer) = self.writer.take() else { return Ok(()) };
-        self.place.put(&writer.finish()?)?;
+        let Some(mut writer) = self.writer.take() else { return Ok(()) };
+        writer.end()?;
+        self.place.take(&mut writer)?;
         self.place.finish()
     }
 }
@@ -324,15 +367,33 @@ impl ResultTree {
 
     /// Writes the result if it is not yet.
     pub(crate) fn write_to(&mut self, destination: &Destination, rt: &Runtime) -> Result<()> {
-        if self.written {
-            return Ok(());
-        }
+        let opener = match &destination.target {
+            Target::Text(texts) => return self.become_text(texts.borrow_mut().remove(&self.uri)),
+            Target::Open(_) if self.written => return Ok(()),
+            Target::Open(opener) => opener,
+        };
         rt.check_unread(self.uri.as_deref())?;
         let bytes = self.to_bytes()?;
         let uri = self.uri.as_deref();
-        let mut out = destination.open(uri)?;
+        let mut out = open(&**opener, uri)?;
         out.write_all(&bytes).and_then(|()| out.flush()).map_err(|e| not_written(uri, &e))?;
         self.written = true;
+        self.value = Sequence::empty();
+        Ok(())
+    }
+
+    /// Keeps the result as text only; `written` is that, if it is there already.
+    fn become_text(&mut self, written: Option<Text>) -> Result<()> {
+        if self.text.is_some() {
+            return Ok(());
+        }
+        let (text, method) = match written {
+            Some(written) if self.written => written,
+            _ => (self.serialize()?, self.output_params().method),
+        };
+        self.text = Some(Arc::new(text));
+        self.format.method = Some(method);
+        self.written = false;
         self.value = Sequence::empty();
         Ok(())
     }
@@ -345,7 +406,8 @@ impl ResultTree {
     }
 
     /// The value: a document node, or what the stylesheet yielded if
-    /// `build-tree` is `no`.
+    /// `build-tree` is `no`. It is empty after
+    /// [`Transformation::text_results`](crate::Transformation::text_results).
     pub fn value(&self) -> &Sequence {
         &self.value
     }
@@ -369,6 +431,9 @@ impl ResultTree {
     ///
     /// Serialization errors such as `SENR0001`.
     pub fn serialize(&self) -> Result<String> {
+        if let Some(text) = &self.text {
+            return Ok(String::clone(text));
+        }
         self.check()?;
         serialize_sequence(self.value.as_slice(), &self.output_params())
     }
@@ -379,6 +444,9 @@ impl ResultTree {
     ///
     /// Serialization errors such as `SESU0007` for unknown encodings.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        if let Some(text) = &self.text {
+            return self.output_params().encode(text);
+        }
         self.check()?;
         serialize_to_bytes(self.value.as_slice(), &self.output_params())
     }
@@ -760,12 +828,21 @@ impl Runtime {
         format: &Format,
     ) {
         let Some(destination) = &self.destination else { return };
-        let place =
-            || Place { rt: Rc::clone(self), destination: destination.clone(), uri: uri.map(str::to_owned), out: None };
+        let place = || Place {
+            rt: Rc::clone(self),
+            destination: destination.clone(),
+            uri: uri.map(str::to_owned),
+            out: None,
+            text: None,
+        };
         let size = destination.size;
         let sink = || Box::new(Sink { place: place(), format: format.clone(), writer: None });
         if let Out::Tree(tree) = out {
             tree.write_to(sink(), size);
+            return;
+        }
+        if let Target::Text(_) = destination.target {
+            // Sequences need little memory.
             return;
         }
         // Errors are raised when the result is serialized as a whole.
@@ -820,6 +897,7 @@ impl Runtime {
             principal,
             complete: false,
             written: false,
+            text: None,
         };
         self.results.borrow_mut().push(tree);
         let output_uri = uri.as_deref().map(Rc::from);

@@ -106,6 +106,7 @@ enum Inherits {
     Outer(Rc<Bindings>),
 }
 
+#[derive(Debug)]
 struct NewAttribute {
     name: QName,
     value: Box<str>,
@@ -144,6 +145,41 @@ pub struct TreePart {
     pub open: usize,
 }
 
+/// The start tag of an element whose names have all their namespaces.
+#[derive(Clone, Copy, Debug)]
+pub struct StartTag<'a> {
+    /// The name.
+    pub name: &'a QName,
+    /// The namespaces that are not the same as around the element, as in
+    /// [`Node::namespace_declarations`].
+    pub declarations: &'a [(Option<&'a str>, &'a str)],
+    attributes: &'a [NewAttribute],
+}
+
+impl<'a> StartTag<'a> {
+    /// The names and values of the attributes.
+    pub fn attributes(&self) -> impl Iterator<Item = (&'a QName, &'a str)> + use<'a> {
+        self.attributes.iter().map(|a| (&a.name, &*a.value))
+    }
+}
+
+/// What is added to a document.
+#[derive(Clone, Copy, Debug)]
+pub enum Markup<'a> {
+    /// An element starts.
+    Start(StartTag<'a>),
+    /// The end of the innermost element.
+    End,
+    /// A text node or a part of one; never empty.
+    Text(&'a str),
+    /// The same for text that is not escaped (XSLT 3.0 §26.2).
+    Unescaped(&'a str),
+    /// A comment with its content.
+    Comment(&'a str),
+    /// A processing instruction with its name and content.
+    ProcessingInstruction(&'a str, &'a str),
+}
+
 /// Receives a document in parts, so that it is never in memory as a whole.
 pub trait TreeSink {
     /// Whether the document can be taken in parts. `first` is the first
@@ -160,6 +196,21 @@ pub trait TreeSink {
     ///
     /// The part cannot be written.
     fn write(&mut self, part: &TreePart) -> Result<()>;
+
+    /// Whether what follows the first part can come node by node, which needs no
+    /// memory for nodes.
+    fn takes_markup(&self) -> bool {
+        false
+    }
+
+    /// Takes what follows, if [`takes_markup`](Self::takes_markup) is true.
+    ///
+    /// # Errors
+    ///
+    /// It cannot be written.
+    fn markup(&mut self, _markup: &Markup<'_>) -> Result<()> {
+        Ok(())
+    }
 
     /// There are no more parts.
     ///
@@ -179,6 +230,8 @@ struct Flow {
     started: usize,
     /// Whether the sink agreed, and got something.
     begun: bool,
+    /// Whether it gets everything node by node now, so that the builder has nothing.
+    direct: bool,
 }
 
 /// How many bytes of text count as one node for the size of parts.
@@ -246,7 +299,7 @@ impl Tree {
     /// The root of the tree, which must not be used any more after that.
     pub fn complete(&mut self) -> Result<Node> {
         self.flush()?;
-        if self.flow.as_ref().is_some_and(|f| f.begun) {
+        if self.flow.as_ref().is_some_and(|f| f.begun && !f.direct) {
             self.pass_on()?;
         }
         if let Some(flow) = self.flow.as_mut().filter(|f| f.begun) {
@@ -259,7 +312,7 @@ impl Tree {
     /// accepts it and it has as many. [`Tree::is_written`] tells whether that
     /// happened; the node of [`Tree::finish`] has no content then.
     pub fn write_to(&mut self, sink: Box<dyn TreeSink>, size: usize) {
-        self.flow = Some(Flow { sink, size: size.max(1), kept: 0, started: 0, begun: false });
+        self.flow = Some(Flow { sink, size: size.max(1), kept: 0, started: 0, begun: false, direct: false });
     }
 
     /// Whether there is a sink that may take the content.
@@ -274,7 +327,7 @@ impl Tree {
 
     /// Passes on what is there, if that is enough for a part.
     fn divide(&mut self) -> Result<()> {
-        let Some(flow) = &mut self.flow else { return Ok(()) };
+        let Some(flow) = self.flow.as_mut().filter(|f| !f.direct) else { return Ok(()) };
         let text = self.builder.text_len();
         if self.builder.len() - flow.kept + text / TEXT_PER_NODE < flow.size
             || text > 0 && !(flow.begun && flow.sink.divides_text())
@@ -291,7 +344,21 @@ impl Tree {
                 None => return Ok(()),
             }
         }
-        self.pass_on()
+        self.pass_on()?;
+        // All open elements have content here, so the sink knows them.
+        if let Some(flow) = self.flow.as_mut().filter(|f| f.sink.takes_markup()) {
+            flow.direct = true;
+            self.builder = self.builder.emptied();
+        }
+        Ok(())
+    }
+
+    /// Where the document goes, if not into the builder.
+    fn direct(&mut self) -> Option<&mut dyn TreeSink> {
+        match &mut self.flow {
+            Some(flow) if flow.direct => Some(&mut *flow.sink),
+            _ => None,
+        }
     }
 
     #[inline(never)]
@@ -360,8 +427,11 @@ impl Tree {
     /// Text that is not empty.
     fn plain(&mut self, text: &str) -> Result<()> {
         self.flush()?;
-        self.builder.text(text);
         self.written = true;
+        if let Some(sink) = self.direct() {
+            return sink.markup(&Markup::Text(text));
+        }
+        self.builder.text(text);
         self.divide()
     }
 
@@ -379,8 +449,11 @@ impl Tree {
         self.atomic = false;
         if !text.is_empty() {
             self.flush()?;
-            self.builder.unescaped_text(text);
             self.written = true;
+            if let Some(sink) = self.direct() {
+                return sink.markup(&Markup::Unescaped(text));
+            }
+            self.builder.unescaped_text(text);
         }
         Ok(())
     }
@@ -390,7 +463,10 @@ impl Tree {
         self.atomic = false;
         self.flush()?;
         self.written = true;
-        self.builder.comment(text)
+        match self.direct() {
+            Some(sink) => sink.markup(&Markup::Comment(text)),
+            None => self.builder.comment(text),
+        }
     }
 
     /// Adds a processing instruction.
@@ -398,7 +474,10 @@ impl Tree {
         self.atomic = false;
         self.flush()?;
         self.written = true;
-        self.builder.processing_instruction(name, data)
+        match self.direct() {
+            Some(sink) => sink.markup(&Markup::ProcessingInstruction(name, data)),
+            None => self.builder.processing_instruction(name, data),
+        }
     }
 
     /// The error for an attribute or namespace that comes too late.
@@ -558,6 +637,9 @@ impl Tree {
         self.atomic = false;
         self.flush()?;
         self.open.pop();
+        if let Some(sink) = self.direct() {
+            return sink.markup(&Markup::End);
+        }
         self.builder.end_element()?;
         self.divide()
     }
@@ -706,6 +788,16 @@ impl Tree {
         mut attributes: Vec<NewAttribute>,
         (ty, nilled, id, idrefs): (Option<Arc<SchemaType>>, bool, Option<String>, bool),
     ) -> Result<NodeHandle> {
+        if let Some(sink) = self.direct() {
+            for attribute in attributes.iter_mut().filter(|a| a.name.is(Some(namespaces::XML), "id")) {
+                // As the builder does it (xml:id §4).
+                attribute.value = crate::chars::collapse_whitespace(&attribute.value).into();
+            }
+            sink.markup(&Markup::Start(StartTag { name: &name, declarations, attributes: &attributes }))?;
+            attributes.clear();
+            self.spare = attributes;
+            return Ok(self.builder.last_node());
+        }
         self.builder.start_element(name, declarations)?;
         let element = self.builder.last_node();
         if let Some(ty) = &ty {
@@ -773,8 +865,11 @@ impl Tree {
                 budget.spend_text(length)?;
                 if length > 0 {
                     self.flush()?;
-                    self.builder.copy_text(node);
                     self.written = true;
+                    match self.direct() {
+                        Some(sink) => return write_text(node, sink),
+                        None => self.builder.copy_text(node),
+                    }
                 }
                 Ok(())
             }
@@ -880,6 +975,24 @@ impl Tree {
             self.attribute(name, &value, ty, ids)?;
         }
         Ok(())
+    }
+}
+
+/// Writes a text node with what is unescaped in it.
+fn write_text(node: &Node, sink: &mut dyn TreeSink) -> Result<()> {
+    let text = node.string_value_cow();
+    let mut end = 0;
+    for part in node.unescaped_parts() {
+        let before = text.get(end..part.start).unwrap_or_default();
+        if !before.is_empty() {
+            sink.markup(&Markup::Text(before))?;
+        }
+        sink.markup(&Markup::Unescaped(text.get(part.clone()).unwrap_or_default()))?;
+        end = part.end;
+    }
+    match text.get(end..).unwrap_or_default() {
+        "" => Ok(()),
+        rest => sink.markup(&Markup::Text(rest)),
     }
 }
 
