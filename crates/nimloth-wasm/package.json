@@ -1,6 +1,6 @@
 {
   "name": "nimloth",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "XPath 3.1, XML Schema 1.1, Schematron, XSLT 3.0 and XQuery 3.1 as WebAssembly",
   "keywords": ["xml", "xpath", "xslt", "xquery", "xsd", "xml-schema", "wasm", "webassembly"],
   "homepage": "https://github.com/BasementPilot/nimloth/tree/main/crates/nimloth-wasm#readme",

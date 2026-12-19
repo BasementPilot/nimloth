@@ -26,5 +26,7 @@ hidden input, and a panic on `wasm32-unknown-unknown`.
 
 ## Consequences
 
+An `Evaluation` is bound to its thread, as the host need not be `Sync`; expressions are not.
+
 Stylesheets and queries cannot declare functions of this kind yet. A function item of a declared function asks the host of the evaluation that
 calls it, not of the one that made it.

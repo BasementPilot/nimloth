@@ -4,14 +4,14 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-Milestones 0 to 12 are done. Release 0.1.0 is prepared ([releasing.md](releasing.md)); publishing is done by the
+Milestones 0 to 14 are done. Release 0.2.0 is prepared ([releasing.md](releasing.md)); publishing is done by the
 maintainer. Groups A to L are done, except for
 sending the reports of J3.
 
 Version 0.2.0 has streaming in JavaScript (ADR 0032), faster parsing and streaming with a comparison of the speed
 ([performance.md](performance.md)), and Schematron (ADR 0033), which passes the rules of EN 16931. After the first
 report of a user it also has functions that each evaluation answers itself, a clock that can be absent, blocked functions, an analysis of
-expressions, features for the languages, stable numbers of steps, and tests on `wasm32-unknown-unknown` (ADR 0034). What is left is the release.
+expressions, features for the languages, stable numbers of steps, and tests on `wasm32-unknown-unknown` (ADR 0034). What is left is publishing it.
 
 Possible later, none of it decided: functions of hosts in stylesheets and queries, stylesheets that run as fast as those of compiling processors, `Schema.validate` in
 JavaScript for documents in pieces, and phases that are chosen by their condition (`when`).

@@ -4,6 +4,23 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+Functions, time and errors of the host program for XPath, ISO Schematron, streaming in JavaScript, and more speed. The packages for Rust
+and JavaScript have the same version again.
+
+### Breaking changes
+
+In the crate `nimloth`:
+
+- An `Evaluation` (what `Expression::context` returns) cannot be moved to or shared with another thread any more, because it can borrow data of
+  the caller. Send the `Expression` or a reference to it instead, and call `context` in the thread that evaluates.
+
+None for the program and the JavaScript API. In the inner crates, whose interfaces are not promised:
+
+- `nimloth-functions`: `FunctionContext::current_date_time` is now `clock().now()?`.
+- `nimloth-xpath`: `ProgramContext::now` is now `clock`.
+
 ### Added
 
 - The package for JavaScript is on npm: `npm install nimloth`. Its first version there is 0.1.1, with the code of
@@ -15,7 +32,6 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   and keys of XSLT, and writes reports in SVRL. On the command line it is `nimloth validate --schematron rules.sch`, in JavaScript
   `compileSchematron`. For all 1,203 tests and examples of the European rules for electronic invoices (EN 16931) it finds the same as
   the published stylesheets.
-
 - XPath: functions that every evaluation answers itself, with borrowed data (`XPathBuilder::declare_function`, `Evaluation::functions`,
   `FunctionHost`). Errors of other libraries go through an evaluation unchanged (`Error::with_source`, `Error::source_as`).
 - XPath: `XPathBuilder::block_function` takes functions away, `Expression::function_uses` lists the functions that an expression names with
@@ -24,18 +40,6 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - The features `xsd`, `xslt`, `xquery` and `schematron` of the crate `nimloth`. All are on by default; without them there are XML and XPath.
 - The number of steps that XPath expressions take is stable within a minor version, from 0.2 on (see the guide).
 
-### Breaking changes
-
-None for the crate `nimloth`, the program and the JavaScript API. In the inner crates, whose interfaces are not promised:
-
-- `nimloth-functions`: `FunctionContext::current_date_time` is now `clock().now()?`.
-- `nimloth-xpath`: `ProgramContext::now` is now `clock`.
-
-### Fixed
-
-- The system clock is only read if an expression needs the time. On `wasm32-unknown-unknown`, which has none, every evaluation without a fixed time
-  panicked; now only what needs the time is an error (`XPDY0002`).
-
 ### Changed
 
 - Parsing takes about 30 % less time, streamed transformations about 25 %. `fn:key` no longer takes time for each node that it
@@ -43,6 +47,11 @@ None for the crate `nimloth`, the program and the JavaScript API. In the inner c
 - JavaScript: the module is compiled for speed. It needs 40 to 50 % less time and is larger (7.8 MB, 3.0 MB with gzip).
 - JavaScript: `system-property('xsl:supports-streaming')` is `yes` with the option `checkStreamability`.
 - JavaScript: calls during a transformation of the same instance, from a function that it calls, are the error `NMLT0005`.
+
+### Fixed
+
+- The system clock is only read if an expression needs the time. On `wasm32-unknown-unknown`, which has none, every evaluation without a fixed time
+  panicked; now only what needs the time is an error (`XPDY0002`).
 
 ## [0.1.0] - 2026-12-18
 
@@ -63,5 +72,6 @@ The first release. It has no dependencies and no `unsafe` code, and needs Rust 1
 [CONFORMANCE.md](CONFORMANCE.md) lists the known limitations. How Nimloth got here is in the
 [development log](docs/development-log.md).
 
-[Unreleased]: https://github.com/BasementPilot/nimloth/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/BasementPilot/nimloth/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BasementPilot/nimloth/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/BasementPilot/nimloth/releases/tag/v0.1.0

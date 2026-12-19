@@ -8,7 +8,7 @@ How to use the crate `nimloth` in a program. The complete reference is the docum
 
 ```toml
 [dependencies]
-nimloth = "0.1"
+nimloth = "0.2"
 ```
 
 It needs Rust 1.85 or newer, and nothing else: there are no dependencies, no build scripts and no features to choose.
