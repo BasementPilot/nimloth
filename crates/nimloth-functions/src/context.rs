@@ -132,6 +132,11 @@ pub trait FunctionContext {
     fn function_host(&self) -> Option<&dyn crate::FunctionHost> {
         None
     }
+    /// The same for a program that an expression starts, if the host can be
+    /// passed on.
+    fn shared_function_host(&self) -> Option<&crate::SharedFunctionHost> {
+        None
+    }
     /// Calls a function item (including maps and arrays) with the given
     /// arguments, applying the function conversion rules.
     fn call_function(&mut self, function: &Item, args: Vec<Sequence>) -> Result<Sequence>;

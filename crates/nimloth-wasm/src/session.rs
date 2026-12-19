@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use nimloth::schematron;
 use nimloth::xquery::{self, Execution, ModuleFunction, Query};
@@ -14,9 +15,10 @@ use nimloth::{
 use nimloth_xdm::stack::on_this_stack;
 
 use crate::convert::{Exporter, item, sequence};
+use crate::functions::{Caller, Declaration, Declared, Scopes, declarations};
 use crate::host::Host;
 use crate::report::Report;
-use crate::request::{Options, date_time, list, name, number, source_text, utf8, whole, wrong, xml_version};
+use crate::request::{Options, date_time, name, number, source_text, utf8, whole, wrong, xml_version};
 use crate::wire::Value;
 
 /// The stack of a request. The memory of a WebAssembly module has enough for
@@ -28,15 +30,13 @@ const MAX_STACK: u64 = 14 << 20;
 
 /// What JavaScript knows by a number.
 enum Object {
-    /// Nodes and functions of a response.
-    Scope(Vec<Item>),
     Resources(Arc<Resources>),
     Schema(Schema),
-    Schematron(schematron::Schema),
-    Expression(Expression),
-    Stylesheet(Stylesheet),
+    Schematron(schematron::Schema, Declared),
+    Expression(Expression, Declared),
+    Stylesheet(Stylesheet, Declared),
     /// With the variables that it has without declaring them.
-    Query(Query, Vec<QName>),
+    Query(Query, Vec<QName>, Declared),
     /// A result of a stylesheet.
     Tree(ResultTree),
     /// A result of a query.
@@ -46,7 +46,10 @@ enum Object {
 /// Answers requests. What they create stays until a request frees it.
 pub struct Session {
     objects: HashMap<u32, Object>,
+    scopes: Scopes,
     last: u32,
+    /// The number of the request that is being answered, for functions.
+    current: Arc<AtomicU32>,
     stack: usize,
     host: Host,
 }
@@ -60,11 +63,18 @@ impl Default for Session {
 impl Session {
     /// A session without any documents or programs.
     pub fn new() -> Self {
-        Self { objects: HashMap::new(), last: 0, stack: DEFAULT_STACK, host: Host::none() }
+        Self {
+            objects: HashMap::new(),
+            scopes: Scopes::default(),
+            last: 0,
+            current: Arc::default(),
+            stack: DEFAULT_STACK,
+            host: Host::none(),
+        }
     }
 
-    /// The same, with a function that is asked for documents in pieces and gets
-    /// the pieces of results. It gets a message in the format of requests, and whether
+    /// The same, with a function that is asked for documents in pieces and the results
+    /// of functions, and gets the pieces of results. It gets a message in the format of requests, and whether
     /// the answer may take time.
     pub fn with_host(ask: impl Fn(&[u8], bool) -> std::io::Result<Vec<u8>> + Send + Sync + 'static) -> Self {
         Self { host: Host::new(ask), ..Self::new() }
@@ -72,12 +82,12 @@ impl Session {
 
     /// The number of things that have not been freed.
     pub fn len(&self) -> usize {
-        self.objects.len()
+        self.objects.len() + self.scopes.len()
     }
 
     /// Whether everything has been freed.
     pub fn is_empty(&self) -> bool {
-        self.objects.is_empty()
+        self.len() == 0
     }
 
     /// Answers a request, an object with the operation `do`. The response is
@@ -88,6 +98,7 @@ impl Session {
 
     fn respond(&mut self, request: &[u8]) -> Value {
         let scope = self.next();
+        self.current.store(scope, Ordering::Relaxed);
         let mut exporter = Exporter::new(scope);
         let mut report = Report::default();
         let result = Value::decode(request).and_then(|request| self.perform(&request, &mut exporter, &mut report));
@@ -105,7 +116,7 @@ impl Session {
         };
         let kept = exporter.finish();
         if !kept.is_empty() {
-            self.objects.insert(scope, Object::Scope(kept));
+            self.scopes.insert(scope, kept);
             entries.push(("scope".to_owned(), Value::Number(f64::from(scope))));
         }
         Value::Map(entries)
@@ -115,7 +126,7 @@ impl Session {
     fn next(&mut self) -> u32 {
         loop {
             self.last = self.last.wrapping_add(1);
-            if self.last != 0 && !self.objects.contains_key(&self.last) {
+            if self.last != 0 && !self.objects.contains_key(&self.last) && !self.scopes.contains(self.last) {
                 return self.last;
             }
         }
@@ -137,13 +148,24 @@ impl Session {
 
     /// An item that an earlier response referred to.
     fn find(&self, place: &Value) -> Result<Item> {
-        let [scope, at] = list(place).unwrap_or(&[]) else { return Err(wrong("an item has no place")) };
-        let Object::Scope(items) = self.object(scope)? else { return Err(wrong("an item has no place")) };
-        let at = match at {
-            Value::Number(at) => whole(*at).and_then(|at| usize::try_from(at).ok()),
-            _ => None,
-        };
-        at.and_then(|at| items.get(at)).cloned().ok_or_else(|| wrong("an item has no place"))
+        self.scopes.find(place)
+    }
+
+    /// What answers the calls of declared functions, if the option `functions` says that
+    /// somebody does.
+    fn caller(&self, options: &Options<'_>, declared: &Declared) -> Result<Option<Caller>> {
+        if !options.flag("functions")?.unwrap_or(false) {
+            return Ok(None);
+        }
+        let mut host = self.host.clone();
+        host.waits = options.flag("wait")?.unwrap_or(false);
+        Ok(Some(Caller {
+            host,
+            scopes: self.scopes.clone(),
+            declared: Arc::clone(declared),
+            current: Arc::clone(&self.current),
+            request: self.current.load(Ordering::Relaxed),
+        }))
     }
 
     fn sequence(&self, value: &Value) -> Result<Sequence> {
@@ -216,6 +238,7 @@ impl Session {
             if let Value::Number(number) = number {
                 if let Some(number) = whole(*number).and_then(|number| u32::try_from(number).ok()) {
                     self.objects.remove(&number);
+                    self.scopes.remove(number);
                 }
             }
         }
@@ -437,6 +460,10 @@ impl Session {
             .resolver(resources.parse_options().resolver)
             .document_uri(options.text("uri")?.map(str::to_owned));
         let mut builder = schematron::Schema::builder().resources(resources);
+        let (functions, declared) = declarations(&options, &options.texts("namespaces")?)?;
+        for Declaration { name, parameters, result } in functions {
+            builder = builder.declare_function(name, &parameters, result)?;
+        }
         if let Some(phase) = options.text("phase")? {
             builder = builder.phase(phase);
         }
@@ -451,20 +478,25 @@ impl Session {
         let title = schema.title().map_or(Value::Null, Value::text);
         let phase = Value::text(schema.phase());
         let phases = Value::List(schema.phases().iter().map(Value::text).collect());
-        let number = self.store(Object::Schematron(schema));
+        let number = self.store(Object::Schematron(schema, declared));
         Ok(Value::map([("number", number), ("title", title), ("phase", phase), ("phases", phases)]))
     }
 
     /// Validates a document with a schema of Schematron.
     fn check(&mut self, options: Options<'_>, exporter: &mut Exporter) -> Result<Value> {
         let program = options.value("program").unwrap_or(&Value::Null);
-        let Object::Schematron(schema) = self.object(program)? else { return Err(wrong("this is no schema")) };
+        let Object::Schematron(schema, declared) = self.object(program)? else {
+            return Err(wrong("this is no schema"));
+        };
         let document = options.value("document").unwrap_or(&Value::Null);
         let document = self.node(document, "document", &ParseOptions::default().line_numbers(true))?;
-        let validation = schematron::Validation::new(schema)
+        let mut validation = schematron::Validation::new(schema)
             .limits(self.limits(&options)?)
             .max_stack_bytes(self.stack)
             .resources(self.given_resources(&options)?);
+        if let Some(caller) = self.caller(&options, declared)? {
+            validation = validation.functions(Arc::new(caller));
+        }
         let with_svrl = options.flag("svrl")?.unwrap_or(false);
         options.finish()?;
         let report = validation.run(&document)?;
@@ -512,6 +544,7 @@ impl Session {
         for variable in options.names("variables")? {
             builder = builder.variable(variable)?;
         }
+        let (functions, declared) = declarations(&options, &options.texts("namespaces")?)?;
         if let Some(uri) = options.text("baseUri")? {
             builder = builder.base_uri(uri);
         }
@@ -525,13 +558,20 @@ impl Session {
             builder = builder.max_steps(steps);
         }
         options.finish()?;
+        // Their types can come from the schema.
+        for Declaration { name, parameters, result } in functions {
+            builder = builder.declare_function(&name.eqname(), &parameters, result)?;
+        }
         let expression = builder.compile(text)?;
-        Ok(self.store(Object::Expression(expression)))
+        Ok(self.store(Object::Expression(expression, declared)))
     }
 
     fn evaluate(&mut self, options: Options<'_>, exporter: &mut Exporter, report: &mut Report) -> Result<Value> {
         let program = options.value("program").unwrap_or(&Value::Null);
-        let Object::Expression(expression) = self.object(program)? else { return Err(wrong("this is no expression")) };
+        let Object::Expression(expression, declared) = self.object(program)? else {
+            return Err(wrong("this is no expression"));
+        };
+        let caller = self.caller(&options, declared)?;
         let mut run = expression.context().limits(self.limits(&options)?).resources(self.given_resources(&options)?);
         if let Some(context) = options.value("context") {
             run = run.item(self.one_item(context)?);
@@ -547,6 +587,9 @@ impl Session {
         }
         if options.flag("trace")?.unwrap_or(false) {
             run = run.trace(report.handler());
+        }
+        if let Some(caller) = &caller {
+            run = run.functions(caller);
         }
         options.finish()?;
         let result = run.evaluate()?;
@@ -566,6 +609,10 @@ impl Session {
             .allow_unescaped_output(options.flag("unescapedOutput")?.unwrap_or(false))
             .check_streamability(options.flag("checkStreamability")?.unwrap_or(false))
             .prefer_lowest_package_versions(options.flag("lowestPackageVersions")?.unwrap_or(false));
+        let (functions, declared) = declarations(&options, &options.texts("namespaces")?)?;
+        for Declaration { name, parameters, result } in functions {
+            builder = builder.declare_function(name, &parameters, result)?;
+        }
         for package in options.list("packages")? {
             builder = builder.package(self.node(package, "packages", &others)?);
         }
@@ -583,7 +630,7 @@ impl Session {
         options.finish()?;
         let stylesheet = builder.compile(&source)?;
         report.warnings = stylesheet.warnings().to_vec();
-        Ok(self.store(Object::Stylesheet(stylesheet)))
+        Ok(self.store(Object::Stylesheet(stylesheet, declared)))
     }
 
     /// Values with a name. The option `namespaces` has the prefixes.
@@ -595,8 +642,13 @@ impl Session {
 
     fn transform(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
         let program = options.value("program").unwrap_or(&Value::Null);
-        let Object::Stylesheet(stylesheet) = self.object(program)? else { return Err(wrong("this is no stylesheet")) };
+        let Object::Stylesheet(stylesheet, declared) = self.object(program)? else {
+            return Err(wrong("this is no stylesheet"));
+        };
         let mut run = Transformation::new(stylesheet).limits(self.limits(&options)?).max_stack_bytes(self.stack);
+        if let Some(caller) = self.caller(&options, declared)? {
+            run = run.functions(Arc::new(caller));
+        }
         let written = options.flag("write")?.unwrap_or(false);
         let mut resources = self.given_resources(&options)?;
         if written {
@@ -725,18 +777,25 @@ impl Session {
         if let Some(schema) = self.known_schema(&options)? {
             builder = builder.scope(schema.as_xsd());
         }
+        // Their types can come from the schema.
+        let (functions, declared) = declarations(&options, &namespaces)?;
+        for Declaration { name, parameters, result } in functions {
+            builder = builder.declare_function(name, &parameters, result)?;
+        }
         if let Some(steps) = options.count("maxSteps")? {
             builder = builder.max_steps(steps);
         }
         let text = source_text(&options, "text", version)?.ok_or_else(|| wrong("there is no query"))?;
         options.finish()?;
         let query = builder.compile(&text)?;
-        Ok(self.store(Object::Query(query, variables)))
+        Ok(self.store(Object::Query(query, variables, declared)))
     }
 
     fn execute(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
         let program = options.value("program").unwrap_or(&Value::Null);
-        let Object::Query(query, variables) = self.object(program)? else { return Err(wrong("this is no query")) };
+        let Object::Query(query, variables, declared) = self.object(program)? else {
+            return Err(wrong("this is no query"));
+        };
         let mut run = Execution::new(query)
             .limits(self.limits(&options)?)
             .max_stack_bytes(self.stack)
@@ -758,6 +817,9 @@ impl Session {
         }
         if options.flag("trace")?.unwrap_or(false) {
             run = run.trace(report.handler());
+        }
+        if let Some(caller) = self.caller(&options, declared)? {
+            run = run.functions(Arc::new(caller));
         }
         options.finish()?;
         let outcome = run.run()?;

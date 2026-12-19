@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use nimloth_functions::{Clock, FunctionContext, FunctionDefinition, FunctionHost, FunctionLibrary, FunctionSignature};
+use nimloth_functions::{Clock, FunctionDefinition, FunctionHost, FunctionLibrary, FunctionSignature};
 use nimloth_xdm::chars::is_ncname;
 use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{Error, Item, NimlothCode, QName, Result, Sequence};
@@ -185,15 +185,7 @@ impl XPathBuilder {
         function: impl Fn(&[Sequence]) -> Result<Sequence> + Send + Sync + 'static,
     ) -> Result<Self> {
         let signature = self.signature(name, parameters, result)?;
-        let (qname, result) = (signature.name.clone(), signature.return_type.clone());
-        let call = move |context: &mut dyn FunctionContext, arguments: &[Sequence]| {
-            let value = function(arguments)?;
-            if result.matches_within(&value, context.budget())? {
-                return Ok(value);
-            }
-            Err(Error::new("XPTY0004", format!("the result of {qname} is not of the type {result}")))
-        };
-        self.register(FunctionDefinition::of_host(signature, Arc::new(call)))?;
+        self.register(FunctionDefinition::closure(signature, function))?;
         Ok(self)
     }
 
@@ -269,12 +261,7 @@ impl XPathBuilder {
 
     fn signature(&self, name: &str, parameters: &[&str], result: &str) -> Result<FunctionSignature> {
         let qname = parse_name(name, self.context.namespaces())?;
-        if qname.namespace().is_none() {
-            return Err(invalid(format!("the function '{name}' needs a namespace")));
-        }
-        let types = nimloth_xpath::PreparedContext::new(self.context.clone());
-        let parameters = parameters.iter().map(|ty| types.parse_sequence_type(ty)).collect::<Result<_>>()?;
-        Ok(FunctionSignature::new(qname, parameters, types.parse_sequence_type(result)?))
+        nimloth_xpath::PreparedContext::new(self.context.clone()).signature(qname, parameters, result)
     }
 
     fn register(&mut self, function: FunctionDefinition) -> Result<()> {

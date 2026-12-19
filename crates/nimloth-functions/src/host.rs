@@ -1,5 +1,7 @@
 //! Functions that the caller of an evaluation answers.
 
+use std::sync::Arc;
+
 use nimloth_xdm::{QName, Result, Sequence, WorkBudget};
 
 /// A call of a function that was declared, but not defined, when the expression
@@ -47,6 +49,10 @@ pub trait FunctionHost {
     /// Any error ends the evaluation, which then fails with it.
     fn call(&self, call: &FunctionCall<'_>) -> Result<Sequence>;
 }
+
+/// A host for programs, which have a stack and often a thread of their own, and
+/// whose functions can be called when they have ended.
+pub type SharedFunctionHost = Arc<dyn FunctionHost + Send + Sync>;
 
 impl<F: Fn(&FunctionCall<'_>) -> Result<Sequence>> FunctionHost for F {
     fn call(&self, call: &FunctionCall<'_>) -> Result<Sequence> {

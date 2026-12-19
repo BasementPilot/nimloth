@@ -1,6 +1,7 @@
 // Nimloth for JavaScript: XPath 3.1, XML Schema 1.1, Schematron, XSLT 3.0
 // and XQuery 3.1 on a WebAssembly module. nimloth.d.ts describes the API.
 
+import { Calls, Functions, Host } from "./host.js";
 import { Streams } from "./streams.js";
 import { Program, suspends } from "./wasi.js";
 import { MAX_DEPTH, decode, encode } from "./wire.js";
@@ -93,6 +94,8 @@ const SECRET = Symbol("nimloth");
 /** The base of what the module holds for JavaScript. */
 class Held {
   #handle;
+  /** The functions that a program declares. */
+  #functions = null;
 
   constructor(secret, handle) {
     if (secret !== SECRET) throw new TypeError("an instance of Nimloth creates these objects");
@@ -107,6 +110,17 @@ class Held {
   /** @internal */
   static instanceOf(object) {
     return object.#handle.instance;
+  }
+
+  /** @internal */
+  static functionsOf(object) {
+    return object.#functions;
+  }
+
+  /** @internal */
+  static declare(object, functions) {
+    object.#functions = functions;
+    return object;
   }
 
   /** Gives the memory back. Without this, the garbage collector does. */
@@ -243,10 +257,10 @@ export class Expression extends Held {
   /** The result as an array of items. */
   evaluate(context, options = {}) {
     const instance = Held.instanceOf(this);
-    const { request, report } = instance.run(this, options);
+    const { request, report, host } = instance.run(this, options);
     request.context = instance.context(context);
     request.variables = instance.named(options.variables, "variables");
-    return instance.value(instance.call({ do: "evaluate", ...request }, report));
+    return instance.value(instance.call({ do: "evaluate", ...request }, report, host));
   }
 }
 
@@ -279,8 +293,9 @@ export class Schematron extends Held {
   /** What the rules find in a document, or in an element with its content. */
   validate(document, options = {}) {
     const instance = Held.instanceOf(this);
-    const { request } = instance.run(this, options);
-    const { ok, scope } = instance.call({ do: "check", ...request, document: instance.source(document) });
+    const { request, report, host } = instance.run(this, options);
+    request.document = instance.source(document);
+    const { ok, scope } = instance.call({ do: "check", ...request }, report, host);
     const findings = ok.findings.map((finding) => ({ ...finding, node: instance.item(finding.node, scope) }));
     return { ...ok, findings, svrl: instance.item(ok.svrl, scope) };
   }
@@ -352,9 +367,9 @@ export class Stylesheet extends Held {
 
   transform(source, options = {}) {
     const instance = Held.instanceOf(this);
-    const { request, report } = this.#request(instance, options);
+    const { request, report, host } = this.#request(instance, options);
     request.source = source === undefined || source === null ? null : instance.source(source);
-    const response = instance.call({ do: "transform", ...request }, report);
+    const response = instance.call({ do: "transform", ...request }, report, host);
     const { principal, secondary } = response.ok;
     const result = (tree) => tree && new Result(SECRET, new Handle(instance, tree.number), tree);
     return new TransformResult(SECRET, {
@@ -370,7 +385,7 @@ export class Stylesheet extends Held {
   stream(source, options = {}) {
     const instance = Held.instanceOf(this);
     const { request, report, streams } = this.#streamed(instance, source, options, false);
-    return streamResult(instance.callWith(streams, { do: "transform", ...request }, report));
+    return streamResult(instance.call({ do: "transform", ...request }, report, streams));
   }
 
   /** The same, where sources and places for results may take their time. */
@@ -390,8 +405,8 @@ export class Stylesheet extends Held {
 
   #streamed(instance, source, options, wait) {
     const { output, streams: others, sourceUri = SOURCE, ...rest } = options;
-    const { request, report } = this.#request(instance, rest);
-    const streams = new Streams(output, wait, wrong);
+    const { request, report, calls } = this.#request(instance, rest);
+    const streams = new Streams(output, wait, wrong, calls);
     const given = (source) => {
       if (typeof source === "string" || source instanceof Uint8Array) return source;
       return source instanceof ArrayBuffer ? new Uint8Array(source) : streams.add(source);
@@ -411,14 +426,14 @@ export class Stylesheet extends Held {
   }
 
   #request(instance, options) {
-    const { request, report } = instance.run(this, options);
+    const { request, ...others } = instance.run(this, options);
     for (const key of ["parameters", "templateParameters", "tunnelParameters"]) {
       request[key] = instance.named(options[key], key);
     }
     if (options.selection !== undefined) request.selection = instance.sequence(options.selection);
     if (options.globalContext !== undefined) request.globalContext = instance.context(options.globalContext);
     if (options.arguments !== undefined) request.arguments = options.arguments.map((a) => instance.sequence(a));
-    return { request, report };
+    return { request, ...others };
   }
 }
 
@@ -430,10 +445,10 @@ function streamResult({ ok, messages, warnings, steps }) {
 export class Query extends Held {
   execute(context, options = {}) {
     const instance = Held.instanceOf(this);
-    const { request, report } = instance.run(this, options);
+    const { request, report, host } = instance.run(this, options);
     request.context = instance.context(context);
     request.variables = instance.named(options.variables, "variables");
-    const response = instance.call({ do: "execute", ...request }, report);
+    const response = instance.call({ do: "execute", ...request }, report, host);
     return new Result(SECRET, new Handle(instance, response.ok), { steps: response.steps });
   }
 }
@@ -480,30 +495,29 @@ class Instance {
     else this.call({ do: "free", numbers: [number] });
   }
 
-  /** A request and its response, with handlers for what comes with it. */
+  /**
+   * A request and its response, with handlers for what comes with it, and what
+   * answers the questions in the meantime.
+   */
   call(request, report = this.#handlers, host = null) {
-    this.#begin();
-    return this.#finish(this.#send(request, host), report);
-  }
-
-  /** The same with sources and places for results. */
-  callWith(streams, request, report) {
     try {
-      return this.call(request, report, (message) => streams.answer(message));
+      this.#begin();
+      return this.#finish(this.#send(request, host && ((message) => host.answer(message))), report, host);
     } catch (error) {
-      const cause = explained(error, streams);
-      streams.abandon(cause);
+      if (host === null) throw error;
+      const cause = explained(error, host);
+      host.abandon(cause);
       throw cause;
     }
   }
 
-  async callLater(streams, request, report) {
+  async callLater(host, request, report) {
     try {
       this.#begin();
-      return this.#finish(await this.#sendLater(request, (message) => streams.answerLater(message)), report);
+      return this.#finish(await this.#sendLater(request, (message) => host.answerLater(message)), report, host);
     } catch (error) {
-      const cause = explained(error, streams);
-      await Promise.all(streams.abandon(cause));
+      const cause = explained(error, host);
+      await Promise.all(host.abandon(cause));
       throw cause;
     }
   }
@@ -518,7 +532,7 @@ class Instance {
     }
   }
 
-  #finish(response, report) {
+  #finish(response, report, host) {
     const scope = response.scope === undefined ? null : new Handle(this, response.scope);
     response.scope = scope;
     response.messages = (response.messages ?? []).map((message) => ({
@@ -531,15 +545,16 @@ class Instance {
     for (const { value, label } of response.trace ?? []) report.onTrace?.(this.items(value, scope), label);
     for (const message of response.messages) report.onMessage?.(message);
     for (const warning of response.warnings) report.onWarning?.(warning);
-    if (response.error !== undefined) throw this.#error(response.error, response);
+    if (response.error !== undefined) throw this.#error(response.error, response, host?.failures);
     return response;
   }
 
-  #error(wire, { scope, messages }) {
+  #error(wire, { scope, messages }, failures) {
+    const thrown = wire.failure === null ? undefined : failures?.[wire.failure];
     return new NimlothError(wire.text, {
       ...wire,
       value: wire.value === null ? [] : this.items(wire.value, scope),
-      cause: wire.cause === null ? undefined : this.#error(wire.cause, { scope, messages: [] }),
+      cause: wire.cause === null ? thrown : this.#error(wire.cause, { scope, messages: [] }, failures),
       messages,
     });
   }
@@ -725,9 +740,21 @@ class Instance {
     return request;
   }
 
+  /** What programs can call: the names have the prefixes of the option `namespaces`. */
+  functions({ functions, namespaces }) {
+    if (functions === undefined || functions === null) return null;
+    const prefixes = new Map(entries(namespaces ?? {}, "namespaces"));
+    const expanded = (name) => {
+      const [, prefix, local] = /^([^{:]+):([^:]+)$/.exec(name) ?? [];
+      return prefixes.has(prefix) ? `Q{${prefixes.get(prefix)}}${local}` : name;
+    };
+    return new Functions(entries(functions, "functions"), expanded, wrong);
+  }
+
   /** What all compilers have in common. */
-  compilation(options) {
+  compilation(options, functions) {
     const request = { ...options, resources: this.resources(options.resources) };
+    request.functions = functions?.declarations;
     if (options.namespaces) request.namespaces = object(options.namespaces, String);
     if (options.schemas) request.schemas = this.sources(options.schemas);
     if (options.schema) request.schema = held(options.schema, Schema, "schema", this);
@@ -736,13 +763,31 @@ class Instance {
 
   /** What all programs have in common. */
   run(program, options) {
-    const { onTrace, onMessage, onWarning, ...request } = options;
+    const { onTrace, onMessage, onWarning, functions, ...request } = options;
     request.program = Held.numberOf(program, this);
     request.resources = this.resources(options.resources);
     if (options.namespaces) request.namespaces = object(options.namespaces, String);
     if (options.now instanceof Date) request.now = dateTime(options.now, options.timezone);
     if (onTrace) request.trace = true;
-    return { request, report: { onTrace, onMessage, onWarning } };
+    const calls = this.#calls(Held.functionsOf(program), functions);
+    if (calls !== null) request.functions = true;
+    const host = calls && new Host(calls, false, wrong);
+    return { request, report: { onTrace, onMessage, onWarning }, calls, host };
+  }
+
+  #calls(declared, functions) {
+    const given = entries(functions ?? {}, "functions");
+    if (declared === null) {
+      if (given.length > 0) throw wrong("the program was compiled without the option 'functions'");
+      return null;
+    }
+    const absent = (name) => {
+      const reason = `nothing answers the calls of the function ${name}`;
+      const details = { code: "XPDY0002", namespace: "http://www.w3.org/2005/xqt-errors", reason };
+      return new NimlothError(`[XPDY0002] ${reason}`, details);
+    };
+    const items = (wire) => this.items(wire, null);
+    return new Calls(declared.answers(given), items, (value) => this.sequence(value), absent);
   }
 
   validation({ ok, scope }) {
@@ -775,6 +820,12 @@ function isPlain(value) {
   if (value === null || typeof value !== "object") return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+function entries(values, key) {
+  if (values instanceof Map) return [...values];
+  if (!isPlain(values)) throw wrong(`the option '${key}' must be an object or a Map`);
+  return Object.entries(values);
 }
 
 /** The entries of an object or a Map, with other values. */
@@ -883,8 +934,9 @@ export class Nimloth {
 
   compileXPath(text, options = {}) {
     const instance = this.#instance;
-    const { ok } = instance.call({ do: "expression", ...instance.compilation(options), text });
-    return new Expression(SECRET, new Handle(instance, ok));
+    const functions = instance.functions(options);
+    const { ok } = instance.call({ do: "expression", ...instance.compilation(options, functions), text });
+    return Held.declare(new Expression(SECRET, new Handle(instance, ok)), functions);
   }
 
   /** Evaluates an XPath expression. The result is an array of items. */
@@ -910,22 +962,24 @@ export class Nimloth {
   /** Compiles a schema of ISO Schematron. */
   compileSchematron(source, options = {}) {
     const instance = this.#instance;
-    const request = { ...options, resources: instance.resources(options.resources) };
+    const functions = instance.functions(options);
+    const request = instance.compilation(options, functions);
     const { ok, warnings } = instance.call({ do: "schematron", ...request, source: instance.source(source) });
-    return new Schematron(SECRET, new Handle(instance, ok.number), ok, warnings);
+    return Held.declare(new Schematron(SECRET, new Handle(instance, ok.number), ok, warnings), functions);
   }
 
   compileStylesheet(source, options = {}) {
     const instance = this.#instance;
     const { onWarning, ...others } = options;
-    const request = instance.compilation(others);
+    const functions = instance.functions(options);
+    const request = instance.compilation(others, functions);
     if (options.packages) request.packages = instance.sources(options.packages);
     request.staticParameters = instance.named(options.staticParameters, "staticParameters");
     const { ok, warnings } = instance.call(
       { do: "stylesheet", ...request, source: instance.source(source) },
       { onWarning },
     );
-    return new Stylesheet(SECRET, new Handle(instance, ok), warnings);
+    return Held.declare(new Stylesheet(SECRET, new Handle(instance, ok), warnings), functions);
   }
 
   /** Transforms a document. */
@@ -941,8 +995,9 @@ export class Nimloth {
 
   compileQuery(text, options = {}) {
     const instance = this.#instance;
-    const { ok } = instance.call({ do: "query", ...instance.compilation(options), text });
-    return new Query(SECRET, new Handle(instance, ok));
+    const functions = instance.functions(options);
+    const { ok } = instance.call({ do: "query", ...instance.compilation(options, functions), text });
+    return Held.declare(new Query(SECRET, new Handle(instance, ok)), functions);
   }
 
   /** Runs a query. */

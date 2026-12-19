@@ -171,7 +171,8 @@ them. They yield arrays with nodes, which `report` turns into findings and, on r
 compiled programs by number, and the response has the values. `js/nimloth.js` wraps
 the numbers in objects, frees what the garbage collector finds, and starts a new
 instance after a crash. While a stylesheet runs, the module can ask JavaScript for the next piece of a
-document and pass on pieces of results (`src/host.rs`, `js/streams.js`, ADR 0032). The other crates know nothing of JavaScript.
+document and pass on pieces of results (`src/host.rs`, `js/streams.js`, ADR 0032) and
+call functions of the script (`src/functions.rs`, `js/host.js`, ADR 0035). The other crates know nothing of JavaScript.
 
 ## Stack safety
 

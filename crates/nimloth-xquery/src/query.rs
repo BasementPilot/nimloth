@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nimloth_functions::{DecimalFormat, Resources};
+use nimloth_functions::{DecimalFormat, FunctionDefinition, FunctionLibrary, Resources, SharedFunctionHost};
 use nimloth_xdm::atomic::DateTime;
 use nimloth_xdm::stack::{PROGRAM_STACK, StackGuard, with_stack};
 use nimloth_xdm::{CancellationToken, Document, Item, Node, QName, Result, Sequence, WorkBudget, XmlVersion};
 use nimloth_xml::{OutputParams, serialize_sequence, serialize_to_bytes};
-use nimloth_xpath::{DynamicContext, EvaluationLimits, ProgramContext, StaticContext};
+use nimloth_xpath::{DynamicContext, EvaluationLimits, PreparedContext, ProgramContext, StaticContext};
 
 use nimloth_xsd::Schema;
 
@@ -142,6 +142,73 @@ impl QueryBuilder {
     pub fn variable(mut self, name: QName) -> Self {
         self.context.declare_variable(name);
         self
+    }
+
+    /// Adds a function that is written in Rust. The query and its modules can call
+    /// it without declaring it, or declare it as `external`; one that they define
+    /// with the same name and as many parameters is the error `XQST0034`.
+    ///
+    /// The name needs a namespace. `parameters` and `result` are types as in
+    /// queries, such as `xs:string?`; declare their prefixes and schemas before.
+    /// Arguments are converted to the types as for every function, and the result is
+    /// checked. The function must give the same result for the same arguments: it
+    /// may be called more or less often, and in another order, than the query
+    /// suggests.
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0005` if the name has no namespace, or if there already is such a
+    /// function; those of a type, such as `XPST0003` and `XPST0051`.
+    pub fn function(
+        mut self,
+        name: QName,
+        parameters: &[&str],
+        result: &str,
+        function: impl Fn(&[Sequence]) -> Result<Sequence> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let signature = PreparedContext::new(self.context.clone()).signature(name, parameters, result)?;
+        self.register(FunctionDefinition::closure(signature, function))?;
+        Ok(self)
+    }
+
+    /// Declares a function that every run answers itself, with the
+    /// [host](nimloth_functions::FunctionHost) given to [`Execution::functions`]. All else is as for
+    /// [`function`](Self::function).
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use nimloth_functions::FunctionCall;
+    /// use nimloth_xdm::{AtomicValue, QName};
+    /// use nimloth_xquery::{Execution, Query};
+    ///
+    /// let query = Query::builder()
+    ///     .namespace("db", "urn:example:db")?
+    ///     .declare_function(QName::new(Some("urn:example:db"), "customer"), &[], "xs:string")?
+    ///     .compile("<to>{db:customer()}</to>")?;
+    ///
+    /// for customer in ["Ada", "Grace"] {
+    ///     let host = move |_: &FunctionCall<'_>| Ok(AtomicValue::from(customer).into());
+    ///     let result = Execution::new(&query).functions(Arc::new(host)).run()?;
+    ///     assert_eq!(result.serialize()?, format!("<to>{customer}</to>"));
+    /// }
+    /// # Ok::<(), nimloth_xdm::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of [`function`](Self::function).
+    pub fn declare_function(mut self, name: QName, parameters: &[&str], result: &str) -> Result<Self> {
+        let signature = PreparedContext::new(self.context.clone()).signature(name, parameters, result)?;
+        self.register(FunctionDefinition::declaration(signature))?;
+        Ok(self)
+    }
+
+    fn register(&mut self, function: FunctionDefinition) -> Result<()> {
+        let mut library = FunctionLibrary::clone(self.context.functions());
+        library.register(function)?;
+        self.context.set_functions(Arc::new(library));
+        Ok(())
     }
 
     /// Declares a collation URI that stands for a supported collation.
@@ -350,6 +417,20 @@ impl<'q> Execution<'q> {
     #[must_use]
     pub fn resources(mut self, resources: Arc<Resources>) -> Self {
         self.context.set_resources(resources);
+        self
+    }
+
+    /// Answers the calls of the functions that
+    /// [`QueryBuilder::declare_function`] declared. Without this, they are the error
+    /// `err:XPDY0002`.
+    ///
+    /// The host is shared, as a query has a thread of its own for its stack, and
+    /// functions in its result can be called later. An error of the host ends the
+    /// query, unless it catches it; code, message and
+    /// [source](nimloth_xdm::Error::with_source) are unchanged.
+    #[must_use]
+    pub fn functions(mut self, host: SharedFunctionHost) -> Self {
+        self.context.set_functions(Some(host));
         self
     }
 

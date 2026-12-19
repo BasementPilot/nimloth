@@ -1,5 +1,6 @@
 //! Questions to JavaScript in the middle of a request: the next piece of a
-//! document, and where the pieces of a result go (ADR 0032).
+//! document, where the pieces of a result go (ADR 0032), and the results of
+//! functions (ADR 0035).
 
 use std::io::{Error, Read, Result, Write};
 use std::sync::Arc;
@@ -33,15 +34,24 @@ impl Host {
 
     /// An answer is an object with `ok`, or with `error`, a text.
     fn ask(&self, what: &str, number: &Value, more: Option<Value>) -> Result<Value> {
-        let mut message = vec![("do".to_owned(), Value::text(what)), ("number".to_owned(), number.clone())];
-        message.extend(more.map(|more| ("value".to_owned(), more)));
-        let answer = (self.ask)(&Value::Map(message).encode(), self.waits)?;
-        let answer = Value::decode(&answer).map_err(|e| Error::other(e.to_string()))?;
+        let answer = self.answer(what, number, more)?;
         match (answer.get("ok"), answer.get("error")) {
             (Some(value), None) => Ok(value.clone()),
             (_, Some(Value::Text(reason))) => Err(Error::other(reason.clone())),
             _ => Err(Error::other("the answer is malformed")),
         }
+    }
+
+    /// Calls a function; the answer can say more about an error.
+    pub fn call(&self, call: Value) -> Result<Value> {
+        self.answer("call", &Value::Null, Some(call))
+    }
+
+    fn answer(&self, what: &str, number: &Value, more: Option<Value>) -> Result<Value> {
+        let mut message = vec![("do".to_owned(), Value::text(what)), ("number".to_owned(), number.clone())];
+        message.extend(more.map(|more| ("value".to_owned(), more)));
+        let answer = (self.ask)(&Value::Map(message).encode(), self.waits)?;
+        Value::decode(&answer).map_err(|e| Error::other(e.to_string()))
     }
 
     /// Begins to read the source with this number.

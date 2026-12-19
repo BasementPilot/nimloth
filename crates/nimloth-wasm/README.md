@@ -46,6 +46,29 @@ query.execute(null, { variables: { n: 3 } }).text;
 `nimloth.transform(…)` and `nimloth.query(…)` do both at once. `nimloth.d.ts` describes
 every option; unknown ones are errors.
 
+### Your own functions
+
+Programs can call functions of yours. Their names need a namespace, and the declared types say what they get and give:
+
+```js
+const options = {
+  namespaces: { my: "urn:example:my" },
+  functions: {
+    "my:rate": { parameters: ["xs:string"], result: "xs:decimal", call: (currency) => rates[currency] },
+  },
+};
+nimloth.xpath("my:rate('EUR') * 100", options);
+
+const sheet = nimloth.compileStylesheet(xsl, options);
+sheet.transform(xml, { functions: { "my:rate": (currency) => todaysRates[currency] } });   // for this run
+```
+
+- A parameter whose type ends with `*` or `+` is an array, any other one item or `null`.
+- Nodes cannot be arguments. With a type such as `xs:string`, the function gets their value. It can return nodes that you have.
+- What a function throws is the `cause` of the `NimlothError`, unless the program catches it.
+- The same arguments must give the same result during a run. The instance can do nothing else in the meantime.
+- `streamAsync` waits for functions that return promises.
+
 ### Values
 
 | Data model | JavaScript |

@@ -4,6 +4,15 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Added
+
+- XSLT, XQuery and Schematron: functions of the host program. `function` of their builders takes a closure, `declare_function` a
+  signature whose calls every run answers with a `SharedFunctionHost` (`Transformation::functions`, `Execution::functions`,
+  `Validation::functions`). Errors come out unchanged, and programs can catch them.
+- JavaScript: the option `functions` makes functions callable from XPath, XSLT, XQuery and Schematron. `streamAsync` waits for
+  promises. What a function throws is the `cause` of the error.
+- JavaScript: `compileSchematron` has the option `namespaces`, for the names of functions.
+
 ## [0.2.0] - 2026-12-19
 
 Functions, time and errors of the host program for XPath, ISO Schematron, streaming in JavaScript, and more speed. The packages for Rust

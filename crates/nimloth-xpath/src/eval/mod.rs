@@ -119,6 +119,8 @@ pub(crate) struct Environment<'a> {
     pub clock: &'a nimloth_functions::Clock,
     /// What answers the calls of functions that were only declared.
     pub functions: Option<&'a dyn nimloth_functions::FunctionHost>,
+    /// The same if there is none of this evaluation alone.
+    pub shared_functions: Option<&'a nimloth_functions::SharedFunctionHost>,
     /// External resources (absent during constant folding).
     pub resources: Option<&'a nimloth_functions::Resources>,
     /// Receives the output of `fn:trace`.
@@ -257,6 +259,7 @@ pub(crate) fn evaluate_constant(ir: &Ir, stat: &Arc<StaticPart>, budget: &WorkBu
         implicit_timezone: 0,
         clock: &nimloth_functions::Clock::absent(),
         functions: None,
+        shared_functions: None,
         resources: None,
         trace: None,
         documents: &Documents::default(),

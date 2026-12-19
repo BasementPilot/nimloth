@@ -4,6 +4,7 @@
 import * as api from "../js/nimloth.js";
 import { Program } from "../js/wasi.js";
 import { decode, encode } from "../js/wire.js";
+import { functionTests } from "./functions.mjs";
 import { streamTests } from "./streams.mjs";
 
 const { Atomic, Node, Nimloth, NimlothError, XdmArray, XdmFunction } = api;
@@ -644,6 +645,7 @@ export const tests = {
     }
   },
 
+  ...functionTests({ equal, fails }),
   ...streamTests({ equal, fails }),
 };
 

@@ -4,14 +4,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nimloth_functions::Resources;
+use nimloth_functions::{FunctionDefinition, FunctionLibrary, FunctionSignature, Resources, SharedFunctionHost};
 use nimloth_xdm::atomic::DateTime;
 use nimloth_xdm::stack::{PROGRAM_STACK, StackGuard, with_stack};
 use nimloth_xdm::{
-    CancellationToken, Document, Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, XmlVersion,
+    CancellationToken, Document, Error, Item, NimlothCode, Node, NodeKind, QName, Result, Sequence, WorkBudget,
+    XmlVersion,
 };
 use nimloth_xml::ParseOptions;
-use nimloth_xpath::{DynamicContext, EvaluationLimits, Focus, ProgramContext};
+use nimloth_xpath::{DynamicContext, EvaluationLimits, Focus, PreparedContext, ProgramContext, StaticContext};
 
 use crate::compile::packages::check_executable;
 use crate::compile::{Available, Shared};
@@ -77,6 +78,7 @@ pub struct StylesheetBuilder {
     xml_version: XmlVersion,
     unescaped_output: bool,
     check_streamability: bool,
+    functions: FunctionLibrary,
     /// Whether the streaming feature is claimed, if the host says so.
     pub(crate) streaming: Option<bool>,
     pub(crate) lowest_packages: bool,
@@ -96,6 +98,80 @@ impl StylesheetBuilder {
     pub fn parameter(mut self, name: QName, value: Sequence) -> Self {
         self.parameters.insert(name, value);
         self
+    }
+
+    /// Adds an extension function that is written in Rust. Expressions in all
+    /// packages can call it, also static ones and those of `xsl:evaluate`, and
+    /// `function-available` finds it.
+    ///
+    /// The name needs a namespace that XSLT does not reserve. `parameters` and
+    /// `result` are types as in expressions, such as `xs:string?` or `element()*`;
+    /// the types of schemas are not known here. Arguments are converted to the types
+    /// as for every function, and the result is checked. The function must give the
+    /// same result for the same arguments: it may be called more or less often, and
+    /// in another order, than the stylesheet suggests.
+    ///
+    /// An `xsl:function` with the same name and as many parameters takes precedence,
+    /// unless it has `override-extension-function="no"`. So a stylesheet can have
+    /// something for processors without the function.
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0005` if the name has no namespace or a reserved one, or if the
+    /// builder already has such a function; those of a type, such as `XPST0003` and
+    /// `XPST0051`.
+    pub fn function(
+        mut self,
+        name: QName,
+        parameters: &[&str],
+        result: &str,
+        function: impl Fn(&[Sequence]) -> Result<Sequence> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let signature = extension(name, parameters, result)?;
+        self.functions.register(FunctionDefinition::closure(signature, function))?;
+        Ok(self)
+    }
+
+    /// Declares an extension function that every transformation answers itself, with
+    /// the [host](nimloth_functions::FunctionHost) given to [`Transformation::functions`]. Static
+    /// expressions can ask whether it is there, but not call it. All else is as for
+    /// [`function`](Self::function).
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use nimloth_functions::FunctionCall;
+    /// use nimloth_xdm::{AtomicValue, QName};
+    /// use nimloth_xslt::{Stylesheet, Transformation};
+    ///
+    /// let module = nimloth_xml::parse_str(
+    ///     "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'
+    ///          xmlns:db='urn:example:db' exclude-result-prefixes='db'>
+    ///        <xsl:output omit-xml-declaration='yes'/>
+    ///        <xsl:template name='xsl:initial-template'>
+    ///          <to><xsl:value-of select='db:customer()'/></to>
+    ///        </xsl:template>
+    ///      </xsl:stylesheet>",
+    ///     &Default::default(),
+    /// )?;
+    /// let stylesheet = Stylesheet::builder()
+    ///     .declare_function(QName::new(Some("urn:example:db"), "customer"), &[], "xs:string")?
+    ///     .compile(&module.root())?;
+    ///
+    /// for customer in ["Ada", "Grace"] {
+    ///     let host = move |_: &FunctionCall<'_>| Ok(AtomicValue::from(customer).into());
+    ///     let results = Transformation::new(&stylesheet).functions(Arc::new(host)).run().into_result()?;
+    ///     assert_eq!(results.principal().serialize()?, format!("<to>{customer}</to>"));
+    /// }
+    /// # Ok::<(), nimloth_xdm::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of [`function`](Self::function).
+    pub fn declare_function(mut self, name: QName, parameters: &[&str], result: &str) -> Result<Self> {
+        self.functions.register(FunctionDefinition::declaration(extension(name, parameters, result)?))?;
+        Ok(self)
     }
 
     /// Adds a package that `xsl:use-package` can refer to. The node is its
@@ -274,6 +350,7 @@ impl StylesheetBuilder {
             schemas: self.schemas.clone(),
             xml_version: self.xml_version,
             lowest_packages: self.lowest_packages,
+            functions: self.functions.clone(),
             ..Self::default()
         })
     }
@@ -306,7 +383,7 @@ impl StylesheetBuilder {
             resources.set_transformer(Some(Arc::new(self.transformer())));
         }
         let mut shared = Shared {
-            program: Program::default(),
+            program: Program { extensions: Arc::new(self.functions.clone()), ..Program::default() },
             resources: &resources,
             parameters: &self.parameters,
             available: &available,
@@ -337,6 +414,15 @@ impl StylesheetBuilder {
             transformer: Arc::new(self.transformer()),
         })
     }
+}
+
+/// The signature of an extension function.
+fn extension(name: QName, parameters: &[&str], result: &str) -> Result<FunctionSignature> {
+    if name.namespace().is_some_and(|n| crate::compile::RESERVED.contains(&n)) {
+        let message = format!("the namespace of the function '{}' is reserved", name.lexical());
+        return Err(Error::nimloth(NimlothCode::InvalidArgument, message));
+    }
+    PreparedContext::new(StaticContext::new()).signature(name, parameters, result)
 }
 
 /// Where a transformation starts (§2.3).
@@ -459,6 +545,20 @@ impl<'s> Transformation<'s> {
     #[must_use]
     pub fn resources(mut self, resources: Arc<Resources>) -> Self {
         self.context.set_resources(resources);
+        self
+    }
+
+    /// Answers the calls of the functions that
+    /// [`StylesheetBuilder::declare_function`] declared. Without this, they are the
+    /// error `err:XPDY0002`.
+    ///
+    /// The host is shared, as a transformation has a thread of its own for its
+    /// stack, and functions in its result can be called later. An error of the host
+    /// ends the transformation, unless `xsl:try` catches it; code, message and
+    /// [source](nimloth_xdm::Error::with_source) are unchanged.
+    #[must_use]
+    pub fn functions(mut self, host: SharedFunctionHost) -> Self {
+        self.context.set_functions(Some(host));
         self
     }
 

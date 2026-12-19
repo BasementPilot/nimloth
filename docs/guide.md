@@ -196,8 +196,41 @@ fn main() -> Result<(), Error> {
 
 Within one evaluation, the same arguments must give the same result: calls can be left out, repeated and reordered.
 
-Stylesheets and queries have functions in their own languages,
-but cannot call Rust closures yet.
+Stylesheets, queries and Schematron have the same two methods, with a `QName` for the name. They run on a stack of their own, so
+the host is shared instead of borrowed:
+
+```rust
+use std::sync::Arc;
+
+use nimloth::xslt::{Stylesheet, Transformation};
+use nimloth::{AtomicValue, Document, Error, FunctionCall, QName, SharedFunctionHost};
+
+fn main() -> Result<(), Error> {
+    let xsl = Document::parse(
+        "<price xsl:version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:my='urn:example:my'
+                xsl:exclude-result-prefixes='my'><xsl:value-of select='my:rate(/order/@currency) * /order/@net'/></price>",
+    )?;
+    let sheet = Stylesheet::builder()
+        .declare_function(QName::new(Some("urn:example:my"), "rate"), &["xs:string"], "xs:integer")?
+        .compile(&xsl.root())?;
+    let rates = Arc::new([("EUR", 1), ("XYZ", 3)]);
+    let host: SharedFunctionHost = Arc::new(move |call: &FunctionCall<'_>| {
+        let currency = call.arguments()[0].first().map(|item| item.string_value()).transpose()?.unwrap_or_default();
+        match rates.iter().find(|(name, _)| *name == currency) {
+            Some((_, rate)) => Ok(AtomicValue::from(*rate).into()),
+            None => Err(Error::new("FOER0000", format!("no rate for {currency}"))),
+        }
+    });
+    let order = Document::parse("<order currency='XYZ' net='14'/>")?;
+    let results = Transformation::new(&sheet).source(order.root()).functions(host).run().into_result()?;
+    assert!(results.principal().serialize()?.ends_with("<price>42</price>"));
+    Ok(())
+}
+```
+
+- A function that the stylesheet declares itself wins, unless it has `override-extension-function="no"`.
+- A query may declare the function as `external`, but need not.
+- With parameters of atomic types, streamable stylesheets stay streamable.
 
 ## What an expression does, before it runs
 

@@ -4,11 +4,11 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-use nimloth_functions::{EvaluationLimits, Resources};
+use nimloth_functions::{EvaluationLimits, Resources, SharedFunctionHost};
 use nimloth_xdm::uri::file_path_to_uri;
-use nimloth_xdm::{CancellationToken, Error, NimlothCode, Node, Result, WorkBudget};
+use nimloth_xdm::{CancellationToken, Error, NimlothCode, Node, QName, Result, Sequence, WorkBudget};
 use nimloth_xml::ParseOptions;
-use nimloth_xslt::{Stylesheet, Transformation};
+use nimloth_xslt::{Stylesheet, StylesheetBuilder, Transformation};
 
 use crate::load::{Loader, place};
 use crate::model::{Model, Phase, RuleSet};
@@ -116,6 +116,8 @@ pub struct SchemaBuilder {
     phase: Option<String>,
     max_steps: Option<u64>,
     cancellation: Option<CancellationToken>,
+    /// What the stylesheets of all patterns have in common.
+    sheets: StylesheetBuilder,
 }
 
 impl SchemaBuilder {
@@ -134,6 +136,35 @@ impl SchemaBuilder {
     pub fn phase(mut self, name: &str) -> Self {
         self.phase = Some(name.to_owned());
         self
+    }
+
+    /// Adds a function that is written in Rust, for the expressions of the schema. It
+    /// is as for [`StylesheetBuilder::function`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`StylesheetBuilder::function`].
+    pub fn function(
+        mut self,
+        name: QName,
+        parameters: &[&str],
+        result: &str,
+        function: impl Fn(&[Sequence]) -> Result<Sequence> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        self.sheets = self.sheets.function(name, parameters, result, function)?;
+        Ok(self)
+    }
+
+    /// Declares a function that every validation answers itself, with the
+    /// [host](nimloth_functions::FunctionHost) given to [`Validation::functions`], for example to
+    /// look up what is known about a customer.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`StylesheetBuilder::function`].
+    pub fn declare_function(mut self, name: QName, parameters: &[&str], result: &str) -> Result<Self> {
+        self.sheets = self.sheets.declare_function(name, parameters, result)?;
+        Ok(self)
     }
 
     /// Limits the number of steps for reading the schema and for compiling
@@ -205,7 +236,7 @@ impl SchemaBuilder {
 
     fn pattern(&self, model: &Model, phase: Option<&Phase>, set: &RuleSet) -> Result<Pattern> {
         let (document, outputs) = sheet::make(model, phase, set)?;
-        let mut builder = Stylesheet::builder().resources(Arc::clone(&self.resources));
+        let mut builder = self.sheets.clone().resources(Arc::clone(&self.resources));
         if let Some(steps) = self.max_steps {
             builder = builder.max_steps(steps);
         }
@@ -225,13 +256,20 @@ impl SchemaBuilder {
 }
 
 /// A validation with its settings.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Validation<'s> {
     schema: &'s Schema,
     resources: Arc<Resources>,
     limits: EvaluationLimits,
     cancellation: Option<CancellationToken>,
     max_stack_bytes: Option<usize>,
+    functions: Option<SharedFunctionHost>,
+}
+
+impl fmt::Debug for Validation<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Validation").field("schema", self.schema).field("limits", &self.limits).finish_non_exhaustive()
+    }
 }
 
 impl<'s> Validation<'s> {
@@ -244,6 +282,7 @@ impl<'s> Validation<'s> {
             limits: EvaluationLimits::default(),
             cancellation: None,
             max_stack_bytes: None,
+            functions: None,
         }
     }
 
@@ -252,6 +291,14 @@ impl<'s> Validation<'s> {
     #[must_use]
     pub fn resources(mut self, resources: Arc<Resources>) -> Self {
         self.resources = resources;
+        self
+    }
+
+    /// Answers the calls of the functions that [`SchemaBuilder::declare_function`]
+    /// declared. Without this, they are the error `err:XPDY0002`.
+    #[must_use]
+    pub fn functions(mut self, host: SharedFunctionHost) -> Self {
+        self.functions = Some(host);
         self
     }
 
@@ -298,6 +345,9 @@ impl<'s> Validation<'s> {
                 .limits(self.limits.clone().max_steps(steps));
             if let Some(token) = &self.cancellation {
                 run = run.cancellation(token.clone());
+            }
+            if let Some(host) = &self.functions {
+                run = run.functions(Arc::clone(host));
             }
             if let Some(bytes) = self.max_stack_bytes {
                 run = run.max_stack_bytes(bytes);

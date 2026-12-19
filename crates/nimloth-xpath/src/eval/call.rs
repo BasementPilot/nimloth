@@ -60,7 +60,11 @@ impl FunctionContext for CallContext<'_, '_> {
     }
 
     fn function_host(&self) -> Option<&dyn nimloth_functions::FunctionHost> {
-        self.eval.env.functions
+        self.eval.env.functions.or_else(|| self.eval.env.shared_functions.map(|host| &**host as _))
+    }
+
+    fn shared_function_host(&self) -> Option<&nimloth_functions::SharedFunctionHost> {
+        self.eval.env.shared_functions
     }
 
     fn call_function(&mut self, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {

@@ -5,7 +5,9 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nimloth_functions::{Clock, EvaluationLimits, FunctionContext, FunctionHost};
+use nimloth_functions::{
+    Clock, EvaluationLimits, FunctionContext, FunctionHost, FunctionSignature, SharedFunctionHost,
+};
 use nimloth_xdm::atomic::DateTime;
 use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::SequenceType;
@@ -35,6 +37,7 @@ pub struct DynamicContext {
     clock: Option<Clock>,
     resources: Arc<nimloth_functions::Resources>,
     trace: Option<Arc<TraceHandler>>,
+    functions: Option<SharedFunctionHost>,
 }
 
 impl std::fmt::Debug for DynamicContext {
@@ -82,6 +85,7 @@ impl DynamicContext {
         new.set_clock(Some(context.clock().clone()));
         new.set_implicit_timezone(context.implicit_timezone())?;
         new.set_trace(Some(traces.handler()));
+        new.set_functions(context.shared_function_host().cloned());
         Ok(new)
     }
 
@@ -121,6 +125,12 @@ impl DynamicContext {
     /// handler they are ignored.
     pub fn set_trace(&mut self, handler: Option<Arc<TraceHandler>>) {
         self.trace = handler;
+    }
+
+    /// Sets what answers the calls of
+    /// [declared](nimloth_functions::FunctionDefinition::declaration) functions.
+    pub fn set_functions(&mut self, host: Option<SharedFunctionHost>) {
+        self.functions = host;
     }
 
     /// Sets the implicit timezone in minutes east of UTC (default 0, UTC).
@@ -268,6 +278,22 @@ impl PreparedContext {
         parser::parse_sequence_type(source, &self.context)
     }
 
+    /// The signature of a function that the caller adds, with types as in
+    /// expressions.
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0005` if the name has no namespace, and those of
+    /// [`parse_sequence_type`](Self::parse_sequence_type).
+    pub fn signature(&self, name: QName, parameters: &[&str], result: &str) -> Result<FunctionSignature> {
+        if name.namespace().is_none() {
+            let message = format!("the function '{}' needs a namespace", name.local_name());
+            return Err(Error::nimloth(NimlothCode::InvalidArgument, message));
+        }
+        let parameters = parameters.iter().map(|ty| self.parse_sequence_type(ty)).collect::<Result<_>>()?;
+        Ok(FunctionSignature::new(name, parameters, self.parse_sequence_type(result)?))
+    }
+
     /// Compiles a part of an expression that was parsed with this context.
     ///
     /// # Errors
@@ -403,6 +429,7 @@ impl CompiledExpression {
             implicit_timezone: context.implicit_timezone,
             clock: &clock,
             functions,
+            shared_functions: context.functions.as_ref(),
             resources: Some(&context.resources),
             trace: context.trace.as_deref(),
             documents: &Documents::default(),
@@ -691,6 +718,8 @@ pub struct ProgramContext {
     pub resources: Arc<nimloth_functions::Resources>,
     /// Receives the output of `fn:trace`.
     pub trace: Option<Arc<TraceHandler>>,
+    /// Answers the calls of functions that were only declared.
+    pub functions: Option<SharedFunctionHost>,
     /// The documents loaded so far.
     pub documents: Documents,
 }
@@ -714,6 +743,7 @@ impl ProgramContext {
             implicit_timezone: self.implicit_timezone,
             clock: &self.clock,
             functions: None,
+            shared_functions: self.functions.as_ref(),
             resources: Some(&self.resources),
             trace: self.trace.as_deref(),
             documents: &self.documents,
@@ -747,6 +777,7 @@ impl ProgramContext {
             clock: context.start_clock(),
             resources: Arc::clone(&context.resources),
             trace: context.trace.clone(),
+            functions: context.functions.clone(),
             documents: Documents::default(),
         })
     }

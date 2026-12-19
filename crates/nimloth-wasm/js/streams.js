@@ -1,13 +1,13 @@
 // Documents that come in pieces, and results that are passed on in pieces. The
 // module asks for them while it answers a request (src/host.rs, ADR 0032).
 
-import { decode, encode } from "./wire.js";
+import { Host } from "./host.js";
 
 /** A larger piece is passed on in several. */
 const PIECE = 1 << 20;
 
 /** The sources and the places for results of one transformation. */
-export class Streams {
+export class Streams extends Host {
   #wrong;
   #output;
   #waits;
@@ -15,15 +15,15 @@ export class Streams {
   #readers = new Map();
   #sinks = new Map();
   #last = 0;
-  /** What a source or a place for results has thrown first. */
-  failure = null;
 
   /**
    * @param {(uri: string | null) => unknown} output
    * @param {boolean} waits whether promises are possible
    * @param {(reason: string) => Error} wrong
+   * @param {Calls | null} calls what answers calls of functions
    */
-  constructor(output, waits, wrong) {
+  constructor(output, waits, wrong, calls = null) {
+    super(calls, waits, wrong);
     if (typeof output !== "function") throw wrong("the option 'output' must be a function");
     this.#output = output;
     this.#waits = waits;
@@ -49,53 +49,7 @@ export class Streams {
     return [this.#sources.length - 1, often];
   }
 
-  /** The answer to a message, now. */
-  answer(message) {
-    const work = this.#answer(message);
-    let step = work.next();
-    while (!step.done) {
-      if (typeof step.value?.then === "function") {
-        // Nobody will wait for it.
-        step.value.then(undefined, () => {});
-        step = work.throw(this.#wrong("promises and web streams need 'streamAsync'"));
-      } else {
-        step = work.next(step.value);
-      }
-    }
-    return step.value;
-  }
-
-  /** The same, and what it needs may take time. */
-  async answerLater(message) {
-    const work = this.#answer(message);
-    let step = work.next();
-    while (!step.done) {
-      let value;
-      try {
-        value = await step.value;
-      } catch (error) {
-        step = work.throw(error);
-        continue;
-      }
-      step = work.next(value);
-    }
-    return step.value;
-  }
-
-  /** Yields what may be a promise. */
-  *#answer(message) {
-    const { do: what, number, value } = decode(message);
-    try {
-      return encode({ ok: yield* this.#perform(what, number, value) });
-    } catch (error) {
-      if (what !== "leave") this.failure ??= error;
-      // Half of a surrogate pair would be an error here.
-      const reason = String(error?.message ?? error).replace(/\p{Surrogate}/gu, "\uFFFD");
-      return encode({ error: reason });
-    }
-  }
-
-  *#perform(what, number, value) {
+  *perform(what, number, value) {
     switch (what) {
       case "open": {
         const pieces = iterator(yield this.#sources[number](), this.#waits, this.#wrong);
@@ -137,7 +91,7 @@ export class Streams {
         this.#sinks.delete(number);
         return null;
       default:
-        throw new TypeError(`there is no operation '${what}'`);
+        return yield* super.perform(what);
     }
   }
 

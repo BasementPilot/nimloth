@@ -55,12 +55,32 @@ impl FunctionDefinition {
     /// Creates the definition of a function that is only declared: the
     /// [`FunctionHost`](crate::FunctionHost) of an evaluation answers the calls.
     pub fn declaration(signature: FunctionSignature) -> Self {
-        let (name, result) = (signature.name.clone(), signature.return_type.clone());
-        let call = move |context: &mut dyn FunctionContext, arguments: &[Sequence]| {
+        let name = signature.name.clone();
+        Self::checked(signature, move |context, arguments| {
             let Some(host) = context.function_host() else {
                 return Err(Error::new("XPDY0002", format!("nothing answers the calls of the function {name}")));
             };
-            let value = host.call(&crate::FunctionCall::new(&name, arguments, context.budget()))?;
+            host.call(&crate::FunctionCall::new(&name, arguments, context.budget()))
+        })
+    }
+
+    /// Creates the definition of a function that a closure answers, which knows
+    /// nothing but its arguments.
+    pub fn closure(
+        signature: FunctionSignature,
+        function: impl Fn(&[Sequence]) -> Result<Sequence> + Send + Sync + 'static,
+    ) -> Self {
+        Self::checked(signature, move |_, arguments| function(arguments))
+    }
+
+    /// A function whose result may not be of the declared type.
+    fn checked(
+        signature: FunctionSignature,
+        function: impl Fn(&mut dyn FunctionContext, &[Sequence]) -> Result<Sequence> + Send + Sync + 'static,
+    ) -> Self {
+        let (name, result) = (signature.name.clone(), signature.return_type.clone());
+        let call = move |context: &mut dyn FunctionContext, arguments: &[Sequence]| {
+            let value = function(context, arguments)?;
             if result.matches_within(&value, context.budget())? {
                 return Ok(value);
             }

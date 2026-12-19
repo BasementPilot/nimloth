@@ -809,6 +809,8 @@ pub(crate) struct Package {
 /// A compiled stylesheet.
 #[derive(Default)]
 pub(crate) struct Program {
+    /// The functions that the host adds.
+    pub extensions: std::sync::Arc<nimloth_functions::FunctionLibrary>,
     pub templates: Vec<Template>,
     /// Implementations by symbol.
     pub template_symbols: Vec<usize>,

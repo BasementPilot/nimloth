@@ -42,7 +42,7 @@ pub use context::{EvaluationLimits, FunctionContext};
 pub use conversion::{CoercedFunction, convert_argument, strip_annotations};
 pub use format::DecimalFormat;
 pub use grouping::Interner;
-pub use host::{FunctionCall, FunctionHost};
+pub use host::{FunctionCall, FunctionHost, SharedFunctionHost};
 pub use hosting::{
     RegexMatch, complete_output, find_matches, format_numeral, knows_language, option_value, output_normalization,
     read_output_map, read_output_parameters,

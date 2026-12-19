@@ -226,7 +226,11 @@ pub(crate) fn compile(shared: &mut Shared<'_>, element: &Node) -> Result<usize> 
         return Err(Error::limit("packages are nested too deeply"));
     }
     let module = {
-        let library = crate::functions::static_library(shared.streaming)?;
+        let mut library = crate::functions::static_library(shared.streaming)?;
+        if shared.program.extensions.iter().next().is_some() {
+            // The names are not those of standard functions.
+            let _ = Arc::make_mut(&mut library).extend(&shared.program.extensions);
+        }
         // Only for the main package.
         let base = shared.base.take().map(str::to_owned);
         let mut loader = Loader::new(
@@ -568,6 +572,9 @@ impl Compiler<'_, '_> {
                 library.register(function_definition(name, signature, original.symbol, self.index).never_found())?;
             }
         }
+        // A function of the stylesheet takes precedence over one of the host (§10.3.1). Where
+        // `override-extension-function` says otherwise, it is not among those above.
+        let _ = library.extend(&self.shared.program.extensions);
         self.package.library = Arc::new(library);
         Ok(())
     }

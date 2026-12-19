@@ -44,7 +44,7 @@ export class Nimloth {
   resources(resources: ResourceOptions): Resources;
 
   /** Evaluates an XPath expression. */
-  xpath(expression: string, options?: XPathOptions & EvaluateOptions & { context?: Input }): Item[];
+  xpath(expression: string, options?: XPathOptions & Omit<EvaluateOptions, "functions"> & { context?: Input }): Item[];
   /** `variables` has the names of the variables that the expression may use. */
   compileXPath(expression: string, options?: XPathOptions & { variables?: string[] }): Expression;
 
@@ -55,11 +55,11 @@ export class Nimloth {
   compileSchematron(schema: Source, options?: SchematronOptions): Schematron;
 
   /** Compiles and runs a stylesheet. */
-  transform(stylesheet: Source, source: Source | null, options?: StylesheetOptions & TransformOptions): TransformResult;
+  transform(stylesheet: Source, source: Source | null, options?: StylesheetOptions & Omit<TransformOptions, "functions">): TransformResult;
   compileStylesheet(stylesheet: Source, options?: StylesheetOptions): Stylesheet;
 
   /** Compiles and runs a query. */
-  query(query: string | Uint8Array, options?: QueryOptions & EvaluateOptions & { context?: Input }): Result;
+  query(query: string | Uint8Array, options?: QueryOptions & Omit<EvaluateOptions, "functions"> & { context?: Input }): Result;
   /** `variables` has the names of variables that the query uses without declaring them. */
   compileQuery(query: string | Uint8Array, options?: QueryOptions & { variables?: string[] }): Query;
 
@@ -157,7 +157,7 @@ export class Node implements Held {
   attribute(localName: string, namespace?: string | null): string | null;
   isSameNode(other: unknown): boolean;
   /** Evaluates an XPath expression with this node as context. */
-  xpath(expression: string, options?: XPathOptions & EvaluateOptions): Item[];
+  xpath(expression: string, options?: XPathOptions & Omit<EvaluateOptions, "functions">): Item[];
   serialize(parameters?: SerializationParameters): string;
   toString(): string;
   free(): void;
@@ -263,6 +263,11 @@ export class Resources implements Held {
 export interface CompileOptions {
   /** Namespaces by prefix. That of the empty prefix is for elements and types. */
   namespaces?: { [prefix: string]: string } | Map<string, string>;
+  /**
+   * Functions that JavaScript answers, with names such as `my:rate` or `Q{urn:my}rate`. They need a namespace, whose
+   * prefix can be one of `namespaces`.
+   */
+  functions?: FunctionDeclarations;
   resources?: Resources | ResourceOptions;
   /** A limit for untrusted input: `XPDY0130` beyond. */
   maxSteps?: number;
@@ -283,8 +288,43 @@ export interface XPathOptions extends Omit<CompileOptions, "resources"> {
   schema?: Schema;
 }
 
+/**
+ * A function that programs can call. It must give the same result for the same arguments
+ * during a run: it may be called more or less often, and in another order, than the program suggests.
+ */
+export interface FunctionDeclaration {
+  /**
+   * The types of the parameters, such as `xs:string` or `xs:integer*`. Nodes and functions cannot be
+   * arguments (`NMLT0002`): with an atomic type, the function gets the value of a node.
+   */
+  parameters?: string[];
+  /** The type of the result; `item()*` by default. */
+  result?: string;
+  /** Answers the calls, unless the option `functions` of a run has another function. */
+  call?: HostFunction;
+}
+
+/**
+ * Answers the calls of a function. An argument is an array if the type ends with `*` or `+`. Otherwise it is one
+ * item, or `null` if there is none.
+ *
+ * If the declared result is atomic, strings become that type (`"2026-12-19"` an `xs:date`), and numbers `xs:decimal`,
+ * `xs:float` or `xs:double`. What the function throws ends the program, unless that catches it, and is the `cause` of the
+ * error. The code of the error is `FOER0000`, or that of a {@link NimlothError}.
+ *
+ * Nothing can be done with the instance during the call. Only {@link Stylesheet.streamAsync} waits for promises.
+ */
+export type HostFunction = (...args: any[]) => Input | Promise<Input>;
+
+/** Functions by name; several with the same name differ in the number of parameters. */
+export type FunctionDeclarations =
+  | { [name: string]: FunctionDeclaration | FunctionDeclaration[] }
+  | Map<string, FunctionDeclaration | FunctionDeclaration[]>;
+
 /** Settings for running a program. */
 export interface RunOptions {
+  /** What answers the calls of functions in this run, by the names that they were declared with. */
+  functions?: { [name: string]: HostFunction } | Map<string, HostFunction>;
   resources?: Resources | ResourceOptions;
   maxSteps?: number;
   /** The implicit timezone in minutes east of UTC, which is the default. */
@@ -362,6 +402,10 @@ export interface Violation {
 }
 
 export interface SchematronOptions {
+  /** Functions for the expressions of the schema, as in {@link CompileOptions}. */
+  functions?: FunctionDeclarations;
+  /** Prefixes for the names of `functions`. */
+  namespaces?: { [prefix: string]: string } | Map<string, string>;
   /** The URI of the schema, for what it includes. */
   uri?: string;
   /**
@@ -389,6 +433,8 @@ export class Schematron implements Held {
 }
 
 export interface SchematronValidateOptions {
+  /** What answers the calls of functions, as in {@link RunOptions}. */
+  functions?: { [name: string]: HostFunction } | Map<string, HostFunction>;
   /** With the documents that rules refer to. */
   resources?: Resources | ResourceOptions;
   /** For all patterns together. */

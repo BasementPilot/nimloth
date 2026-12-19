@@ -263,7 +263,7 @@ processed while they are read. In 2,561 of them at least one document was (2026-
 | §13–§15 | Sorting, grouping, merging | Done | Collations and languages as in XPath |
 | §16–§18 | `analyze-string`, streaming instructions, accumulators | Done | See the known limitations for what stays in memory |
 | §20–§22 | Keys, additional functions, maps and JSON | Done | — |
-| §23, §24 | `message`, `assert`, extension instructions | Done | Assertions are ignored unless the host asks for them (`Transformation::assertions`), as §23.2 says. No extension instructions of its own; `fallback` is used |
+| §23, §24 | `message`, `assert`, extension instructions | Done | Assertions are ignored unless the host asks for them (`Transformation::assertions`), as §23.2 says. No extension instructions of its own; `fallback` is used. The host can add extension functions (`StylesheetBuilder::function`) |
 | §25, §26 | Result documents, `xsl:output`, character maps, serialization | Done | All methods of Serialization 3.1 |
 
 Implementation-defined choices (appendix F):

@@ -121,7 +121,9 @@ pub mod xquery;
 pub mod xslt;
 
 pub use document::{Document, DtdValidation};
-pub use nimloth_functions::{DecimalFormat, FunctionCall, FunctionHost, Resources, UNICODE_VERSION};
+pub use nimloth_functions::{
+    DecimalFormat, FunctionCall, FunctionHost, Resources, SharedFunctionHost, UNICODE_VERSION,
+};
 pub use nimloth_xdm::atomic::{DateTime, Duration};
 pub use nimloth_xdm::node::Axis;
 pub use nimloth_xdm::types::{ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};

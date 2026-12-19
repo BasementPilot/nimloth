@@ -18,6 +18,7 @@ use nimloth::{AtomicType, AtomicValue, Error, Item, Node, QName, Result, Sequenc
 use nimloth_xdm::atomic::{Integer, cast_from_str};
 use nimloth_xdm::chars::is_xml11_char;
 
+use crate::functions::Thrown;
 use crate::request::{name, number, wrong};
 use crate::wire::{MAX_DEPTH, Value, begin_list, begin_map, too_deep, write_key, write_text};
 
@@ -33,7 +34,7 @@ const MAX_ITEMS: usize = 10_000_000;
 /// Converts the items of one response. Nodes and functions stay here:
 /// JavaScript gets their number in a scope.
 pub(crate) struct Exporter {
-    scope: u32,
+    scope: Option<u32>,
     kept: Vec<Item>,
     items: usize,
     text: usize,
@@ -43,7 +44,13 @@ impl Exporter {
     /// `scope` is the number that the items left in [`Exporter::finish`] will
     /// have.
     pub fn new(scope: u32) -> Self {
-        Self { scope, kept: Vec::new(), items: 0, text: 0 }
+        Self { scope: Some(scope), kept: Vec::new(), items: 0, text: 0 }
+    }
+
+    /// For the arguments of a function in JavaScript. They cannot have nodes and
+    /// functions, as JavaScript would have to ask about them during the request.
+    pub fn of_call() -> Self {
+        Self { scope: None, kept: Vec::new(), items: 0, text: 0 }
     }
 
     /// The nodes and functions that the response refers to.
@@ -69,11 +76,15 @@ impl Exporter {
         Ok(Value::Text(text))
     }
 
-    fn keep(&mut self, item: Item) -> Value {
+    fn keep(&mut self, item: Item) -> Result<Value> {
+        let Some(scope) = self.scope else {
+            let what = "nodes and functions as arguments of functions in JavaScript (declare atomic types for them)";
+            return Err(Error::unsupported(what));
+        };
         self.kept.push(item);
         #[allow(clippy::cast_precision_loss, reason = "there are not that many")]
         let place = (self.kept.len() - 1) as f64;
-        Value::List(vec![Value::Number(f64::from(self.scope)), Value::Number(place)])
+        Ok(Value::List(vec![Value::Number(f64::from(scope)), Value::Number(place)]))
     }
 
     /// The items of a sequence, already encoded: there can be millions.
@@ -88,7 +99,7 @@ impl Exporter {
         let name = node.name();
         let optional = |text: Option<&str>| text.map_or(Value::Null, Value::text);
         self.count(name.map_or(0, |n| n.local_name().len() + n.namespace().map_or(0, str::len)))?;
-        let place = self.keep(Item::Node(node.clone()));
+        let place = self.keep(Item::Node(node.clone()))?;
         Ok(Value::map([
             ("n", place),
             ("k", Value::text(node.kind().name())),
@@ -116,7 +127,7 @@ impl Exporter {
             Item::Function(function) => {
                 self.count(0)?;
                 let name = function.name().map_or(Value::Null, |name| Value::Text(name.eqname()));
-                let place = self.keep(item.clone());
+                let place = self.keep(item.clone())?;
                 Value::map([("f", place), ("l", name), ("c", number(function.arity()))]).write(out);
             }
             Item::Array(array) => {
@@ -210,6 +221,7 @@ impl Exporter {
                 ("column", location.map_or(Value::Null, |l| number(l.column))),
                 ("module", origin.and_then(|o| o.module.as_deref()).map_or(Value::Null, Value::text)),
                 ("value", value),
+                ("failure", error.source_as::<Thrown>().map_or(Value::Null, |thrown| Value::Number(thrown.0))),
                 ("cause", result),
             ]);
         }

@@ -217,6 +217,15 @@ fn add_accumulators(library: &mut FunctionLibrary, package: usize) -> Result<()>
 pub(crate) fn evaluation_library(program: &Program, package: usize) -> Result<FunctionLibrary> {
     let mut library = (*FunctionLibrary::standard()).clone();
     add_accumulators(&mut library, package)?;
+    // Extension functions, unless the package has its own with the name.
+    let own = program.packages.get(package).map(|p| &p.functions);
+    let is_free = |f: &FunctionDefinition| {
+        let (arity, _) = f.signature().arity_range();
+        own.is_none_or(|own| !own.contains_key(&(f.name().clone(), arity)))
+    };
+    for function in program.extensions.iter().filter(|f| is_free(f)) {
+        library.register((**function).clone())?;
+    }
     let Some(package) = program.packages.get(package) else { return Ok(library) };
     for ((name, arity), (_, visibility)) in &package.functions {
         if !matches!(visibility, Visibility::Public | Visibility::Final) || library.lookup(name, *arity).is_some() {

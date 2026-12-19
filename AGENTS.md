@@ -170,11 +170,11 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
 - Maps: `crates/nimloth-xdm/src/map.rs` (ADR 0024); arrays: `src/array.rs` (ADR 0028); construction of trees for XSLT and
   XQuery: `crates/nimloth-xdm/src/node/construct.rs`
 - WebAssembly (ADR 0025): `crates/nimloth-wasm/`: `src/session.rs` (requests), `src/convert.rs`
-  (values), `src/host.rs` and `js/streams.js` (documents and results in pieces, ADR 0032), `src/wire.rs` and `js/wire.js` (format), `js/nimloth.js` and `js/nimloth.d.ts` (API),
-  `js/wasi.js` (what the standard library needs), `test/suite.mjs` and `test/streams.mjs`; a new option needs a place in
+  (values), `src/host.rs` and `js/streams.js` (documents and results in pieces, ADR 0032), `src/functions.rs` and `js/host.js` (functions of scripts, ADR 0035), `src/wire.rs` and `js/wire.js` (format), `js/nimloth.js` and `js/nimloth.d.ts` (API),
+  `js/wasi.js` (what the standard library needs), `test/{suite,streams,functions}.mjs`; a new option needs a place in
   the session, the types and the tests. One stack for nested programs:
   `nimloth_xdm::stack::on_this_stack`
-- What hosts give to evaluations (ADR 0034): `crates/nimloth-functions/src/clock.rs` (time) and `src/host.rs` (functions that are only
+- What hosts give to evaluations (ADR 0034, for other programs than expressions 0035): `crates/nimloth-functions/src/clock.rs` (time) and `src/host.rs` (functions that are only
   declared); analysis of expressions: `crates/nimloth-xpath/src/uses.rs`. The facade has features for XSD, XSLT, XQuery and Schematron: what
   needs them there has a `cfg`. `tests/integration/tests/step_counts.rs` is a promise: do not change its numbers in a patch version
 - Security review and limits: `docs/security.md`
