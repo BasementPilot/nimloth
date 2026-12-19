@@ -236,7 +236,16 @@ fn is_later_line_end(c: char, version: Version) -> bool {
 pub(crate) fn verify(text: &str, version: Version, head: usize, at: &mut Location) -> Result<bool> {
     let Location { mut line, mut column } = *at;
     let mut convert = false;
-    for (i, c) in text.char_indices() {
+    let mut characters = text.char_indices();
+    loop {
+        // Runs of printable ASCII are fine in every version.
+        let rest = characters.as_str();
+        let plain = rest.bytes().position(|b| !matches!(b, b' '..=b'~')).unwrap_or(rest.len());
+        if plain > 0 {
+            column += plain;
+            characters.nth(plain - 1);
+        }
+        let Some((i, c)) = characters.next() else { break };
         let is_line_end = is_later_line_end(c, version);
         let allowed = match version {
             Version::V1_0 => is_xml_char(c),

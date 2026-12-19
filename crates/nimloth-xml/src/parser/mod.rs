@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nimloth_xdm::chars::{is_xml_char, is_xml_whitespace, is_xml11_char};
-use nimloth_xdm::{AttributeType, Error, Location, NimlothCode, Result, WorkBudget, namespaces};
+use nimloth_xdm::{AttributeType, Error, Location, NimlothCode, QName, Result, WorkBudget, namespaces};
 
 use crate::decode::{self, Version};
 use crate::options::ParseOptions;
@@ -171,6 +171,9 @@ pub(crate) struct State {
     scopes: Vec<Vec<Option<String>>>,
     /// Current binding stack per prefix (`None` = default namespace).
     bindings: HashMap<Option<String>, Vec<String>>,
+    /// What names of elements and attributes stand for with these bindings.
+    element_names: HashMap<String, QName>,
+    attribute_names: HashMap<String, QName>,
     /// Whether the DTD has an external subset or parameter-entity
     /// references. Then undeclared entities are not a well-formedness error
     /// (XML 1.0 §4.1, WFC: Entity Declared).
@@ -244,6 +247,8 @@ impl State {
             declared_attributes: std::collections::HashSet::new(),
             scopes: Vec::new(),
             bindings: HashMap::new(),
+            element_names: HashMap::new(),
+            attribute_names: HashMap::new(),
             external_declarations: false,
             unread: false,
             ignoring: false,
@@ -614,6 +619,9 @@ impl Parser<'_> {
     /// Opens a namespace scope with the given declarations.
     pub(crate) fn push_scope(&mut self, declarations: &[(Option<String>, String)]) {
         let mut prefixes = Vec::with_capacity(declarations.len());
+        if !declarations.is_empty() {
+            self.forget_names();
+        }
         for (prefix, uri) in declarations {
             self.s.bindings.entry(prefix.clone()).or_default().push(uri.clone());
             prefixes.push(prefix.clone());
@@ -623,11 +631,21 @@ impl Parser<'_> {
 
     /// Closes the innermost namespace scope.
     pub(crate) fn pop_scope(&mut self) {
-        for prefix in self.s.scopes.pop().unwrap_or_default() {
+        let prefixes = self.s.scopes.pop().unwrap_or_default();
+        if !prefixes.is_empty() {
+            self.forget_names();
+        }
+        for prefix in prefixes {
             if let Some(stack) = self.s.bindings.get_mut(&prefix) {
                 stack.pop();
             }
         }
+    }
+
+    /// Other bindings count from here on.
+    fn forget_names(&mut self) {
+        self.s.element_names.clear();
+        self.s.attribute_names.clear();
     }
 }
 

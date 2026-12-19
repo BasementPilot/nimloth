@@ -104,8 +104,11 @@ pub(crate) fn library(package: usize, streaming: bool) -> Result<FunctionLibrary
     add_node_set(l)?;
     add(l, "document", &["item()*"], "node()*", document)?;
     add(l, "document", &["item()*", "node()"], "node()*", document)?;
-    add_focused(l, "key", &["xs:string", "xs:anyAtomicType*"], "node()*", move |ctx, args| key(ctx, args, package))?;
-    add(l, "key", &["xs:string", "xs:anyAtomicType*", "node()"], "node()*", move |ctx, args| key(ctx, args, package))?;
+    // They take the steps for what they go through: the result is usually there already.
+    let params = ["xs:string", "xs:anyAtomicType*", "node()"];
+    let of_tree = define("key", &params[..2], "node()*", move |ctx, args| key(ctx, args, package))?;
+    l.register(of_tree.focus_dependent().constant_time())?;
+    l.register(define("key", &params, "node()*", move |ctx, args| key(ctx, args, package))?.constant_time())?;
     for (name, public, code) in
         [("unparsed-entity-uri", false, "XTDE1370"), ("unparsed-entity-public-id", true, "XTDE1380")]
     {
@@ -443,7 +446,9 @@ fn key(ctx: Context<'_>, args: &[Sequence], package: usize) -> Result<Sequence> 
     if top.root().kind() != NodeKind::Document {
         return Err(Error::new("XTDE1270", "the root of the tree is not a document node"));
     }
-    rt.key(key, args.get(1).unwrap_or(&Sequence::empty()), &top)
+    let found = rt.key(key, args.get(1).unwrap_or(&Sequence::empty()), &top)?;
+    ctx.limits().check_sequence_length(found.len())?;
+    Ok(found)
 }
 
 fn unparsed_entity(ctx: Context<'_>, args: &[Sequence], public: bool, code: &str) -> Result<Sequence> {

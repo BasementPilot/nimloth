@@ -97,7 +97,7 @@ impl Node {
             return self.inherited()?.name.as_ref();
         }
         if self.ns != 0 {
-            return self.doc.data.prefix_names.get(self.ns as usize - 1)?.as_ref();
+            return self.doc.data.prefix_name(self.ns as usize - 1);
         }
         let n = self.data().name;
         if n == NONE { None } else { self.doc.data.names.get(n as usize) }
@@ -352,14 +352,33 @@ impl Node {
         if self.kind() != NodeKind::Element {
             return Vec::new();
         }
-        let mut seen: HashSet<Option<&str>> = HashSet::new();
-        let mut out = vec![(Some("xml".to_owned()), namespaces::XML.to_owned())];
+        let others = self.visible_namespaces().into_iter().map(|(p, u)| (p.map(str::to_owned), u.to_owned()));
+        std::iter::once((Some("xml".to_owned()), namespaces::XML.to_owned())).chain(others).collect()
+    }
+
+    /// The same without that of `xml`, as the document has them.
+    pub(crate) fn visible_namespaces(&self) -> Vec<(Option<&str>, &str)> {
+        let mut seen: Vec<(Option<&str>, &str)> = Vec::new();
+        if self.kind() != NodeKind::Element {
+            return seen;
+        }
+        let mut many: HashSet<Option<&str>> = HashSet::new();
         for (prefix, uri) in self.ancestor_declarations() {
-            if seen.insert(prefix) && !uri.is_empty() {
-                out.push((prefix.map(str::to_owned), uri.to_owned()));
+            let is_new = match seen.len() {
+                0..=16 => seen.iter().all(|(known, _)| *known != prefix),
+                _ => {
+                    if many.is_empty() {
+                        many.extend(seen.iter().map(|(known, _)| *known));
+                    }
+                    many.insert(prefix)
+                }
+            };
+            if is_new {
+                seen.push((prefix, uri));
             }
         }
-        out
+        seen.retain(|(_, uri)| !uri.is_empty());
+        seen
     }
 
     /// The namespace declarations on this node and its ancestors, the

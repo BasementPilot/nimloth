@@ -69,8 +69,8 @@ pub(crate) struct DocumentData {
     pub values: Vec<Box<str>>,
     pub namespaces: Vec<NamespaceDecl>,
     /// The names of namespace nodes: that of `xml`, and the prefixes of the
-    /// declarations.
-    pub prefix_names: Vec<Option<QName>>,
+    /// declarations. Only made when somebody looks at such nodes.
+    pub prefix_names: std::sync::OnceLock<Vec<Option<QName>>>,
     pub document_uri: Option<Arc<str>>,
     pub base_uri: Option<Arc<str>>,
     /// Elements and processing instructions at the top level of external
@@ -100,6 +100,23 @@ pub(crate) struct DocumentData {
     pub unescaped: std::collections::HashMap<u32, Box<[std::ops::Range<usize>]>>,
     /// What a part of a document has that is read piece by piece.
     pub part: Option<Box<super::stream::Part>>,
+}
+
+impl DocumentData {
+    /// The name of a namespace node: 0 is that of `xml`, others are those of
+    /// the declarations.
+    pub fn prefix_name(&self, index: usize) -> Option<&QName> {
+        let names = self.prefix_names.get_or_init(|| {
+            // Equal prefixes share their name.
+            let mut known: std::collections::HashMap<&str, QName> = std::collections::HashMap::new();
+            let mut names = vec![Some(QName::local("xml"))];
+            for (prefix, _) in &self.namespaces {
+                names.push(prefix.as_deref().map(|p| known.entry(p).or_insert_with(|| QName::local(p)).clone()));
+            }
+            names
+        });
+        names.get(index)?.as_ref()
+    }
 }
 
 /// The type annotations of a validated document.

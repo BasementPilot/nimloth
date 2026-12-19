@@ -11,6 +11,36 @@ use super::{AttributeKind, Parser, Place, predefined_entity};
 use crate::decode::Version;
 use crate::sink::Attribute;
 
+/// How many names of a scope are remembered.
+const MAX_KNOWN_NAMES: usize = 1024;
+
+/// Finds names that come twice: by looking at all of them while they are few.
+struct Distinct<T>(std::collections::HashSet<T>);
+
+impl<T> Default for Distinct<T> {
+    fn default() -> Self {
+        Self(std::collections::HashSet::new())
+    }
+}
+
+impl<T: Clone + Eq + std::hash::Hash> Distinct<T> {
+    const FEW: usize = 16;
+
+    /// Whether a name is not among those before.
+    fn add<'a>(&mut self, name: &T, mut before: impl ExactSizeIterator<Item = &'a T>) -> bool
+    where
+        T: 'a,
+    {
+        if before.len() < Self::FEW {
+            return before.all(|known| known != name);
+        }
+        if self.0.is_empty() {
+            self.0.extend(before.cloned());
+        }
+        self.0.insert(name.clone())
+    }
+}
+
 impl Parser<'_> {
     /// Parses one element including its content.
     pub(super) fn element_tree(&mut self, c: &mut Cursor<'_>) -> Result<()> {
@@ -197,7 +227,7 @@ impl Parser<'_> {
         c.eat("<");
         let name = c.name().ok_or_else(|| self.error(c, "expected an element name"))?.to_owned();
         let mut raw: Vec<(String, String)> = Vec::new();
-        let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut names = Distinct::default();
         let empty = loop {
             let had_ws = c.skip_ws();
             if c.eat("/>") {
@@ -216,7 +246,7 @@ impl Parser<'_> {
             }
             c.skip_ws();
             let value = self.attribute_value(c)?;
-            if !names.insert(attribute.clone()) {
+            if !names.add(&attribute, raw.iter().map(|(name, _)| name)) {
                 return Err(self.error(c, format!("duplicate attribute '{attribute}'")));
             }
             self.budget.spend(1)?;
@@ -285,19 +315,24 @@ impl Parser<'_> {
         self.push_scope(&declarations);
         let element = self.resolve(c, name, true)?;
         let mut resolved: Vec<Attribute> = Vec::with_capacity(attributes.len());
+        let mut raw_names: Vec<String> = Vec::new();
         // Distinct prefixes can be bound to the same namespace.
-        let mut names: std::collections::HashSet<QName> = std::collections::HashSet::new();
-        let types: HashMap<&str, nimloth_xdm::AttributeType> = match self.s.attributes.get(name) {
-            Some(declared) => declared.iter().map(|d| (d.name.as_str(), d.kind.attribute_type())).collect(),
-            None => HashMap::new(),
-        };
+        let mut names = Distinct::default();
         for (attribute, value) in attributes {
             let qname = self.resolve(c, &attribute, false)?;
-            if !names.insert(qname.clone()) {
+            if !names.add(&qname, resolved.iter().map(|known| &known.name)) {
                 return Err(self.error(c, format!("duplicate attribute {}", qname.eqname())));
             }
-            let ty = types.get(attribute.as_str()).copied().unwrap_or_default();
-            resolved.push(Attribute { name: qname, value, ty });
+            resolved.push(Attribute { name: qname, value, ty: nimloth_xdm::AttributeType::default() });
+            if !self.s.attributes.is_empty() {
+                raw_names.push(attribute);
+            }
+        }
+        if let Some(declared) = self.s.attributes.get(name) {
+            let types: HashMap<&str, _> = declared.iter().map(|d| (d.name.as_str(), d.kind.attribute_type())).collect();
+            for (attribute, name) in resolved.iter_mut().zip(&raw_names) {
+                attribute.ty = types.get(name.as_str()).copied().unwrap_or_default();
+            }
         }
         let decls: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), u.as_str())).collect();
         self.announce_entity()?;
@@ -305,7 +340,22 @@ impl Parser<'_> {
         self.sink.start_element(element, &decls, resolved)
     }
 
-    fn resolve(&self, c: &Cursor<'_>, name: &str, is_element: bool) -> Result<QName> {
+    /// The name that a raw name stands for. Those of the current scope are
+    /// remembered, as documents have the same names again and again.
+    fn resolve(&mut self, c: &Cursor<'_>, name: &str, is_element: bool) -> Result<QName> {
+        let known = if is_element { &self.s.element_names } else { &self.s.attribute_names };
+        if let Some(known) = known.get(name) {
+            return Ok(known.clone());
+        }
+        let resolved = self.resolve_new(c, name, is_element)?;
+        let known = if is_element { &mut self.s.element_names } else { &mut self.s.attribute_names };
+        if known.len() < MAX_KNOWN_NAMES && name.len() < 256 {
+            known.insert(name.to_owned(), resolved.clone());
+        }
+        Ok(resolved)
+    }
+
+    fn resolve_new(&self, c: &Cursor<'_>, name: &str, is_element: bool) -> Result<QName> {
         match name.split_once(':') {
             Some((prefix, local)) => {
                 if !is_ncname(prefix) || !is_ncname(local) {
@@ -343,7 +393,18 @@ impl Parser<'_> {
                     c.bump();
                     return Ok(value);
                 }
-                Some(_) => self.attribute_text_item(c, &mut value)?,
+                Some(_) => {
+                    // Most values have nothing but text.
+                    let special = |b: u8| matches!(b, b'"' | b'\'' | b'<' | b'&' | b' ' | b'\t' | b'\r' | b'\n');
+                    let rest = c.rest();
+                    let plain = rest.bytes().position(special).unwrap_or(rest.len());
+                    if plain > 0 {
+                        value.push_str(rest.get(..plain).unwrap_or_default());
+                        c.pos += plain;
+                    } else {
+                        self.attribute_text_item(c, &mut value)?;
+                    }
+                }
             }
         }
     }

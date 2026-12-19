@@ -585,7 +585,7 @@ fn add(builder: &mut DocumentBuilder, event: NodeEvent) -> Result<()> {
             }
             let typed = start.typed;
             for (index, (name, value, ty)) in start.attributes.into_iter().enumerate() {
-                builder.typed_attribute(name, &value, ty)?;
+                builder.owned_attribute(name, value.into_boxed_str(), ty)?;
                 if let Some(Some(ty)) = typed.as_ref().and_then(|t| t.attributes.get(index)) {
                     builder.annotate(builder.last_node(), ty, false);
                 }
@@ -600,7 +600,7 @@ fn add(builder: &mut DocumentBuilder, event: NodeEvent) -> Result<()> {
         }
         NodeEvent::End => builder.end_element(),
         NodeEvent::Text(text) => {
-            builder.text(&text);
+            builder.owned_text(text);
             Ok(())
         }
         NodeEvent::Comment(text) => builder.comment(&text),

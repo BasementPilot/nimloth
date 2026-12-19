@@ -14,6 +14,9 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ### Changed
 
+- Parsing takes about 30 % less time, streamed transformations about 25 %. `fn:key` no longer takes time for each node that it
+  finds, if it looks for one value in a whole document.
+- JavaScript: the module is compiled for speed. It needs 40 to 50 % less time and is larger (7.7 MB, 2.9 MB with gzip).
 - JavaScript: `system-property('xsl:supports-streaming')` is `yes` with the option `checkStreamability`.
 - JavaScript: calls during a transformation of the same instance, from a function that it calls, are the error `NMLT0005`.
 

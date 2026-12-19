@@ -1177,11 +1177,14 @@ impl<'a> Writer<'a> {
     /// namespace (html) or in the XHTML namespace (xhtml, and html from
     /// version 5.0 on).
     fn is_html_element(&self, node: &Node) -> bool {
-        let ns = node.name().and_then(|n| n.namespace().map(str::to_owned));
+        if !matches!(self.params.method, Method::Html | Method::Xhtml) {
+            return false;
+        }
+        let ns = node.name().and_then(QName::namespace);
         match self.params.method {
-            Method::Html => ns.is_none() || (ns.as_deref() == Some(namespaces::XHTML) && self.params.is_html5()),
+            Method::Html => ns.is_none() || (ns == Some(namespaces::XHTML) && self.params.is_html5()),
             // At version 5.0 a name in no namespace also qualifies (§6).
-            Method::Xhtml => ns.as_deref() == Some(namespaces::XHTML) || (ns.is_none() && self.params.is_html5()),
+            Method::Xhtml => ns == Some(namespaces::XHTML) || (ns.is_none() && self.params.is_html5()),
             _ => false,
         }
     }
@@ -1237,7 +1240,12 @@ impl<'a> Writer<'a> {
     }
 
     fn escaped_text(&self, s: &str, out: &mut String) -> Result<()> {
-        for c in s.chars() {
+        // Most texts have no character that is written differently.
+        let plain =
+            s.bytes().position(|b| !matches!(b, b' '..=b'~' | b'\n' | b'\t') || matches!(b, b'&' | b'<' | b'>'));
+        let (plain, rest) = s.split_at_checked(plain.unwrap_or(s.len())).unwrap_or(("", s));
+        out.push_str(plain);
+        for c in rest.chars() {
             match c {
                 '&' => out.push_str("&amp;"),
                 '<' => out.push_str("&lt;"),
@@ -1303,7 +1311,8 @@ impl<'a> Writer<'a> {
             }
             return Ok(());
         }
-        for c in s.chars() {
+        // Printable ASCII can always be written.
+        for c in s.chars().filter(|c| !matches!(c, ' '..='~')) {
             self.check_encodable(c)?;
             self.check_allowed(c, true)?;
         }
@@ -1368,7 +1377,10 @@ impl<'a> Writer<'a> {
     /// model and so has no character mapping and no normalization.
     fn escaped_value(&self, s: &str, out: &mut String) -> Result<()> {
         let html = self.params.method == Method::Html;
-        let mut chars = s.chars().peekable();
+        let plain = s.bytes().position(|b| !matches!(b, b' '..=b'~') || matches!(b, b'&' | b'<' | b'>' | b'"'));
+        let (plain, rest) = s.split_at_checked(plain.unwrap_or(s.len())).unwrap_or(("", s));
+        out.push_str(plain);
+        let mut chars = rest.chars().peekable();
         while let Some(c) = chars.next() {
             match c {
                 '&' if html && chars.peek() == Some(&'{') => out.push('&'),
@@ -1707,7 +1719,11 @@ impl<'a> Writer<'a> {
             match element.empty {
                 Empty::Closed => out.push_str("/>"),
                 Empty::Void => out.push_str(if self.params.method == Method::Html { ">" } else { " />" }),
-                Empty::EndTag => out.push_str(&format!("></{}>", element.name)),
+                Empty::EndTag => {
+                    out.push_str("></");
+                    out.push_str(&element.name);
+                    out.push('>');
+                }
             }
             return Ok(());
         }
@@ -1733,8 +1749,8 @@ impl<'a> Writer<'a> {
                 return Err(not_an_entity());
             }
         }
-        let parent_name = node.parent().and_then(|p| p.name().cloned());
-        let cdata = parent_name.as_ref().is_some_and(|n| self.cdata.contains(&key(n)));
+        let cdata = !self.cdata.is_empty()
+            && node.parent().is_some_and(|p| p.name().is_some_and(|n| self.cdata.contains(&key(n))));
         // cdata-section-elements applies to HTML only in XML
         // islands, i.e. outside HTML elements (§7.4.4).
         let in_html = self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));

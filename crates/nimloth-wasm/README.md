@@ -10,7 +10,7 @@ npm install nimloth
 ```
 
 The package consists of `nimloth.js`, `streams.js`, `wasi.js`, `wire.js`, the types for TypeScript in `nimloth.d.ts`, and
-`nimloth.wasm` (6 MB), which must be next to them. Without npm, take them from a
+`nimloth.wasm` (8 MB), which must be next to them. Without npm, take them from a
 [release](https://github.com/BasementPilot/nimloth/releases).
 
 ## Use

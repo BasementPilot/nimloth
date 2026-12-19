@@ -22,6 +22,7 @@ pub struct NodeHandle(pub(super) u32);
 pub struct DocumentBuilder {
     nodes: Vec<NodeData>,
     names: Vec<QName>,
+    /// Empty while there are only [`FEW_NAMES`].
     name_index: HashMap<QName, u32>,
     /// The same names with other prefixes.
     prefixed_index: HashMap<(QName, Box<str>), u32>,
@@ -99,6 +100,9 @@ pub enum AttributeType {
     /// Any other declared type.
     Other,
 }
+
+/// Up to so many names are searched one by one, which is faster than an index.
+const FEW_NAMES: usize = 8;
 
 fn misuse(message: &str) -> Error {
     Error::nimloth(NimlothCode::InvalidArgument, message.to_owned())
@@ -178,6 +182,25 @@ impl DocumentBuilder {
     }
 
     fn intern(&mut self, name: QName) -> u32 {
+        if self.names.len() <= FEW_NAMES {
+            let known = self.names.iter().position(|known| *known == name && known.prefix() == name.prefix());
+            if let Some(i) = known {
+                return i as u32;
+            }
+            if self.names.len() < FEW_NAMES {
+                self.names.push(name);
+                return self.names.len() as u32 - 1;
+            }
+            if self.name_index.is_empty() {
+                for known in std::mem::take(&mut self.names) {
+                    self.index_name(known);
+                }
+            }
+        }
+        self.index_name(name)
+    }
+
+    fn index_name(&mut self, name: QName) -> u32 {
         let next = self.names.len() as u32;
         let i = match self.name_index.get(&name) {
             None => *self.name_index.entry(name.clone()).or_insert(next),
@@ -194,9 +217,9 @@ impl DocumentBuilder {
         i
     }
 
-    fn store_value(&mut self, value: &str) -> u32 {
+    fn store_value(&mut self, value: impl Into<Box<str>>) -> u32 {
         let i = self.values.len() as u32;
-        self.values.push(Box::from(value));
+        self.values.push(value.into());
         i
     }
 
@@ -218,7 +241,7 @@ impl DocumentBuilder {
         }
         let text = std::mem::take(&mut self.pending_text);
         let id = self.next_id()?;
-        let value = self.store_value(&text);
+        let value = self.store_value(text);
         let parent = self.current_parent();
         self.nodes.push(leaf(NodeKind::Text, parent, id, NONE, value));
         if !self.pending_unescaped.is_empty() {
@@ -263,6 +286,11 @@ impl DocumentBuilder {
 
     /// Adds an attribute of a known type (see [`AttributeType`]).
     pub fn typed_attribute(&mut self, name: QName, value: &str, ty: AttributeType) -> Result<()> {
+        self.owned_attribute(name, Box::from(value), ty)
+    }
+
+    /// The same for a value that nobody else needs.
+    pub(crate) fn owned_attribute(&mut self, name: QName, value: Box<str>, ty: AttributeType) -> Result<()> {
         let is_xml_id = name.namespace() == Some(crate::namespaces::XML) && name.local_name() == "id";
         let ty = if is_xml_id { AttributeType::Id } else { ty };
         if !self.accepting_attributes {
@@ -272,13 +300,7 @@ impl DocumentBuilder {
         let id = self.next_id()?;
         let name = self.intern(name);
         // xml:id values are normalized like ID attributes (xml:id §4).
-        let normalized;
-        let value = if is_xml_id {
-            normalized = crate::chars::collapse_whitespace(value);
-            normalized.as_str()
-        } else {
-            value
-        };
+        let value = if is_xml_id { crate::chars::collapse_whitespace(&value).into() } else { value };
         let value = self.store_value(value);
         self.nodes.push(leaf(NodeKind::Attribute, owner, id, name, value));
         if let Some(element) = self.nodes.get_mut(owner as usize) {
@@ -317,6 +339,16 @@ impl DocumentBuilder {
     pub fn text(&mut self, text: &str) {
         self.accepting_attributes = false;
         self.pending_text.push_str(text);
+    }
+
+    /// The same for text that nobody else needs.
+    pub(crate) fn owned_text(&mut self, text: String) {
+        if self.pending_text.is_empty() {
+            self.accepting_attributes = false;
+            self.pending_text = text;
+        } else {
+            self.text(&text);
+        }
     }
 
     /// Like [`DocumentBuilder::text`], for text whose special characters
@@ -620,21 +652,13 @@ impl DocumentBuilder {
         self.idrefs.sort_unstable();
         self.entity_bases.sort_by_key(|(node, _)| *node);
         let base_uri = self.base_uri.or_else(|| self.document_uri.clone());
-        // Equal prefixes share their name.
-        let mut known: HashMap<&str, QName> = HashMap::new();
-        let mut prefix_names = vec![Some(QName::local("xml"))];
-        for (prefix, _) in &self.namespaces {
-            let name = prefix.as_deref().map(|p| known.entry(p).or_insert_with(|| QName::local(p)).clone());
-            prefix_names.push(name);
-        }
-        drop(known);
         DocumentData {
             id: next_document_id(),
             nodes: self.nodes,
             names: self.names,
             values: self.values,
             namespaces: self.namespaces,
-            prefix_names,
+            prefix_names: std::sync::OnceLock::new(),
             document_uri: self.document_uri,
             base_uri,
             entity_bases: self.entity_bases,

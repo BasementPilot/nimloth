@@ -136,3 +136,52 @@ fn many_threads_share_a_stylesheet() {
         }
     });
 }
+
+#[test]
+fn keys_that_are_asked_for_again_and_again() {
+    // The Muenchian method asks for each group as often as it has members, which
+    // must not take time for all of its members each time.
+    let items = |count: usize| format!("<r>{}</r>", "<i k='a'/>".repeat(count));
+    let declarations = "<xsl:key name='k' match='i' use='@k'/><xsl:template match='/'>\
+        {count(r/i[. is key('k', @k)[1]])}</xsl:template>";
+    let steps = |count: usize| {
+        let source = document("in.xml", &items(count));
+        let sheet = compile(declarations).unwrap();
+        let run = Transformation::new(&sheet).source(source.root()).run();
+        let steps = run.steps();
+        assert_eq!(run.into_result().unwrap().principal().serialize().unwrap(), "1");
+        steps
+    };
+    let (few, many) = (steps(200), steps(2000));
+    assert!(many < 12 * few, "{few} {many}");
+}
+
+#[test]
+fn keys_with_several_values_and_in_subtrees() {
+    let source = "<r><a><i k='x y'/><i k='y'/></a><b><i k='x'/><i k='z'/></b></r>";
+    let key = "<xsl:key name='k' match='i' use='tokenize(@k)'/>";
+    for (call, expected) in [
+        ("key('k', 'x')", "1 3"),
+        ("key('k', ('y', 'x'))", "1 2 3"),
+        ("key('k', ('x', 'none'))", "1 3"),
+        ("key('k', 'x', r/b)", "3"),
+        ("key('k', ('x', 'y'), r/a)", "1 2"),
+        ("key('k', 'none')", ""),
+        ("key('k', ())", ""),
+    ] {
+        let template = format!("<xsl:template match='/'>{{{call} ! (count(preceding::i) + 1)}}</xsl:template>");
+        gives(&format!("{key}{template}"), source, expected);
+    }
+}
+
+#[test]
+fn keys_obey_the_limit_of_lengths() {
+    let key = "<xsl:key name='k' match='i' use='1'/><xsl:template match='/'>{count(key('k', 1))}</xsl:template>";
+    let source = document("in.xml", &format!("<r>{}</r>", "<i/>".repeat(50)));
+    let sheet = compile(key).unwrap();
+    for (length, fits) in [(50, true), (49, false)] {
+        let limits = EvaluationLimits::default().max_sequence_length(length);
+        let result = Transformation::new(&sheet).source(source.root()).limits(limits).run().into_result();
+        assert_eq!(result.is_ok(), fits, "{length}");
+    }
+}

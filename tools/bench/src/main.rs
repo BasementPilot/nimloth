@@ -9,7 +9,8 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use nimloth::{Document, XPath};
+use nimloth::xslt::{Stylesheet, Transformation};
+use nimloth::{Document, Resources, XPath};
 
 /// Runs `f` repeatedly for about `budget` and reports the median of
 /// per-iteration times over several samples.
@@ -24,8 +25,8 @@ fn bench(name: &str, budget: Duration, mut f: impl FnMut()) {
         samples.push(t.elapsed());
     }
     samples.sort();
-    let median = samples[samples.len() / 2];
-    println!("{name:<48} median {:>12.3?}  ({} samples)", median, samples.len());
+    let (best, median) = (samples[0], samples[samples.len() / 2]);
+    println!("{name:<48} best {best:>12.3?}  median {median:>12.3?}  ({} samples)", samples.len());
 }
 
 /// A library document with `n` books.
@@ -42,8 +43,62 @@ fn library(n: usize) -> String {
     s
 }
 
+/// Orders with attributes, text and white space, as data from databases has them.
+fn orders(n: usize) -> String {
+    let mut s = String::from("<orders>\n");
+    for i in 0..n {
+        s.push_str(&format!(
+            "<order id=\"o{i}\" day=\"{}\"><customer>Customer {}</customer><item sku=\"s{i}\">12.50</item></order>\n",
+            i % 365,
+            i % 50
+        ));
+    }
+    s.push_str("</orders>");
+    s
+}
+
+/// Stylesheets for a document in memory, and while it is read.
+fn transformations(budget: Duration) -> Result<(), nimloth::Error> {
+    let xml = orders(20_000);
+    println!("\nworkload: 20,000 orders ({} bytes)", xml.len());
+    bench("parse orders", budget, || {
+        black_box(Document::parse(black_box(&xml)).ok());
+    });
+    let copy = "on-no-match='shallow-copy'/><xsl:template match='item'/>";
+    let sums = "on-no-match='shallow-skip'/><xsl:output method='text'/><xsl:template match='/'>
+        <xsl:for-each-group select='orders/order/copy-of()' group-by='customer'>
+        <xsl:sort select='current-grouping-key()'/><xsl:value-of select='current-grouping-key(), sum(current-group()/item)'/>
+        </xsl:for-each-group></xsl:template>";
+    let source = Document::parse(&xml)?;
+    for (name, body) in [("copy", copy), ("group", sums)] {
+        for streamable in ["no", "yes"] {
+            let text = format!(
+                "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>
+                 <xsl:mode streamable='{streamable}' {body}</xsl:stylesheet>"
+            );
+            let stylesheet = Stylesheet::parse(&text)?;
+            let mut resources = Resources::new();
+            let bytes: std::sync::Arc<[u8]> = xml.as_bytes().into();
+            resources
+                .add_reader("urn:orders", move || Ok(Box::new(std::io::Cursor::new(std::sync::Arc::clone(&bytes)))));
+            let run = Transformation::new(&stylesheet)
+                .resources(std::sync::Arc::new(resources))
+                .write_results(|_| Ok(Box::new(std::io::sink())));
+            let streams = streamable == "yes";
+            let run = if streams { run.source_uri("urn:orders") } else { run.source(source.root()) };
+            let how = if streams { "streamed, with reading" } else { "in memory, parsed before" };
+            assert_eq!(run.run().streamed_documents(), usize::from(streams));
+            bench(&format!("{name}, {how}"), budget, || {
+                black_box(run.run().into_result().ok());
+            });
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), nimloth::Error> {
     let budget = Duration::from_millis(500);
+    transformations(Duration::from_secs(2))?;
     let xml = library(10_000);
     println!("workload: library with 10,000 books ({} bytes)", xml.len());
 

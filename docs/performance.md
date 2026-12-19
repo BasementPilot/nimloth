@@ -30,6 +30,61 @@ The `//` rewrite is responsible for most of the gain; `[1]` after a path
 step (`//book[author = 'Author 7'][1]`) still uses the child-axis expansion
 because the positional predicate makes the rewrite invalid.
 
+## Parsing, transformations and WebAssembly (2026-12-19)
+
+Side by side with version 0.1.0, best of many runs, three times in alternation. 20,000 orders (2 MB):
+
+| Benchmark | Before | After |
+|---|---|---|
+| parse | 47 ms | 33 ms |
+| `shallow-copy`, document in memory | 90 ms | 68 ms |
+| the same, streamed with reading | 200 ms | 151 ms |
+| groups with sums, document in memory | 127 ms | 108 ms |
+| the same, streamed with reading | 261 ms | 199 ms |
+
+What changed: small trees have no tables for their names, the parser remembers what names stand for in a scope and looks
+for doubles in short lists, plain ASCII is checked and written in runs, and rules applied to children share their context.
+Above fixed sizes everything still uses tables with random keys, so that a document cannot make the work quadratic.
+
+`fn:key` returns its nodes without copying them. Grouping with keys (the Muenchian method), where 60,000 items have 50 keys, went
+from 1,157 to 285 ms.
+
+The module for JavaScript is compiled for speed (`opt-level = 3`) and not for size: 7.7 instead of 6.0 MB, 2.9 instead of 2.5 MB
+with gzip. Together with the rest, for 3.8 MB in Node.js 26:
+
+| Work | Before | After |
+|---|---|---|
+| parse | 126 ms | 62 ms |
+| copy, document in memory | 386 ms | 220 ms |
+| copy, streamed | 600 ms | 349 ms |
+
+### Other processors
+
+The same tasks of XPath 1.0 and XSLT 1.0 for 60,000 orders (6 MB), best times in ms on the same machine: libxml2 2.11.9 and
+libxslt through lxml 6.2.1, and the processors in Java 21 (Xerces, Xalan) after warming up.
+
+| Task | Nimloth | libxml2, libxslt | Java |
+|---|---|---|---|
+| parse | 99 | 107 | 37 |
+| `count(//order)` | 4 | 8 | 33 |
+| `count(//order[@day > 300])` | 25 | 68 | 45 |
+| `sum(//order/@day)` | 29 | 30 | 85 |
+| `count(//order[customer = 'Customer 7'])` | 24 | 75 | 43 |
+| `count(//item/ancestor::*)` | 21 | 2,063 | 10,967 |
+| `count(//order[position() mod 2 = 0]/item)` | 70 | 45 | 66 |
+| `string(//order[@id='o59000']/customer)` | 27 | 70 | 70 |
+| `count(//order/following-sibling::order[1])` | 17 | 1,910 | 75 |
+| `count(//*[contains(., '12.5')])` | 163 | 153 | 67 |
+| stylesheet: copy without `item` | 360 | 264 | |
+| stylesheet: groups with keys | 285 | 1,159 | |
+| stylesheet: sorted HTML table | 768 | 438 | |
+| copy with parsing | 437 | | 76 |
+| groups with parsing | 423 | | 88 |
+| table with parsing | 814 | | 197 |
+
+Expressions are at least as fast, with two exceptions. Stylesheets are not: Java compiles them to machine code and is 4 to 6
+times as fast, libxslt is up to 1.8 times as fast for copies and tables. Processors for XSLT 3.0 were not measured.
+
 ## Early exit and positional windows (milestone 8)
 
 Side by side with the previous commit (same machine, release build):

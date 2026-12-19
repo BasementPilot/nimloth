@@ -419,10 +419,11 @@ impl Tree {
             return Err(self.misplaced(&format!("the attribute '{}'", name.lexical())));
         };
         let is = |of: &SchemaType| ty.as_ref().is_some_and(|t| t.derives_from(of));
-        let id = id || is(&SchemaType::of_atomic(AtomicType::Id));
+        let id = id || ty.is_some() && is(&SchemaType::of_atomic(AtomicType::Id));
         let idrefs = idrefs
-            || is(&SchemaType::of_atomic(AtomicType::IdRef))
-            || SchemaType::builtin("IDREFS").is_some_and(|t| is(&t));
+            || ty.is_some()
+                && (is(&SchemaType::of_atomic(AtomicType::IdRef))
+                    || SchemaType::builtin("IDREFS").is_some_and(|t| is(&t)));
         let ty = if start.strip { None } else { ty };
         let new = NewAttribute { name: name.clone(), value: value.to_owned(), ty, id, idrefs };
         if let (Some(code), true) = (self.rules.duplicate, start.attributes.iter().any(|a| a.name == *name)) {
@@ -462,6 +463,15 @@ impl Tree {
             return Ok(());
         }
         start.namespaces.insert(prefix, Arc::from(uri));
+        Ok(())
+    }
+
+    /// Adds the namespaces that are in scope for a node to the element that was
+    /// started last.
+    pub fn scope_of(&mut self, node: &Node) -> Result<()> {
+        for (prefix, uri) in node.visible_namespaces() {
+            self.namespace(prefix, uri)?;
+        }
         Ok(())
     }
 
@@ -548,14 +558,16 @@ impl Tree {
     /// prefixes are unique (§5.7.3).
     fn flush(&mut self) -> Result<()> {
         let Some(mut start) = self.start.take() else { return Ok(()) };
-        let empty = Rc::new(Bindings::new());
         let (outer, inherited) = match self.open.last() {
             Some(open) => (Rc::clone(&open.scope), Rc::clone(if start.nested { &open.nested } else { &open.passes })),
-            None => (Rc::clone(&empty), Rc::clone(&empty)),
+            None => {
+                let empty = Rc::new(Bindings::new());
+                (Rc::clone(&empty), empty)
+            }
         };
         let inherited = match &start.inherits {
             Inherits::All => inherited,
-            Inherits::Nothing => empty,
+            Inherits::Nothing => Rc::new(Bindings::new()),
             Inherits::Outer(scope) => Rc::clone(scope),
         };
         let mut given: Vec<Option<Arc<str>>> = start.namespaces.keys().cloned().collect();
@@ -772,9 +784,7 @@ impl Tree {
         self.start_typed(name, (mode.inherit, inherits), ty, typed && node.is_nilled())?;
         if mode.namespaces {
             if is_top {
-                for (prefix, uri) in node.in_scope_namespaces() {
-                    self.namespace(prefix.as_deref(), &uri)?;
-                }
+                self.scope_of(node)?;
             } else if mode.inherit {
                 for (prefix, uri) in node.namespace_declarations() {
                     if let Some(start) = &mut self.start {
@@ -782,9 +792,7 @@ impl Tree {
                     }
                 }
             } else {
-                for (prefix, uri) in node.in_scope_namespaces() {
-                    self.namespace(prefix.as_deref(), &uri)?;
-                }
+                self.scope_of(node)?;
             }
         }
         for attribute in node.attributes() {

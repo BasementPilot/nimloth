@@ -82,6 +82,9 @@ impl<'s> Cursor<'s> {
             Some(c) if is_name_start_char(c) => self.pos += c.len_utf8(),
             _ => return None,
         }
+        let ascii = |b: u8| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b':');
+        let rest = self.rest();
+        self.pos += rest.bytes().position(|b| !ascii(b)).unwrap_or(rest.len());
         while let Some(c) = self.peek() {
             if is_name_char(c) {
                 self.pos += c.len_utf8();

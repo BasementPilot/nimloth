@@ -47,6 +47,13 @@ pub(crate) fn call_key(args: &[Sequence]) -> Option<Vec<Atom>> {
 /// The nodes of a tree by the values of a key.
 struct Index {
     interner: Interner,
+    /// Sequences, as calls return them as they are.
+    nodes: HashMap<Vec<u32>, Sequence>,
+}
+
+/// An index that is being made.
+struct Making {
+    interner: Interner,
     nodes: HashMap<Vec<u32>, Vec<Node>>,
 }
 
@@ -77,16 +84,25 @@ impl Runtime {
                 None => {}
             }
         }
-        let mut nodes: Vec<Node> = Vec::new();
-        if declared.composite {
-            nodes.extend(index.nodes.get(&numbers).into_iter().flatten().cloned());
-        } else {
-            for number in &numbers {
-                nodes.extend(index.nodes.get(&vec![*number]).into_iter().flatten().cloned());
-            }
+        let found: Vec<&Sequence> = match declared.composite {
+            true => index.nodes.get(&numbers).into_iter().collect(),
+            false => numbers.iter().filter_map(|number| index.nodes.get(std::slice::from_ref(number))).collect(),
+        };
+        // The same nodes are often asked for again and again: that must not take
+        // time for each of them.
+        if let ([all], true) = (found.as_slice(), *top == root) {
+            return Ok((*all).clone());
         }
-        self.budget().spend_items(nodes.len())?;
-        if numbers.len() > 1 && !declared.composite {
+        let length = found.iter().map(|nodes| nodes.len()).sum();
+        self.budget().spend_items(length)?;
+        let items = found.iter().flat_map(|nodes| nodes.iter());
+        let mut nodes: Vec<Node> = items
+            .filter_map(|item| match item {
+                Item::Node(node) => Some(node.clone()),
+                _ => None,
+            })
+            .collect();
+        if found.len() > 1 {
             nodes.sort();
             nodes.dedup();
         }
@@ -123,8 +139,8 @@ impl Runtime {
         let declared = program.keys.get(key);
         let collation = collation(declared.and_then(|d| d.collation.as_deref()))?;
         let mut index =
-            Index { interner: Interner::new(collation, self.xpath.implicit_timezone), nodes: HashMap::new() };
-        let Some(declared) = declared else { return Ok(index) };
+            Making { interner: Interner::new(collation, self.xpath.implicit_timezone), nodes: HashMap::new() };
+        let Some(declared) = declared else { return Ok(Index { interner: index.interner, nodes: HashMap::new() }) };
         let namespaces = declared.definitions.iter().any(|d| d.pattern.may_match_namespaces());
         for node in root.axis_within(Axis::DescendantOrSelf, self.budget())? {
             self.index_node(declared, &node, &mut index)?;
@@ -139,10 +155,11 @@ impl Runtime {
                 }
             }
         }
-        Ok(index)
+        let nodes = index.nodes.into_iter().map(|(key, nodes)| (key, nodes.into_iter().map(Item::Node).collect()));
+        Ok(Index { interner: index.interner, nodes: nodes.collect() })
     }
 
-    fn index_node(self: &Rc<Self>, declared: &crate::ir::Key, node: &Node, index: &mut Index) -> Result<()> {
+    fn index_node(self: &Rc<Self>, declared: &crate::ir::Key, node: &Node, index: &mut Making) -> Result<()> {
         let compatible = declared.definitions.iter().any(|d| d.compatible);
         for definition in &declared.definitions {
             let item = Item::Node(node.clone());
