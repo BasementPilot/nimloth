@@ -10,7 +10,7 @@ use std::fmt;
 
 use nimloth_xdm::atomic::cast_from_str;
 use nimloth_xdm::schema::Variety;
-use nimloth_xdm::types::{ItemType, KindTest, Occurrence, SequenceType};
+use nimloth_xdm::types::{ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};
 use nimloth_xdm::{AtomicType, AtomicValue, Item, NodeKind, QName, Sequence};
 
 /// The maximum number of items.
@@ -132,6 +132,38 @@ impl StaticType {
             Occurrence::OneOrMore => (true, Max::Many),
         };
         StaticType { item: kind, min_one, max }
+    }
+
+    /// The type as it is written in expressions.
+    pub fn to_sequence_type(&self) -> SequenceType {
+        let any_name = || NodeNameTest { name: None, type_name: None, nillable: false, ty: None };
+        let node = |kind| match kind {
+            NodeKind::Document => KindTest::Document(None),
+            NodeKind::Element => KindTest::Element(any_name()),
+            NodeKind::Attribute => KindTest::Attribute(any_name()),
+            NodeKind::Text => KindTest::Text,
+            NodeKind::Comment => KindTest::Comment,
+            NodeKind::ProcessingInstruction => KindTest::ProcessingInstruction(None),
+            NodeKind::Namespace => KindTest::NamespaceNode,
+        };
+        let occurrence = match (self.min_one, self.max) {
+            (_, Max::Zero) => return SequenceType::EMPTY,
+            (true, Max::One) => Occurrence::One,
+            (false, Max::One) => Occurrence::Optional,
+            (true, Max::Many) => Occurrence::OneOrMore,
+            (false, Max::Many) => Occurrence::ZeroOrMore,
+        };
+        let item = match &self.item {
+            ItemKind::Nothing => return SequenceType::EMPTY,
+            ItemKind::Any => ItemType::AnyItem,
+            ItemKind::AnyNode => ItemType::Kind(KindTest::AnyNode),
+            ItemKind::Node(kind) => ItemType::Kind(node(*kind)),
+            ItemKind::AnyAtomic => ItemType::Atomic(AtomicType::AnyAtomic),
+            ItemKind::Numeric => ItemType::Numeric,
+            ItemKind::Atomic(atomic) => ItemType::Atomic(*atomic),
+            ItemKind::Function => ItemType::AnyFunction,
+        };
+        SequenceType { item: Some(item), occurrence }
     }
 
     /// The type of `(a, b)`.

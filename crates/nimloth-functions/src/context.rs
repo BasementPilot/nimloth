@@ -126,8 +126,12 @@ pub trait FunctionContext {
     }
     /// The implicit timezone, in minutes east of UTC.
     fn implicit_timezone(&self) -> i16;
-    /// The current date and time, stable during one evaluation.
-    fn current_date_time(&self) -> &nimloth_xdm::atomic::DateTime;
+    /// The current date and time, which stand still during one evaluation.
+    fn clock(&self) -> &crate::Clock;
+    /// What answers the calls of functions that were only declared.
+    fn function_host(&self) -> Option<&dyn crate::FunctionHost> {
+        None
+    }
     /// Calls a function item (including maps and arrays) with the given
     /// arguments, applying the function conversion rules.
     fn call_function(&mut self, function: &Item, args: Vec<Sequence>) -> Result<Sequence>;

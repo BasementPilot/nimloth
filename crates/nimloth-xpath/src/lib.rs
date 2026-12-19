@@ -24,6 +24,7 @@ mod expression;
 pub mod lexer;
 pub mod parser;
 pub mod static_context;
+mod uses;
 
 pub use eval::joint::{Branch, Joining, Together, weight};
 pub use eval::parts::PartSink;
@@ -31,10 +32,11 @@ pub use eval::reading::PathReader;
 pub use eval::{Documents, Focus, Host};
 pub use expression::{
     CompiledExpression, DynamicContext, Evaluated, PreparedContext, ProgramContext, TraceHandler, Traces, compile,
-    compile_within,
+    compile_within, function_uses,
 };
 pub use nimloth_functions::EvaluationLimits;
 pub use static_context::StaticContext;
+pub use uses::{FunctionUse, FunctionUseKind};
 
 /// The examples in README.md are tests.
 #[cfg(doctest)]

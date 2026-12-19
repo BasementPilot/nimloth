@@ -57,6 +57,14 @@ jobs:
             echo "Cargo.lock has third-party crates"
             exit 1
           fi
+      - name: The languages can be left out
+        run: |
+          for features in "" xsd xslt xquery schematron; do
+            cargo clippy --locked -p nimloth --all-targets --no-default-features --features "$features" -- -D warnings
+          done
+          cargo test --locked -p nimloth --no-default-features
+          tree=$(cargo tree --locked -p nimloth --no-default-features --prefix none)
+          if echo "$tree" | grep -E '^nimloth-(xsd|xslt|xquery|schematron)'; then exit 1; fi
       - name: Every crate can be packaged
         run: |
           cargo package --workspace --locked --exclude nimloth-wasm \
@@ -74,7 +82,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 26
-      - run: rustup toolchain install stable --profile minimal --target wasm32-wasip2 --no-self-update
+      - run: rustup toolchain install stable --profile minimal --target wasm32-wasip2 --target wasm32-unknown-unknown --no-self-update
+      - name: Without any system (wasm32-unknown-unknown)
+        run: node tools/wasm/bare.mjs
       - run: node crates/nimloth-wasm/build.mjs
       - run: node --expose-gc crates/nimloth-wasm/test/run.mjs
       - name: Rust tests as WebAssembly (tools/wasm/README.md)

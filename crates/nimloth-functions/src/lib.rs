@@ -15,11 +15,13 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 mod builtins;
+mod clock;
 mod collation;
 mod context;
 mod conversion;
 mod format;
 mod grouping;
+mod host;
 mod hosting;
 mod json;
 mod known;
@@ -34,11 +36,13 @@ mod unicode;
 mod zones;
 
 pub use builtins::hof::merge_sort;
+pub use clock::Clock;
 pub use collation::Collation;
 pub use context::{EvaluationLimits, FunctionContext};
 pub use conversion::{CoercedFunction, convert_argument, strip_annotations};
 pub use format::DecimalFormat;
 pub use grouping::Interner;
+pub use host::{FunctionCall, FunctionHost};
 pub use hosting::{
     RegexMatch, complete_output, find_matches, format_numeral, knows_language, option_value, output_normalization,
     read_output_map, read_output_parameters,

@@ -88,7 +88,7 @@ After each meaningful increment:
    (report in `tests/conformance/reports/`, gitignored) and update CONFORMANCE.md
    After changes of `crates/nimloth-wasm`, the stack or anything that uses threads, files or
    the clock: `node crates/nimloth-wasm/build.mjs` and
-   `node --expose-gc crates/nimloth-wasm/test/run.mjs`; the Rust tests and the suites also run as
+   `node --expose-gc crates/nimloth-wasm/test/run.mjs`, and `node tools/wasm/bare.mjs` for `wasm32-unknown-unknown`; the Rust tests and the suites also run as
    WebAssembly (tools/wasm/README.md).
    `.github/workflows/` runs steps 1 to 5 and the fuzzer for every push, and the
    suites weekly or on demand.
@@ -174,6 +174,9 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   `js/wasi.js` (what the standard library needs), `test/suite.mjs` and `test/streams.mjs`; a new option needs a place in
   the session, the types and the tests. One stack for nested programs:
   `nimloth_xdm::stack::on_this_stack`
+- What hosts give to evaluations (ADR 0034): `crates/nimloth-functions/src/clock.rs` (time) and `src/host.rs` (functions that are only
+  declared); analysis of expressions: `crates/nimloth-xpath/src/uses.rs`. The facade has features for XSD, XSLT, XQuery and Schematron: what
+  needs them there has a `cfg`. `tests/integration/tests/step_counts.rs` is a promise: do not change its numbers in a patch version
 - Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`
 - Releases: `docs/releasing.md`, `.github/workflows/release.yml`; changes before 0.1.0: `docs/development-log.md`

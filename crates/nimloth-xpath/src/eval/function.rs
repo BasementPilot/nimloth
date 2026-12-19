@@ -425,7 +425,7 @@ impl Evaluator<'_> {
             }));
         }
         let Some(function) = self.stat.functions.lookup(name, arity) else {
-            if !self.stat.functions.contains_name(name) && nimloth_functions::is_specified_function(name) {
+            if self.stat.functions.is_missing(name) {
                 return Err(Error::unsupported(format!("the function {} is not implemented yet", name.eqname())));
             }
             return Ok(None);

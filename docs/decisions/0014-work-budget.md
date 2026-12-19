@@ -39,7 +39,8 @@ if the budget itself is used up is it `err:XPDY0130`.
 ## Consequences
 
 The same expression, input and version need the same number of steps, but
-the numbers may change between versions. New functions with more than linear
+the numbers may change between minor versions. Within one they are stable for XPath (since 0.2, see
+the guide; `tests/integration/tests/step_counts.rs` has examples of them), except for corrections of security problems. New functions with more than linear
 work have to charge for it. `nimloth-fuzz -- steps` finds operations that cost
 more time than steps, and the fuzzer checks that a limit never changes a
 result. Most benchmarks did not change measurably; a loop over integers

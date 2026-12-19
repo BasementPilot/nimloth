@@ -200,10 +200,11 @@ fn generator(state: u64) -> Result<Sequence> {
 
 fn fn_random_number_generator(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     // Without a seed the generator is still deterministic within one
-    // evaluation (F&O §16.3.1): seed it from the stable current dateTime.
+    // evaluation (F&O §16.3.1): seed it from the stable current dateTime. The
+    // numbers are the same in every evaluation if there is no clock.
     let seed = match a.first().and_then(|s| s.first()) {
         Some(Item::Atomic(v)) => format!("{}:{}", v.atomic_type().local_name(), v.string_value()),
-        _ => ctx.current_date_time().format(AtomicType::DateTime),
+        _ => ctx.clock().now().map(|now| now.format(AtomicType::DateTime)).unwrap_or_default(),
     };
     generator(seed_hash(&seed))
 }

@@ -77,7 +77,7 @@ impl Compiler<'_> {
                 let item = BuiltinFunction { function, arity, focus: None, origin: None };
                 Ok(IrKind::Const(Box::new(Sequence::one(Item::Function(Arc::new(item))))))
             }
-            None if !library.contains_name(name) && nimloth_functions::is_specified_function(name) => {
+            None if library.is_missing(name) => {
                 Err(Error::unsupported(format!("the function {} is not implemented yet", name.eqname())))
             }
             None if AtomicType::is_known_unsupported(name) => {

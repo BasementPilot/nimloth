@@ -143,3 +143,10 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Facade (`nimloth::schematron`), `nimloth validate --schematron`, JavaScript (`compileSchematron`)
 - [x] Fuzzer with an independent oracle
 - [x] Conformance tests and the rules of EN 16931 (`tools/schematron-runner`), all failures explained
+
+## Milestone 14 — Embedding
+- [x] Functions answered by each evaluation, errors of hosts, absent clock, blocked functions (ADR 0034)
+- [x] Analysis of expressions: functions with literal arguments, static type
+- [x] Features of the crate for XSD, XSLT, XQuery and Schematron
+- [x] Stable numbers of steps within a minor version
+- [x] `wasm32-unknown-unknown` in the CI

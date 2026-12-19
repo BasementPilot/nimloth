@@ -35,3 +35,4 @@
 | [0031](0031-streaming.md) | Nodes that are read when they are needed |
 | [0032](0032-questions-from-webassembly.md) | WebAssembly asks its host in the middle of a call |
 | [0033](0033-schematron-as-stylesheets.md) | A schema of Schematron becomes stylesheets |
+| [0034](0034-what-a-host-answers.md) | Functions, time and errors of the host |

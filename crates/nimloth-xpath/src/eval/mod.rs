@@ -116,7 +116,9 @@ pub(crate) struct Environment<'a> {
     /// Minutes east of UTC.
     pub implicit_timezone: i16,
     /// Stable for the whole evaluation (F&O §9: current-dateTime).
-    pub current_date_time: &'a nimloth_xdm::atomic::DateTime,
+    pub clock: &'a nimloth_functions::Clock,
+    /// What answers the calls of functions that were only declared.
+    pub functions: Option<&'a dyn nimloth_functions::FunctionHost>,
     /// External resources (absent during constant folding).
     pub resources: Option<&'a nimloth_functions::Resources>,
     /// Receives the output of `fn:trace`.
@@ -247,14 +249,14 @@ pub(crate) struct Evaluator<'a> {
 pub(crate) fn evaluate_constant(ir: &Ir, stat: &Arc<StaticPart>, budget: &WorkBudget) -> Result<Sequence> {
     let limits = EvaluationLimits::default().max_sequence_length(100_000).max_string_length(1 << 20);
     // Folding never evaluates context-dependent expressions (see fold.rs),
-    // so the clock and timezone used here are irrelevant placeholders.
-    let epoch = nimloth_xdm::atomic::DateTime::from_unix_seconds(&nimloth_xdm::Decimal::ZERO, 0)?;
+    // so the timezone used here is an irrelevant placeholder.
     let env = Environment {
         externals: &|_| Err(Error::new("XPDY0002", "variables have no value yet")),
         limits: &limits,
         budget,
         implicit_timezone: 0,
-        current_date_time: &epoch,
+        clock: &nimloth_functions::Clock::absent(),
+        functions: None,
         resources: None,
         trace: None,
         documents: &Documents::default(),

@@ -168,6 +168,8 @@ external entities, or include them, only with `entities: true`.
 
 ## Left to the host
 
+- **Functions.** `XPathBuilder::block_function` takes away functions that expressions of others must not call, and
+  `Evaluation::without_clock` the current time.
 - **Time.** Set a step limit or use cancellation for untrusted documents,
   expressions and schemas (see above).
 - **Memory.** The limits apply per value, not to the total. Lower

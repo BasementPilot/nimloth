@@ -155,8 +155,76 @@ fn main() -> Result<(), nimloth::Error> {
 ## Functions of your own
 
 `XPathBuilder::function` makes a Rust closure callable from expressions; see the example
-[functions.rs](../crates/nimloth/examples/functions.rs). Stylesheets and queries have functions in their own languages,
+[functions.rs](../crates/nimloth/examples/functions.rs). The closure is a part of the compiled expression.
+
+If the answers depend on what is evaluated, such as the current record, only declare the function, and answer its calls in
+each evaluation. The host can borrow data, and its errors come out as they went in:
+
+```rust
+use nimloth::{AtomicValue, Error, FunctionCall, XPath};
+
+#[derive(Debug)]
+struct NoSuchField(String);
+impl std::fmt::Display for NoSuchField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no field {}", self.0)
+    }
+}
+impl std::error::Error for NoSuchField {}
+
+fn main() -> Result<(), Error> {
+    let rule = XPath::builder()
+        .namespace("db", "urn:example:db")?
+        .declare_function("db:field", &["xs:string"], "xs:integer")?
+        .compile("db:field('net') + db:field('tax')")?;
+    let total = |record: &[(&str, i64)]| {
+        let host = |call: &FunctionCall<'_>| {
+            let name = call.arguments()[0].first().map(|item| item.string_value()).transpose()?.unwrap_or_default();
+            match record.iter().find(|(field, _)| *field == name) {
+                Some((_, value)) => Ok(AtomicValue::from(*value).into()),
+                None => Err(Error::new("FOER0000", "unknown field").with_source(NoSuchField(name.to_string()))),
+            }
+        };
+        rule.context().functions(&host).evaluate()
+    };
+    assert_eq!(total(&[("net", 100), ("tax", 19)])?.first().map(|i| i.string_value()).transpose()?.as_deref(), Some("119"));
+    let error = total(&[("net", 100)]).unwrap_err();
+    assert_eq!(error.source_as::<NoSuchField>().map(|e| e.0.as_str()), Some("tax"));
+    Ok(())
+}
+```
+
+Within one evaluation, the same arguments must give the same result: calls can be left out, repeated and reordered.
+
+Stylesheets and queries have functions in their own languages,
 but cannot call Rust closures yet.
+
+## What an expression does, before it runs
+
+- `XPathBuilder::block_function("fn:doc")` takes a function away. Expressions that name it are the error `XPST0017`, and
+  `fn:function-lookup` does not find it.
+- `Expression::function_uses` lists the functions that an expression names, with the literals among their arguments.
+- `Expression::static_type` is the type of the result as a `SequenceType`, as far as it is known.
+
+## The time
+
+`fn:current-dateTime` reads the system clock once per evaluation, and only if the expression needs the time. With
+`Evaluation::current_date_time` it has a fixed value, and with `Evaluation::without_clock` the error `XPDY0002`, so that no
+result depends on the time unnoticed. Stylesheets and queries have the same methods.
+
+## Only a part of Nimloth
+
+XML Schema, XSLT, XQuery and Schematron are features of the crate. All are on by default. This leaves XML and XPath:
+
+```toml
+[dependencies]
+nimloth = { version = "0.2", default-features = false }      # or with features = ["xsd"], "xslt", "xquery", "schematron"
+```
+
+## WebAssembly in Rust programs
+
+Nimloth runs on `wasm32-unknown-unknown` and needs no imports. There is no clock: the time is absent unless you set it. Programs for
+JavaScript can use the [npm package](../crates/nimloth-wasm/README.md) instead.
 
 ## Documents larger than the memory
 
@@ -177,7 +245,7 @@ XPath and XQuery on their own need the whole document in memory.
 ## Stability
 
 Versions follow [SemVer](https://semver.org) as Cargo uses it. Before 1.0, a new minor version (0.2, 0.3) can change
-interfaces, and a patch version does not. The changelog says what changed.
+interfaces, and a patch version does not. The changelog lists what breaks programs under *Breaking changes*, with what to do.
 
 - The promise is for `nimloth`, the program `nimloth`, and the JavaScript API.
 - The crates `nimloth-xdm`, `nimloth-xml`, `nimloth-functions`, `nimloth-xpath`, `nimloth-xsd`, `nimloth-xslt` and
@@ -185,5 +253,10 @@ interfaces, and a patch version does not. The changelog says what changed.
 - Options and error codes can grow: `ParseOptions`, `OutputParams`, `EvaluationLimits` and `ValidationOptions` are made
   with `default()` and their methods, and a `match` on `ErrorCategory` or `NimlothCode` needs a `_` arm.
 - Codes of the W3C are stable, the text of messages is not.
+- The number of steps that an XPath expression takes does not change within a minor version, so that a limit which was enough for 0.2.0 is
+  enough for 0.2.5. The numbers do not depend on the machine or on earlier evaluations. They can change in a patch version only to close a
+  security hole, which the changelog then says, and change with a new minor version. A [test](../tests/integration/tests/step_counts.rs)
+  has the numbers for typical expressions. This is not promised for stylesheets, queries and schemas.
+- Features of the crate are not removed without a new minor version. What is new in the default features is not a breaking change.
 - A correction that makes Nimloth follow a specification is not a breaking change.
 - The minimum Rust version rises only with a new minor version.

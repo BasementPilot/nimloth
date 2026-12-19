@@ -4,10 +4,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use nimloth_functions::{FunctionContext, FunctionDefinition, FunctionLibrary, FunctionSignature};
+use nimloth_functions::{Clock, FunctionContext, FunctionDefinition, FunctionHost, FunctionLibrary, FunctionSignature};
 use nimloth_xdm::chars::is_ncname;
+use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{Error, Item, NimlothCode, QName, Result, Sequence};
-use nimloth_xpath::{CompiledExpression, DynamicContext, EvaluationLimits, StaticContext};
+use nimloth_xpath::{CompiledExpression, DynamicContext, EvaluationLimits, FunctionUse, StaticContext};
 
 use crate::document::Document;
 
@@ -110,6 +111,7 @@ impl XPathBuilder {
         self
     }
 
+    #[cfg(feature = "xsd")]
     /// Makes the types and the element and attribute declarations of a
     /// schema available to the expression (`schema-element(a)`,
     /// `. instance of element(*, my:type)`, `my:type(...)`), and makes
@@ -182,14 +184,8 @@ impl XPathBuilder {
         result: &str,
         function: impl Fn(&[Sequence]) -> Result<Sequence> + Send + Sync + 'static,
     ) -> Result<Self> {
-        let qname = parse_name(name, self.context.namespaces())?;
-        if qname.namespace().is_none() {
-            return Err(invalid(format!("the function '{name}' needs a namespace")));
-        }
-        let types = nimloth_xpath::PreparedContext::new(self.context.clone());
-        let parameters = parameters.iter().map(|ty| types.parse_sequence_type(ty)).collect::<Result<_>>()?;
-        let result = types.parse_sequence_type(result)?;
-        let signature = FunctionSignature::new(qname.clone(), parameters, result.clone());
+        let signature = self.signature(name, parameters, result)?;
+        let (qname, result) = (signature.name.clone(), signature.return_type.clone());
         let call = move |context: &mut dyn FunctionContext, arguments: &[Sequence]| {
             let value = function(arguments)?;
             if result.matches_within(&value, context.budget())? {
@@ -197,10 +193,95 @@ impl XPathBuilder {
             }
             Err(Error::new("XPTY0004", format!("the result of {qname} is not of the type {result}")))
         };
+        self.register(FunctionDefinition::of_host(signature, Arc::new(call)))?;
+        Ok(self)
+    }
+
+    /// Declares a function that every evaluation answers itself, with the
+    /// [`FunctionHost`](crate::FunctionHost) given to [`Evaluation::functions`]. That can be a closure which
+    /// borrows data of the caller, so that one compiled expression serves all of them.
+    ///
+    /// Types, names and the conversion of arguments are as for [`function`](Self::function).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`function`](Self::function).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nimloth::{AtomicValue, Error, FunctionCall, XPath};
+    ///
+    /// let expression = XPath::builder()
+    ///     .namespace("db", "urn:example:db")?
+    ///     .declare_function("db:field", &["xs:string"], "xs:string?")?
+    ///     .compile("upper-case(db:field('name'))")?;
+    ///
+    /// for (record, expected) in [([("name", "ada")], "ADA"), ([("name", "grace")], "GRACE")] {
+    ///     let host = |call: &FunctionCall<'_>| {
+    ///         let key = call.arguments()[0].first().map(|item| item.string_value()).transpose()?.unwrap_or_default();
+    ///         let field = record.iter().find(|(name, _)| *name == key);
+    ///         field.map(|(_, value)| AtomicValue::from(*value).into()).ok_or_else(|| Error::new("FOER0000", "no such field"))
+    ///     };
+    ///     let result = expression.context().functions(&host).evaluate()?;
+    ///     assert_eq!(result.first().map(|item| item.string_value()).transpose()?.as_deref(), Some(expected));
+    /// }
+    /// # Ok::<(), nimloth::Error>(())
+    /// ```
+    pub fn declare_function(mut self, name: &str, parameters: &[&str], result: &str) -> Result<Self> {
+        let signature = self.signature(name, parameters, result)?;
+        self.register(FunctionDefinition::declaration(signature))?;
+        Ok(self)
+    }
+
+    /// Takes away all functions with a name, such as `fn:doc`. Expressions that
+    /// name them are the static error `XPST0017`, and `fn:function-lookup` does not find them.
+    /// A name without a prefix is one in the namespace of `fn`. Another function can take the name
+    /// afterwards.
+    ///
+    /// Other functions still do what they do: whoever blocks `fn:doc` may also want to block
+    /// `fn:collection`, `fn:transform` and `fn:load-xquery-module`.
+    ///
+    /// ```
+    /// use nimloth::XPath;
+    ///
+    /// let error = XPath::builder().block_function("fn:doc")?.compile("doc('a.xml')").unwrap_err();
+    /// assert!(error.is("XPST0017"));
+    /// # Ok::<(), nimloth::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0005` if the name is not valid or there is no such function, so that a mistake in the
+    /// name does not go unnoticed. Constructors such as `xs:date` cannot be blocked, as a cast does the same.
+    pub fn block_function(mut self, name: &str) -> Result<Self> {
+        let mut qname = parse_name(name, self.context.namespaces())?;
+        if qname.namespace().is_none() && !name.contains('{') {
+            qname = QName::new(Some(nimloth_xdm::namespaces::FN), qname.local_name());
+        }
         let mut library = FunctionLibrary::clone(self.context.functions());
-        library.register(FunctionDefinition::of_host(signature, Arc::new(call)))?;
+        if !library.block(&qname) {
+            return Err(invalid(format!("there is no function '{name}' to block")));
+        }
         self.context.set_functions(Arc::new(library));
         Ok(self)
+    }
+
+    fn signature(&self, name: &str, parameters: &[&str], result: &str) -> Result<FunctionSignature> {
+        let qname = parse_name(name, self.context.namespaces())?;
+        if qname.namespace().is_none() {
+            return Err(invalid(format!("the function '{name}' needs a namespace")));
+        }
+        let types = nimloth_xpath::PreparedContext::new(self.context.clone());
+        let parameters = parameters.iter().map(|ty| types.parse_sequence_type(ty)).collect::<Result<_>>()?;
+        Ok(FunctionSignature::new(qname, parameters, types.parse_sequence_type(result)?))
+    }
+
+    fn register(&mut self, function: FunctionDefinition) -> Result<()> {
+        let mut library = FunctionLibrary::clone(self.context.functions());
+        library.register(function)?;
+        self.context.set_functions(Arc::new(library));
+        Ok(())
     }
 
     /// Declares a collation URI that stands for a supported collation
@@ -301,12 +382,12 @@ impl XPathBuilder {
         Ok(self.finish(compiled))
     }
 
-    fn finish(&self, compiled: CompiledExpression) -> Expression {
-        Expression {
-            compiled: Arc::new(compiled),
-            namespaces: Arc::new(self.context.namespaces().clone()),
-            declared: Arc::new(self.context.variables().to_vec()),
-        }
+    fn finish(self, compiled: CompiledExpression) -> Expression {
+        let mut context = self.context;
+        // They were for compiling.
+        context.set_max_steps(u64::MAX);
+        context.set_cancellation(None);
+        Expression { compiled: Arc::new(compiled), context: Arc::new(context) }
     }
 }
 
@@ -315,8 +396,7 @@ impl XPathBuilder {
 #[derive(Clone)]
 pub struct Expression {
     compiled: Arc<CompiledExpression>,
-    namespaces: Arc<HashMap<String, String>>,
-    declared: Arc<Vec<QName>>,
+    context: Arc<StaticContext>,
 }
 
 impl fmt::Debug for Expression {
@@ -349,7 +429,7 @@ impl Expression {
 
     /// Starts configuring a dynamic context for evaluation.
     pub fn context(&self) -> Evaluation<'_> {
-        Evaluation { expression: self, dynamic: DynamicContext::new() }
+        Evaluation { expression: self, dynamic: DynamicContext::new(), functions: None }
     }
 
     /// The source text.
@@ -361,16 +441,64 @@ impl Expression {
     pub fn explain(&self) -> String {
         self.compiled.explain()
     }
+
+    /// The type that every value of the expression has, as far as it is known without
+    /// evaluating it: `item()*` if nothing is known. It can become more exact in later versions.
+    ///
+    /// ```
+    /// use nimloth::{ItemType, Occurrence, AtomicType, XPath};
+    ///
+    /// let ty = XPath::compile("count(//a)")?.static_type();
+    /// assert_eq!(ty.to_string(), "xs:integer");
+    /// assert_eq!((ty.item, ty.occurrence), (Some(ItemType::Atomic(AtomicType::Integer)), Occurrence::One));
+    /// # Ok::<(), nimloth::Error>(())
+    /// ```
+    pub fn static_type(&self) -> SequenceType {
+        self.compiled.static_type()
+    }
+
+    /// The functions that the expression names, with the literals among their arguments,
+    /// in the order of the source. They are as written, also where the expression was simplified when
+    /// it was compiled. Not among them are functions that are only known by their names at run time, as for
+    /// `fn:function-lookup`, which is listed itself.
+    ///
+    /// This parses the source again.
+    ///
+    /// ```
+    /// use nimloth::XPath;
+    ///
+    /// let expression = XPath::compile("if (exists(@id)) then id('a') else doc(@href)")?;
+    /// let uses = expression.function_uses()?;
+    /// let names: Vec<&str> = uses.iter().map(|found| found.name.local_name()).collect();
+    /// assert_eq!(names, ["exists", "id", "doc"]);
+    /// assert_eq!(uses[1].arguments[0].as_ref().map(|value| value.string_value()).as_deref(), Some("a"));
+    /// assert!(uses[2].arguments[0].is_none());
+    /// # Ok::<(), nimloth::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// None for the expressions that Nimloth compiles, unless the stack is nearly used up.
+    pub fn function_uses(&self) -> Result<Vec<FunctionUse>> {
+        nimloth_xpath::function_uses(self.source(), &self.context)
+    }
 }
 
 /// A dynamic context under construction for one evaluation.
-#[derive(Debug)]
 pub struct Evaluation<'e> {
     expression: &'e Expression,
     dynamic: DynamicContext,
+    functions: Option<&'e dyn FunctionHost>,
 }
 
-impl Evaluation<'_> {
+impl fmt::Debug for Evaluation<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("Evaluation");
+        out.field("expression", &self.expression).field("dynamic", &self.dynamic).finish_non_exhaustive()
+    }
+}
+
+impl<'e> Evaluation<'e> {
     /// Uses the document node of `document` as the context item.
     #[must_use]
     pub fn document(mut self, document: &Document) -> Self {
@@ -391,8 +519,8 @@ impl Evaluation<'_> {
     ///
     /// `nmlt:NMLT0005` if the name is not valid or its prefix not declared.
     pub fn variable(mut self, name: &str, value: impl Into<Sequence>) -> Result<Self> {
-        let q = parse_name(name, &self.expression.namespaces)?;
-        if !self.expression.declared.contains(&q) {
+        let q = parse_name(name, self.expression.context.namespaces())?;
+        if !self.expression.context.variables().contains(&q) {
             return Err(invalid(format!("variable ${name} was not declared when compiling the expression")));
         }
         self.dynamic.set_variable(q, value.into());
@@ -409,11 +537,40 @@ impl Evaluation<'_> {
         Ok(self)
     }
 
-    /// Fixes the value of `fn:current-dateTime()` (by default the system
-    /// clock is read once per evaluation).
+    /// Answers the calls of the functions that [`XPathBuilder::declare_function`] declared. Without
+    /// this, they are the error `err:XPDY0002`.
+    ///
+    /// An error of `host` ends the evaluation, which fails with it: code, message and
+    /// [source](Error::with_source) are unchanged, and the place in the expression is added.
+    #[must_use]
+    pub fn functions(mut self, host: &'e dyn FunctionHost) -> Self {
+        self.functions = Some(host);
+        self
+    }
+
+    /// Fixes the value of `fn:current-dateTime()`. By default the system
+    /// clock is read once per evaluation, if the expression needs the time.
     #[must_use]
     pub fn current_date_time(mut self, value: nimloth_xdm::atomic::DateTime) -> Self {
         self.dynamic.set_current_date_time(Some(value));
+        self
+    }
+
+    /// Never reads the system clock: `fn:current-dateTime()`, `fn:current-date()` and
+    /// `fn:current-time()` are the error `err:XPDY0002`, unless
+    /// [`current_date_time`](Self::current_date_time) sets the time afterwards.
+    /// `fn:random-number-generator()` without a seed then gives the same numbers in every evaluation.
+    ///
+    /// On `wasm32-unknown-unknown`, which has no clock, this is the default.
+    ///
+    /// ```
+    /// let expression = nimloth::XPath::compile("current-dateTime()")?;
+    /// assert!(expression.context().without_clock().evaluate().unwrap_err().is("XPDY0002"));
+    /// # Ok::<(), nimloth::Error>(())
+    /// ```
+    #[must_use]
+    pub fn without_clock(mut self) -> Self {
+        self.dynamic.set_clock(Some(Clock::absent()));
         self
     }
 
@@ -494,7 +651,7 @@ impl Evaluation<'_> {
     /// Those of [`Evaluation::evaluate`]; `err:XPDY0130` if the budget has no steps left,
     /// `nmlt:NMLT0008` if it was cancelled.
     pub fn evaluate_within(self, budget: &crate::WorkBudget) -> Result<Sequence> {
-        self.expression.compiled.evaluate_within(&self.dynamic, budget)
+        self.expression.compiled.evaluate_answered(&self.dynamic, budget, self.functions)
     }
 
     /// Evaluates the expression.
@@ -505,6 +662,7 @@ impl Evaluation<'_> {
     /// or `err:XPDY0130` if a limit is exceeded. `err:XPDY0002` if a declared variable has no
     /// value.
     pub fn evaluate(self) -> Result<Sequence> {
-        self.expression.compiled.evaluate(&self.dynamic)
+        let budget = CompiledExpression::budget(&self.dynamic);
+        self.evaluate_within(&budget)
     }
 }

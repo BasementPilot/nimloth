@@ -16,6 +16,26 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   `compileSchematron`. For all 1,203 tests and examples of the European rules for electronic invoices (EN 16931) it finds the same as
   the published stylesheets.
 
+- XPath: functions that every evaluation answers itself, with borrowed data (`XPathBuilder::declare_function`, `Evaluation::functions`,
+  `FunctionHost`). Errors of other libraries go through an evaluation unchanged (`Error::with_source`, `Error::source_as`).
+- XPath: `XPathBuilder::block_function` takes functions away, `Expression::function_uses` lists the functions that an expression names with
+  the literals among their arguments, and `Expression::static_type` gives the type of the result as a `SequenceType`.
+- `without_clock` for expressions, queries and stylesheets: then what needs the current time is the error `XPDY0002`.
+- The features `xsd`, `xslt`, `xquery` and `schematron` of the crate `nimloth`. All are on by default; without them there are XML and XPath.
+- The number of steps that XPath expressions take is stable within a minor version, from 0.2 on (see the guide).
+
+### Breaking changes
+
+None for the crate `nimloth`, the program and the JavaScript API. In the inner crates, whose interfaces are not promised:
+
+- `nimloth-functions`: `FunctionContext::current_date_time` is now `clock().now()?`.
+- `nimloth-xpath`: `ProgramContext::now` is now `clock`.
+
+### Fixed
+
+- The system clock is only read if an expression needs the time. On `wasm32-unknown-unknown`, which has none, every evaluation without a fixed time
+  panicked; now only what needs the time is an error (`XPDY0002`).
+
 ### Changed
 
 - Parsing takes about 30 % less time, streamed transformations about 25 %. `fn:key` no longer takes time for each node that it

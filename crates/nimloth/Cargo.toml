@@ -10,15 +10,45 @@ readme = "README.md"
 keywords = ["xml", "xpath", "xslt", "xquery", "xsd"]
 categories = ["parser-implementations", "text-processing", "template-engine"]
 
+[features]
+default = ["xsd", "xslt", "xquery", "schematron"]
+# Validation with XML Schema, and its types in expressions.
+xsd = ["dep:nimloth-xsd"]
+# Stylesheets, and fn:transform.
+xslt = ["xsd", "dep:nimloth-xslt"]
+# Queries, and fn:load-xquery-module.
+xquery = ["xsd", "dep:nimloth-xquery"]
+# Rules of ISO Schematron.
+schematron = ["xslt", "dep:nimloth-schematron"]
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 nimloth-xdm.workspace = true
 nimloth-xml.workspace = true
 nimloth-xpath.workspace = true
 nimloth-functions.workspace = true
-nimloth-xsd.workspace = true
-nimloth-xslt.workspace = true
-nimloth-xquery.workspace = true
-nimloth-schematron.workspace = true
+nimloth-xsd = { workspace = true, optional = true }
+nimloth-xslt = { workspace = true, optional = true }
+nimloth-xquery = { workspace = true, optional = true }
+nimloth-schematron = { workspace = true, optional = true }
+
+[[example]]
+name = "schema"
+required-features = ["xsd"]
+
+[[example]]
+name = "streaming"
+required-features = ["xslt"]
+
+[[example]]
+name = "xquery"
+required-features = ["xquery"]
+
+[[example]]
+name = "xslt"
+required-features = ["xslt"]
 
 [lints]
 workspace = true

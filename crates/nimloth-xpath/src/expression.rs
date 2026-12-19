@@ -5,7 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nimloth_functions::{EvaluationLimits, FunctionContext};
+use nimloth_functions::{Clock, EvaluationLimits, FunctionContext, FunctionHost};
 use nimloth_xdm::atomic::DateTime;
 use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::SequenceType;
@@ -32,7 +32,7 @@ pub struct DynamicContext {
     limits: EvaluationLimits,
     cancellation: Option<CancellationToken>,
     implicit_timezone: i16,
-    current_date_time: Option<DateTime>,
+    clock: Option<Clock>,
     resources: Arc<nimloth_functions::Resources>,
     trace: Option<Arc<TraceHandler>>,
 }
@@ -44,7 +44,7 @@ impl std::fmt::Debug for DynamicContext {
             .field("variables", &self.variables)
             .field("limits", &self.limits)
             .field("implicit_timezone", &self.implicit_timezone)
-            .field("current_date_time", &self.current_date_time)
+            .field("clock", &self.clock)
             .field("resources", &self.resources)
             .finish_non_exhaustive()
     }
@@ -79,7 +79,7 @@ impl DynamicContext {
         new.set_limits(context.limits().clone().max_steps(budget.remaining()));
         new.set_cancellation(budget.cancellation().cloned());
         new.set_resources(Arc::new(context.resources().cloned().unwrap_or_default()));
-        new.set_current_date_time(Some(context.current_date_time().clone()));
+        new.set_clock(Some(context.clock().clone()));
         new.set_implicit_timezone(context.implicit_timezone())?;
         new.set_trace(Some(traces.handler()));
         Ok(new)
@@ -142,23 +142,20 @@ impl DynamicContext {
         self.implicit_timezone
     }
 
-    /// Fixes the current date and time (by default the system clock is read
-    /// once at the start of each evaluation).
+    /// Fixes the current date and time. By default the system clock is read once
+    /// for each evaluation, if something needs the time.
     pub fn set_current_date_time(&mut self, value: Option<DateTime>) {
-        self.current_date_time = value;
+        self.clock = value.map(Clock::fixed);
     }
 
-    /// The current date and time for an evaluation starting now: the fixed
-    /// value if set, otherwise the system clock in the implicit timezone.
-    fn now(&self) -> Result<DateTime> {
-        if let Some(fixed) = &self.current_date_time {
-            return Ok(fixed.clone());
-        }
-        let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        // Millisecond precision, as is common for current-dateTime().
-        let millis = i128::try_from(since_epoch.as_millis()).unwrap_or(0);
-        let seconds = nimloth_xdm::Decimal::from_parts(millis, 3);
-        DateTime::from_unix_seconds(&seconds, self.implicit_timezone)
+    /// Replaces the clock; `None` is the system clock.
+    pub fn set_clock(&mut self, clock: Option<Clock>) {
+        self.clock = clock;
+    }
+
+    /// The clock for an evaluation that starts now.
+    fn start_clock(&self) -> Clock {
+        self.clock.clone().unwrap_or_else(|| Clock::system(self.implicit_timezone))
     }
 }
 
@@ -200,6 +197,17 @@ pub fn compile(source: &str, context: &StaticContext) -> Result<CompiledExpressi
 /// cancelled.
 pub fn compile_within(source: &str, context: &StaticContext, budget: &WorkBudget) -> Result<CompiledExpression> {
     PreparedContext::new(context.clone()).compile(source, budget, &|_| false)
+}
+
+/// The functions that an expression names, in the order of the source: as it is
+/// written, before anything is evaluated or rewritten.
+///
+/// # Errors
+///
+/// Those of the syntax; `nmlt:NMLT0002` for expressions of XQuery.
+pub fn function_uses(source: &str, context: &StaticContext) -> Result<Vec<crate::FunctionUse>> {
+    let ast = parser::parse(source, context, &context.budget()).map_err(|e| e.locate(source))?;
+    crate::uses::function_uses(&ast)
 }
 
 /// A static context that many expressions share.
@@ -325,6 +333,17 @@ impl CompiledExpression {
         compile::explain(&self.ir)
     }
 
+    /// The type that every value of the expression has, as far as it is known
+    /// without evaluating it.
+    pub fn static_type(&self) -> SequenceType {
+        self.ir.ty.to_sequence_type()
+    }
+
+    /// The default budget of an evaluation.
+    pub fn budget(context: &DynamicContext) -> WorkBudget {
+        WorkBudget::new(context.limits.max_steps).with_cancellation(context.cancellation.clone())
+    }
+
     /// Evaluates the expression.
     ///
     /// # Errors
@@ -332,8 +351,7 @@ impl CompiledExpression {
     /// A type error or dynamic error of the expression (such as `FOAR0001` for a division by zero),
     /// or `err:XPDY0130` if a limit is exceeded.
     pub fn evaluate(&self, context: &DynamicContext) -> Result<Sequence> {
-        let budget = WorkBudget::new(context.limits.max_steps).with_cancellation(context.cancellation.clone());
-        self.evaluate_within(context, &budget)
+        self.evaluate_within(context, &Self::budget(context))
     }
 
     /// Evaluates the expression with steps from `budget`, which can be
@@ -345,6 +363,21 @@ impl CompiledExpression {
     /// Those of [`CompiledExpression::evaluate`]; `err:XPDY0130` if the budget has no steps left,
     /// `nmlt:NMLT0008` if it was cancelled.
     pub fn evaluate_within(&self, context: &DynamicContext, budget: &WorkBudget) -> Result<Sequence> {
+        self.evaluate_answered(context, budget, None)
+    }
+
+    /// Like [`evaluate_within`](Self::evaluate_within), with `functions` for the
+    /// calls of [declared](nimloth_functions::FunctionDefinition::declaration) functions.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`evaluate_within`](Self::evaluate_within) and of `functions`.
+    pub fn evaluate_answered(
+        &self,
+        context: &DynamicContext,
+        budget: &WorkBudget,
+        functions: Option<&dyn FunctionHost>,
+    ) -> Result<Sequence> {
         if let (Some(item), Some(expected)) = (&context.context_item, &self.context_item_type) {
             if !expected.matches_within(&Sequence::one(item.clone()), budget)? {
                 return Err(Error::new("XPTY0004", format!("the context item is not of the declared type {expected}")));
@@ -362,13 +395,14 @@ impl CompiledExpression {
                 }
             }
         }
-        let now = context.now()?;
+        let clock = context.start_clock();
         let env = Environment {
             externals: &|index| Ok(externals.get(index).cloned().unwrap_or_default()),
             limits: &context.limits,
             budget,
             implicit_timezone: context.implicit_timezone,
-            current_date_time: &now,
+            clock: &clock,
+            functions,
             resources: Some(&context.resources),
             trace: context.trace.as_deref(),
             documents: &Documents::default(),
@@ -652,7 +686,7 @@ pub struct ProgramContext {
     /// Minutes east of UTC.
     pub implicit_timezone: i16,
     /// The current date and time.
-    pub now: DateTime,
+    pub clock: Clock,
     /// External resources.
     pub resources: Arc<nimloth_functions::Resources>,
     /// Receives the output of `fn:trace`.
@@ -666,7 +700,7 @@ impl std::fmt::Debug for ProgramContext {
         f.debug_struct("ProgramContext")
             .field("limits", &self.limits)
             .field("implicit_timezone", &self.implicit_timezone)
-            .field("now", &self.now)
+            .field("clock", &self.clock)
             .finish_non_exhaustive()
     }
 }
@@ -678,7 +712,8 @@ impl ProgramContext {
             limits: &self.limits,
             budget: &self.budget,
             implicit_timezone: self.implicit_timezone,
-            current_date_time: &self.now,
+            clock: &self.clock,
+            functions: None,
             resources: Some(&self.resources),
             trace: self.trace.as_deref(),
             documents: &self.documents,
@@ -709,7 +744,7 @@ impl ProgramContext {
             budget: WorkBudget::new(context.limits.max_steps).with_cancellation(context.cancellation.clone()),
             guard: StackGuard::new(context.limits.max_stack_bytes),
             implicit_timezone: context.implicit_timezone,
-            now: context.now()?,
+            clock: context.start_clock(),
             resources: Arc::clone(&context.resources),
             trace: context.trace.clone(),
             documents: Documents::default(),

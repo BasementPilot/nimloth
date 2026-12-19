@@ -24,6 +24,8 @@ fn main() -> Result<(), nimloth::Error> {
 | XML Schema 1.1 | `Schema` |
 | ISO Schematron | `schematron::Schema`, `schematron::Report` |
 
+XML and XPath are always there. The rest are the features `xsd`, `xslt`, `xquery` and `schematron`, all on by default.
+
 Documents, expressions and stylesheets may come from others: nothing is read from files or the network unless you allow
 it, and limits apply to everything. See the [user guide](https://github.com/BasementPilot/nimloth/blob/main/docs/guide.md)
 and the [report on conformance](https://github.com/BasementPilot/nimloth/blob/main/CONFORMANCE.md), which says what was

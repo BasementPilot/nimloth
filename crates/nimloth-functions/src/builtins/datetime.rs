@@ -82,17 +82,17 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     }
 
     r.add_context("current-dateTime", &[], "xs:dateTimeStamp", |c, _| {
-        Ok(Sequence::from(AtomicValue::DateTime(Arc::new(c.current_date_time().clone()), AtomicType::DateTimeStamp)))
+        Ok(Sequence::from(AtomicValue::DateTime(Arc::new(c.clock().now()?.clone()), AtomicType::DateTimeStamp)))
     });
     r.add_context("current-date", &[], "xs:date", |c, _| {
         Ok(Sequence::from(AtomicValue::DateTime(
-            Arc::new(c.current_date_time().project(AtomicType::Date)),
+            Arc::new(c.clock().now()?.project(AtomicType::Date)),
             AtomicType::Date,
         )))
     });
     r.add_context("current-time", &[], "xs:time", |c, _| {
         Ok(Sequence::from(AtomicValue::DateTime(
-            Arc::new(c.current_date_time().project(AtomicType::Time)),
+            Arc::new(c.clock().now()?.project(AtomicType::Time)),
             AtomicType::Time,
         )))
     });

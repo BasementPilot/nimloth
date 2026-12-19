@@ -476,6 +476,15 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// Never reads the system clock: `fn:current-dateTime` and the functions like
+    /// it are the error `err:XPDY0002`, unless
+    /// [`current_date_time`](Self::current_date_time) sets the time afterwards.
+    #[must_use]
+    pub fn without_clock(mut self) -> Self {
+        self.context.set_clock(Some(nimloth_functions::Clock::absent()));
+        self
+    }
+
     /// Sets the implicit time zone in minutes.
     ///
     /// # Errors

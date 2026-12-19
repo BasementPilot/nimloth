@@ -1,0 +1,55 @@
+//! Functions that the caller of an evaluation answers.
+
+use nimloth_xdm::{QName, Result, Sequence, WorkBudget};
+
+/// A call of a function that was declared, but not defined, when the expression
+/// was compiled.
+#[derive(Clone, Copy, Debug)]
+pub struct FunctionCall<'a> {
+    name: &'a QName,
+    arguments: &'a [Sequence],
+    budget: &'a WorkBudget,
+}
+
+impl<'a> FunctionCall<'a> {
+    /// A call.
+    pub fn new(name: &'a QName, arguments: &'a [Sequence], budget: &'a WorkBudget) -> Self {
+        Self { name, arguments, budget }
+    }
+
+    /// The expanded name of the function. Functions with the same name differ in
+    /// the number of arguments.
+    pub fn name(&self) -> &'a QName {
+        self.name
+    }
+
+    /// The arguments, converted to the types of the parameters.
+    pub fn arguments(&self) -> &'a [Sequence] {
+        self.arguments
+    }
+
+    /// Where the evaluation takes its steps from. A function that works for long
+    /// can take some as well, and stops when that fails.
+    pub fn budget(&self) -> &'a WorkBudget {
+        self.budget
+    }
+}
+
+/// Answers the calls of declared functions during one evaluation. Every closure
+/// that takes a [`FunctionCall`] is one, and it can borrow data of the caller.
+pub trait FunctionHost {
+    /// The result of a call. It must be the same whenever the arguments are the
+    /// same during an evaluation: a function may be called more or less often,
+    /// and in another order, than the expression suggests.
+    ///
+    /// # Errors
+    ///
+    /// Any error ends the evaluation, which then fails with it.
+    fn call(&self, call: &FunctionCall<'_>) -> Result<Sequence>;
+}
+
+impl<F: Fn(&FunctionCall<'_>) -> Result<Sequence>> FunctionHost for F {
+    fn call(&self, call: &FunctionCall<'_>) -> Result<Sequence> {
+        self(call)
+    }
+}

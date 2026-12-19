@@ -4,9 +4,19 @@
 //! targeting XPath 3.1, XSLT 3.0 and XQuery 3.1. *Born in Franconia. Forged in Rust.*
 //!
 //! This crate is the public facade: XML parsing, an XPath 3.1 engine with
-//! the F&O 3.1 function library, XML Schema 1.1, XSLT 3.0 ([`xslt`]),
-//! XQuery 3.1 ([`xquery`]), ISO Schematron ([`schematron`]) and serialization (see `CONFORMANCE.md` for what is
+//! the F&O 3.1 function library, XML Schema 1.1, XSLT 3.0 (module `xslt`),
+//! XQuery 3.1 (module `xquery`), ISO Schematron (module `schematron`) and serialization (see `CONFORMANCE.md` for what is
 //! supported and how it is tested).
+//!
+//! # Features
+//!
+//! All are on by default. Without any, there are XML and XPath:
+//! `nimloth = { version = "…", default-features = false }`.
+//!
+//! - `xsd`: XML Schema
+//! - `xslt`: stylesheets, and `fn:transform`; needs `xsd`
+//! - `xquery`: queries, and `fn:load-xquery-module`; needs `xsd`
+//! - `schematron`: rules; needs `xslt`
 //!
 //! ```
 //! use nimloth::{Document, XPath};
@@ -69,7 +79,8 @@
 //! Documents can be validated against an XML Schema, and expressions can
 //! use its types and declarations:
 //!
-//! ```
+#![cfg_attr(feature = "xsd", doc = "```")]
+#![cfg_attr(not(feature = "xsd"), doc = "```ignore")]
 //! use nimloth::{Document, Schema, XPath};
 //!
 //! # fn main() -> Result<(), nimloth::Error> {
@@ -99,17 +110,21 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 mod document;
+#[cfg(feature = "xsd")]
 mod schema;
+#[cfg(feature = "schematron")]
 pub mod schematron;
 mod xpath;
+#[cfg(feature = "xquery")]
 pub mod xquery;
+#[cfg(feature = "xslt")]
 pub mod xslt;
 
 pub use document::{Document, DtdValidation};
-pub use nimloth_functions::{DecimalFormat, Resources, UNICODE_VERSION};
+pub use nimloth_functions::{DecimalFormat, FunctionCall, FunctionHost, Resources, UNICODE_VERSION};
 pub use nimloth_xdm::atomic::{DateTime, Duration};
 pub use nimloth_xdm::node::Axis;
-pub use nimloth_xdm::types::{ItemType, Occurrence, SequenceType};
+pub use nimloth_xdm::types::{ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};
 pub use nimloth_xdm::uri;
 pub use nimloth_xdm::{
     AtomicType, AtomicValue, Decimal, Error, ErrorCategory, Integer, Item, Location, NimlothCode, Node, NodeKind,
@@ -122,8 +137,10 @@ pub use nimloth_xml::{
     DocumentReader, DtdViolation, FileResolver, Method, OutputParams, ParseOptions, ResourceResolver,
     serialize_adaptive, serialize_node, serialize_sequence, serialize_to_bytes,
 };
-pub use nimloth_xpath::EvaluationLimits;
+pub use nimloth_xpath::{EvaluationLimits, FunctionUse, FunctionUseKind};
+#[cfg(feature = "xsd")]
 pub use nimloth_xsd::{Annotation, ComponentKind, RootMode, ValidationOptions, Violation};
+#[cfg(feature = "xsd")]
 pub use schema::{Schema, SchemaBuilder, Validation};
 pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 
@@ -131,6 +148,6 @@ pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The examples in README.md are tests.
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "xsd", feature = "xslt", feature = "xquery", feature = "schematron"))]
 #[doc = include_str!("../README.md")]
 struct Readme;

@@ -434,7 +434,7 @@ impl Compiler<'_> {
                 "XPST0017",
                 format!("function {} is not defined with {} argument(s)", name.readable(), args.len()),
             )),
-            None if nimloth_functions::is_specified_function(name) => {
+            None if library.is_missing(name) => {
                 Err(Error::unsupported(format!("the function {} is not implemented yet", name.eqname())))
             }
             None => Err(Error::new("XPST0017", format!("unknown function {}", name.readable()))),

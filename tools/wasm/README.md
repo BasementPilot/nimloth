@@ -26,4 +26,7 @@ Rust's stack more room than the budget of Nimloth.
 - `NIMLOTH_STDIN=1` passes standard input on.
 - A program that traps ends with the status 134.
 
+`bare.mjs` is for `wasm32-unknown-unknown`, where there is no system at all: `node tools/wasm/bare.mjs` builds
+`tests/integration/examples/bare_wasm.rs` for it, checks that the module has no imports, and runs it.
+
 The results of the suites are in [CONFORMANCE.md](../../CONFORMANCE.md#webassembly).

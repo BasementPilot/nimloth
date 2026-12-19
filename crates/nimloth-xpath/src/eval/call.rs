@@ -55,8 +55,12 @@ impl FunctionContext for CallContext<'_, '_> {
         self.eval.env.implicit_timezone
     }
 
-    fn current_date_time(&self) -> &nimloth_xdm::atomic::DateTime {
-        self.eval.env.current_date_time
+    fn clock(&self) -> &nimloth_functions::Clock {
+        self.eval.env.clock
+    }
+
+    fn function_host(&self) -> Option<&dyn nimloth_functions::FunctionHost> {
+        self.eval.env.functions
     }
 
     fn call_function(&mut self, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {

@@ -43,7 +43,7 @@ impl Runtime {
         }
         let mut context = DynamicContext::new();
         context.set_resources(Arc::clone(&self.xpath.resources));
-        context.set_current_date_time(Some(self.xpath.now.clone()));
+        context.set_clock(Some(self.xpath.clock.clone()));
         context.set_implicit_timezone(self.xpath.implicit_timezone)?;
         let home = Arc::new(Home {
             program: Arc::clone(&self.program),

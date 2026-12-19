@@ -161,6 +161,7 @@ struct Inner {
     span: Option<Span>,
     location: Option<Location>,
     cause: Option<Error>,
+    source: Option<Arc<dyn std::error::Error + Send + Sync>>,
     value: Option<crate::Sequence>,
     origin: Option<Arc<Origin>>,
 }
@@ -223,6 +224,7 @@ impl Error {
                 span: None,
                 location: None,
                 cause: None,
+                source: None,
                 value: None,
                 origin: None,
             }),
@@ -262,6 +264,28 @@ impl Error {
     /// The underlying cause, if any.
     pub fn cause(&self) -> Option<&Error> {
         self.inner.cause.as_ref()
+    }
+
+    /// Attaches an error of another library or of the host application, which
+    /// comes out unchanged: [`Error::source_as`] and
+    /// [`std::error::Error::source`] give it.
+    ///
+    /// ```
+    /// use nimloth_xdm::Error;
+    ///
+    /// let failure = "x".parse::<u8>().unwrap_err();
+    /// let error = Error::new("FOER0000", "no number").with_source(failure.clone());
+    /// assert_eq!(error.source_as::<std::num::ParseIntError>(), Some(&failure));
+    /// ```
+    #[must_use]
+    pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        self.inner.source = Some(Arc::new(source));
+        self
+    }
+
+    /// The error that [`Error::with_source`] attached, if it has this type.
+    pub fn source_as<E: std::error::Error + 'static>(&self) -> Option<&E> {
+        self.inner.source.as_deref().and_then(|source| source.downcast_ref())
     }
 
     /// The error object: the third argument of `fn:error`.
@@ -370,7 +394,8 @@ impl fmt::Debug for Error {
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.inner.cause.as_ref().map(|c| c as &(dyn std::error::Error + 'static))
+        let source = self.inner.source.as_deref().map(|source| source as &(dyn std::error::Error + 'static));
+        source.or(self.inner.cause.as_ref().map(|c| c as &(dyn std::error::Error + 'static)))
     }
 }
 

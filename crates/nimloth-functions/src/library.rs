@@ -1,6 +1,6 @@
 //! The function registry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -50,6 +50,23 @@ impl FunctionDefinition {
     /// never evaluated at compile time.
     pub fn of_host(signature: FunctionSignature, implementation: Arc<HostFunction>) -> Self {
         Self { host: true, ..Self::with(signature, Implementation::Host(implementation)) }
+    }
+
+    /// Creates the definition of a function that is only declared: the
+    /// [`FunctionHost`](crate::FunctionHost) of an evaluation answers the calls.
+    pub fn declaration(signature: FunctionSignature) -> Self {
+        let (name, result) = (signature.name.clone(), signature.return_type.clone());
+        let call = move |context: &mut dyn FunctionContext, arguments: &[Sequence]| {
+            let Some(host) = context.function_host() else {
+                return Err(Error::new("XPDY0002", format!("nothing answers the calls of the function {name}")));
+            };
+            let value = host.call(&crate::FunctionCall::new(&name, arguments, context.budget()))?;
+            if result.matches_within(&value, context.budget())? {
+                return Ok(value);
+            }
+            Err(Error::new("XPTY0004", format!("the result of {name} is not of the type {result}")))
+        };
+        Self::of_host(signature, Arc::new(call))
     }
 
     /// Whether this is a function of the host language.
@@ -193,6 +210,8 @@ impl fmt::Debug for FunctionDefinition {
 #[derive(Default, Clone)]
 pub struct FunctionLibrary {
     functions: HashMap<QName, Vec<Arc<FunctionDefinition>>>,
+    /// Names whose functions were taken away.
+    blocked: HashSet<QName>,
 }
 
 impl std::fmt::Debug for FunctionLibrary {
@@ -246,6 +265,22 @@ impl FunctionLibrary {
     /// Whether any function with `name` exists (regardless of arity).
     pub fn contains_name(&self, name: &QName) -> bool {
         self.functions.contains_key(name)
+    }
+
+    /// Takes away all functions with `name`, as if they did not exist. Returns
+    /// whether there were any.
+    pub fn block(&mut self, name: &QName) -> bool {
+        let was_there = self.functions.remove(name).is_some();
+        if was_there {
+            self.blocked.insert(name.clone());
+        }
+        was_there
+    }
+
+    /// Whether the specifications have a function with `name` that Nimloth does
+    /// not have yet.
+    pub fn is_missing(&self, name: &QName) -> bool {
+        !self.contains_name(name) && !self.blocked.contains(name) && crate::is_specified_function(name)
     }
 
     /// Iterates over all definitions.

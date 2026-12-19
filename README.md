@@ -34,7 +34,8 @@ WebAssembly for JavaScript.
 cargo add nimloth
 ```
 
-It needs Rust 1.85 or newer. The command line program:
+It needs Rust 1.85 or newer. With `--no-default-features` it has XML and XPath only; `xsd`, `xslt`, `xquery` and
+`schematron` are features. The command line program:
 
 ```
 cargo install nimloth-cli

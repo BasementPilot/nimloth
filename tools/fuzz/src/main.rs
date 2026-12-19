@@ -636,14 +636,21 @@ fn run(iterations: usize, seed: u64) -> usize {
                         check_steps(|| expr.context().document(doc).limits(limits.clone()), position)?;
                     }
                 }
+                // Every value has the static type, and what was compiled can be analyzed.
+                let expected = expr.static_type();
+                let check_type = |result: nimloth::Result<Sequence>| {
+                    let fits = result.as_ref().map_or(true, |value| expected.matches(value));
+                    if fits { Ok(()) } else { Err(format!("a value is not of the static type {expected}")) }
+                };
+                expr.function_uses().map_err(|e| format!("no uses of functions: {e}"))?;
                 let budget = WorkBudget::new(MAX_STEPS);
                 if let Some(doc) = &library {
-                    let _ = expr.context().document(doc).limits(limits.clone()).evaluate_within(&budget);
+                    check_type(expr.context().document(doc).limits(limits.clone()).evaluate_within(&budget))?;
                 }
                 capped.set(budget.spent() >= MAX_STEPS);
                 for d in &docs {
                     let budget = WorkBudget::new(MAX_STEPS);
-                    let _ = expr.context().document(d).limits(limits.clone()).evaluate_within(&budget);
+                    check_type(expr.context().document(d).limits(limits.clone()).evaluate_within(&budget))?;
                 }
                 Ok(())
             } else {
