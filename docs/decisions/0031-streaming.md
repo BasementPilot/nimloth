@@ -117,7 +117,7 @@ streamed with `Transformation::source_uri`; there is no global context item then
 §27.5 asks for two things: constructs that are guaranteed to be streamable are processed with streaming (§19.10), and others that are
 declared to be streamable are an error unless the user wants something else. The second is the option
 `StylesheetBuilder::check_streamability`. So with it, `system-property('xsl:supports-streaming')` is `yes`, and without
-it `no`, although documents are streamed in both cases. `claim_streaming` is for hosts that only have documents in memory, such as the JavaScript package.
+it `no`, although documents are streamed in both cases. `claim_streaming` is for hosts that only have documents in memory.
 
 What the list above keeps in memory is either what §2.12 and §18 allow, or concerns results and not the input. Branches that
 need input that can be read once only share one pass; only if that is not possible for them, it is remembered, unless

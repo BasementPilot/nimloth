@@ -1,6 +1,7 @@
 //! Documents and programs of one instance, and the requests about them.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::Arc;
 
 use nimloth::xquery::{self, Execution, ModuleFunction, Query};
@@ -12,6 +13,7 @@ use nimloth::{
 use nimloth_xdm::stack::on_this_stack;
 
 use crate::convert::{Exporter, item, sequence};
+use crate::host::Host;
 use crate::report::Report;
 use crate::request::{Options, date_time, list, name, number, source_text, utf8, whole, wrong, xml_version};
 use crate::wire::Value;
@@ -44,6 +46,7 @@ pub struct Session {
     objects: HashMap<u32, Object>,
     last: u32,
     stack: usize,
+    host: Host,
 }
 
 impl Default for Session {
@@ -55,7 +58,14 @@ impl Default for Session {
 impl Session {
     /// A session without any documents or programs.
     pub fn new() -> Self {
-        Self { objects: HashMap::new(), last: 0, stack: DEFAULT_STACK }
+        Self { objects: HashMap::new(), last: 0, stack: DEFAULT_STACK, host: Host::none() }
+    }
+
+    /// The same, with a function that is asked for documents in pieces and gets
+    /// the pieces of results. It gets a message in the format of requests, and whether
+    /// the answer may take time.
+    pub fn with_host(ask: impl Fn(&[u8], bool) -> std::io::Result<Vec<u8>> + Send + Sync + 'static) -> Self {
+        Self { host: Host::new(ask), ..Self::new() }
     }
 
     /// The number of things that have not been freed.
@@ -324,7 +334,7 @@ impl Session {
         }
         let environment = options.texts("environment")?.into_iter();
         resources.set_environment_variables(environment.map(|(k, v)| (k.to_owned(), v.to_owned())).collect());
-        resources.set_transformer(Some(Arc::new(TransformFunction::new().claim_streaming(false))));
+        resources.set_transformer(Some(Arc::new(TransformFunction::new())));
         resources.set_module_loader(Some(Arc::new(ModuleFunction::new())));
         Ok(resources)
     }
@@ -505,8 +515,6 @@ impl Session {
         builder = builder
             .allow_unescaped_output(options.flag("unescapedOutput")?.unwrap_or(false))
             .check_streamability(options.flag("checkStreamability")?.unwrap_or(false))
-            // Documents come as a whole.
-            .claim_streaming(false)
             .prefer_lowest_package_versions(options.flag("lowestPackageVersions")?.unwrap_or(false));
         for package in options.list("packages")? {
             builder = builder.package(self.node(package, "packages", &others)?);
@@ -538,10 +546,16 @@ impl Session {
     fn transform(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
         let program = options.value("program").unwrap_or(&Value::Null);
         let Object::Stylesheet(stylesheet) = self.object(program)? else { return Err(wrong("this is no stylesheet")) };
-        let mut run = Transformation::new(stylesheet)
-            .limits(self.limits(&options)?)
-            .max_stack_bytes(self.stack)
-            .resources(self.given_resources(&options)?);
+        let mut run = Transformation::new(stylesheet).limits(self.limits(&options)?).max_stack_bytes(self.stack);
+        let written = options.flag("write")?.unwrap_or(false);
+        let mut resources = self.given_resources(&options)?;
+        if written {
+            let mut host = self.host.clone();
+            host.waits = options.flag("wait")?.unwrap_or(false);
+            resources = Arc::new(add_streams(&resources, &options, &host)?);
+            run = run.write_results(move |uri| host.create(uri));
+        }
+        run = run.resources(resources);
         run = self.start_of_transformation(run, &options)?;
         for (name, value) in self.named(&options, "parameters")? {
             run = run.parameter(name, value);
@@ -578,7 +592,11 @@ impl Session {
         options.finish()?;
         let outcome = run.run();
         report.take(&outcome);
+        let streamed = outcome.streamed_documents();
         let results = outcome.into_result()?;
+        if written {
+            return Ok(number(streamed));
+        }
         let mut tree = |tree: &ResultTree| {
             let uri = tree.uri().map_or(Value::Null, Value::text);
             Value::map([("number", self.store(Object::Tree(tree.clone()))), ("uri", uri)])
@@ -596,6 +614,9 @@ impl Session {
     ) -> Result<Transformation<'s>> {
         if let Some(source) = options.value("source") {
             run = run.source(self.node(source, "source", &ParseOptions::default())?);
+        }
+        if let Some(uri) = options.text("sourceUri")? {
+            run = run.source_uri(uri);
         }
         if let Some(selection) = options.value("selection") {
             run = run.selection(self.sequence(selection)?);
@@ -709,6 +730,54 @@ impl Session {
             ("bytes", Object::Result(result)) => result.to_bytes().map(Value::Bytes),
             _ => Err(wrong("this is no result")),
         }
+    }
+}
+
+/// The resources with those of the option `streams`: text, bytes, or the number
+/// of a source that JavaScript has. Such a number comes in a list with whether
+/// the source can be read more than once.
+fn add_streams(resources: &Resources, options: &Options<'_>, host: &Host) -> Result<Resources> {
+    let mut resources = resources.clone();
+    for (uri, source) in options.map("streams")? {
+        let (source, often) = match source {
+            Value::Text(text) => {
+                resources.add_text(uri, utf8(text));
+                continue;
+            }
+            Value::Bytes(bytes) => {
+                resources.add_text(uri, bytes.clone());
+                continue;
+            }
+            Value::List(parts) => match parts.as_slice() {
+                [source @ Value::Number(_), Value::Bool(often)] => (source.clone(), *often),
+                _ => return Err(wrong("a source has no number")),
+            },
+            _ => return Err(wrong("a source has no number")),
+        };
+        let host = host.clone();
+        if often {
+            resources.add_reader(uri, move || host.open(&source));
+        } else {
+            resources.add_reader_once(uri, Later { host, source, input: None });
+        }
+    }
+    Ok(resources)
+}
+
+/// A source that is opened when somebody reads it.
+struct Later {
+    host: Host,
+    source: Value,
+    input: Option<Box<dyn Read + Send>>,
+}
+
+impl Read for Later {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let input = match self.input.take() {
+            Some(input) => input,
+            None => self.host.open(&self.source)?,
+        };
+        self.input.insert(input).read(out)
     }
 }
 

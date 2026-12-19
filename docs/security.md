@@ -148,8 +148,9 @@ numbers and byte arrays for input and output: no files, no network, no environme
 Programs see the files of the option `resources`, and documents can refer to them as
 external entities, or include them, only with `entities: true`.
 
-- Calls are synchronous and cannot be cancelled. Set `maxSteps`, or run it in a worker
-  that the host can end.
+- Calls cannot be cancelled. Set `maxSteps`, or run it in a worker that the host can end. `stream` and
+  `streamAsync` end with an error if the source or the place for a result throws one.
+- `streamAsync` waits as long as a source does: a host that reads from others needs a time limit for that.
 - A result for JavaScript has 10,000,000 items and 256 MiB of text at most, and arrays
   and maps of about 80 levels.
 - Memory ends at 4 GiB, often before. A program that needs more is interrupted, as after a bug in

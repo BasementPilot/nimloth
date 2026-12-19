@@ -1,6 +1,8 @@
 // The part of WASI 0.2 that a program written with Rust's standard library
 // imports, as functions of the canonical ABI. It has no files, no network and
-// no environment; standard input and output are byte arrays.
+// no environment; standard input and output are byte arrays. A program can also
+// ask its host for something: after the end of its input it writes a message, and reads
+// the answer as if it were a new input.
 //
 // https://github.com/WebAssembly/component-model/blob/main/design/mvp/CanonicalABI.md
 
@@ -8,6 +10,9 @@ const STDIN = 1;
 const STDOUT = 2;
 const STDERR = 3;
 const READY = 4;
+
+/** Whether the engine can suspend a program (JavaScript Promise Integration). */
+export const suspends = typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
 
 /** Thrown when the program ends itself with `std::process::exit`. */
 export class Exit extends Error {
@@ -21,6 +26,10 @@ export class Exit extends Error {
 export class Program {
   #input = new Uint8Array(0);
   #at = 0;
+  /** Whether the program knows that there is no more input. */
+  #ended = false;
+  #host = null;
+  #hostLater = null;
   #output = [];
   #messages = [];
   #memory;
@@ -62,28 +71,72 @@ export class Program {
   /**
    * Runs the program. It can be run again and then has its memory as it was.
    * @param {Uint8Array} input what it can read from standard input
+   * @param {(message: Uint8Array) => Uint8Array} [host] answers what the program asks
    * @returns {{status: number, output: Uint8Array, messages: string}}
    */
-  run(input) {
-    this.#input = input;
-    this.#at = 0;
-    this.#output = [];
-    this.#messages = [];
+  run(input, host = null) {
+    const run = this.#prepare(input);
+    this.#host = host;
     let status = 0;
     try {
-      const run = this.#run;
-      this.#run = this.#main;
-      if (run === undefined) throw new TypeError("the program can be run only once");
       status = run();
     } catch (error) {
-      if (!(error instanceof Exit)) {
-        error.messages = this.messages();
-        throw error;
-      }
-      status = error.status;
+      status = this.#failed(error);
     } finally {
-      this.#input = new Uint8Array(0);
+      this.#clear();
     }
+    return this.#result(status);
+  }
+
+  /**
+   * The same with a host that answers with promises. The program is suspended when it
+   * waits, which not every engine can do. It must not be run again until the end.
+   * @param {Uint8Array} input
+   * @param {(message: Uint8Array) => Promise<Uint8Array>} host
+   */
+  async runLater(input, host) {
+    const run = WebAssembly.promising(this.#prepare(input));
+    this.#hostLater = host;
+    let status = 0;
+    try {
+      status = await run();
+    } catch (error) {
+      status = this.#failed(error);
+    } finally {
+      this.#clear();
+    }
+    return this.#result(status);
+  }
+
+  #prepare(input) {
+    const run = this.#run;
+    if (run === undefined) throw new TypeError("the program can be run only once");
+    this.#run = this.#main;
+    this.#begins(input);
+    this.#messages = [];
+    return run;
+  }
+
+  #begins(input) {
+    this.#input = input;
+    this.#at = 0;
+    this.#ended = false;
+    this.#output = [];
+  }
+
+  #failed(error) {
+    if (error instanceof Exit) return error.status;
+    error.messages = this.messages();
+    throw error;
+  }
+
+  #clear() {
+    this.#input = new Uint8Array(0);
+    this.#host = null;
+    this.#hostLater = null;
+  }
+
+  #result(status) {
     const output = join(this.#output);
     this.#output = [];
     return { status, output, messages: this.messages() };
@@ -134,11 +187,19 @@ export class Program {
       this.view().setUint32(result + 4, 0, true);
     };
     const write = (stream, at, length, result) => this.#write(stream, at, length, result);
+    const block = () => {
+      if (this.#hostLater === null || !this.#ended || this.#output.length === 0) return undefined;
+      return this.#hostLater(join(this.#output)).then((answer) => this.#begins(answer));
+    };
     const read = (_stream, length, result) => {
+      if (this.#host !== null && this.#ended && this.#output.length > 0) {
+        this.#begins(this.#host(join(this.#output)));
+      }
       const left = this.#input.length - this.#at;
       const view = () => this.view();
       if (left === 0) {
         // The stream is closed.
+        this.#ended = true;
         view().setUint8(result, 1);
         view().setUint8(result + 4, 1);
         return;
@@ -189,7 +250,7 @@ export class Program {
         "[method]output-stream.subscribe": () => READY,
       },
       "wasi:io/poll": {
-        "[method]pollable.block": () => {},
+        "[method]pollable.block": suspends ? new WebAssembly.Suspending(block) : block,
         "[method]pollable.ready": () => 1,
         poll: (_list, count, result) => {
           const at = this.allocate(4 * count, 4);

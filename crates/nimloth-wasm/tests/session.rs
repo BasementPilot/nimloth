@@ -2,6 +2,8 @@
 //! of the API.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::sync::{Arc, Mutex};
+
 use nimloth_wasm::{Session, Value};
 
 /// The response to a request with an operation and options.
@@ -96,4 +98,75 @@ fn recursion_ends_with_an_error() {
     assert_eq!(code(&ask(&mut session, "evaluate", [("program", program)])), "XPDY0130");
     let text = format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000));
     assert_eq!(code(&ask(&mut session, "expression", [("text", Value::text(text))])), "NMLT0001");
+}
+
+/// What JavaScript does: gives `pieces` of the only source, and collects the
+/// messages.
+fn streaming(pieces: Vec<Value>) -> (Session, Arc<Mutex<Vec<Value>>>) {
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&messages);
+    let left = Mutex::new(pieces.into_iter());
+    let session = Session::with_host(move |message, waits| {
+        assert!(!waits);
+        let message = Value::decode(message).unwrap();
+        let answer = match message.get("do") {
+            Some(Value::Text(what)) if what == "read" => left.lock().unwrap().next().unwrap_or(Value::Null),
+            _ => Value::Number(7.0),
+        };
+        seen.lock().unwrap().push(message);
+        let key = if matches!(answer, Value::Text(_)) { "error" } else { "ok" };
+        Ok(Value::map([(key, answer)]).encode())
+    });
+    (session, messages)
+}
+
+const COPY: &str = "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>
+    <xsl:output omit-xml-declaration='yes'/><xsl:mode streamable='yes' on-no-match='shallow-copy'/></xsl:stylesheet>";
+
+fn stream(session: &mut Session) -> Value {
+    let program = ok(&ask(session, "stylesheet", [("source", Value::text(COPY))]));
+    let source = Value::List(vec![Value::Number(0.0), Value::Bool(false)]);
+    let options = [
+        ("program", program),
+        ("write", Value::Bool(true)),
+        ("sourceUri", Value::text("urn:a")),
+        ("streams", Value::map([("urn:a", source)])),
+    ];
+    ask(session, "transform", options)
+}
+
+#[test]
+fn a_document_in_pieces() {
+    let pieces = [&b"<a>"[..], b"", b"b</", b"a>"].map(|piece| Value::Bytes(piece.to_vec()));
+    let (mut session, messages) = streaming(pieces.to_vec());
+    assert_eq!(ok(&stream(&mut session)), Value::Number(1.0));
+    let messages = messages.lock().unwrap();
+    let named = |name: &str| messages.iter().filter(|m| m.get("do") == Some(&Value::text(name))).collect::<Vec<_>>();
+    assert_eq!(named("open").len(), 1);
+    // Until there is none, and nobody has to be told then.
+    assert_eq!((named("read").len(), named("leave").len()), (5, 0));
+    assert_eq!(named("create")[0].get("value"), Some(&Value::Null));
+    assert_eq!(named("write")[0].get("value"), Some(&Value::Bytes(b"<a>b</a>".to_vec())));
+    assert_eq!(named("close")[0].get("number"), Some(&Value::Number(7.0)));
+}
+
+#[test]
+fn hosts_that_fail() {
+    // An error, and answers that make no sense.
+    for answer in [Value::text("no more"), Value::Number(1.0), Value::Bool(true)] {
+        let (mut session, _) = streaming(vec![Value::Bytes(b"<a>".to_vec()), answer]);
+        assert_eq!(code(&stream(&mut session)), "FODC0002");
+    }
+    let (mut session, messages) = streaming(vec![Value::Bytes(b"<a></b>".to_vec())]);
+    assert_eq!(code(&stream(&mut session)), "NMLT0003");
+    assert!(!messages.lock().unwrap().iter().any(|m| m.get("do") == Some(&Value::text("close"))));
+    // Without anybody who answers.
+    assert_eq!(code(&stream(&mut Session::new())), "FODC0002");
+    for source in [Value::Null, Value::Number(0.0), Value::List(vec![Value::Number(0.0)])] {
+        let (mut session, _) = streaming(Vec::new());
+        let program = ok(&ask(&mut session, "stylesheet", [("source", Value::text(COPY))]));
+        let streams = Value::map([("urn:a", source)]);
+        let options = [("program", program), ("write", Value::Bool(true)), ("streams", streams)];
+        assert_eq!(code(&ask(&mut session, "transform", options)), "NMLT0005");
+    }
 }

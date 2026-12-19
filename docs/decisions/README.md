@@ -33,3 +33,4 @@
 | [0029](0029-indexes-for-comparisons.md) | Indexes for comparisons and steps |
 | [0030](0030-streamability-on-request.md) | Streamability is checked on request |
 | [0031](0031-streaming.md) | Nodes that are read when they are needed |
+| [0032](0032-questions-from-webassembly.md) | WebAssembly asks its host in the middle of a call |

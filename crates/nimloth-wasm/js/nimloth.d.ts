@@ -1,7 +1,7 @@
 /**
  * Nimloth for JavaScript: XPath 3.1, XML Schema 1.1, XSLT 3.0, XQuery 3.1.
  *
- * All calls are synchronous. Errors are thrown as {@link NimlothError}.
+ * All calls but {@link Stylesheet.streamAsync} are synchronous. Errors are thrown as {@link NimlothError}.
  */
 
 /**
@@ -374,8 +374,8 @@ export interface StylesheetOptions extends CompileOptions {
   unescapedOutput?: boolean;
   /**
    * Whether it is the error `XTSE3430` if something is not streamable that the
-   * stylesheet declares to be. Documents are read into memory in any case, so
-   * `system-property('xsl:supports-streaming')` is `no`.
+   * stylesheet declares to be. Without it, documents are read into memory then.
+   * With it, `system-property('xsl:supports-streaming')` is `yes`.
    */
   checkStreamability?: boolean;
   /** Whether `xsl:use-package` gets the lowest version it permits, not the highest. */
@@ -387,7 +387,87 @@ export class Stylesheet implements Held {
   private constructor();
   readonly warnings: string[];
   transform(source?: Source | null, options?: TransformOptions): TransformResult;
+  /**
+   * Transforms a document while it is read, and passes the results on while they are
+   * made, so that both can be larger than the memory. For that, the initial mode must be declared
+   * with `streamable="yes"`. Otherwise the document is read into memory, and
+   * `streamedDocuments` of the result is 0.
+   *
+   * If the transformation fails, parts of the results may have been passed on.
+   * Nothing else can be done with this instance in the meantime.
+   */
+  stream(source: StreamSource | null | undefined, options: StreamOptions): StreamResult;
+  /**
+   * The same with sources and places for results that take their time, such as
+   * web streams. This needs an engine that can suspend WebAssembly, see
+   * {@link canStreamAsync}; otherwise it is the error `NMLT0002`.
+   */
+  streamAsync(source: AsyncStreamSource | null | undefined, options: AsyncStreamOptions): Promise<StreamResult>;
   free(): void;
+}
+
+/** Whether {@link Stylesheet.streamAsync} works in this engine (JavaScript Promise Integration). */
+export const canStreamAsync: boolean;
+
+/** A piece of a document. It can end anywhere, also within a character. */
+export type Piece = ArrayBuffer | ArrayBufferView;
+
+/**
+ * A document in pieces: an array, another iterable, or a function that gives one. An array and
+ * a function can be read several times, which saves memory if a stylesheet needs
+ * that (some uses of `xsl:fork`). Others can be read once.
+ */
+export type StreamSource = Source | Iterable<Piece> | (() => Piece | Iterable<Piece>);
+
+export type AsyncPieces = Piece | Iterable<Piece> | AsyncIterable<Piece> | ReadableStream<Piece>;
+export type AsyncStreamSource = StreamSource | Blob | AsyncPieces | (() => AsyncPieces | Promise<AsyncPieces>);
+
+/** Where the pieces of a result go: a function, or an object. */
+export type Sink =
+  | ((piece: Uint8Array) => void)
+  | {
+      write(piece: Uint8Array): void;
+      /** The result is complete. */
+      close?(): void;
+      /** It will not be completed, as the transformation has failed. */
+      abort?(error: unknown): void;
+    };
+
+export type AsyncSink =
+  | ((piece: Uint8Array) => void | Promise<void>)
+  | {
+      write(piece: Uint8Array): void | Promise<void>;
+      close?(): void | Promise<void>;
+      abort?(error: unknown): void | Promise<void>;
+    }
+  | WritableStream<Uint8Array>;
+
+export interface StreamSettings<S> extends TransformOptions {
+  /** Documents by absolute URI, for `xsl:source-document`, `fn:doc` and the like. */
+  streams?: { [uri: string]: Exclude<S, Node> } | Map<string, Exclude<S, Node>>;
+  /** The absolute URI of the source; `urn:nimloth:source` by default. */
+  sourceUri?: string;
+}
+
+export interface StreamOptions extends StreamSettings<StreamSource> {
+  /**
+   * Says where a result goes. `uri` is that of `xsl:result-document`, or for the
+   * principal result `outputUri`, or `null`.
+   */
+  output: (uri: string | null) => Sink;
+}
+
+export interface AsyncStreamOptions extends StreamSettings<AsyncStreamSource> {
+  /** See {@link StreamOptions.output}. The transformation waits for promises. */
+  output: (uri: string | null) => AsyncSink | Promise<AsyncSink>;
+}
+
+export interface StreamResult {
+  /** How many documents were processed without having all of them in memory. */
+  readonly streamedDocuments: number;
+  readonly messages: Message[];
+  readonly warnings: string[];
+  readonly steps: number;
 }
 
 export interface TransformOptions extends RunOptions {

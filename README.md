@@ -155,6 +155,9 @@ nimloth.xpath("//book[@price > 20]/string()", { context: books });   // [ "Rust"
 nimloth.transform(stylesheet, books, { parameters: { title: "Books" } }).text;
 ```
 
+Streamable stylesheets also transform documents there that are larger than the memory, from web streams and other sources
+in pieces.
+
 ## Workspace
 
 | Crate | Purpose |

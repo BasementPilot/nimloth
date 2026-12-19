@@ -72,7 +72,8 @@ gives them by default, so the crates use 512 KiB there.
   10 µs of a request. But the rule against `unsafe` is worth more than that.
 - **Components** and `jco`: third-party tools, and larger glue.
 - **Callbacks** for resources: calls are synchronous, and JavaScript cannot wait in the
-  middle of one. Files are handed over beforehand.
+  middle of one. Files are handed over beforehand. (Since ADR 0032, transformations can ask for documents in
+  pieces.)
 
 ## Consequences
 

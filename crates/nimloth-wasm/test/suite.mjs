@@ -4,6 +4,7 @@
 import * as api from "../js/nimloth.js";
 import { Program } from "../js/wasi.js";
 import { decode, encode } from "../js/wire.js";
+import { streamTests } from "./streams.mjs";
 
 const { Atomic, Node, Nimloth, NimlothError, XdmArray, XdmFunction } = api;
 
@@ -386,9 +387,9 @@ export const tests = {
     const twice = XSL(`<xsl:mode streamable="yes"/><xsl:template match="/"><a b="{count(//a)}" c="{count(//b)}"/></xsl:template>`);
     equal(nimloth.transform(twice, "<a/>").text.endsWith(`<a b="1" c="0"/>`), true);
     fails("XTSE3430", () => nimloth.compileStylesheet(twice, { checkStreamability: true }));
-    // Documents are in memory.
     const feature = XSL(`<xsl:template match="/"><a b="{system-property('xsl:supports-streaming')}"/></xsl:template>`);
-    equal(nimloth.compileStylesheet(feature, { checkStreamability: true }).transform("<a/>").text.endsWith(`<a b="no"/>`), true);
+    const claims = (options) => nimloth.compileStylesheet(feature, options).transform("<a/>").text.match(/b="(\w+)"/)[1];
+    equal([claims({}), claims({ checkStreamability: true })], ["no", "yes"]);
     const pack = (version) => `<xsl:package name="urn:p" package-version="${version}" version="3.0"
       xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template name="t" visibility="public">${version}</xsl:template></xsl:package>`;
     const uses = XSL(`<xsl:use-package name="urn:p"/><xsl:template match="/"><o><xsl:call-template name="t"/></o></xsl:template>`);
@@ -600,6 +601,8 @@ export const tests = {
       fails("NMLT0005", () => doc.text);
     }
   },
+
+  ...streamTests({ equal, fails }),
 };
 
 /**
@@ -615,7 +618,7 @@ export async function run(module, say, collect) {
   let failed = 0;
   for (const [name, test] of Object.entries(tests)) {
     try {
-      await test({ nimloth, start, collect });
+      await test({ nimloth, start, collect, module });
       say(`ok      ${name}`);
     } catch (error) {
       failed += 1;

@@ -8,6 +8,14 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 - The package for JavaScript is on npm: `npm install nimloth`. Its first version there is 0.1.1, with the code of
   Nimloth 0.1.0.
+- JavaScript: `Stylesheet.stream` and `Stylesheet.streamAsync` transform documents while they are read and pass results on while
+  they are made, so that both can be larger than the memory. `streamAsync` takes web streams and needs an engine with
+  Promise Integration for WebAssembly (`canStreamAsync`).
+
+### Changed
+
+- JavaScript: `system-property('xsl:supports-streaming')` is `yes` with the option `checkStreamability`.
+- JavaScript: calls during a transformation of the same instance, from a function that it calls, are the error `NMLT0005`.
 
 ## [0.1.0] - 2026-12-18
 

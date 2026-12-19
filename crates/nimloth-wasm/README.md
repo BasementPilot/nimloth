@@ -1,7 +1,7 @@
 # Nimloth for JavaScript
 
 XPath 3.1, XML Schema 1.1, XSLT 3.0 and XQuery 3.1 in browsers,
-Node.js, Deno and Bun. One WebAssembly module and three scripts, no dependencies.
+Node.js, Deno and Bun. One WebAssembly module and four scripts, no dependencies.
 
 ## Installation
 
@@ -9,7 +9,7 @@ Node.js, Deno and Bun. One WebAssembly module and three scripts, no dependencies
 npm install nimloth
 ```
 
-The package consists of `nimloth.js`, `wasi.js`, `wire.js`, the types for TypeScript in `nimloth.d.ts`, and
+The package consists of `nimloth.js`, `streams.js`, `wasi.js`, `wire.js`, the types for TypeScript in `nimloth.d.ts`, and
 `nimloth.wasm` (6 MB), which must be next to them. Without npm, take them from a
 [release](https://github.com/BasementPilot/nimloth/releases).
 
@@ -82,6 +82,48 @@ With `entities: true`, documents can refer to the same files as external entitie
 With `xinclude: true`, in the options of `parse` or in `resources`, `xi:include` elements are
 replaced by what they refer to there (XInclude 1.1).
 
+### Documents larger than the memory
+
+Stylesheets can transform a document while it is read, if its initial mode is declared with `<xsl:mode streamable="yes"/>`
+and follows the rules for it (XSLT 3.0 §19; `checkStreamability: true` reports what does not). In the meantime,
+results are passed on:
+
+```js
+const sheet = nimloth.compileStylesheet(xsl, { checkStreamability: true });
+const { body } = await fetch("large.xml");
+const { streamedDocuments } = await sheet.streamAsync(body, {
+  output: (uri) => openWritableStream(uri),    // for each result; null is the principal one without `outputUri`
+});
+```
+
+- Sources are web streams, `Blob` and `File`, iterables of `Uint8Array`, also asynchronous ones, or functions that return one of
+  them. A function can be called again if a stylesheet needs a document twice. Further documents for
+  `xsl:source-document` are in the option `streams`, by absolute URI.
+- `output` returns a `WritableStream`, a function that gets each piece, or an object with `write`, `close` and `abort`. The
+  transformation waits for their promises. If it fails, parts of the results may have been written.
+- `streamedDocuments` is 0 if the document had to be read into memory.
+- While it runs, the instance can do nothing else. `new Nimloth(module)` with a compiled module makes further ones.
+
+`streamAsync` needs an engine that can suspend WebAssembly (JavaScript Promise Integration), such as Node.js 26 and
+current browsers with Chromium; `canStreamAsync` says whether this one can. `sheet.stream` is the same without promises and works everywhere, for
+example with files in Node.js, Deno and Bun:
+
+```js
+import { openSync, readSync, writeSync } from "node:fs";
+
+function* pieces(path) {
+  const file = openSync(path);
+  for (;;) {
+    const piece = new Uint8Array(65536);
+    const length = readSync(file, piece);
+    if (length === 0) return;
+    yield piece.subarray(0, length);
+  }
+}
+const target = openSync("result.xml", "w");
+sheet.stream(() => pieces("large.xml"), { output: () => (piece) => { writeSync(target, piece); } });
+```
+
 ### Errors
 
 All are `NimlothError` with `code` (such as `XPST0003`), `category`, `reason`, `line` and
@@ -89,7 +131,7 @@ All are `NimlothError` with `code` (such as `XPST0003`), `category`, `reason`, `
 
 ### Untrusted input
 
-Give `maxSteps` to every call. Calls are synchronous: to keep a page responsive or to end
+Give `maxSteps` to every call. Calls other than `streamAsync` are synchronous: to keep a page responsive or to end
 a call from outside, run Nimloth in a worker and end that with `terminate()`.
 See [docs/security.md](https://github.com/BasementPilot/nimloth/blob/main/docs/security.md).
 

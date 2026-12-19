@@ -161,7 +161,8 @@ expression is a chain of clauses through which each tuple goes; `order by` and
 (ADR 0025): `main` reads a request, `Session` executes it and keeps documents and
 compiled programs by number, and the response has the values. `js/nimloth.js` wraps
 the numbers in objects, frees what the garbage collector finds, and starts a new
-instance after a crash. The other crates know nothing of JavaScript.
+instance after a crash. While a stylesheet runs, the module can ask JavaScript for the next piece of a
+document and pass on pieces of results (`src/host.rs`, `js/streams.js`, ADR 0032). The other crates know nothing of JavaScript.
 
 ## Stack safety
 

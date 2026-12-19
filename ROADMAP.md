@@ -135,4 +135,5 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] The crates without threads and with 32-bit addresses
 - [x] `nimloth-wasm`: module without `unsafe`, API for JavaScript with types (ADR 0025)
 - [x] Tests in Node.js, Deno, Bun and a browser; Rust tests, suites and fuzzer as WebAssembly
-- [ ] Publishing a package (needs a decision of the maintainer)
+- [x] Package on npm (0.1.1)
+- [x] Streaming: sources and results in pieces, also as web streams (ADR 0032)

@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 mod convert;
+mod host;
 mod report;
 mod request;
 mod session;

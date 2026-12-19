@@ -165,8 +165,8 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
 - Maps: `crates/nimloth-xdm/src/map.rs` (ADR 0024); arrays: `src/array.rs` (ADR 0028); construction of trees for XSLT and
   XQuery: `crates/nimloth-xdm/src/node/construct.rs`
 - WebAssembly (ADR 0025): `crates/nimloth-wasm/`: `src/session.rs` (requests), `src/convert.rs`
-  (values), `src/wire.rs` and `js/wire.js` (format), `js/nimloth.js` and `js/nimloth.d.ts` (API),
-  `js/wasi.js` (what the standard library needs), `test/suite.mjs`; a new option needs a place in
+  (values), `src/host.rs` and `js/streams.js` (documents and results in pieces, ADR 0032), `src/wire.rs` and `js/wire.js` (format), `js/nimloth.js` and `js/nimloth.d.ts` (API),
+  `js/wasi.js` (what the standard library needs), `test/suite.mjs` and `test/streams.mjs`; a new option needs a place in
   the session, the types and the tests. One stack for nested programs:
   `nimloth_xdm::stack::on_this_stack`
 - Security review and limits: `docs/security.md`

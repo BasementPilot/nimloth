@@ -8,6 +8,9 @@ Milestones 0 to 12 are done. Release 0.1.0 is prepared ([releasing.md](releasing
 maintainer. Groups A to L are done, except for
 sending the reports of J3.
 
+Version 0.2.0 is about streaming in JavaScript (ADR 0032), which is done for stylesheets. Possible next steps, none of them
+decided: `Schema.validate` for documents in pieces, Schematron, and a comparison of the speed with other processors.
+
 ## Plan for the known limitations
 
 Every entry of "Known limitations" in [CONFORMANCE.md](../CONFORMANCE.md) is in

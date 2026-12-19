@@ -1,10 +1,16 @@
 // Nimloth for JavaScript: XPath 3.1, XML Schema 1.1, XSLT 3.0 and XQuery 3.1
 // on a WebAssembly module. nimloth.d.ts describes the API.
 
-import { Program } from "./wasi.js";
+import { Streams } from "./streams.js";
+import { Program, suspends } from "./wasi.js";
 import { MAX_DEPTH, decode, encode } from "./wire.js";
 
 const NIMLOTH_ERRORS = "urn:nimloth:errors";
+/** The URI of a source that has no other. */
+const SOURCE = "urn:nimloth:source";
+
+/** Whether `Stylesheet.streamAsync` works in this engine. */
+export const canStreamAsync = suspends;
 
 /** An error of a specification, or one of Nimloth itself (`NMLT…`). */
 export class NimlothError extends Error {
@@ -326,14 +332,8 @@ export class Stylesheet extends Held {
 
   transform(source, options = {}) {
     const instance = Held.instanceOf(this);
-    const { request, report } = instance.run(this, options);
+    const { request, report } = this.#request(instance, options);
     request.source = source === undefined || source === null ? null : instance.source(source);
-    for (const key of ["parameters", "templateParameters", "tunnelParameters"]) {
-      request[key] = instance.named(options[key], key);
-    }
-    if (options.selection !== undefined) request.selection = instance.sequence(options.selection);
-    if (options.globalContext !== undefined) request.globalContext = instance.context(options.globalContext);
-    if (options.arguments !== undefined) request.arguments = options.arguments.map((a) => instance.sequence(a));
     const response = instance.call({ do: "transform", ...request }, report);
     const { principal, secondary } = response.ok;
     const result = (tree) => tree && new Result(SECRET, new Handle(instance, tree.number), tree);
@@ -345,6 +345,65 @@ export class Stylesheet extends Held {
       steps: response.steps,
     });
   }
+
+  /** Transforms a document while it is read, and passes the results on while they are made. */
+  stream(source, options = {}) {
+    const instance = Held.instanceOf(this);
+    const { request, report, streams } = this.#streamed(instance, source, options, false);
+    return streamResult(instance.callWith(streams, { do: "transform", ...request }, report));
+  }
+
+  /** The same, where sources and places for results may take their time. */
+  async streamAsync(source, options = {}) {
+    if (!suspends) {
+      throw new NimlothError("[NMLT0002] this JavaScript engine cannot suspend WebAssembly, use 'stream' instead", {
+        code: "NMLT0002",
+        namespace: NIMLOTH_ERRORS,
+        category: "unsupported",
+        reason: "this JavaScript engine cannot suspend WebAssembly, use 'stream' instead",
+      });
+    }
+    const instance = Held.instanceOf(this);
+    const { request, report, streams } = this.#streamed(instance, source, options, true);
+    return streamResult(await instance.callLater(streams, { do: "transform", ...request }, report));
+  }
+
+  #streamed(instance, source, options, wait) {
+    const { output, streams: others, sourceUri = SOURCE, ...rest } = options;
+    const { request, report } = this.#request(instance, rest);
+    const streams = new Streams(output, wait, wrong);
+    const given = (source) => {
+      if (typeof source === "string" || source instanceof Uint8Array) return source;
+      return source instanceof ArrayBuffer ? new Uint8Array(source) : streams.add(source);
+    };
+    if (others !== undefined && others !== null && !(others instanceof Map) && !isPlain(others)) {
+      throw wrong("the option 'streams' must be an object or a Map");
+    }
+    request.streams = object(others ?? {}, given);
+    if (source instanceof Node) {
+      request.source = instance.source(source);
+    } else if (source !== undefined && source !== null) {
+      if (Object.hasOwn(request.streams, sourceUri)) throw wrong(`there are two sources with the URI ${sourceUri}`);
+      request.streams[sourceUri] = given(source);
+      request.sourceUri = sourceUri;
+    }
+    return { request: { ...request, write: true, wait }, report, streams };
+  }
+
+  #request(instance, options) {
+    const { request, report } = instance.run(this, options);
+    for (const key of ["parameters", "templateParameters", "tunnelParameters"]) {
+      request[key] = instance.named(options[key], key);
+    }
+    if (options.selection !== undefined) request.selection = instance.sequence(options.selection);
+    if (options.globalContext !== undefined) request.globalContext = instance.context(options.globalContext);
+    if (options.arguments !== undefined) request.arguments = options.arguments.map((a) => instance.sequence(a));
+    return { request, report };
+  }
+}
+
+function streamResult({ ok, messages, warnings, steps }) {
+  return { streamedDocuments: ok, messages, warnings, steps };
 }
 
 /** A query. */
@@ -366,6 +425,8 @@ class Instance {
   #program;
   #options;
   #garbage = [];
+  /** Whether the program is answering a request. */
+  #busy = false;
   #registry = new FinalizationRegistry((held) => this.#garbage.push(held));
   #handlers = { onTrace: null, onMessage: null, onWarning: null };
 
@@ -394,18 +455,50 @@ class Instance {
 
   free(handle, number) {
     this.#registry.unregister(handle);
-    if (handle.epoch === this.epoch) this.call({ do: "free", numbers: [number] });
+    if (handle.epoch !== this.epoch) return;
+    if (this.#busy) this.#garbage.push({ number, epoch: handle.epoch });
+    else this.call({ do: "free", numbers: [number] });
   }
 
   /** A request and its response, with handlers for what comes with it. */
-  call(request, report = this.#handlers) {
+  call(request, report = this.#handlers, host = null) {
+    this.#begin();
+    return this.#finish(this.#send(request, host), report);
+  }
+
+  /** The same with sources and places for results. */
+  callWith(streams, request, report) {
+    try {
+      return this.call(request, report, (message) => streams.answer(message));
+    } catch (error) {
+      const cause = explained(error, streams);
+      streams.abandon(cause);
+      throw cause;
+    }
+  }
+
+  async callLater(streams, request, report) {
+    try {
+      this.#begin();
+      return this.#finish(await this.#sendLater(request, (message) => streams.answerLater(message)), report);
+    } catch (error) {
+      const cause = explained(error, streams);
+      await Promise.all(streams.abandon(cause));
+      throw cause;
+    }
+  }
+
+  #begin() {
+    if (this.#busy) throw wrong("this instance of Nimloth is busy with a transformation; use another one");
     if (this.#module === null) throw wrong("this instance of Nimloth has been closed");
     if (this.#garbage.length > 0) {
       const numbers = this.#garbage.filter(({ epoch }) => epoch === this.epoch).map(({ number }) => number);
       this.#garbage = [];
       if (numbers.length > 0) this.#send({ do: "free", numbers });
     }
-    const response = this.#send(request);
+  }
+
+  #finish(response, report) {
     const scope = response.scope === undefined ? null : new Handle(this, response.scope);
     response.scope = scope;
     response.messages = (response.messages ?? []).map((message) => ({
@@ -431,7 +524,36 @@ class Instance {
     });
   }
 
-  #send(request) {
+  #send(request, host = null) {
+    const bytes = this.#ready(request);
+    this.#busy = true;
+    try {
+      return this.#read(this.#program.run(bytes, host));
+    } catch (error) {
+      throw this.#crash(error);
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #sendLater(request, host) {
+    const bytes = this.#ready(request);
+    this.#busy = true;
+    try {
+      return this.#read(await this.#program.runLater(bytes, host));
+    } catch (error) {
+      throw this.#crash(error);
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  #read({ status, output }) {
+    if (status !== 0) throw new Error("the module could not read the request or write the response");
+    return decode(output);
+  }
+
+  #ready(request) {
     let bytes;
     try {
       bytes = encode(request);
@@ -443,13 +565,7 @@ class Instance {
       this.#program = new Program(this.#module);
       this.start();
     }
-    try {
-      const { status, output } = this.#program.run(bytes);
-      if (status !== 0) throw new Error("the module could not read the request or write the response");
-      return decode(output);
-    } catch (error) {
-      throw this.#crash(error);
-    }
+    return bytes;
   }
 
   /**
@@ -616,6 +732,14 @@ class Instance {
       document: this.item(ok.document, scope),
     };
   }
+}
+
+/** The error of a transformation, with what a source or a place for results has thrown. */
+function explained(error, { failure }) {
+  if (failure === null || !(error instanceof NimlothError)) return error;
+  if (failure instanceof NimlothError) return failure;
+  if (error.cause === undefined) Object.defineProperty(error, "cause", { value: failure, configurable: true, writable: true });
+  return error;
 }
 
 function tooDeep(depth) {
