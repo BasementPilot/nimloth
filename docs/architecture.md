@@ -12,8 +12,10 @@ nimloth-xdm  ◄── nimloth-xml
                   nimloth-xsd
                       ▲
             nimloth-xslt, nimloth-xquery
+                  ▲
+          nimloth-schematron
                       ▲
-nimloth (facade: xdm + xml + functions + xpath + xsd + xslt + xquery)
+nimloth (facade: xdm + xml + functions + xpath + xsd + xslt + xquery + schematron)
     ▲
 nimloth-cli, nimloth-wasm, tools/qt3-runner, tools/bench, tests/integration
 ```
@@ -29,6 +31,7 @@ No cycles. Lower crates never depend on language crates.
 | `nimloth-xsd` | Schema documents, components, content models, validation | File I/O (asks a resolver) |
 | `nimloth-xslt` | Stylesheets, packages, patterns, transformations, `fn:transform` | File I/O (reads through `Resources`, returns results as values) |
 | `nimloth-xquery` | Modules, variables and functions of queries, schema imports, `fn:load-xquery-module` | File I/O (reads through `Resources`) |
+| `nimloth-schematron` | Schemas of ISO Schematron, which become stylesheets, findings, SVRL | Patterns and expressions (leaves them to `nimloth-xslt`) |
 | `nimloth` | Ergonomic API, file access for schemas | — |
 
 ## Data model
@@ -154,6 +157,12 @@ expression is a chain of clauses through which each tuple goes; `order by` and
 2. `run` has the `Runtime`, the `Host` of the evaluator: it calls functions by number
    and computes variables and the context item when they are first needed.
 3. `options` makes the serialization parameters from the prolog.
+
+## Schematron
+
+`nimloth-schematron` (ADR 0033): `load` reads the documents of a schema with inclusions in place, `model` resolves
+abstract patterns and rules, phases and references, `sheet` makes a stylesheet for each pattern, and `schema` runs
+them. They yield arrays with nodes, which `report` turns into findings and, on request, SVRL.
 
 ## WebAssembly
 

@@ -1,5 +1,5 @@
-// Nimloth for JavaScript: XPath 3.1, XML Schema 1.1, XSLT 3.0 and XQuery 3.1
-// on a WebAssembly module. nimloth.d.ts describes the API.
+// Nimloth for JavaScript: XPath 3.1, XML Schema 1.1, Schematron, XSLT 3.0
+// and XQuery 3.1 on a WebAssembly module. nimloth.d.ts describes the API.
 
 import { Streams } from "./streams.js";
 import { Program, suspends } from "./wasi.js";
@@ -263,6 +263,26 @@ export class Schema extends Held {
     const instance = Held.instanceOf(this);
     const request = { ...options, schema: Held.numberOf(this, instance), document: instance.source(document) };
     return instance.validation(instance.call({ do: "validate", ...request }));
+  }
+}
+
+/** A schema of ISO Schematron. */
+export class Schematron extends Held {
+  constructor(secret, handle, details, warnings) {
+    super(secret, handle);
+    this.title = details.title;
+    this.phase = details.phase;
+    this.phases = details.phases;
+    this.warnings = warnings;
+  }
+
+  /** What the rules find in a document, or in an element with its content. */
+  validate(document, options = {}) {
+    const instance = Held.instanceOf(this);
+    const { request } = instance.run(this, options);
+    const { ok, scope } = instance.call({ do: "check", ...request, document: instance.source(document) });
+    const findings = ok.findings.map((finding) => ({ ...finding, node: instance.item(finding.node, scope) }));
+    return { ...ok, findings, svrl: instance.item(ok.svrl, scope) };
   }
 }
 
@@ -885,6 +905,14 @@ export class Nimloth {
     const request = { ...options, resources: instance.resources(options.resources) };
     const { ok, warnings } = instance.call({ do: "schema", ...request, documents: instance.sources(documents) });
     return new Schema(SECRET, new Handle(instance, ok), warnings);
+  }
+
+  /** Compiles a schema of ISO Schematron. */
+  compileSchematron(source, options = {}) {
+    const instance = this.#instance;
+    const request = { ...options, resources: instance.resources(options.resources) };
+    const { ok, warnings } = instance.call({ do: "schematron", ...request, source: instance.source(source) });
+    return new Schematron(SECRET, new Handle(instance, ok.number), ok, warnings);
   }
 
   compileStylesheet(source, options = {}) {

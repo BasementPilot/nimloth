@@ -358,6 +358,48 @@ export const tests = {
     fails("NMLT0006", () => nimloth.compileSchema(main));
   },
 
+  "schematron"({ nimloth }) {
+    const SCH = (content, attributes = "") =>
+      `<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2" ${attributes}>${content}</schema>`;
+    const rules = SCH(`<title>T</title><phase id="p"><active pattern="a"/></phase>
+      <pattern id="a"><rule context="n" id="r"><assert id="i" test=". &lt; 5" role="error" diagnostics="d">
+        <value-of select="."/> is <emph>too</emph> large</assert></rule></pattern>
+      <pattern><rule context="a"><report test="n[2]" flag="x y">several</report></rule></pattern>
+      <diagnostics><diagnostic id="d" xml:lang="de">zu groß</diagnostic></diagnostics>`);
+    const schema = nimloth.compileSchematron(rules);
+    equal([schema.title, schema.phase, schema.phases, schema.warnings], ["T", "#ALL", ["p"], []]);
+    const report = schema.validate("<a>\n<n>7</n><n>1</n></a>");
+    equal([report.valid, report.findings.length, report.firedRules, report.svrl], [false, 2, 3, null]);
+    const { node, ...first } = report.findings[0];
+    equal([node.name, node.text], ["n", "7"]);
+    equal(first, {
+      kind: "assert", id: "i", message: "7 is too large", location: "/Q{}a[1]/Q{}n[1]", line: 2, test: ". < 5",
+      role: "error", flags: [], severity: null, pattern: "a",
+      rule: { id: "r", context: "n", role: null, flags: [] },
+      diagnostics: [{ id: "d", language: "de", text: "zu groß" }], properties: [],
+    });
+    equal([report.findings[1].kind, report.findings[1].flags], ["report", ["x", "y"]]);
+    const some = nimloth.compileSchematron(rules, { phase: "p" });
+    const good = some.validate(nimloth.parse("<a><n>1</n><n>2</n></a>"), { svrl: true });
+    equal([some.phase, good.valid, good.svrl.children[0].children.map((c) => c.localName)], [
+      "p", true, ["active-pattern", "fired-rule", "fired-rule"],
+    ]);
+    const files = { "http://e/p.sch": `<pattern xmlns="http://purl.oclc.org/dsdl/schematron"><rule context="a"><assert test="doc('http://e/d.xml')/d = @x"/></rule></pattern>` };
+    const main = SCH(`<include href="p.sch"/>`);
+    const several = nimloth.compileSchematron(main, { uri: "http://e/m.sch", resources: { files } });
+    equal(several.validate("<a x='1'/>", { resources: { files: { "http://e/d.xml": "<d>1</d>" } } }).valid, true);
+    fails("FODC0002", () => several.validate("<a x='1'/>"));
+    fails("NMLT0004", () => nimloth.compileSchematron(main, { uri: "http://e/m.sch" }));
+    const error = fails("NMLT0006", () => nimloth.compileSchematron(SCH("\n<pattern><rule/></pattern>"), { uri: "http://e/m.sch" }));
+    equal([error.line, error.module], [2, "http://e/m.sch"]);
+    fails("NMLT0005", () => nimloth.compileSchematron(rules, { phase: "q" }));
+    fails("NMLT0005", () => schema.validate("<a/>", { other: 1 }));
+    fails("XPDY0130", () => schema.validate("<a><n>1</n></a>", { maxSteps: 2 }));
+    equal(nimloth.compileSchematron(SCH(`<pattern idd=""/>`)).warnings.length, 1);
+    schema.free();
+    fails("NMLT0005", () => schema.validate("<a/>"));
+  },
+
   "transformations"({ nimloth }) {
     const sheet = nimloth.compileStylesheet(
       XSL(`<xsl:param name="p" select="0"/><xsl:output omit-xml-declaration="yes"/>

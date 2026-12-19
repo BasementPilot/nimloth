@@ -29,7 +29,7 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
    cargo publish --workspace
    ```
 
-   crates.io limits how many **new** names one account can publish in a short time. Nimloth has nine crates, so the first
+   crates.io limits how many **new** names one account can publish in a short time. Nimloth has ten crates, so the first
    release can stop with "429 Too Many Requests". Wait as long as the message says, then publish the missing ones one by one
    in this order, leaving out those that are there:
 
@@ -41,6 +41,7 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
    cargo publish -p nimloth-xsd
    cargo publish -p nimloth-xslt
    cargo publish -p nimloth-xquery
+   cargo publish -p nimloth-schematron
    cargo publish -p nimloth
    cargo publish -p nimloth-cli
    ```

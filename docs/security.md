@@ -65,6 +65,10 @@ them must check these. The command line tool only writes them to the directory o
 the principal result and below, and replaces files there. Function items in raw
 results keep the stylesheet and its resources.
 
+A schema of Schematron is a program like a stylesheet: its rules can call `fn:doc` and `fn:document`, and the attribute
+`documents` of patterns can take URIs from the document that is validated. Both only find what is in the `Resources` of the
+validation, which are empty by default. `nimloth validate --schematron` opens files for them.
+
 ## Limits
 
 | Resource | Limit | Error |
@@ -123,6 +127,7 @@ work on input from others, and neither is active by default:
   For XSLT: `StylesheetBuilder::max_steps` and `Transformation::limits`; steps of
   `fn:transform` count for the caller.
   For XQuery: `QueryBuilder::max_steps` and `Execution::limits`.
+  For Schematron: `SchemaBuilder::max_steps` and `Validation::limits`, whose steps count for all patterns together.
 - Cancellation from another thread: all of them take a `CancellationToken`
   as `cancellation`. It raises `nmlt:NMLT0008`.
 

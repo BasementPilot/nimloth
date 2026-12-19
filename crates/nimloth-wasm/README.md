@@ -1,6 +1,6 @@
 # Nimloth for JavaScript
 
-XPath 3.1, XML Schema 1.1, XSLT 3.0 and XQuery 3.1 in browsers,
+XPath 3.1, XML Schema 1.1, ISO Schematron, XSLT 3.0 and XQuery 3.1 in browsers,
 Node.js, Deno and Bun. One WebAssembly module and four scripts, no dependencies.
 
 ## Installation
@@ -30,6 +30,9 @@ Expressions, schemas, stylesheets and queries can be compiled once and used ofte
 ```js
 const schema = nimloth.compileSchema(xsd);
 const { valid, violations, document } = schema.validate(xml);
+
+const rules = nimloth.compileSchematron(sch, { phase: "#ALL" });
+rules.validate(xml).findings;     // [ { id: "BR-01", message: "…", location: "/Q{}invoice[1]", line: 1, … } ]
 
 const sheet = nimloth.compileStylesheet(xsl, { uri: "https://example.org/main.xsl" });
 const result = sheet.transform(xml, { parameters: { title: "Books" } });

@@ -7,6 +7,7 @@ name = "nimloth"
 version = "0.1.0"
 dependencies = [
  "nimloth-functions",
+ "nimloth-schematron",
  "nimloth-xdm",
  "nimloth-xml",
  "nimloth-xpath",
@@ -51,6 +52,16 @@ name = "nimloth-integration-tests"
 version = "0.1.0"
 dependencies = [
  "nimloth",
+]
+
+[[package]]
+name = "nimloth-schematron"
+version = "0.1.0"
+dependencies = [
+ "nimloth-functions",
+ "nimloth-xdm",
+ "nimloth-xml",
+ "nimloth-xslt",
 ]
 
 [[package]]

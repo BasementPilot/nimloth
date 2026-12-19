@@ -341,6 +341,33 @@ Implementation-defined choices (appendix D):
   calls another one or itself as the last thing it does takes no stack, up to 10 million times
   in a row.
 
+## ISO Schematron
+
+`nimloth-schematron` follows the grammar of ISO/IEC 19757-3:2025 and what the editions since 2016 have in common. **No
+public test suite has been run yet**: the tests are those of this repository (`crates/nimloth-schematron/tests`), and
+the fuzzer compares findings with a second, simple implementation. The text of the standard was not available, only its
+grammars and public descriptions.
+
+Supported: `schema`, `library`, `include`, `extends` (rules and `href`), `phase` with `from`, `pattern`, `group`, abstract patterns with
+defaults for parameters, `rule` with `visit-each`, `rules`, `let` on all levels, `assert`, `report`, diagnostics, properties, `subject`, `role`,
+`flag` and `severity` with fixed values or variables, `documents`, and SVRL. Declarations of XSLT (`xsl:function`, `xsl:key`,
+`xsl:import` and so on) can be in schemas and patterns.
+
+| Choice | Nimloth |
+|---|---|
+| Query bindings | `xslt`, `xpath` (the default, rules of 1.0), `xslt2`, `xpath2`, `xslt3`, `xpath3`, `xpath31`; others are `nmlt:NMLT0002` |
+| Version | All of them run on XPath 3.1 and XSLT 3.0; with the rules of 1.0 for the first two |
+| Prefixes in expressions | Only those of `ns` |
+| Context | Elements, attributes, text, comments, processing instructions and the document node |
+| A variable that hides one of an outer level | Allowed, as in the newer editions; a second one on the same level is an error |
+| Declarations that are global | Computed once per pattern |
+| `is_valid` | No failed assertion and no successful report; `Finding::is_marked` tells warnings apart |
+| Location | As `fn:path` gives it |
+
+Not supported (`nmlt:NMLT0002`): `param` outside of patterns, choosing a phase by its condition (`#ANY`; `when` has no effect otherwise),
+instructions of XSLT in rules, schemas for Schematron 1.5, and other query languages. `suppressed-rule`, which some
+processors write, is not in the grammar of SVRL and not written. Unknown attributes are warnings.
+
 ## W3C XML test suite
 
 The suite of 2013-09-23 (`xmlts20130923.zip`) with

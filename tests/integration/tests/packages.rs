@@ -15,7 +15,7 @@ fn text(path: &Path) -> String {
 
 fn crates() -> Vec<PathBuf> {
     let found: Vec<_> = fs::read_dir(root().join("crates")).unwrap().map(|entry| entry.unwrap().path()).collect();
-    assert_eq!(found.len(), 10);
+    assert_eq!(found.len(), 11);
     found
 }
 

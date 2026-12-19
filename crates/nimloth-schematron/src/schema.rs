@@ -1,0 +1,312 @@
+//! Compiling schemas and validating documents.
+
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+use nimloth_functions::{EvaluationLimits, Resources};
+use nimloth_xdm::uri::file_path_to_uri;
+use nimloth_xdm::{CancellationToken, Error, NimlothCode, Node, Result, WorkBudget};
+use nimloth_xml::ParseOptions;
+use nimloth_xslt::{Stylesheet, Transformation};
+
+use crate::load::{Loader, place};
+use crate::model::{Model, Phase, RuleSet};
+use crate::report::{Header, PatternInfo, Report};
+use crate::sheet::{self, Output};
+use crate::{ALL_PHASES, DEFAULT_PHASE};
+
+struct Pattern {
+    info: Arc<PatternInfo>,
+    sheet: Stylesheet,
+    outputs: Vec<Output>,
+}
+
+struct Program {
+    header: Arc<Header>,
+    patterns: Vec<Pattern>,
+    phases: Vec<String>,
+    warnings: Vec<String>,
+}
+
+/// A compiled schema for one phase. It is immutable, cheap to clone, and safe
+/// to share between threads.
+#[derive(Clone)]
+pub struct Schema {
+    program: Arc<Program>,
+}
+
+impl fmt::Debug for Schema {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let patterns = self.program.patterns.len();
+        f.debug_struct("Schema").field("phase", &self.program.header.phase).field("patterns", &patterns).finish()
+    }
+}
+
+impl Schema {
+    /// Compiles a schema given as text, without access to other documents.
+    ///
+    /// # Errors
+    ///
+    /// Parse errors and those of [`SchemaBuilder::compile`].
+    pub fn parse(text: &str) -> Result<Schema> {
+        let document = nimloth_xml::parse_str(text, &ParseOptions::default().line_numbers(true))?;
+        Self::builder().compile(&document.root())
+    }
+
+    /// Compiles a schema from a file. Documents that it includes or imports are
+    /// read from the file system as well, but never from the network.
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0004` if the file cannot be read, parse errors, and those of
+    /// [`SchemaBuilder::compile`].
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Schema> {
+        let path = path.as_ref();
+        let unread = |e| Error::nimloth(NimlothCode::Resource, format!("cannot read {}: {e}", path.display()));
+        let bytes = std::fs::read(path).map_err(unread)?;
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.into());
+        let uri = file_path_to_uri(&absolute.display().to_string());
+        let options = ParseOptions::default().document_uri(uri).line_numbers(true);
+        let document = nimloth_xml::parse_document(&bytes, &options)?;
+        let mut resources = Resources::new();
+        resources.allow_file_access(true);
+        Self::builder().resources(Arc::new(resources)).compile(&document.root())
+    }
+
+    /// Starts compiling a schema that needs a phase or other documents.
+    pub fn builder() -> SchemaBuilder {
+        SchemaBuilder::default()
+    }
+
+    /// Validates a document with the default settings.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Validation::run`].
+    pub fn validate(&self, document: &Node) -> Result<Report> {
+        Validation::new(self).run(document)
+    }
+
+    /// The title of the schema.
+    pub fn title(&self) -> Option<&str> {
+        self.program.header.title.as_deref()
+    }
+
+    /// The phase that it was compiled for, `#ALL` for all patterns.
+    pub fn phase(&self) -> &str {
+        &self.program.header.phase
+    }
+
+    /// The names of the phases that the schema has.
+    pub fn phases(&self) -> &[String] {
+        &self.program.phases
+    }
+
+    /// What is suspicious about the schema, but not an error.
+    pub fn warnings(&self) -> &[String] {
+        &self.program.warnings
+    }
+}
+
+/// Compiles a [`Schema`].
+#[derive(Clone, Debug, Default)]
+pub struct SchemaBuilder {
+    resources: Arc<Resources>,
+    phase: Option<String>,
+    max_steps: Option<u64>,
+    cancellation: Option<CancellationToken>,
+}
+
+impl SchemaBuilder {
+    /// Where included documents and modules of XSLT come from. By default,
+    /// none are available.
+    #[must_use]
+    pub fn resources(mut self, resources: Arc<Resources>) -> Self {
+        self.resources = resources;
+        self
+    }
+
+    /// Chooses a phase: its name, `#ALL` for all patterns, or `#DEFAULT` for
+    /// the one that the schema names as its default, which is also what counts
+    /// without this call. If the schema names none, it has all patterns.
+    #[must_use]
+    pub fn phase(mut self, name: &str) -> Self {
+        self.phase = Some(name.to_owned());
+        self
+    }
+
+    /// Limits the number of steps for reading the schema and for compiling
+    /// each pattern (see [`WorkBudget`]).
+    #[must_use]
+    pub fn max_steps(mut self, steps: u64) -> Self {
+        self.max_steps = Some(steps);
+        self
+    }
+
+    /// Cancels the compilation from another thread (`nmlt:NMLT0008`).
+    #[must_use]
+    pub fn cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
+    }
+
+    /// Compiles a schema. The node is its document or its outermost element.
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0006` if the schema is not valid, `nmlt:NMLT0002` if it uses
+    /// something that is not supported, `nmlt:NMLT0004` if a document is
+    /// missing, `nmlt:NMLT0005` if there is no such phase, and the static errors
+    /// of XPath and XSLT.
+    pub fn compile(self, schema: &Node) -> Result<Schema> {
+        let budget = WorkBudget::new(self.max_steps.unwrap_or(u64::MAX)).with_cancellation(self.cancellation.clone());
+        let model = Model::read(schema, Loader::new(Arc::clone(&self.resources), budget))?;
+        let phase = self.chosen_phase(&model)?;
+        let is_active = |set: &&RuleSet| match phase {
+            Some(phase) => phase.active.iter().any(|(id, _)| set.id.as_ref() == Some(id)),
+            None => true,
+        };
+        let mut patterns = Vec::new();
+        for set in model.sets.iter().filter(is_active) {
+            patterns.push(self.pattern(&model, phase, set)?);
+        }
+        let chosen = phase.map_or_else(|| ALL_PHASES.to_owned(), |p| p.id.clone());
+        let phases = model.phases.iter().map(|p| p.id.clone()).collect();
+        let header = Header {
+            title: model.title,
+            version: model.version,
+            edition: model.edition,
+            phase: chosen,
+            namespaces: model.namespaces,
+            paragraphs: model.paragraphs,
+        };
+        let program = Program { header: Arc::new(header), patterns, phases, warnings: model.warnings };
+        Ok(Schema { program: Arc::new(program) })
+    }
+
+    /// `None` stands for all patterns.
+    fn chosen_phase<'m>(&self, model: &'m Model) -> Result<Option<&'m Phase>> {
+        let find = |name: &str| model.phases.iter().find(|p| p.id == name);
+        match self.phase.as_deref().unwrap_or(DEFAULT_PHASE) {
+            ALL_PHASES => Ok(None),
+            DEFAULT_PHASE => match model.default_phase.as_deref().map(str::trim) {
+                None | Some(ALL_PHASES) => Ok(None),
+                Some(name) => find(name).map(Some).ok_or_else(|| {
+                    crate::load::invalid(&model.node, format!("the default phase '{name}' does not exist"))
+                }),
+            },
+            "#ANY" => Err(Error::unsupported("choosing a phase by its condition (#ANY)")),
+            name => find(name).map(Some).ok_or_else(|| {
+                Error::nimloth(NimlothCode::InvalidArgument, format!("the schema has no phase '{name}'"))
+            }),
+        }
+    }
+
+    fn pattern(&self, model: &Model, phase: Option<&Phase>, set: &RuleSet) -> Result<Pattern> {
+        let (document, outputs) = sheet::make(model, phase, set)?;
+        let mut builder = Stylesheet::builder().resources(Arc::clone(&self.resources));
+        if let Some(steps) = self.max_steps {
+            builder = builder.max_steps(steps);
+        }
+        if let Some(token) = &self.cancellation {
+            builder = builder.cancellation(token.clone());
+        }
+        let sheet = builder.compile(&document.root()).map_err(|e| e.with_origin(&place(&model.node)))?;
+        let info = PatternInfo {
+            is_group: set.is_group,
+            id: set.id.clone(),
+            title: set.title.clone(),
+            role: set.role.clone(),
+            has_documents: set.documents.is_some(),
+        };
+        Ok(Pattern { info: Arc::new(info), sheet, outputs })
+    }
+}
+
+/// A validation with its settings.
+#[derive(Clone, Debug)]
+pub struct Validation<'s> {
+    schema: &'s Schema,
+    resources: Arc<Resources>,
+    limits: EvaluationLimits,
+    cancellation: Option<CancellationToken>,
+    max_stack_bytes: Option<usize>,
+}
+
+impl<'s> Validation<'s> {
+    /// A validation with the default settings: no resources, and no limit for
+    /// the steps.
+    pub fn new(schema: &'s Schema) -> Self {
+        Self {
+            schema,
+            resources: Arc::default(),
+            limits: EvaluationLimits::default(),
+            cancellation: None,
+            max_stack_bytes: None,
+        }
+    }
+
+    /// Where the documents come from that rules refer to with `fn:document` and
+    /// `fn:doc`, and patterns with `documents`. By default, none are available.
+    #[must_use]
+    pub fn resources(mut self, resources: Arc<Resources>) -> Self {
+        self.resources = resources;
+        self
+    }
+
+    /// Limits what the validation may use. The steps count for all patterns
+    /// together. The limit of the stack does not count here (see
+    /// [`Validation::max_stack_bytes`]).
+    #[must_use]
+    pub fn limits(mut self, limits: EvaluationLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Limits the stack for functions and templates of the schema that call each
+    /// other.
+    #[must_use]
+    pub fn max_stack_bytes(mut self, bytes: usize) -> Self {
+        self.max_stack_bytes = Some(bytes);
+        self
+    }
+
+    /// Cancels the validation from another thread (`nmlt:NMLT0008`).
+    #[must_use]
+    pub fn cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
+    }
+
+    /// Validates a document, or an element with its content.
+    ///
+    /// # Errors
+    ///
+    /// Only if validity cannot be decided: dynamic errors in expressions, limits,
+    /// and documents that are missing.
+    pub fn run(&self, document: &Node) -> Result<Report> {
+        let program = &self.schema.program;
+        let mut report = Report::new(Arc::clone(&program.header));
+        let mut steps = self.limits.max_steps;
+        for pattern in &program.patterns {
+            let mut run = Transformation::new(&pattern.sheet)
+                .initial_mode(Some(sheet::start_mode()))
+                .source(document.clone())
+                .build_tree(false)
+                .resources(Arc::clone(&self.resources))
+                .limits(self.limits.clone().max_steps(steps));
+            if let Some(token) = &self.cancellation {
+                run = run.cancellation(token.clone());
+            }
+            if let Some(bytes) = self.max_stack_bytes {
+                run = run.max_stack_bytes(bytes);
+            }
+            let outcome = run.run();
+            steps = steps.saturating_sub(outcome.steps());
+            let results = outcome.into_result()?;
+            report.add(&pattern.info, &pattern.outputs, results.principal().value());
+        }
+        Ok(report)
+    }
+}

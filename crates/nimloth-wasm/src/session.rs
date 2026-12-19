@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 
+use nimloth::schematron;
 use nimloth::xquery::{self, Execution, ModuleFunction, Query};
 use nimloth::xslt::{ResultTree, Stylesheet, TransformFunction, Transformation};
 use nimloth::{
@@ -31,6 +32,7 @@ enum Object {
     Scope(Vec<Item>),
     Resources(Arc<Resources>),
     Schema(Schema),
+    Schematron(schematron::Schema),
     Expression(Expression),
     Stylesheet(Stylesheet),
     /// With the variables that it has without declaring them.
@@ -186,6 +188,8 @@ impl Session {
             "schema" => self.schema(options, report),
             "validate" => self.validate(options, exporter),
             "validate-dtd" => self.validate_dtd(options, exporter),
+            "schematron" => self.schematron(options, report),
+            "check" => self.check(options, exporter),
             "expression" => self.expression(options),
             "evaluate" => self.evaluate(options, exporter, report),
             "stylesheet" => self.stylesheet(options, report),
@@ -424,6 +428,52 @@ impl Session {
         let valid = validation.is_valid();
         let document = if valid { exporter.node(&validation.into_document()?.root())? } else { Value::Null };
         Ok(Value::map([("valid", Value::Bool(valid)), ("violations", violations), ("document", document)]))
+    }
+
+    fn schematron(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
+        let resources = self.given_resources(&options)?;
+        let parsing = ParseOptions::default()
+            .line_numbers(true)
+            .resolver(resources.parse_options().resolver)
+            .document_uri(options.text("uri")?.map(str::to_owned));
+        let mut builder = schematron::Schema::builder().resources(resources);
+        if let Some(phase) = options.text("phase")? {
+            builder = builder.phase(phase);
+        }
+        if let Some(steps) = options.count("maxSteps")? {
+            builder = builder.max_steps(steps);
+        }
+        let source = options.value("source").ok_or_else(|| wrong("there is no schema"))?;
+        let source = self.node(source, "source", &parsing)?;
+        options.finish()?;
+        let schema = builder.compile(&source)?;
+        report.warnings = schema.warnings().to_vec();
+        let title = schema.title().map_or(Value::Null, Value::text);
+        let phase = Value::text(schema.phase());
+        let phases = Value::List(schema.phases().iter().map(Value::text).collect());
+        let number = self.store(Object::Schematron(schema));
+        Ok(Value::map([("number", number), ("title", title), ("phase", phase), ("phases", phases)]))
+    }
+
+    /// Validates a document with a schema of Schematron.
+    fn check(&mut self, options: Options<'_>, exporter: &mut Exporter) -> Result<Value> {
+        let program = options.value("program").unwrap_or(&Value::Null);
+        let Object::Schematron(schema) = self.object(program)? else { return Err(wrong("this is no schema")) };
+        let document = options.value("document").unwrap_or(&Value::Null);
+        let document = self.node(document, "document", &ParseOptions::default().line_numbers(true))?;
+        let validation = schematron::Validation::new(schema)
+            .limits(self.limits(&options)?)
+            .max_stack_bytes(self.stack)
+            .resources(self.given_resources(&options)?);
+        let with_svrl = options.flag("svrl")?.unwrap_or(false);
+        options.finish()?;
+        let report = validation.run(&document)?;
+        let findings = report.findings().iter().map(|finding| finding_value(finding, exporter));
+        let findings = Value::List(findings.collect::<Result<_>>()?);
+        let svrl = if with_svrl { exporter.node(&report.to_svrl()?.root())? } else { Value::Null };
+        let fired = number(report.fired_rules());
+        let valid = Value::Bool(report.is_valid());
+        Ok(Value::map([("valid", valid), ("findings", findings), ("firedRules", fired), ("svrl", svrl)]))
     }
 
     fn validate_dtd(&mut self, options: Options<'_>, exporter: &mut Exporter) -> Result<Value> {
@@ -798,4 +848,44 @@ impl nimloth::ResourceResolver for Files {
 
 fn max_violations(options: &Options<'_>) -> Result<Option<usize>> {
     Ok(options.count("maxViolations")?.map(|n| usize::try_from(n).unwrap_or(usize::MAX)))
+}
+
+fn finding_value(finding: &schematron::Finding, exporter: &mut Exporter) -> Result<Value> {
+    let text = |text: Option<&str>| text.map_or(Value::Null, Value::text);
+    let texts = |texts: &[String]| Value::List(texts.iter().map(Value::text).collect());
+    let notes = |notes: &[schematron::Note], exporter: &mut Exporter| -> Result<Value> {
+        let note = |note: &schematron::Note| {
+            let language = note.language().map_or(Value::Null, Value::text);
+            let text = exporter.text(note.text())?;
+            Ok(Value::map([("id", Value::text(note.id())), ("language", language), ("text", text)]))
+        };
+        Ok(Value::List(notes.iter().map(note).collect::<Result<_>>()?))
+    };
+    let kind = match finding.kind() {
+        schematron::FindingKind::FailedAssert => "assert",
+        schematron::FindingKind::SuccessfulReport => "report",
+    };
+    let rule = finding.rule();
+    let rule = Value::map([
+        ("id", text(rule.id())),
+        ("context", Value::text(rule.context())),
+        ("role", text(rule.role())),
+        ("flags", texts(rule.flags())),
+    ]);
+    Ok(Value::map([
+        ("kind", Value::text(kind)),
+        ("id", text(finding.id())),
+        ("message", exporter.text(finding.message())?),
+        ("location", exporter.text(finding.location())?),
+        ("line", finding.line().map_or(Value::Null, |line| Value::Number(f64::from(line)))),
+        ("test", Value::text(finding.test())),
+        ("role", text(finding.role())),
+        ("flags", texts(finding.flags())),
+        ("severity", text(finding.severity())),
+        ("pattern", text(finding.pattern_id())),
+        ("rule", rule),
+        ("diagnostics", notes(finding.diagnostics(), exporter)?),
+        ("properties", notes(finding.properties(), exporter)?),
+        ("node", exporter.node(finding.node())?),
+    ]))
 }

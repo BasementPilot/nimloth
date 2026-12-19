@@ -11,8 +11,8 @@ targeting XPath 3.1, XSLT 3.0 and XQuery 3.1.
 
 The code is safe, stable Rust with **zero third-party dependencies**.
 
-Nimloth has an XPath 3.1 engine, an XML Schema 1.1 validator, an XSLT 3.0
-processor and an XQuery 3.1 processor, for Rust, the command line, and as
+Nimloth has an XPath 3.1 engine, validators for XML Schema 1.1 and ISO Schematron,
+an XSLT 3.0 processor and an XQuery 3.1 processor, for Rust, the command line, and as
 WebAssembly for JavaScript.
 
 > **Status:** first release (0.1.0). The languages are implemented and tested with the official W3C test suites:
@@ -113,6 +113,18 @@ let books = Document::from_file("books.xml")?;
 println!("{}", Execution::new(&query).source(books.root()).run()?.serialize()?);
 ```
 
+Schematron, for rules that a schema cannot state, with messages for people:
+
+```rust
+use nimloth::Document;
+use nimloth::schematron::Schema;
+
+let rules = Schema::from_file("rules.sch")?;
+for finding in rules.validate(&Document::from_file("invoice.xml")?.root())?.findings() {
+    println!("{finding}");
+}
+```
+
 More: the [user guide](docs/guide.md) and the [examples](crates/nimloth/examples).
 
 ## Command line
@@ -130,6 +142,8 @@ nimloth xpath --schema books.xsd "sum(//price)" books.xml
 nimloth validate --schema books.xsd books.xml
 nimloth validate --use-locations books.xml
 nimloth validate --allow-undeclared --schema old.xsd books.xml
+nimloth validate --schematron rules.sch --allow warning invoice.xml
+nimloth validate --schematron rules.sch --svrl report.xml invoice.xml
 nimloth validate --dtd --entities . books.xml
 nimloth xpath --xinclude --entities . "count(//chapter)" book.xml
 nimloth xslt books.xsl books.xml
@@ -162,7 +176,7 @@ in pieces.
 
 | Crate | Purpose |
 |---|---|
-| `nimloth` | Public facade: `Document`, `XPath`, `Expression`, `Schema`, `xslt`, `xquery` |
+| `nimloth` | Public facade: `Document`, `XPath`, `Expression`, `Schema`, `xslt`, `xquery`, `schematron` |
 | `nimloth-xdm` | XDM 3.1: atomic values, node store, sequences, errors, sequence types |
 | `nimloth-xml` | XML 1.0 and 1.1 + Namespaces parser, DTD validation, XInclude and serializer |
 | `nimloth-functions` | F&O 3.1 function library, shared by all languages |
@@ -170,6 +184,7 @@ in pieces.
 | `nimloth-xsd` | XML Schema 1.1: schema reader, components and validator |
 | `nimloth-xslt` | XSLT 3.0: stylesheets, packages, transformations |
 | `nimloth-xquery` | XQuery 3.1: modules, prologs, running queries |
+| `nimloth-schematron` | ISO Schematron: rules, findings, reports in SVRL |
 | `nimloth-cli` | The `nimloth` binary |
 | `nimloth-wasm` | WebAssembly module and API for JavaScript |
 | `tools/qt3-runner` | W3C QT3 conformance runner |

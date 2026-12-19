@@ -5,8 +5,8 @@
 //! Usage: `cargo run --release -p nimloth-fuzz -- [ITERATIONS] [SEED]`, or
 //! `-- schema [ITERATIONS] [SEED]` for XML Schema only (a run without it
 //! spends a tenth of the iterations there), and `-- xinclude`, `-- xslt`,
-//! `-- streaming` and `-- xquery` in the same way for inclusions, stylesheets,
-//! documents that are processed while they are read, and queries. `-- joins` compares the results
+//! `-- streaming`, `-- xquery` and `-- schematron` in the same way for inclusions, stylesheets,
+//! documents that are processed while they are read, queries, and rules of Schematron. `-- joins` compares the results
 //! of joins with and without indexes. `-- steps` checks that a step limit bounds the time of
 //! expensive operations.
 
@@ -14,6 +14,7 @@
 
 mod joins;
 mod schema;
+mod schematron;
 mod steps;
 mod streaming;
 mod xinclude;
@@ -465,14 +466,15 @@ fn main() {
         println!("{problems} problem(s) found");
         std::process::exit(i32::from(problems > 0));
     }
-    let only = first
-        .clone()
-        .filter(|f| matches!(f.as_str(), "schema" | "xinclude" | "xslt" | "streaming" | "joins" | "xquery"));
+    let only = first.clone().filter(|f| {
+        matches!(f.as_str(), "schema" | "schematron" | "xinclude" | "xslt" | "streaming" | "joins" | "xquery")
+    });
     let mut args = first.filter(|_| only.is_none()).into_iter().chain(args);
     let iterations: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(200_000);
     let seed: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(0x5EED_1234_ABCD);
     let work = move || match only.as_deref() {
         Some("schema") => schema::run(iterations, seed),
+        Some("schematron") => schematron::run(iterations, seed),
         Some("xinclude") => xinclude::run(iterations, seed),
         Some("xslt") => xslt::run(iterations, seed),
         Some("streaming") => streaming::run(iterations, seed),
@@ -480,7 +482,8 @@ fn main() {
         Some(_) => xquery::run(iterations, seed),
         None => {
             let part = iterations / 10;
-            let others = [schema::run, xinclude::run, xslt::run, streaming::run, xquery::run, joins::run];
+            let others =
+                [schema::run, schematron::run, xinclude::run, xslt::run, streaming::run, xquery::run, joins::run];
             run(iterations, seed) + others.iter().map(|run| run(part, seed)).sum::<usize>()
         }
     };

@@ -18,6 +18,7 @@ nimloth-functions.workspace = true
 nimloth-xsd.workspace = true
 nimloth-xslt.workspace = true
 nimloth-xquery.workspace = true
+nimloth-schematron.workspace = true
 
 [lints]
 workspace = true

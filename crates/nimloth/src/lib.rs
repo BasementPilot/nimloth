@@ -5,7 +5,7 @@
 //!
 //! This crate is the public facade: XML parsing, an XPath 3.1 engine with
 //! the F&O 3.1 function library, XML Schema 1.1, XSLT 3.0 ([`xslt`]),
-//! XQuery 3.1 ([`xquery`]) and serialization (see `CONFORMANCE.md` for what is
+//! XQuery 3.1 ([`xquery`]), ISO Schematron ([`schematron`]) and serialization (see `CONFORMANCE.md` for what is
 //! supported and how it is tested).
 //!
 //! ```
@@ -100,6 +100,7 @@
 
 mod document;
 mod schema;
+pub mod schematron;
 mod xpath;
 pub mod xquery;
 pub mod xslt;

@@ -8,6 +8,7 @@ nimloth xpath "//book[@price > 20]/title" books.xml
 nimloth xslt books.xsl books.xml
 nimloth xquery books.xq books.xml
 nimloth validate --schema books.xsd books.xml
+nimloth validate --schematron rules.sch books.xml
 nimloth help xslt
 ```
 

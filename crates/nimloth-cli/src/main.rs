@@ -22,7 +22,7 @@ Born in Franconia. Forged in Rust.
 
 USAGE:
     nimloth xpath [OPTIONS] <EXPRESSION> [FILE | -]
-    nimloth validate [--schema XSD | --dtd] [OPTIONS] [FILE | -]...
+    nimloth validate [--schema XSD | --schematron SCH | --dtd] [OPTIONS] [FILE | -]...
     nimloth xslt [OPTIONS] <STYLESHEET> [FILE | -]
     nimloth xquery [OPTIONS] <QUERY | -> [FILE | -]
     nimloth help [COMMAND]
@@ -31,7 +31,7 @@ USAGE:
 
 COMMANDS:
     xpath       Evaluate an XPath 3.1 expression
-    validate    Validate documents against an XML Schema (XSD 1.1) or a DTD
+    validate    Validate documents against an XML Schema, Schematron or a DTD
     xslt        Transform a document with an XSLT 3.0 stylesheet
     xquery      Run an XQuery 3.1 query
 

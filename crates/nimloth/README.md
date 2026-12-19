@@ -1,7 +1,7 @@
 # nimloth
 
 A zero-dependency XML processing engine written in pure Rust, targeting XPath 3.1, XSLT 3.0 and XQuery 3.1. It also has an
-XML parser and validates documents against XML Schema 1.1 and DTDs. There is no `unsafe` code.
+XML parser and validates documents against XML Schema 1.1, ISO Schematron and DTDs. There is no `unsafe` code.
 
 ```rust
 use nimloth::{Document, XPath};
@@ -22,6 +22,7 @@ fn main() -> Result<(), nimloth::Error> {
 | XSLT 3.0 | `xslt::Stylesheet`, `xslt::Transformation` |
 | XQuery 3.1 | `xquery::Query`, `xquery::Execution` |
 | XML Schema 1.1 | `Schema` |
+| ISO Schematron | `schematron::Schema`, `schematron::Report` |
 
 Documents, expressions and stylesheets may come from others: nothing is read from files or the network unless you allow
 it, and limits apply to everything. See the [user guide](https://github.com/BasementPilot/nimloth/blob/main/docs/guide.md)

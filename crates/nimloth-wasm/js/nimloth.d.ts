@@ -1,5 +1,5 @@
 /**
- * Nimloth for JavaScript: XPath 3.1, XML Schema 1.1, XSLT 3.0, XQuery 3.1.
+ * Nimloth for JavaScript: XPath 3.1, XML Schema 1.1, Schematron, XSLT 3.0, XQuery 3.1.
  *
  * All calls but {@link Stylesheet.streamAsync} are synchronous. Errors are thrown as {@link NimlothError}.
  */
@@ -50,6 +50,9 @@ export class Nimloth {
 
   /** Compiles a schema from one document or several. */
   compileSchema(documents: Source | Source[], options?: SchemaOptions): Schema;
+
+  /** Compiles a schema of ISO Schematron. */
+  compileSchematron(schema: Source, options?: SchematronOptions): Schematron;
 
   /** Compiles and runs a stylesheet. */
   transform(stylesheet: Source, source: Source | null, options?: StylesheetOptions & TransformOptions): TransformResult;
@@ -356,6 +359,79 @@ export interface Violation {
   /** Where it is, for document type definitions. */
   line?: number | null;
   column?: number | null;
+}
+
+export interface SchematronOptions {
+  /** The URI of the schema, for what it includes. */
+  uri?: string;
+  /**
+   * The phase to validate: a name, `#ALL` for all patterns, or `#DEFAULT` for the one
+   * that the schema names, which is the default.
+   */
+  phase?: string;
+  /** With the documents that the schema includes and the modules that it imports. */
+  resources?: Resources | ResourceOptions;
+  maxSteps?: number;
+}
+
+/** A schema of ISO Schematron, compiled for one phase. */
+export class Schematron implements Held {
+  private constructor();
+  readonly title: string | null;
+  /** `#ALL` for all patterns. */
+  readonly phase: string;
+  /** The names of all phases of the schema. */
+  readonly phases: string[];
+  /** What is suspicious about the schema. */
+  readonly warnings: string[];
+  validate(document: Source, options?: SchematronValidateOptions): SchematronReport;
+  free(): void;
+}
+
+export interface SchematronValidateOptions {
+  /** With the documents that rules refer to. */
+  resources?: Resources | ResourceOptions;
+  /** For all patterns together. */
+  maxSteps?: number;
+  /** Whether the result has the report in SVRL as well. */
+  svrl?: boolean;
+}
+
+export interface SchematronReport {
+  /** Whether nothing was found. Schemas can use findings for hints; see `role`, `flags` and `severity`. */
+  valid: boolean;
+  findings: Finding[];
+  /** How many times a rule was applied. With 0 the schema may be for other documents. */
+  firedRules: number;
+  /** The report in SVRL, if the option `svrl` is set. */
+  svrl: Node | null;
+}
+
+/** An assertion that failed, or a report that is there. */
+export interface Finding {
+  kind: "assert" | "report";
+  id: string | null;
+  message: string;
+  /** The place as an XPath expression. */
+  location: string;
+  /** The line, if the document was given as text or parsed with `parse`. */
+  line: number | null;
+  test: string;
+  role: string | null;
+  flags: string[];
+  severity: string | null;
+  /** The ID of the pattern. */
+  pattern: string | null;
+  rule: { id: string | null; context: string; role: string | null; flags: string[] };
+  diagnostics: FindingNote[];
+  properties: FindingNote[];
+  node: Node;
+}
+
+export interface FindingNote {
+  id: string;
+  language: string | null;
+  text: string;
 }
 
 export interface StylesheetOptions extends CompileOptions {

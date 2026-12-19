@@ -11,12 +11,15 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - JavaScript: `Stylesheet.stream` and `Stylesheet.streamAsync` transform documents while they are read and pass results on while
   they are made, so that both can be larger than the memory. `streamAsync` takes web streams and needs an engine with
   Promise Integration for WebAssembly (`canStreamAsync`).
+- ISO Schematron: `nimloth::schematron` validates documents with phases, abstract patterns and rules, diagnostics, and functions
+  and keys of XSLT, and writes reports in SVRL. On the command line it is `nimloth validate --schematron rules.sch`, in JavaScript
+  `compileSchematron`.
 
 ### Changed
 
 - Parsing takes about 30 % less time, streamed transformations about 25 %. `fn:key` no longer takes time for each node that it
   finds, if it looks for one value in a whole document.
-- JavaScript: the module is compiled for speed. It needs 40 to 50 % less time and is larger (7.7 MB, 2.9 MB with gzip).
+- JavaScript: the module is compiled for speed. It needs 40 to 50 % less time and is larger (7.8 MB, 3.0 MB with gzip).
 - JavaScript: `system-property('xsl:supports-streaming')` is `yes` with the option `checkStreamability`.
 - JavaScript: calls during a transformation of the same instance, from a function that it calls, are the error `NMLT0005`.
 

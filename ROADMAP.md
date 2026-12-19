@@ -137,3 +137,9 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Tests in Node.js, Deno, Bun and a browser; Rust tests, suites and fuzzer as WebAssembly
 - [x] Package on npm (0.1.1)
 - [x] Streaming: sources and results in pieces, also as web streams (ADR 0032)
+
+## Milestone 13 — Schematron
+- [x] `nimloth-schematron`: schemas as stylesheets in memory (ADR 0033), reports in SVRL
+- [x] Facade (`nimloth::schematron`), `nimloth validate --schematron`, JavaScript (`compileSchematron`)
+- [x] Fuzzer with an independent oracle
+- [ ] Public conformance tests and a published set of rules, such as those for EN 16931

@@ -22,6 +22,7 @@ It needs Rust 1.85 or newer, and nothing else: there are no dependencies, no bui
 | Transform | `xslt::Stylesheet`, `xslt::Transformation` |
 | Query | `xquery::Query`, `xquery::Execution` |
 | Validate | `Schema`, `ValidationOptions`, or `Document::validate_dtd` for DTDs |
+| Check rules | `schematron::Schema`, `schematron::Validation` |
 | Write XML, HTML, JSON or text | `serialize_sequence` with `OutputParams`, `Document::to_xml` |
 
 The other crates of the workspace are the parts that `nimloth` consists of. Use them only if you need something
@@ -115,6 +116,41 @@ for the steps or cancel the work with a `CancellationToken`, as the example
 [untrusted.rs](../crates/nimloth/examples/untrusted.rs) does. A limit that is exceeded is an error of the
 category `Limit`; it never gives a wrong or partial result. [security.md](security.md) lists all limits and what is left to
 the host.
+
+## Rules in Schematron
+
+An XML Schema says which elements there can be. Rules such as "the total is the sum of the lines" are easier in
+Schematron, which also has messages for people:
+
+```rust
+use nimloth::Document;
+use nimloth::schematron::Schema;
+
+fn main() -> Result<(), nimloth::Error> {
+    let schema = Schema::parse(
+        r#"<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2">
+             <pattern>
+               <rule context="line">
+                 <assert test="@amount > 0" id="L1" role="error">A line needs an amount.</assert>
+                 <report test="@amount > 1000" id="L2" role="warning">Is <value-of select="@amount"/> right?</report>
+               </rule>
+             </pattern>
+           </schema>"#,
+    )?;
+    let order = Document::parse(r#"<order><line amount="5000"/></order>"#)?;
+    let report = schema.validate(&order.root())?;
+    assert!(report.findings().iter().all(|finding| finding.is_marked("warning")));
+    assert_eq!(report.findings()[0].message(), "Is 5000 right?");
+    Ok(())
+}
+```
+
+- `Report::is_valid` is false as soon as anything was found. Many schemas mark warnings in `role`, `flag` or `severity`: then
+  decide with `Finding::is_marked`.
+- `Report::fired_rules` is 0 if no rule matched anything, which often means that the schema is for other documents.
+- `Schema::from_file` reads what the schema includes. `Schema::builder` chooses a phase, and `Validation` sets limits and
+  where documents come from that the rules refer to.
+- `Report::to_svrl` gives the report in SVRL for other programs.
 
 ## Functions of your own
 

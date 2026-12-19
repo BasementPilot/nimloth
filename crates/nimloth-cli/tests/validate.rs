@@ -321,3 +321,50 @@ fn inclusions() {
     let (status, _, error) = files.run("xpath --xinclude 1", "");
     assert!(status != 0 && error.contains("--entities"), "{error}");
 }
+
+#[test]
+fn rules_in_schematron() {
+    let files = Files::new("cli-schematron");
+    let write = |name: &str, text: &str| std::fs::write(files.0.join(name), text).unwrap();
+    write(
+        "r.sch",
+        "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'>\
+         <phase id='few'><active pattern='a'/></phase><pattern id='a'><include href='sub/rule.sch'/></pattern>\
+         <pattern id='b'><rule context='r'><report test='n[2]' flag='warning' role='hint'>several</report></rule></pattern></schema>",
+    );
+    write(
+        "sub/rule.sch",
+        "<rule xmlns='http://purl.oclc.org/dsdl/schematron' context='n'>\
+         <assert id='max' test='number(.) le number(doc(\"max.xml\"))'>too <emph>large</emph></assert></rule>",
+    );
+    write("sub/max.xml", "<max>5</max>");
+    write("bad.sch", "<schema xmlns='http://purl.oclc.org/dsdl/schematron'><pattern><rule/></pattern></schema>");
+    let run = |arguments: &str| files.run(&format!("validate {arguments}"), "<r>\n<n>3</n></r>");
+    assert_eq!(run("--schematron r.sch -"), (0, "-: valid\n".into(), String::new()));
+    let warning = "ok.xml: [hint, warning] report: several (at /Q{}r[1], line 1)\n";
+    let error = "ok.xml: max: too large (at /Q{}r[1]/Q{}n[2], line 1)\n";
+    assert_eq!(run("--schematron r.sch ok.xml"), (1, format!("{error}{warning}"), String::new()));
+    assert_eq!(run("--schematron r.sch --phase few ok.xml"), (1, error.to_owned(), String::new()));
+    assert_eq!(run("--schematron r.sch --allow Warning ok.xml").0, 1);
+    assert_eq!(run("--schematron r.sch --allow warning --allow hint -q ok.xml"), (1, String::new(), String::new()));
+    write("two.xml", "<r><n>1</n><n>2</n></r>");
+    let (status, out, _) = run("--schematron r.sch --allow warning two.xml");
+    assert!(status == 0 && out.contains("several") && out.ends_with("two.xml: valid\n"), "{out}");
+    // Both languages.
+    let (status, out, _) = run("--schematron r.sch --phase few -s s.xsd no.xml two.xml");
+    assert_eq!((status, out.lines().count()), (1, 5), "{out}");
+    let (status, out, error) = run("--schematron r.sch --svrl - ok.xml");
+    assert!(
+        status == 1 && error.is_empty() && out.starts_with("<?xml ") && out.contains("<svrl:failed-assert"),
+        "{out}"
+    );
+    assert_eq!(run("--schematron r.sch --svrl out.svrl -").0, 0);
+    assert!(std::fs::read_to_string(files.0.join("out.svrl")).unwrap().contains("<svrl:fired-rule"));
+    let (status, _, error) = run("--schematron bad.sch ok.xml");
+    assert!(status == 3 && error.contains("'context'") && error.contains("bad.sch"), "{error}");
+    assert_eq!(run("--schematron r.sch --phase none ok.xml").0, 3);
+    assert_eq!(run("--schematron r.sch --max-steps 200 ok.xml").0, 3);
+    for usage in ["--phase few -s s.xsd ok.xml", "--schematron r.sch --svrl x", "--schematron r.sch --dtd ok.xml"] {
+        assert_eq!(run(usage).0, 2, "{usage}");
+    }
+}
