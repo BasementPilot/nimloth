@@ -9,11 +9,7 @@ maintainer. Groups A to L are done, except for
 sending the reports of J3.
 
 Version 0.2.0 has streaming in JavaScript (ADR 0032), faster parsing and streaming with a comparison of the speed
-([performance.md](performance.md)), and Schematron (ADR 0033). Open for it:
-
-1. Schematron: run the conformance tests of github.com/Schematron/schematron-conformance and a published set of rules, such as
-   those for EN 16931. Both have to be downloaded, which needs the consent of the maintainer.
-2. Release.
+([performance.md](performance.md)), and Schematron (ADR 0033), which passes the rules of EN 16931. What is left is the release.
 
 Possible later, none of it decided: stylesheets that run as fast as those of compiling processors, `Schema.validate` in
 JavaScript for documents in pieces, and phases that are chosen by their condition (`when`).

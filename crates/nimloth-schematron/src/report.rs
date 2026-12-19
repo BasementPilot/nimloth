@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use nimloth_xdm::node::construct::{Tree, XSLT};
-use nimloth_xdm::{Document, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, chars, namespaces};
+use nimloth_xdm::{Document, Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, chars, namespaces};
 
 use crate::SVRL_NAMESPACE;
 use crate::model::Rich;
@@ -216,7 +216,11 @@ impl fmt::Display for Finding {
         if let Some(id) = self.id() {
             write!(f, "{id}: ")?;
         }
-        write!(f, "{} (at {}", self.message(), self.location())?;
+        match self.message() {
+            message if message.is_empty() => write!(f, "test=\"{}\"", self.test())?,
+            message => f.write_str(&message)?,
+        }
+        write!(f, " (at {}", self.location())?;
         if let Some(line) = self.line() {
             write!(f, ", line {line}")?;
         }
@@ -274,6 +278,10 @@ pub struct Report {
     fired: usize,
 }
 
+fn unexpected() -> Error {
+    Error::unsupported("declarations of XSLT that change what rules yield")
+}
+
 /// Takes the parts of an array one after the other.
 struct Parts<'a>(&'a [Sequence]);
 
@@ -301,16 +309,17 @@ impl Report {
         Self { header, events: Vec::new(), findings: Vec::new(), fired: 0 }
     }
 
-    /// Adds what the stylesheet of a pattern yielded.
-    pub(crate) fn add(&mut self, pattern: &Arc<PatternInfo>, outputs: &[Output], value: &Sequence) {
+    /// Adds what the stylesheet of a pattern yielded. Anything that is not as
+    /// expected is an error: a finding must not get lost.
+    pub(crate) fn add(&mut self, pattern: &Arc<PatternInfo>, outputs: &[Output], value: &Sequence) -> Result<()> {
         let mut rule = None;
         let mut document = None;
         for item in value.iter() {
-            let Item::Array(array) = item else { continue };
+            let Item::Array(array) = item else { return Err(unexpected()) };
             let members: Vec<Sequence> = array.members().iter().cloned().collect();
-            let [number, node, parts @ ..] = members.as_slice() else { continue };
+            let [number, node, parts @ ..] = members.as_slice() else { return Err(unexpected()) };
             let number = number.first().and_then(|n| n.string_value().ok()).and_then(|n| n.parse::<usize>().ok());
-            let Some(node) = node.first().and_then(Item::as_node) else { continue };
+            let node = node.first().and_then(Item::as_node).ok_or_else(unexpected)?;
             let mut parts = Parts(parts);
             match number.and_then(|n| outputs.get(n)) {
                 Some(Output::Active) => {
@@ -326,13 +335,14 @@ impl Report {
                     rule = Some(fired);
                 }
                 Some(Output::Found(data)) => {
-                    let Some(rule) = &rule else { continue };
+                    let rule = rule.as_ref().ok_or_else(unexpected)?;
                     self.events.push(Event::Found(self.findings.len()));
-                    self.findings.extend(Self::finding(data, pattern, rule, node, parts));
+                    self.findings.push(Self::finding(data, pattern, rule, node, parts).ok_or_else(unexpected)?);
                 }
-                None => {}
+                None => return Err(unexpected()),
             }
         }
+        Ok(())
     }
 
     fn finding(
@@ -346,12 +356,12 @@ impl Report {
         let role = parts.label(&data.role);
         let flags = parts.flags(&data.flag);
         let severity = parts.label(&data.severity);
-        let mut notes = |count: usize, is_property: bool| -> Vec<Note> {
+        let mut notes = |count: usize, is_property: bool| -> Option<Vec<Note>> {
             let note = |index| Some(Note { data: Arc::clone(data), index, is_property, content: parts.next()? });
-            (0..count).filter_map(note).collect()
+            (0..count).map(note).collect()
         };
-        let diagnostics = notes(data.diagnostics.len(), false);
-        let properties = notes(data.properties.len(), true);
+        let diagnostics = notes(data.diagnostics.len(), false)?;
+        let properties = notes(data.properties.len(), true)?;
         Some(Finding {
             data: Arc::clone(data),
             pattern: Arc::clone(pattern),

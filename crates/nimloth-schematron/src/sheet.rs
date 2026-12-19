@@ -371,7 +371,8 @@ impl Sheet {
         self.next += 1;
         self.open("variable", &[("name", &name)], place)?;
         parts.push(name);
-        Ok(())
+        // A variable without any content would be a string and not a tree.
+        self.empty("sequence", &[("select", "()")])
     }
 
     fn label(&mut self, label: &Label, parts: &mut Vec<String>) -> Result<()> {
@@ -403,8 +404,7 @@ impl Sheet {
                 }
                 Part::Name(None) => self.empty("value-of", &[("select", "name()")])?,
                 Part::Name(Some(path)) => {
-                    let select = Expression { text: format!("name({})", path.text), node: path.node.clone() };
-                    self.open_with("value-of", "select", &select)?;
+                    self.open_with("value-of", "select", path)?;
                     self.close()?;
                 }
                 Part::Inline(name, attribute, content) => {

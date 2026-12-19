@@ -61,7 +61,7 @@ jobs:
         run: |
           cargo package --workspace --locked --exclude nimloth-wasm \
             --exclude nimloth-integration-tests --exclude qt3-runner --exclude xsd-runner --exclude xml-runner \
-            --exclude xslt-runner --exclude nimloth-bench --exclude nimloth-fuzz --exclude nimloth-unicode-gen
+            --exclude xslt-runner --exclude schematron-runner --exclude nimloth-bench --exclude nimloth-fuzz --exclude nimloth-unicode-gen
 
   wasm:
     name: WebAssembly

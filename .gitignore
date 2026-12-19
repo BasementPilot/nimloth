@@ -13,3 +13,6 @@
 # Copied by the same for the package.
 /crates/nimloth-wasm/LICENSES/
 /crates/nimloth-wasm/THIRD-PARTY.md
+# Conformance tests of Schematron and the rules of EN 16931 (fetched manually, never committed).
+/tests/conformance/schematron-conformance/
+/tests/conformance/en16931/

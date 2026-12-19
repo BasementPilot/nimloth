@@ -343,10 +343,22 @@ Implementation-defined choices (appendix D):
 
 ## ISO Schematron
 
-`nimloth-schematron` follows the grammar of ISO/IEC 19757-3:2025 and what the editions since 2016 have in common. **No
-public test suite has been run yet**: the tests are those of this repository (`crates/nimloth-schematron/tests`), and
-the fuzzer compares findings with a second, simple implementation. The text of the standard was not available, only its
-grammars and public descriptions.
+`nimloth-schematron` follows the grammar of ISO/IEC 19757-3:2025 and what the editions since 2016 have in common. The text of the standard
+was not available, only its grammars and public descriptions.
+
+| Collection (`cargo run --release -p schematron-runner`) | Tests | Passed |
+|---|---|---|
+| [schematron-conformance](https://github.com/Schematron/schematron-conformance), commit 1d73a16 | 50 | 46 |
+| [Rules of EN 16931](https://github.com/ConnectingEurope/eInvoicing-EN16931) for UBL and CII, version 1.3.17 | 1,203 | 1,203 |
+
+Three of the four failures are about variables of patterns: by the edition of 2016 they are global in the whole schema, in Nimloth
+they belong to their pattern. The fourth test looks in the wrong document and cannot pass (`tools/schematron-runner/src/deviations.txt`).
+
+For EN 16931, the IDs that the tests expect are checked, and for every document of the collection all findings with ID, flag,
+place and message are compared with those of the published stylesheets, which another implementation made of the rules.
+Nimloth's own XSLT processor runs them, so that an error in XPath would be in both.
+
+The fuzzer compares findings with a second, simple implementation.
 
 Supported: `schema`, `library`, `include`, `extends` (rules and `href`), `phase` with `from`, `pattern`, `group`, abstract patterns with
 defaults for parameters, `rule` with `visit-each`, `rules`, `let` on all levels, `assert`, `report`, diagnostics, properties, `subject`, `role`,
@@ -363,6 +375,8 @@ defaults for parameters, `rule` with `visit-each`, `rules`, `let` on all levels,
 | Declarations that are global | Computed once per pattern |
 | `is_valid` | No failed assertion and no successful report; `Finding::is_marked` tells warnings apart |
 | Location | As `fn:path` gives it |
+| `path` of `name` | The value of the expression, as in the conformance tests, not the name of the node that it selects |
+| A parameter that is there twice | The last value counts, with a warning, as published rules have such |
 
 Not supported (`nmlt:NMLT0002`): `param` outside of patterns, choosing a phase by its condition (`#ANY`; `when` has no effect otherwise),
 instructions of XSLT in rules, schemas for Schematron 1.5, and other query languages. `suppressed-rule`, which some

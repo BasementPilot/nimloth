@@ -508,14 +508,21 @@ impl Reader {
         })
     }
 
-    fn parameters(children: &[Elem]) -> Result<Vec<(String, Option<String>)>> {
+    /// The last value counts if a parameter is there twice, as in published
+    /// rules (EN 16931) and in what their authors make of them.
+    fn parameters(&mut self, children: &[Elem]) -> Result<Vec<(String, Option<String>)>> {
         let mut out: Vec<(String, Option<String>)> = Vec::new();
         for child in children.iter().filter(|c| c.name() == Some("param")) {
             let name = child.required("name")?.trim().to_owned();
-            if out.iter().any(|(known, _)| *known == name) {
-                return Err(child.invalid(format!("the parameter '{name}' is there twice")));
+            let value = child.attribute("value");
+            match out.iter_mut().find(|(known, _)| *known == name) {
+                Some(known) => {
+                    let line = child.node.line().map(|line| format!(" (line {line})")).unwrap_or_default();
+                    self.warnings.push(format!("the parameter '{name}' is there twice, the last value counts{line}"));
+                    known.1 = value;
+                }
+                None => out.push((name, value)),
             }
-            out.push((name, child.attribute("value")));
         }
         Ok(out)
     }
@@ -529,9 +536,9 @@ impl Reader {
         if let Some(wrong) = own.iter().find(|c| !matches!(c.name(), Some("param" | "title" | "p") | None)) {
             return Err(wrong.invalid(format!("<{}> cannot be in a pattern with 'is-a'", wrong.shown())));
         }
-        let mut values = Self::parameters(&own)?;
+        let mut values = self.parameters(&own)?;
         let declared = self.children(&template)?;
-        for (name, default) in Self::parameters(&declared)? {
+        for (name, default) in self.parameters(&declared)? {
             if !values.iter().any(|(known, _)| *known == name) {
                 values.push((name, default));
             }

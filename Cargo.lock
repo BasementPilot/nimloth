@@ -139,6 +139,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "schematron-runner"
+version = "0.1.0"
+dependencies = [
+ "nimloth",
+]
+
+[[package]]
 name = "xml-runner"
 version = "0.1.0"
 dependencies = [

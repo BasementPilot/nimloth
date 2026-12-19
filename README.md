@@ -191,6 +191,7 @@ in pieces.
 | `tools/xsd-runner` | W3C XML Schema test suite runner |
 | `tools/xml-runner` | W3C XML conformance test suite runner |
 | `tools/xslt-runner` | W3C XSLT 3.0 test suite runner |
+| `tools/schematron-runner` | Runner for the conformance tests of Schematron and the rules of EN 16931 |
 | `tools/bench` | Dependency-free benchmark harness |
 | `tools/fuzz` | Dependency-free mutation fuzzer |
 | `tools/wasm` | Runs tests and suites as WebAssembly in Node.js |
@@ -209,6 +210,7 @@ cargo run --release -p qt3-runner -- --xquery    # the same suite for XQuery
 cargo run --release -p xsd-runner        # needs the W3C XSD suite, likewise
 cargo run --release -p xml-runner        # needs the W3C XML suite, likewise
 cargo run --release -p xslt-runner       # needs the W3C XSLT suite, likewise
+cargo run --release -p schematron-runner # needs two collections, likewise
 cargo run --release -p nimloth-bench
 cargo run --release -p nimloth-fuzz -- 400000 1   # mutation fuzzing, must report no problems
 cargo run --release -p nimloth-fuzz -- joins 50000 1   # joins with and without indexes

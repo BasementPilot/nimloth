@@ -16,6 +16,7 @@ members = [
     "tools/qt3-runner",
     "tools/xsd-runner",
     "tools/xml-runner",
+    "tools/schematron-runner",
     "tools/xslt-runner",
     "tools/bench",
     "tools/fuzz",

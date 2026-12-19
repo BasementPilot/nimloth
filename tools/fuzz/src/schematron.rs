@@ -92,8 +92,8 @@ fn extend(rng: &mut Rng, text: &str) -> String {
 struct Rule {
     context: &'static str,
     value: Option<&'static str>,
-    /// Whether it is a report, and the test.
-    checks: Vec<(bool, &'static str)>,
+    /// Whether it is a report, the test, and whether there is a message.
+    checks: Vec<(bool, &'static str, bool)>,
 }
 
 struct Pattern {
@@ -110,7 +110,9 @@ fn patterns(rng: &mut Rng) -> Vec<Pattern> {
     let rule = |rng: &mut Rng| Rule {
         context: CONTEXTS[rng.below(CONTEXTS.len())],
         value: maybe(rng),
-        checks: (0..rng.below(4)).map(|_| (rng.below(3) == 0, TESTS[rng.below(TESTS.len())])).collect(),
+        checks: (0..rng.below(4))
+            .map(|_| (rng.below(3) == 0, TESTS[rng.below(TESTS.len())], rng.below(4) != 0))
+            .collect(),
     };
     let pattern = |rng: &mut Rng| Pattern {
         is_group: rng.below(4) == 0,
@@ -129,9 +131,13 @@ fn schema(global: &str, patterns: &[Pattern]) -> String {
         let _ = write!(out, "<{name}>{}", variable(pattern.value));
         for rule in &pattern.rules {
             let _ = write!(out, "<rule context=\"{}\">{}", rule.context, variable(rule.value));
-            for (is_report, test) in &rule.checks {
+            for (is_report, test, has_message) in &rule.checks {
                 let name = if *is_report { "report" } else { "assert" };
-                let _ = write!(out, "<{name} test=\"{test}\"><value-of select='$v'/></{name}>");
+                let _ = write!(
+                    out,
+                    "<{name} test=\"{test}\">{}</{name}>",
+                    if *has_message { "<value-of select='$v'/>" } else { "" }
+                );
             }
             out.push_str("</rule>");
         }
@@ -189,10 +195,14 @@ fn expected(global: &str, patterns: &[Pattern], document: &Document) -> nimloth:
         for (rule, node) in visits {
             // All values are the same for every context.
             let variable = rule.value.or(pattern.value).unwrap_or(global);
-            for (is_report, test) in &rule.checks {
+            for (is_report, test, has_message) in &rule.checks {
                 let is_true = select(&format!("boolean({test})"), node, variable)?;
                 if is_true.first().is_some_and(|i| i.string_value().is_ok_and(|t| t == "true")) == *is_report {
-                    let text = select("concat(path(.), ' ', $v)", node, variable)?;
+                    let text = select(
+                        if *has_message { "concat(path(.), ' ', $v)" } else { "concat(path(.), ' ')" },
+                        node,
+                        variable,
+                    )?;
                     found.push(text.first().map_or(Ok(String::new()), nimloth::Item::string_value)?);
                 }
             }

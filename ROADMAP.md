@@ -142,4 +142,4 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] `nimloth-schematron`: schemas as stylesheets in memory (ADR 0033), reports in SVRL
 - [x] Facade (`nimloth::schematron`), `nimloth validate --schematron`, JavaScript (`compileSchematron`)
 - [x] Fuzzer with an independent oracle
-- [ ] Public conformance tests and a published set of rules, such as those for EN 16931
+- [x] Conformance tests and the rules of EN 16931 (`tools/schematron-runner`), all failures explained

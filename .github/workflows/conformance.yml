@@ -17,10 +17,12 @@ env:
   QT3_COMMIT: 201a6e466940cdfc727f4babfedcde5332b9f578
   XSD_COMMIT: 7bc3365c652a322f3d762021b3879eb92dae7e30
   XSLT_COMMIT: fddf1cf920087e791f13315d68dfbe874d97dc56
+  SCHEMATRON_COMMIT: 1d73a16524814e934eb76a18ee5c47b2c1727d11
+  EN16931_COMMIT: d0dea7300c2ad60d50af4a4f31e122fdbf7c0ed3
 
 jobs:
   suites:
-    name: QT3, XML Schema, XML, XSLT
+    name: QT3, XML Schema, XML, XSLT, Schematron
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -31,16 +33,18 @@ jobs:
         run: |
           fetch() {
             git init --quiet "$1"
-            git -C "$1" fetch --quiet --depth 1 "https://github.com/w3c/$1.git" "$2"
+            git -C "$1" fetch --quiet --depth 1 "https://github.com/${3:-w3c/$1}.git" "$2"
             git -C "$1" checkout --quiet FETCH_HEAD
           }
           fetch qt3tests "$QT3_COMMIT"
           fetch xsdtests "$XSD_COMMIT"
           fetch xslt30-test "$XSLT_COMMIT"
+          fetch schematron-conformance "$SCHEMATRON_COMMIT" Schematron/schematron-conformance
+          fetch en16931 "$EN16931_COMMIT" ConnectingEurope/eInvoicing-EN16931
           curl --fail --silent --show-error --location --retry 3 \
             --output xmlts.zip https://www.w3.org/XML/Test/xmlts20130923.zip
           unzip -q xmlts.zip
-      - run: cargo build --release --locked -p qt3-runner -p xsd-runner -p xml-runner -p xslt-runner
+      - run: cargo build --release --locked -p qt3-runner -p xsd-runner -p xml-runner -p xslt-runner -p schematron-runner
       - name: XPath 3.1 (QT3)
         run: cargo run --release --locked -p qt3-runner
       - name: XQuery 3.1 (QT3)
@@ -58,3 +62,6 @@ jobs:
       - name: XSLT 3.0, tests for streaming
         if: success() || failure()
         run: cargo run --release --locked -p xslt-runner -- --streaming
+      - name: Schematron and the rules of EN 16931
+        if: success() || failure()
+        run: cargo run --release --locked -p schematron-runner

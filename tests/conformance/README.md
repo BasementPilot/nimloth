@@ -64,3 +64,16 @@ must stay as they are in the repository, hence `autocrlf`.
 Statuses of all runners: pass, fail, unsupported, not applicable. Expected
 results are never modified. Normal `cargo test` never needs the suites or the
 network.
+
+## Schematron
+
+```
+git clone --depth 1 https://github.com/Schematron/schematron-conformance.git tests/conformance/schematron-conformance
+git clone --depth 1 --branch validation-1.3.17 https://github.com/ConnectingEurope/eInvoicing-EN16931.git tests/conformance/en16931
+cargo run --release -p schematron-runner                     # both collections
+cargo run --release -p schematron-runner -- --filter BR-CO   # files whose path contains BR-CO
+```
+
+The second collection has the European rules for electronic invoices (EUPL 1.2) with tests, examples, and stylesheets
+that were made of the rules. The report is `tests/conformance/reports/schematron-report.txt`. Known reasons for failures are in
+`tools/schematron-runner/src/deviations.txt`.

@@ -305,7 +305,7 @@ impl<'s> Validation<'s> {
             let outcome = run.run();
             steps = steps.saturating_sub(outcome.steps());
             let results = outcome.into_result()?;
-            report.add(&pattern.info, &pattern.outputs, results.principal().value());
+            report.add(&pattern.info, &pattern.outputs, results.principal().value())?;
         }
         Ok(report)
     }

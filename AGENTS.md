@@ -31,7 +31,7 @@ and nowhere else; no fictional terms in APIs.
    Use the exact W3C error codes. Unsupported features must raise
    `nmlt:NMLT0002` — never return a wrong result silently.
 5. Never present incomplete features as complete; keep CONFORMANCE.md honest.
-6. Never modify official QT3, XSD, XML or XSLT expected results; explain deviations in
+6. Never modify official QT3, XSD, XML, XSLT or Schematron expected results; explain deviations in
    `src/deviations.txt` of the runner. Never count skipped or
    unsupported tests as passed.
 7. Do not publish crates, push, or create releases without explicit authorization.
@@ -50,6 +50,7 @@ and nowhere else; no fictional terms in APIs.
 - XSLT 3.0: https://www.w3.org/TR/xslt-30/
 - XQuery 3.1: https://www.w3.org/TR/xquery-31/
 - Schematron: ISO/IEC 19757-3:2025 (its text has to be bought); grammars: https://github.com/Schematron/schema
+- Schematron tests: https://github.com/Schematron/schematron-conformance, https://github.com/ConnectingEurope/eInvoicing-EN16931
 - QT3 tests: https://github.com/w3c/qt3tests
 - XSD tests: https://github.com/w3c/xsdtests
 - XML tests: https://www.w3.org/XML/Test/
@@ -78,7 +79,8 @@ After each meaningful increment:
    (after schema changes `cargo run --release -p xsd-runner`, also with `-- --streaming`, which must
    report no failure without a known reason; the same for changes of the XML
    parser and `cargo run --release -p xml-runner`, and for everything that
-   stylesheets use `cargo run --release -p xslt-runner`, also with `-- --streaming`)
+   stylesheets use `cargo run --release -p xslt-runner`, also with `-- --streaming`,
+   and after changes of Schematron `cargo run --release -p schematron-runner`)
    and the fuzzer after parser/evaluator changes:
    `cargo run --release -p nimloth-fuzz -- 400000 <seed>` (must report no problems);
    after schema changes also `-- schema 60000 <seed>`, after XInclude changes `-- xinclude 200000 <seed>`, after XSLT changes `-- xslt 100000 <seed>` and `-- streaming 200000 <seed>`, after XQuery changes `-- xquery 200000 <seed>`, after changes of Schematron or patterns `-- schematron 40000 <seed>`, after changes of indexes `-- joins 200000 <seed>`, after new functions or

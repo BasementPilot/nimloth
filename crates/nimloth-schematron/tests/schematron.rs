@@ -209,7 +209,7 @@ fn a_phase_can_be_for_a_part_of_the_document() {
 fn abstract_patterns() {
     let content = "<pattern abstract='true' id='t'><param name='limit' value='10'/><title>T</title>\
         <rule context='$row'><let name='n' value='count($cell)'/><assert test='$n le $limit' id='i'>\
-        <value-of select='$n'/> <name path='$cell[1]'/></assert></rule></pattern>\
+        <value-of select='$n'/> <name path='name($cell[1])'/></assert></rule></pattern>\
         <pattern is-a='t' id='p1'><param name='row' value='tr'/><param name='cell' value='td'/><param name='limit' value='1'/></pattern>\
         <pattern is-a='t' id='p2'><param name='cell' value='li | td'/><param name='row' value='ul'/></pattern>";
     let source = format!("<a><tr><td/><td/></tr><tr><td/></tr><ul>{}</ul></a>", "<li/>".repeat(11));
@@ -566,4 +566,43 @@ fn how_rules_for_invoices_are_written() {
     finds(content, "<Invoice><cbc:ID xmlns:cbc='urn:cbc'>12</cbc:ID></Invoice>", &["[BR-CO-10]-Sum 1"]);
     finds(content, "<Invoice><cbc:ID xmlns:cbc='urn:cbc'>11</cbc:ID></Invoice>", &[]);
     finds(content, "<Note><ID/></Note>", &["[BR-CO-1] $late"]);
+}
+
+#[test]
+fn the_last_of_two_equal_parameters_counts() {
+    let content = "<pattern abstract='true' id='t'><rule context='a'><assert test='$x'>m</assert></rule></pattern>\
+        <pattern is-a='t'><param name='x' value='true()'/><param name='x' value='false()'/></pattern>";
+    finds(content, "<a/>", &["m"]);
+    assert_eq!(
+        compile(content).unwrap().warnings(),
+        ["the parameter 'x' is there twice, the last value counts (line 1)"]
+    );
+}
+
+#[test]
+fn findings_without_a_message() {
+    let content = "<pattern><rule context='a'><assert test='b'/><report test='1' diagnostics='d' properties='p'> </report>\
+        <assert test='c'><value-of select='()'/></assert></rule></pattern>\
+        <diagnostics><diagnostic id='d'/></diagnostics><properties><property id='p'/></properties>";
+    let report = run(content, "<a/>").unwrap();
+    assert!(!report.is_valid());
+    assert_eq!(messages(&report), ["", "", ""]);
+    assert_eq!(report.findings()[0].to_string(), "test=\"b\" (at /Q{}a[1], line 1)");
+    assert_eq!((report.findings()[1].diagnostics().len(), report.findings()[1].properties().len()), (1, 1));
+}
+
+#[test]
+fn the_path_of_name_is_an_expression() {
+    finds(
+        &format!("<pattern>{}</pattern>", always("a", "<name path='@x'/> <name path='name(*)'/>")),
+        "<a x='v'><b/></a>",
+        &["v b"],
+    );
+}
+
+#[test]
+fn declarations_cannot_hide_findings() {
+    let content = "<xsl:template xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:n='urn:nimloth:schematron' \
+        match='b' mode='n:rules0' priority='99'>x</xsl:template><pattern><rule context='b'><assert test='0'/></rule></pattern>";
+    assert!(has_code(&run(content, "<b/>").unwrap_err(), "NMLT0002"));
 }

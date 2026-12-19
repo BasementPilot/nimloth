@@ -1,0 +1,11 @@
+# By the edition of 2016 variables of a pattern are global in the whole schema.
+# Later editions have them for their pattern only, where they can hide others, and so
+# does Nimloth.
+let-name-collision-error-05
+let-name-collision-error-06
+let-pattern-global-01
+
+# The test of the first schema, `count(html:p) = 1`, is about the document, where there is no
+# html:p, and not about the variable $foobar that has one. It is false in every
+# processor. The second schema of the test is valid as expected.
+let-value-element-content-01
