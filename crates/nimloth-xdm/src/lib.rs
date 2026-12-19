@@ -48,7 +48,7 @@ pub use node::{
 };
 pub use qname::QName;
 pub use schema::{SchemaComponents, SchemaType};
-pub use sequence::{Sequence, SequenceIdentity};
+pub use sequence::{Atoms, Sequence, SequenceIdentity};
 
 /// The examples in README.md are tests.
 #[cfg(doctest)]

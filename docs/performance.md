@@ -30,6 +30,35 @@ The `//` rewrite is responsible for most of the gain; `[1]` after a path
 step (`//book[author = 'Author 7'][1]`) still uses the child-axis expansion
 because the positional predicate makes the rewrite invalid.
 
+## Stylesheets (after 0.2.0, 2026-12-19)
+
+`cargo run --release -p nimloth-bench -- xslt` runs eight stylesheets on 20,000 orders (2 MB) that are parsed before, with
+serialization; `-- write <folder>` writes them and the document for other processors. Best times in ms of two rounds in alternation,
+those of libxslt through lxml 6.2.1 on the same machine:
+
+| Stylesheet | 0.2.0 | Now | libxslt |
+|---|---|---|---|
+| `identity`: template for `@*\|node()` | 115 | 61 | 50 |
+| `table`: sorted table in HTML | 228 | 121 | 95 |
+| `rules`: several rules, parameters, white space stripped | 179 | 100 | 90 |
+| `keys`: groups with keys | 77 | 54 | 128 |
+| `recursion`: named template that calls itself | 71 | 40 | 24 |
+| `functions`: recursive `xsl:function` | 27 | 17 | |
+| `strings`: regular expressions and functions of strings | 129 | 82 | |
+| `groups`: `xsl:for-each-group` | 28 | 22 | |
+
+Profiles showed no single slow place but many small allocations:
+
+- Strings of nodes and values are borrowed where they are only read (`string_value_cow`), and the atomized value of one item
+  needs no list (`Atoms`).
+- Elements whose names and attributes fit the namespaces around them are written without looking for prefixes, and the serializer
+  keeps the names of open elements in one buffer.
+- `@* | node()` is not sorted, because its operands are in order one after the other. `xsl:sort` moves indices.
+- Siblings with the same rule share their context, and the searches of one regular expression in one string their memory.
+
+The number of steps (ADR 0014) has not changed. XPath gains less from this: most expressions on documents are up to 30% faster,
+`sum(for $i in 1 to 100000 ...)` is about 5% slower.
+
 ## Parsing, transformations and WebAssembly (2026-12-19)
 
 Side by side with version 0.1.0, best of many runs, three times in alternation. 20,000 orders (2 MB):
@@ -83,7 +112,8 @@ libxslt through lxml 6.2.1, and the processors in Java 21 (Xerces, Xalan) after 
 | table with parsing | 814 | | 197 |
 
 Expressions are at least as fast, with two exceptions. Stylesheets are not: Java compiles them to machine code and is 4 to 6
-times as fast, libxslt is up to 1.8 times as fast for copies and tables. Processors for XSLT 3.0 were not measured.
+times as fast, libxslt is up to 1.8 times as fast for copies and tables. Processors for XSLT 3.0 were not measured. These numbers
+are those of version 0.2.0; for stylesheets see "Stylesheets" above.
 
 ## Early exit and positional windows (milestone 8)
 

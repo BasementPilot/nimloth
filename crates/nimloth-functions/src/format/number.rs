@@ -431,7 +431,7 @@ pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &Dec
         Some(p) => Some(analyse(p, df)?),
         None => None,
     };
-    let Some((is_negative, _)) = value.and_then(decompose) else {
+    let Some((is_negative, magnitude)) = value.and_then(decompose) else {
         return Ok(df.nan.clone());
     };
     // The sign selects the sub-picture; only that sub-picture's percent or
@@ -447,14 +447,18 @@ pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &Dec
     };
     // Scaling happens in the value's own type, so a double can overflow to
     // infinity.
-    let scaled = match value {
+    let binary = matches!(value, Some(AtomicValue::Double(_) | AtomicValue::Float(_)));
+    let scaled = match value.filter(|_| multiplier != 1.0) {
         Some(AtomicValue::Double(d)) => Some(AtomicValue::Double(d * multiplier)),
         Some(AtomicValue::Float(f)) => Some(AtomicValue::Float(f * multiplier as f32)),
         _ => None,
     };
-    let binary = scaled.is_some();
-    let Some((_, magnitude)) = scaled.as_ref().or(value).and_then(decompose) else {
-        return Ok(df.nan.clone());
+    let magnitude = match &scaled {
+        None => magnitude,
+        Some(scaled) => match decompose(scaled) {
+            Some((_, magnitude)) => magnitude,
+            None => return Ok(df.nan.clone()),
+        },
     };
     let (prefix, suffix) = if is_negative && negative.is_none() {
         (format!("{}{}", df.minus_sign, sp.prefix), sp.suffix.clone())

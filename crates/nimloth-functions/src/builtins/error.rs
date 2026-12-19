@@ -29,7 +29,7 @@ fn fn_error(_: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> 
         _ => QName::with_prefix(Some("err"), Some(namespaces::ERR), "FOER0000"),
     };
     let message = match args.get(1) {
-        Some(d) => string_arg(d),
+        Some(d) => string_arg(d).into_owned(),
         None => "error raised by fn:error".to_owned(),
     };
     let error = Error::custom(code, message);

@@ -23,7 +23,12 @@ pub(super) fn register(r: &mut Registrar<'_>) {
 }
 
 fn string_of(ctx: &dyn FunctionContext, item: &Item) -> Result<Sequence> {
-    Ok(Sequence::from(AtomicValue::string(item.string_value_within(ctx.budget())?)))
+    if let Item::Atomic(value) = item {
+        let value = value.to_xs_string();
+        ctx.budget().spend_text(value.as_str().map_or(0, str::len))?;
+        return Ok(Sequence::from(value));
+    }
+    Ok(Sequence::from(AtomicValue::string(item.string_value_cow_within(ctx.budget())?)))
 }
 
 fn node_name(node: Option<&nimloth_xdm::Node>) -> Sequence {
@@ -54,7 +59,7 @@ pub(super) fn register_resolve_uri(r: &mut Registrar<'_>) {
         resolve_uri(&a[0], base)
     });
     r.add("resolve-uri", &["xs:string?", "xs:string"], "xs:anyURI?", |_, a| {
-        resolve_uri(&a[0], Some(super::util::string_arg(&a[1])))
+        resolve_uri(&a[0], Some(super::util::string_arg(&a[1]).into_owned()))
     });
 }
 

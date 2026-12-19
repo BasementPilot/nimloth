@@ -92,8 +92,8 @@ impl Layout {
     pub fn push(&mut self, event: Event) {
         match event {
             Event::Text(node) => {
-                let text = node.string_value();
-                let is_space = text.trim().is_empty();
+                let text = node.string_value_cow();
+                let (is_space, length) = (text.trim().is_empty(), text.len());
                 if is_space && self.open.last().is_some_and(|o| o.indented != Some(false)) {
                     self.held.push(node);
                     return;
@@ -102,7 +102,7 @@ impl Layout {
                     self.forbid();
                 }
                 self.release();
-                self.text(node, text.len());
+                self.text(node, length);
             }
             Event::Start(node, element) => {
                 if element.inline {
@@ -110,7 +110,7 @@ impl Layout {
                 }
                 self.release();
                 self.in_text = false;
-                let attributes: usize = node.attributes().map(|a| NODE + a.string_value().len()).sum();
+                let attributes: usize = node.attributes().map(|a| NODE + a.string_value_cow().len()).sum();
                 let may = element.indentable && !element.preserve;
                 if may {
                     self.undecided.push_back(self.open.len());
@@ -126,7 +126,7 @@ impl Layout {
                 }
                 self.release();
                 self.in_text = false;
-                let length = node.string_value().len();
+                let length = node.string_value_cow().len();
                 self.add(Output::Event(Event::Other(node)), true);
                 self.grow(NODE + length);
             }
@@ -166,7 +166,7 @@ impl Layout {
 
     fn release(&mut self) {
         for node in std::mem::take(&mut self.held) {
-            let length = node.string_value().len();
+            let length = node.string_value_cow().len();
             self.text(node, length);
         }
     }

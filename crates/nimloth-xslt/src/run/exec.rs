@@ -1,9 +1,11 @@
 //! Executing instructions.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use nimloth_xdm::budget::atomic_cost;
 use nimloth_xdm::chars::{is_ncname, trim_xml_whitespace};
 use nimloth_xdm::node::Axis;
 use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, Origin, QName, Result, Sequence, XdmMap, namespaces};
@@ -169,10 +171,7 @@ impl Runtime {
                 let text = self.avt(avt, cx, frame)?;
                 out.text(&text, None)
             }
-            Instr::ValueOf(i) => {
-                let text = self.value_of(i, cx, frame)?;
-                out.text(&text, None)
-            }
+            Instr::ValueOf(i) => self.value_of(i, cx, frame, &mut |text| out.text(text, None)),
             Instr::Unescaped(text) => self.unescaped(text, cx, frame, out),
             Instr::LiteralElement(i) => self.literal_element(i, cx, frame, out),
             Instr::Element(i) => self.element(i, cx, frame, out),
@@ -267,6 +266,31 @@ impl Runtime {
         }
     }
 
+    /// Like [`Runtime::simple`], without copying the string of a single item.
+    pub fn simple_of<'v>(self: &Rc<Self>, value: &'v Sequence, separator: &str) -> Result<Cow<'v, str>> {
+        let budget = self.budget();
+        let text = match value.as_slice() {
+            [] => return Ok(Cow::Borrowed("")),
+            [Item::Node(node)] if node.kind() == NodeKind::Text => node.string_value_cow_within(budget)?,
+            [Item::Node(node)] if !node.document().is_typed() => {
+                let text = node.string_value_cow_within(budget)?;
+                budget.spend(1)?;
+                budget.spend_text(text.len())?;
+                budget.spend_text(text.len())?;
+                text
+            }
+            [Item::Atomic(value)] => {
+                budget.spend(1 + atomic_cost(value))?;
+                let text = value.string_value_cow();
+                budget.spend_text(text.len())?;
+                text
+            }
+            _ => return self.simple(value, separator).map(Cow::Owned),
+        };
+        self.xpath.limits.check_string_length(text.len())?;
+        Ok(text)
+    }
+
     /// The string for a node with simple content (§5.7.2).
     #[inline(never)]
     pub fn simple(self: &Rc<Self>, value: &Sequence, separator: &str) -> Result<String> {
@@ -281,7 +305,7 @@ impl Runtime {
     pub(super) fn add_simple(&self, text: &mut Simple, item: &Item, separator: &str) -> Result<()> {
         if let Item::Node(node) = item {
             if node.kind() == NodeKind::Text {
-                let content = node.string_value_within(self.budget())?;
+                let content = node.string_value_cow_within(self.budget())?;
                 if content.is_empty() {
                     return Ok(());
                 }
@@ -295,10 +319,23 @@ impl Runtime {
             }
         }
         text.after_text = false;
+        if let Item::Node(node) = item {
+            if !node.document().is_typed() {
+                // As its value, without making one.
+                let content = node.string_value_cow_within(self.budget())?;
+                self.budget().spend(1)?;
+                self.budget().spend_text(content.len())?;
+                self.budget().spend_text(content.len())?;
+                text.separate(separator);
+                text.started = true;
+                text.out.push_str(&content);
+                return self.xpath.limits.check_string_length(text.out.len());
+            }
+        }
         for atom in self.atomize(&Sequence::one(item.clone()))? {
             text.separate(separator);
             text.started = true;
-            let content = atom.string_value();
+            let content = atom.string_value_cow();
             self.budget().spend_text(content.len())?;
             text.out.push_str(&content);
         }
@@ -370,20 +407,32 @@ impl Runtime {
         match text {
             Instr::Text(text) => out.unescaped_text(text),
             Instr::TextTemplate(avt) => out.unescaped_text(&self.avt(avt, cx, frame)?),
-            Instr::ValueOf(i) => out.unescaped_text(&self.value_of(i, cx, frame)?),
+            Instr::ValueOf(i) => self.value_of(i, cx, frame, &mut |text| out.unescaped_text(text)),
             _ => Ok(()),
         }
     }
 
     #[inline(never)]
-    fn value_of(self: &Rc<Self>, i: &ValueOf, cx: &Cx, frame: &mut Frame) -> Result<String> {
+    fn value_of(
+        self: &Rc<Self>,
+        i: &ValueOf,
+        cx: &Cx,
+        frame: &mut Frame,
+        write: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
         let separator = self.optional_avt(&i.separator, cx, frame)?;
         if i.first && matches!(i.content, Content::Select(_)) {
             let value = self.content(&i.content, cx, frame)?;
             let atoms = self.atomize(&value.first().cloned().map(Sequence::one).unwrap_or_default())?;
-            return Ok(atoms.first().map(AtomicValue::string_value).unwrap_or_default());
+            return write(&atoms.first().map(AtomicValue::string_value_cow).unwrap_or_default());
         }
-        self.simple_content(&i.content, separator.as_deref(), cx, frame)
+        match &i.content {
+            Content::Select(select) if !self.may_read() => {
+                let value = self.eval(select, cx, frame)?;
+                write(&self.simple_of(&value, separator.as_deref().unwrap_or(" "))?)
+            }
+            content => write(&self.simple_content(content, separator.as_deref(), cx, frame)?),
+        }
     }
 
     /// Constructs an element: in the tree that is being written, or on its
@@ -398,8 +447,7 @@ impl Runtime {
         content: &mut dyn FnMut(&mut Out) -> Result<()>,
     ) -> Result<()> {
         let preserve = matches!(validate.how, Validation::Preserve);
-        let direct = matches!(validate.how, Validation::Preserve | Validation::Strip);
-        if direct && matches!(out, Out::Tree(_)) {
+        if !validates(validate) && matches!(out, Out::Tree(_)) {
             if let Out::Tree(tree) = out {
                 tree.start(name, inherit, preserve)?;
             }
@@ -693,9 +741,12 @@ impl Runtime {
             }
             NodeKind::Element => {
                 let Some(name) = node.name() else { return Ok(()) };
-                let base = node.base_uri();
+                // Only an element that is on its own needs a base URI.
+                let base = if matches!(out, Out::Tree(_)) && !validates(&i.validate) { None } else { node.base_uri() };
                 self.construct(name, i.inherit, &i.validate, base.as_deref(), out, &mut |out| {
-                    if i.namespaces {
+                    if let (true, Out::Tree(tree)) = (i.namespaces, &mut *out) {
+                        tree.scope_of(node)?;
+                    } else if i.namespaces {
                         for (prefix, uri) in node.in_scope_namespaces() {
                             out.namespace(prefix.as_deref(), &uri)?;
                         }
@@ -869,7 +920,7 @@ impl Runtime {
     #[inline(never)]
     fn matched_parts(self: &Rc<Self>, i: &AnalyzeString, cx: &Cx, frame: &mut Frame) -> Result<Vec<Part>> {
         let value = self.eval(&i.select, cx, frame)?;
-        let input = match self.atomize(&value)?.as_slice() {
+        let input = match &*self.atomize(&value)? {
             [] => return Ok(Vec::new()),
             [one]
                 if matches!(
@@ -882,7 +933,7 @@ impl Runtime {
             _ => return Err(Error::new("XPTY0004", "xsl:analyze-string needs a single string")),
         };
         let regex = self.avt(&i.regex, cx, frame)?;
-        let flags = self.optional_avt(&i.flags, cx, frame)?.unwrap_or_else(|| Arc::from(""));
+        let flags = self.optional_avt(&i.flags, cx, frame)?.unwrap_or_default();
         let found = nimloth_functions::find_matches(&input, &regex, &flags, self.budget());
         let (matches, rest) = found.map_err(|e| {
             let code = match e.code().local_name() {
@@ -1134,8 +1185,10 @@ impl Runtime {
         out: &mut Out,
     ) -> Result<()> {
         let key = self.eval(key, cx, frame)?;
-        let [key] =
-            self.atomize(&key)?.try_into().map_err(|_| Error::new("XPTY0004", "a key must be a single value"))?;
+        let mut keys = self.atomize(&key)?;
+        let (Some(key), true) = (keys.pop(), keys.is_empty()) else {
+            return Err(Error::new("XPTY0004", "a key must be a single value"));
+        };
         if matches!(out, Out::Parts(flow) if flow.in_map()) {
             return self.entry_in_parts(&key, content, cx, frame, out);
         }
@@ -1253,6 +1306,11 @@ pub(super) fn absolute(href: &str, base: Option<&str>) -> Result<(String, Option
         Some((uri, fragment)) => (uri.to_owned(), Some(fragment.to_owned())),
         None => (absolute, None),
     })
+}
+
+/// Whether an element has to be complete before it becomes a part of a tree.
+fn validates(validate: &Validate) -> bool {
+    !matches!(validate.how, Validation::Preserve | Validation::Strip)
 }
 
 /// The string for a node with simple content while it is put together.

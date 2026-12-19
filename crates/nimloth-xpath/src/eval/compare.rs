@@ -2,7 +2,7 @@
 
 use nimloth_xdm::atomic::{ComparisonOp, cast_from_str, value_compare};
 use nimloth_xdm::budget::atomic_cost;
-use nimloth_xdm::{AtomicType, AtomicValue, Error, Item, Node, Result, Sequence, WorkBudget};
+use nimloth_xdm::{AtomicType, AtomicValue, Atoms, Error, Item, Node, Result, Sequence, WorkBudget};
 
 use crate::compile::ir::NodeComparison;
 
@@ -14,8 +14,8 @@ pub(super) struct Limits<'a> {
 }
 
 impl Limits<'_> {
-    pub(super) fn atomize(self, value: &Sequence) -> Result<Vec<AtomicValue>> {
-        value.atomize_within(self.budget, self.max_sequence_length)
+    pub(super) fn atomize(self, value: &Sequence) -> Result<Atoms> {
+        value.atoms_within(self.budget, self.max_sequence_length)
     }
 }
 
@@ -38,7 +38,7 @@ fn value_operand(seq: &Sequence, limits: Limits<'_>) -> Result<Option<AtomicValu
     let mut atoms = limits.atomize(seq)?;
     match atoms.len() {
         0 => Ok(None),
-        1 => Ok(Some(match atoms.swap_remove(0).into_plain() {
+        1 => Ok(atoms.pop().map(|a| match a.into_plain() {
             AtomicValue::UntypedAtomic(s) => AtomicValue::string(s),
             other => other,
         })),

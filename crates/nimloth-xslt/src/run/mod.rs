@@ -16,6 +16,7 @@ pub(crate) mod tree;
 pub(crate) mod validate;
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
@@ -25,7 +26,7 @@ use std::sync::Arc;
 use nimloth_functions::{FunctionContext, Transformer, convert_argument};
 use nimloth_xdm::stack::MAX_TAIL_CALLS;
 use nimloth_xdm::types::SequenceType;
-use nimloth_xdm::{AtomicValue, Error, ErrorCategory, Item, Node, QName, Result, Sequence, WorkBudget};
+use nimloth_xdm::{Atoms, Error, ErrorCategory, Item, Node, QName, Result, Sequence, WorkBudget};
 use nimloth_xpath::{Focus, Host, Joining, ProgramContext};
 
 use crate::home::HomeCell;
@@ -236,6 +237,8 @@ pub(crate) struct Runtime {
     /// A context where everything is absent.
     blank: Rc<Dynamic>,
     counted: RefCell<number::Counted>,
+    /// Memory for variables that nobody uses at the moment.
+    spare_slots: RefCell<Vec<Vec<Sequence>>>,
     /// What steps of patterns with positions selected last.
     siblings: RefCell<pattern::Siblings>,
     pub keys: RefCell<keys::Indexes>,
@@ -361,6 +364,7 @@ impl Runtime {
             failed_global: RefCell::default(),
             blank: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }),
             counted: RefCell::default(),
+            spare_slots: RefCell::default(),
             keys: RefCell::default(),
             accumulators: RefCell::default(),
             calls: RefCell::default(),
@@ -449,15 +453,15 @@ impl Runtime {
         self.eval(xp, cx, frame)?.effective_boolean_value()
     }
 
-    pub fn atomize(&self, value: &Sequence) -> Result<Vec<AtomicValue>> {
-        value.atomize_within(self.budget(), self.xpath.limits.max_sequence_length)
+    pub fn atomize(&self, value: &Sequence) -> Result<Atoms> {
+        value.atoms_within(self.budget(), self.xpath.limits.max_sequence_length)
     }
 
     /// The effective value of an attribute value template.
     #[inline(never)]
-    pub fn avt(self: &Rc<Self>, avt: &Avt, cx: &Cx, frame: &Frame) -> Result<Arc<str>> {
+    pub fn avt<'t>(self: &Rc<Self>, avt: &'t Avt, cx: &Cx, frame: &Frame) -> Result<Cow<'t, str>> {
         let parts = match avt {
-            Avt::Fixed(text) => return Ok(Arc::clone(text)),
+            Avt::Fixed(text) => return Ok(Cow::Borrowed(text)),
             Avt::Parts(parts) => parts,
         };
         let mut out = String::new();
@@ -469,14 +473,19 @@ impl Runtime {
                     if *first && value.len() > 1 {
                         value = value.first().cloned().map(Sequence::one).unwrap_or_default();
                     }
-                    out.push_str(&self.simple(&value, " ")?);
+                    out.push_str(&self.simple_of(&value, " ")?);
                 }
             }
         }
-        Ok(Arc::from(out))
+        Ok(Cow::Owned(out))
     }
 
-    pub fn optional_avt(self: &Rc<Self>, avt: &Option<Avt>, cx: &Cx, frame: &Frame) -> Result<Option<Arc<str>>> {
+    pub fn optional_avt<'t>(
+        self: &Rc<Self>,
+        avt: &'t Option<Avt>,
+        cx: &Cx,
+        frame: &Frame,
+    ) -> Result<Option<Cow<'t, str>>> {
         avt.as_ref().map(|a| self.avt(a, cx, frame)).transpose()
     }
 
@@ -684,6 +693,26 @@ impl Runtime {
         Ok(())
     }
 
+    /// Places for variables, in memory that was used before if there is any.
+    fn slots(&self, count: usize) -> Vec<Sequence> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut slots = self.spare_slots.borrow_mut().pop().unwrap_or_default();
+        slots.resize(count, Sequence::empty());
+        slots
+    }
+
+    fn give_back(&self, mut slots: Vec<Sequence>) {
+        if slots.capacity() > 0 {
+            slots.clear();
+            let mut spare = self.spare_slots.borrow_mut();
+            if spare.len() < 64 {
+                spare.push(slots);
+            }
+        }
+    }
+
     /// Executes a template up to a call at its end.
     #[inline(never)]
     fn execute_template(
@@ -712,12 +741,14 @@ impl Runtime {
             });
         }
         self.context_item(template, &mut cx)?;
-        let mut slots = vec![Sequence::empty(); template.slots];
+        let mut slots = self.slots(template.slots);
         let mut frame = Frame::new(&mut slots, join.lend());
         self.bind(template, &passed, &cx, &mut frame)?;
         drop(passed);
         let Some(ty) = &template.ty else {
-            return self.exec_until_call(&template.body, &cx, &mut frame, out, true);
+            let flow = self.exec_until_call(&template.body, &cx, &mut frame, out, true);
+            self.give_back(slots);
+            return flow;
         };
         let value = self.body(&template.body, &cx, &mut frame)?;
         let value = self.convert(value, ty, "XTTE0505")?;

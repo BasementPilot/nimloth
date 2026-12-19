@@ -37,7 +37,7 @@ fn fn_format_integer(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
     // The last semicolon separates the primary token from the modifier.
     let (primary, modifier) = match picture.rfind(';') {
         Some(i) => (&picture[..i], &picture[i + 1..]),
-        None => (picture.as_str(), ""),
+        None => (&*picture, ""),
     };
     let numbering = primary_token(primary)?;
     let (ordinal, variant) = format_modifier(modifier)?;

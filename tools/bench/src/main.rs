@@ -3,8 +3,13 @@
 //! Run with `cargo run --release -p nimloth-bench`. Workloads are generated
 //! deterministically, so results are comparable across runs on the same
 //! machine. Benchmarks are kept separate from correctness tests.
+//!
+//! `-- xslt [name]` measures only stylesheets, and `-- write <folder>` writes
+//! them as files for other processors.
 
 #![forbid(unsafe_code)]
+
+mod stylesheets;
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -98,6 +103,16 @@ fn transformations(budget: Duration) -> Result<(), nimloth::Error> {
 
 fn main() -> Result<(), nimloth::Error> {
     let budget = Duration::from_millis(500);
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["xslt"] => return stylesheets::run(None, Duration::from_secs(2)),
+        ["xslt", name] => return stylesheets::run(Some(name), Duration::from_secs(8)),
+        ["write", folder] => {
+            return stylesheets::write(folder.as_ref()).map_err(|e| nimloth::Error::new("FOER0000", e.to_string()));
+        }
+        _ => {}
+    }
+    stylesheets::run(None, budget)?;
     transformations(Duration::from_secs(2))?;
     let xml = library(10_000);
     println!("workload: library with 10,000 books ({} bytes)", xml.len());

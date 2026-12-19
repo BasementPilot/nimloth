@@ -105,8 +105,11 @@ fn fn_replace(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence>
     let flags = a.get(3).map(string_arg).unwrap_or_default();
     let regex = regex(ctx, a, 1, 3)?;
     let template = string_arg(&a[2]);
-    let parts =
-        if flags.contains('q') { vec![Part::Literal(template)] } else { replacement(&template, regex.groups())? };
+    let parts = if flags.contains('q') {
+        vec![Part::Literal(template.into_owned())]
+    } else {
+        replacement(&template, regex.groups())?
+    };
     require_nonempty_matches(ctx, &regex)?;
     let input: Vec<char> = string_arg(&a[0]).chars().collect();
     let mut out = String::new();
@@ -253,10 +256,10 @@ fn fn_analyze_string(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
 
 fn fn_normalize_unicode(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let s = string_arg(&a[0]);
-    let form = a.get(1).map(string_arg).unwrap_or_else(|| "NFC".to_owned());
+    let form = a.get(1).map(string_arg).unwrap_or_else(|| "NFC".into());
     let form = form.trim_matches([' ', '\t', '\n', '\r']).to_ascii_uppercase();
     let form = match form.as_str() {
-        "" => return string_result(ctx, s),
+        "" => return string_result(ctx, s.into_owned()),
         "NFC" => NormalizationForm::Nfc,
         "NFD" => NormalizationForm::Nfd,
         "NFKC" => NormalizationForm::Nfkc,

@@ -27,8 +27,9 @@ use nimloth_functions::{EvaluationLimits, convert_argument};
 use nimloth_xdm::atomic::{cast, cast_string_to_qname};
 use nimloth_xdm::budget::atomic_cost;
 use nimloth_xdm::schema::ValueContext;
+use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::SequenceType;
-use nimloth_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence, WorkBudget};
+use nimloth_xdm::{AtomicType, AtomicValue, Atoms, Error, Item, Result, Sequence, WorkBudget};
 
 use crate::ast::CastTarget;
 use crate::compile::ir::{Ir, IrKind};
@@ -265,12 +266,12 @@ pub(crate) fn evaluate_constant(ir: &Ir, stat: &Arc<StaticPart>, budget: &WorkBu
         documents: &Documents::default(),
         host: None,
     };
-    Evaluator::new(&env, Arc::clone(stat), 0).eval(ir, None)
+    let guard = StackGuard::new(env.limits.max_stack_bytes);
+    Evaluator::new(&env, Arc::clone(stat), 0, guard).eval(ir, None)
 }
 
 impl<'a> Evaluator<'a> {
-    pub(crate) fn new(env: &'a Environment<'a>, stat: Arc<StaticPart>, slots: usize) -> Self {
-        let guard = nimloth_xdm::stack::StackGuard::new(env.limits.max_stack_bytes);
+    pub(crate) fn new(env: &'a Environment<'a>, stat: Arc<StaticPart>, slots: usize, guard: StackGuard) -> Self {
         Self {
             env,
             stat,
@@ -345,8 +346,8 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The atomized value, within the limits.
-    pub(super) fn atomize(&self, value: &Sequence) -> Result<Vec<AtomicValue>> {
-        value.atomize_within(self.env.budget, self.env.limits.max_sequence_length)
+    pub(super) fn atomize(&self, value: &Sequence) -> Result<Atoms> {
+        value.atoms_within(self.env.budget, self.env.limits.max_sequence_length)
     }
 
     /// Applies the function conversion rules.
@@ -370,7 +371,7 @@ impl<'a> Evaluator<'a> {
         let mut atoms = self.atomize(&seq)?;
         match atoms.len() {
             0 => Ok(None),
-            1 => Ok(Some(atoms.swap_remove(0))),
+            1 => Ok(atoms.pop()),
             n => Err(Error::new("XPTY0004", format!("{what} requires a single item, got a sequence of {n} items"))),
         }
     }

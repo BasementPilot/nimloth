@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use nimloth::Document;
 use nimloth_integration_tests::{eval, fixture};
 
 #[track_caller]
@@ -450,4 +451,29 @@ fn namespace_axis() {
     check("deep-equal(/*/namespace::p, //c/namespace::p)", "false");
     check("count(innermost((//c, //c/namespace::z)))", "1");
     assert!(eval(&doc, "serialize(//c/namespace::z)").unwrap_err().is("SENR0001"));
+}
+
+/// Unions of nodes that are in order already are not sorted, and all others still are.
+#[test]
+fn unions_in_every_order() {
+    let document = Document::parse("<r a='1' b='2'>x<c/>y<d/></r>").unwrap();
+    for (source, expected) in [
+        ("/r/(@* | node())", "1 2 #text c #text d"),
+        ("/r/(node() | @*)", "1 2 #text c #text d"),
+        ("/r/(* | text())", "#text c #text d"),
+        ("/r/(d | c)", "c d"),
+        ("/r/(c | c)", "c"),
+        ("/r/((c, d, c) | @a)", "1 c d"),
+        ("/r/((d, c) | ())", "c d"),
+        ("/r/(() | (c, c))", "c"),
+        ("() | ()", ""),
+        ("/r/(@* | none)", "1 2"),
+        ("/r/(none | d)", "d"),
+    ] {
+        assert_eq!(eval(&document, source).unwrap(), expected, "{source}");
+    }
+    for source in ["/r/(1 | c)", "/r/(c | 1)", "1 | 2", "() | 1"] {
+        let error = eval(&document, source).unwrap_err();
+        assert!(error.is("XPTY0004"), "{source}: {error}");
+    }
 }

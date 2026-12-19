@@ -184,10 +184,16 @@ impl Regex {
 
     /// The leftmost match in `input` starting at or after `start`.
     pub(crate) fn find(&self, input: &[char], start: usize, budget: &WorkBudget) -> Result<Option<Captures>> {
-        self.find_within(input, start, &mut exec::Steps::new(budget))
+        self.find_within(input, start, &mut exec::Steps::new(budget), &mut exec::Scratch::default())
     }
 
-    fn find_within(&self, input: &[char], start: usize, steps: &mut exec::Steps<'_>) -> Result<Option<Captures>> {
+    fn find_within(
+        &self,
+        input: &[char],
+        start: usize,
+        steps: &mut exec::Steps<'_>,
+        scratch: &mut exec::Scratch,
+    ) -> Result<Option<Captures>> {
         if start > input.len() {
             return Ok(None);
         }
@@ -197,7 +203,7 @@ impl Regex {
             case_insensitive: self.case_insensitive,
             memoize: self.memoize,
         };
-        Ok(machine.search(input, start, steps)?.map(|slots| Captures { slots }))
+        Ok(machine.search(input, start, steps, scratch)?.map(|slots| Captures { slots }))
     }
 
     /// Whether the expression matches the zero-length string.
@@ -210,7 +216,8 @@ impl Regex {
         let mut out = Vec::new();
         let mut pos = 0;
         let mut steps = exec::Steps::new(budget);
-        while let Some(m) = self.find_within(input, pos, &mut steps)? {
+        let mut scratch = exec::Scratch::default();
+        while let Some(m) = self.find_within(input, pos, &mut steps, &mut scratch)? {
             let (s, e) = m.span();
             pos = if e > s { e } else { e + 1 };
             out.push(m);

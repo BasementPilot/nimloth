@@ -239,9 +239,17 @@ impl DocumentBuilder {
         if self.pending_text.is_empty() {
             return Ok(());
         }
-        let text = std::mem::take(&mut self.pending_text);
         let id = self.next_id()?;
-        let value = self.store_value(text);
+        let spare = self.pending_text.capacity() - self.pending_text.len();
+        // The memory for collecting text is used again, unless it fits or is large.
+        let value = if spare == 0 || self.pending_text.capacity() > 1024 {
+            let text = std::mem::take(&mut self.pending_text);
+            self.store_value(text)
+        } else {
+            let text: Box<str> = Box::from(self.pending_text.as_str());
+            self.pending_text.clear();
+            self.store_value(text)
+        };
         let parent = self.current_parent();
         self.nodes.push(leaf(NodeKind::Text, parent, id, NONE, value));
         if !self.pending_unescaped.is_empty() {
@@ -362,7 +370,7 @@ impl DocumentBuilder {
     /// Copies the text of a text node, with what is unescaped in it.
     pub fn copy_text(&mut self, node: &super::Node) {
         let start = self.pending_text.len();
-        self.text(&node.string_value());
+        self.text(&node.string_value_cow());
         for part in node.unescaped_parts() {
             self.mark_unescaped(start + part.start..start + part.end);
         }

@@ -795,7 +795,7 @@ impl Runtime {
         }
         self.bind_branch();
         let format = self.format_for(i, cx, frame)?;
-        let href = self.optional_avt(&i.href, cx, frame)?.unwrap_or_else(|| Arc::from(""));
+        let href = self.optional_avt(&i.href, cx, frame)?.unwrap_or_default();
         let href = trim_xml_whitespace(&href);
         if !uri::is_valid_reference(href) {
             return Err(Error::new("FODC0005", format!("'{href}' is not a URI reference")));

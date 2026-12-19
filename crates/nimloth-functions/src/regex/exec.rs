@@ -47,14 +47,14 @@ const MAX_DENSE_BITS: usize = 1 << 16;
 const PAGE_WORDS: usize = 32;
 
 /// Visited (instruction, position) states.
-enum Memo {
+enum Memo<'a> {
     None,
-    Dense(Vec<u64>),
+    Dense(&'a mut [u64]),
     /// Bit pages by page number: states near each other share a page.
     Sparse(std::collections::HashMap<usize, Box<[u64; PAGE_WORDS]>>),
 }
 
-impl Memo {
+impl Memo<'_> {
     /// Marks a state; returns false if it was already visited.
     fn visit(&mut self, key: usize) -> bool {
         match self {
@@ -79,6 +79,16 @@ impl Memo {
             }
         }
     }
+}
+
+/// The memory for searches, which those in one input share.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    visited: Vec<u64>,
+    slots: Vec<usize>,
+    registers: Vec<usize>,
+    counters: Vec<u32>,
+    stack: Vec<Job>,
 }
 
 enum Job {
@@ -114,6 +124,21 @@ impl Machine<'_> {
         input: &[char],
         start: usize,
         steps: &mut Steps<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<Option<Vec<Option<usize>>>> {
+        let mut dense = std::mem::take(&mut scratch.visited);
+        let result = self.search_with(input, start, steps, scratch, &mut dense);
+        scratch.visited = dense;
+        result
+    }
+
+    fn search_with(
+        &self,
+        input: &[char],
+        start: usize,
+        steps: &mut Steps<'_>,
+        scratch: &mut Scratch,
+        dense: &mut Vec<u64>,
     ) -> Result<Option<Vec<Option<usize>>>> {
         // Setting up the search.
         steps.take_block(8 + 2 * self.groups + self.program.registers + self.program.counters)?;
@@ -123,14 +148,21 @@ impl Machine<'_> {
         let mut visited = if !self.memoize {
             Memo::None
         } else if memo_bits <= MAX_DENSE_BITS {
-            Memo::Dense(vec![0u64; memo_bits.div_ceil(64)])
+            dense.clear();
+            dense.resize(memo_bits.div_ceil(64), 0);
+            Memo::Dense(dense)
         } else {
             Memo::Sparse(std::collections::HashMap::new())
         };
-        let mut slots = vec![NONE; 2 * self.groups + 2];
-        let mut registers = vec![NONE; self.program.registers];
-        let mut counters = vec![0u32; self.program.counters];
-        let mut stack = vec![Job::Try(0, start)];
+        let Scratch { slots, registers, counters, stack, .. } = scratch;
+        slots.clear();
+        slots.resize(2 * self.groups + 2, NONE);
+        registers.clear();
+        registers.resize(self.program.registers, NONE);
+        counters.clear();
+        counters.resize(self.program.counters, 0);
+        stack.clear();
+        stack.push(Job::Try(0, start));
         while let Some(job) = stack.pop() {
             let (mut pc, mut pos) = match job {
                 Job::Try(pc, pos) => (pc, pos),

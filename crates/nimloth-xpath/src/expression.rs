@@ -436,7 +436,8 @@ impl CompiledExpression {
             host: None,
         };
         let focus = context.context_item.clone().map(|item| Focus { item, position: 1, size: 1 });
-        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        let guard = StackGuard::new(env.limits.max_stack_bytes);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, guard);
         evaluator.initial = context.context_item.clone();
         evaluator.eval(&self.ir, focus.as_ref()).map_err(|e| e.locate(&self.source))
     }
@@ -511,9 +512,8 @@ impl CompiledExpression {
         (leave_call, mut join): (bool, Joining<'_>),
     ) -> Result<Evaluated> {
         let env = program.environment(host, variables);
-        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, program.guard);
         evaluator.join = join.lend();
-        evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
         let result = match leave_call {
             true => evaluator.eval_until_call(&self.ir, focus),
@@ -543,9 +543,8 @@ impl CompiledExpression {
         visit: &mut dyn FnMut(Item, bool, Joining<'_>) -> Result<bool>,
     ) -> Result<bool> {
         let env = program.environment(host, variables);
-        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, program.guard);
         evaluator.join = join.lend();
-        evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
         // Errors of `visit` are not those of this expression.
         let mut outer = None;
@@ -578,9 +577,8 @@ impl CompiledExpression {
         sink: &mut dyn PartSink,
     ) -> Result<()> {
         let env = program.environment(host, variables);
-        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, program.guard);
         evaluator.join = join.lend();
-        evaluator.guard = program.guard;
         evaluator.initial = initial.cloned();
         let mut receiver = Receiver { sink, error: None };
         let result = evaluator.pass_on(&self.ir, focus, &mut receiver);
@@ -605,8 +603,7 @@ impl CompiledExpression {
         variables: &dyn Fn(usize) -> Result<Sequence>,
     ) -> Result<Option<PathReader<'_>>> {
         let env = program.environment(host, variables);
-        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
-        evaluator.guard = program.guard;
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, program.guard);
         PathReader::new(&mut evaluator, &self.ir, focus).map_err(|e| self.locate(e))
     }
 
@@ -624,8 +621,7 @@ impl CompiledExpression {
         variables: &dyn Fn(usize) -> Result<Sequence>,
     ) -> Result<Option<Node>> {
         let env = program.environment(host, variables);
-        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots);
-        evaluator.guard = program.guard;
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, program.guard);
         reader.next(&mut evaluator).map_err(|e| self.locate(e))
     }
 
@@ -758,8 +754,7 @@ impl ProgramContext {
     /// Those of the function.
     pub fn call(&self, host: &Rc<dyn Host>, function: &Item, args: Vec<Sequence>) -> Result<Sequence> {
         let env = self.environment(host, &|_| Ok(Sequence::empty()));
-        let mut evaluator = Evaluator::new(&env, Arc::new(StaticPart::new(&StaticContext::new())), 0);
-        evaluator.guard = self.guard;
+        let mut evaluator = Evaluator::new(&env, Arc::new(StaticPart::new(&StaticContext::new())), 0, self.guard);
         evaluator.call_item(function, args)
     }
 

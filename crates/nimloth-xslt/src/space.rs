@@ -73,7 +73,7 @@ pub(crate) fn strip(root: &Node, rules: &[SpaceRule], strip_types: bool, budget:
         }
         match node.kind() {
             NodeKind::Text => {
-                let text = node.string_value();
+                let text = node.string_value_cow();
                 budget.spend_text(text.len())?;
                 let removed = open.last().is_some_and(|o| o.strip && !o.preserve);
                 if !removed || !text.chars().all(is_xml_whitespace) {
@@ -93,7 +93,7 @@ pub(crate) fn strip(root: &Node, rules: &[SpaceRule], strip_types: bool, budget:
             NodeKind::Element => {
                 let outer = open.last();
                 let element = copy_element(&mut builder, node, outer, typed, budget)?;
-                let ty = element.node.type_annotation().filter(|_| typed);
+                let ty = if typed { element.node.type_annotation() } else { None };
                 let asserted = open.last().is_some_and(|o| o.asserted) || ty.as_ref().is_some_and(|t| t.asserted);
                 let strip = strips(&element.node, rules) && !asserted && !ty.as_ref().is_some_and(has_simple_content);
                 open.push(Open { strip, asserted, ..element });
@@ -122,7 +122,7 @@ fn copy_element(
     if let Some(base) = entity.as_deref().filter(|b| Some(*b) != outer.and_then(|o| o.entity.as_deref())) {
         builder.set_node_base_uri(handle, base);
     }
-    if let Some(ty) = node.type_annotation().filter(|_| typed) {
+    if let Some(ty) = typed.then(|| node.type_annotation()).flatten() {
         builder.annotate(handle, &ty, node.is_nilled());
     }
     if node.is_id() {
@@ -133,11 +133,11 @@ fn copy_element(
     }
     for attribute in node.attributes() {
         let Some(name) = attribute.name() else { continue };
-        let value = attribute.string_value();
+        let value = attribute.string_value_cow();
         budget.spend_text(value.len())?;
         builder.attribute(name.clone(), &value)?;
         let place = builder.last_node();
-        if let Some(ty) = attribute.type_annotation().filter(|_| typed) {
+        if let Some(ty) = typed.then(|| attribute.type_annotation()).flatten() {
             builder.annotate(place, &ty, false);
         }
         if attribute.is_id() {

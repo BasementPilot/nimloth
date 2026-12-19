@@ -40,7 +40,7 @@ impl Runtime {
         cx: &Cx,
         frame: &mut Frame,
     ) -> Result<(Box<nimloth_xpath::CompiledExpression>, Option<Focus>, Vec<Sequence>)> {
-        let source = match self.atomize(&self.eval(&i.xpath, cx, frame)?)?.as_slice() {
+        let source = match &*self.atomize(&self.eval(&i.xpath, cx, frame)?)? {
             [one] if one.plain().as_str().is_some() => one.string_value(),
             _ => return Err(Error::new("XPTY0004", "the attribute xpath must yield a single string")),
         };

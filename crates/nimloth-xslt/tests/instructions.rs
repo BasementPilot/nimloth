@@ -300,3 +300,77 @@ fn forwards_and_backwards() {
         "truefalsefalsetrue",
     );
 }
+
+/// Names whose namespaces are those around the element are written without looking for
+/// prefixes; everything else takes the long way.
+#[test]
+fn namespaces_of_nested_elements() {
+    let source = "<a xmlns:p='urn:p' xmlns='urn:d'><p:b p:c='1'><d/></p:b></a>";
+    let copy = "<xsl:mode on-no-match='shallow-copy'/>";
+    gives(copy, source, "<a xmlns=\"urn:d\" xmlns:p=\"urn:p\"><p:b p:c=\"1\"><d/></p:b></a>");
+    // Another namespace for a prefix, none any more, and the first one again.
+    yields(
+        "<p:a xmlns:p='urn:1'><p:b xmlns:p='urn:2'><p:c xmlns:p='urn:1'/></p:b><p:d/></p:a>",
+        "<r/>",
+        "<p:a xmlns:p=\"urn:1\"><p:b xmlns:p=\"urn:2\"><p:c xmlns:p=\"urn:1\"/></p:b><p:d/></p:a>",
+    );
+    yields(
+        "<a xmlns='urn:1'><b xmlns=''><c/></b><d/></a>",
+        "<r/>",
+        "<a xmlns=\"urn:1\"><b xmlns=\"\"><c/></b><d/></a>",
+    );
+    // An attribute whose prefix means something else on its element, and one without prefix.
+    yields(
+        "<a xmlns:p='urn:1'><b><xsl:attribute name='p:x' namespace='urn:2'>1</xsl:attribute></b></a>",
+        "<r/>",
+        "<a xmlns:p=\"urn:1\"><b xmlns:p_0=\"urn:2\" p_0:x=\"1\"/></a>",
+    );
+    yields(
+        "<a xmlns:p='urn:1'><b><xsl:attribute name='x' namespace='urn:1'>1</xsl:attribute></b></a>",
+        "<r/>",
+        "<a xmlns:p=\"urn:1\"><b p:x=\"1\"/></a>",
+    );
+    // Without `inherit-namespaces` the children do not have them.
+    yields(
+        "<a xmlns:p='urn:1' xsl:inherit-namespaces='no'><b p:x='1'/><c/></a>",
+        "<r/>",
+        "<a xmlns:p=\"urn:1\"><b p:x=\"1\"/><c/></a>",
+    );
+    // More namespaces than are searched one by one.
+    let many: String = (0..20).map(|i| format!(" xmlns:n{i}='urn:{i}'")).collect();
+    yields(
+        &format!("<a{many}><n19:b n3:x='1'/></a>"),
+        "<r/>",
+        &format!("<a{}><n19:b n3:x=\"1\"/></a>", sorted_declarations(20)),
+    );
+}
+
+fn sorted_declarations(count: usize) -> String {
+    let mut names: Vec<(String, usize)> = (0..count).map(|i| (format!("n{i}"), i)).collect();
+    names.sort();
+    names.iter().map(|(name, i)| format!(" xmlns:{name}=\"urn:{i}\"")).collect()
+}
+
+#[test]
+fn siblings_with_and_without_the_same_rule() {
+    gives(
+        "<xsl:template match='/r'><xsl:apply-templates select='*'><xsl:with-param name='t' select='7' tunnel='yes'/></xsl:apply-templates></xsl:template>\
+         <xsl:template match='a'><xsl:param name='t' tunnel='yes'/>a{position()}{$t}<xsl:next-match/></xsl:template>\
+         <xsl:template match='*' priority='-1'>*{position()}</xsl:template>",
+        "<r><a/><a/><b/><a/></r>",
+        "a17*1a27*2*3a47*4",
+    );
+}
+
+#[test]
+fn text_of_single_items() {
+    let source = "<r a='1'>x<b>y</b><!--c-->z</r>";
+    yields("<xsl:value-of select='r'/>|<xsl:value-of select='r/b'/>|<xsl:value-of select='r/@a'/>", source, "xyz|y|1");
+    yields("<xsl:value-of select='r/comment()'/>|<xsl:value-of select='r/text()' separator=','/>", source, "c|xz");
+    yields(
+        "<xsl:value-of select='()'/>|<xsl:value-of select='1.50, true()' separator='-'/>|{r/text()[2]}",
+        source,
+        "|1.5-true|z",
+    );
+    yields("<e a='{r/b}{r/@a}-{1, 2}'/>", source, "<e a=\"y1-1 2\"/>");
+}

@@ -126,3 +126,25 @@ fn trace() {
         assert!(outcome.as_ref().is_err_and(|e| e.is(code)), "{source}: {outcome:?}");
     }
 }
+
+/// Elements of HTML that declare no namespaces and need none are written the short way, but not
+/// if one before them has changed what a prefix or the default namespace means.
+#[test]
+fn namespaces_in_html() {
+    let html = |text: &str| {
+        let document = Document::parse(text).unwrap();
+        let params = OutputParams::default().method(Method::Html);
+        String::from_utf8(serialize_to_bytes(&item(&document), &params).unwrap()).unwrap()
+    };
+    let h = "xmlns:h='http://www.w3.org/1999/xhtml' xmlns:s='http://www.w3.org/2000/svg'";
+    assert_eq!(
+        html(&format!("<h:p {h}><s:svg><s:g/></s:svg><h:BR/><h:i>x</h:i></h:p>")),
+        "<p xmlns=\"http://www.w3.org/1999/xhtml\"><svg xmlns=\"http://www.w3.org/2000/svg\"><g></g></svg>\
+         <BR><i>x</i></p>"
+            .replace("<g></g>", "<g/>")
+    );
+    assert_eq!(
+        html("<r><a xmlns:q='urn:1'><q:b/></a><c xmlns:q='urn:1'><q:b/></c></r>"),
+        "<r><a xmlns:q=\"urn:1\"><q:b/></a><c xmlns:q=\"urn:1\"><q:b/></c></r>"
+    );
+}

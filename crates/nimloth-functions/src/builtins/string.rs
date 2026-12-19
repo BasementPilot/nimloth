@@ -5,6 +5,7 @@
 
 use nimloth_xdm::chars::collapse_whitespace;
 use nimloth_xdm::{AtomicValue, Error, Item, Result, Sequence};
+use std::borrow::Cow;
 
 use super::Registrar;
 
@@ -71,7 +72,7 @@ fn fn_string_join(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
         if i > 0 {
             out.push_str(&separator);
         }
-        out.push_str(&item.string_value()?);
+        out.push_str(&item.string_value_cow()?);
         ctx.limits().check_string_length(out.len())?;
     }
     string_result(ctx, out)
@@ -95,11 +96,22 @@ fn fn_substring(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
 
 fn fn_translate(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let s = string_arg(&a[0]);
-    let to: Vec<char> = string_arg(&a[2]).chars().collect();
+    let (from, to) = (string_arg(&a[1]), string_arg(&a[2]));
     // The first occurrence of a character decides (F&O §5.4.8); characters
     // without a counterpart are removed.
+    if from.is_ascii() && from.len() <= 64 && to.is_ascii() {
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            match from.bytes().position(|f| char::from(f) == c) {
+                Some(i) => out.extend(to.as_bytes().get(i).copied().map(char::from)),
+                None => out.push(c),
+            }
+        }
+        return string_result(ctx, out);
+    }
+    let to: Vec<char> = to.chars().collect();
     let mut replacements = std::collections::HashMap::new();
-    for (i, c) in string_arg(&a[1]).chars().enumerate() {
+    for (i, c) in from.chars().enumerate() {
         replacements.entry(c).or_insert_with(|| to.get(i).copied());
     }
     let out: String = s.chars().filter_map(|c| replacements.get(&c).copied().unwrap_or(Some(c))).collect();
@@ -135,13 +147,13 @@ fn fn_compare(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence>
 }
 
 /// The two string arguments and the collation used for matching.
-struct Pair {
-    input: String,
-    search: String,
+struct Pair<'a> {
+    input: Cow<'a, str>,
+    search: Cow<'a, str>,
     collation: crate::collation::Collation,
 }
 
-fn pair(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Pair> {
+fn pair<'a>(ctx: &mut dyn FunctionContext, a: &'a [Sequence]) -> Result<Pair<'a>> {
     let collation = collation(ctx, a.get(2))?;
     let (input, search) = (string_arg(&a[0]), string_arg(&a[1]));
     collation.charge(input.len() + search.len(), ctx.budget())?;

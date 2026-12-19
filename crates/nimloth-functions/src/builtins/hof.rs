@@ -244,37 +244,60 @@ pub fn merge_sort<K, V>(
     items: Vec<(K, V)>,
     compare: &mut dyn FnMut(&K, &K) -> Result<Ordering>,
 ) -> Result<Vec<(K, V)>> {
-    let mut runs: Vec<Vec<(K, V)>> = items.into_iter().map(|x| vec![x]).collect();
-    while runs.len() > 1 {
-        let mut merged = Vec::with_capacity(runs.len().div_ceil(2));
-        let mut iter = runs.into_iter();
-        while let Some(left) = iter.next() {
-            match iter.next() {
-                Some(right) => merged.push(merge(left, right, compare)?),
-                None => merged.push(left),
-            }
+    // Only the places of the items are moved until their order is known.
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    let mut merged = Vec::with_capacity(items.len());
+    let mut length = 1;
+    while length < items.len() {
+        merged.clear();
+        for pair in order.chunks(2 * length) {
+            let (left, right) = pair.split_at(length.min(pair.len()));
+            merge(left, right, &mut merged, &mut |a, b| match (items.get(a), items.get(b)) {
+                (Some(a), Some(b)) => compare(&a.0, &b.0),
+                _ => Ok(Ordering::Equal),
+            })?;
         }
-        runs = merged;
+        std::mem::swap(&mut order, &mut merged);
+        length *= 2;
     }
-    Ok(runs.pop().unwrap_or_default())
+    let mut items: Vec<Option<(K, V)>> = items.into_iter().map(Some).collect();
+    Ok(order.into_iter().filter_map(|place| items.get_mut(place)?.take()).collect())
 }
 
-fn merge<K, V>(
-    left: Vec<(K, V)>,
-    right: Vec<(K, V)>,
-    compare: &mut dyn FnMut(&K, &K) -> Result<Ordering>,
-) -> Result<Vec<(K, V)>> {
-    let mut out = Vec::with_capacity(left.len() + right.len());
-    let mut l = left.into_iter().peekable();
-    let mut r = right.into_iter().peekable();
-    loop {
-        let take_right = match (l.peek(), r.peek()) {
-            (Some(a), Some(b)) => compare(&b.0, &a.0)? == Ordering::Less,
-            (Some(_), None) => false,
-            (None, Some(_)) => true,
-            (None, None) => return Ok(out),
-        };
-        let next = if take_right { r.next() } else { l.next() };
-        out.extend(next);
+fn merge(
+    mut left: &[usize],
+    mut right: &[usize],
+    out: &mut Vec<usize>,
+    compare: &mut dyn FnMut(usize, usize) -> Result<Ordering>,
+) -> Result<()> {
+    while let (Some((a, others)), Some((b, rest))) = (left.split_first(), right.split_first()) {
+        if compare(*b, *a)? == Ordering::Less {
+            out.push(*b);
+            right = rest;
+        } else {
+            out.push(*a);
+            left = others;
+        }
+    }
+    out.extend_from_slice(left);
+    out.extend_from_slice(right);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn merge_sort_is_stable() {
+        for count in [0_usize, 1, 2, 3, 5, 8, 13, 100] {
+            let items: Vec<(usize, usize)> = (0..count).map(|i| (i * 7 % 5, i)).collect();
+            let mut expected = items.clone();
+            expected.sort_by_key(|(key, _)| *key);
+            assert_eq!(merge_sort(items, &mut |a, b| Ok(a.cmp(b))).unwrap(), expected);
+        }
+        let fails = merge_sort(vec![(1, ()), (2, ())], &mut |_, _| Err(Error::new("XPTY0004", "no order")));
+        assert!(fails.unwrap_err().is("XPTY0004"));
     }
 }

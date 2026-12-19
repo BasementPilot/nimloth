@@ -1,5 +1,6 @@
 //! The [`AtomicValue`] enum.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -160,11 +161,28 @@ impl AtomicValue {
 
     /// The canonical string value (the result of casting to `xs:string`).
     pub fn string_value(&self) -> String {
-        match self {
-            AtomicValue::Annotated(a) => a.value.string_value(),
+        self.string_value_cow().into_owned()
+    }
+
+    /// The value cast to `xs:string`, which shares the characters of a value that has them.
+    pub fn to_xs_string(&self) -> AtomicValue {
+        match self.plain() {
+            AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => {
+                AtomicValue::string(Arc::clone(s))
+            }
+            other => AtomicValue::string(other.string_value()),
+        }
+    }
+
+    /// The string value, which is only copied if the value is not stored as a string.
+    pub fn string_value_cow(&self) -> Cow<'_, str> {
+        Cow::Owned(match self {
+            AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => {
+                return Cow::Borrowed(s);
+            }
+            AtomicValue::Annotated(a) => return a.value.string_value_cow(),
+            AtomicValue::Boolean(b) => return Cow::Borrowed(if *b { "true" } else { "false" }),
             AtomicValue::Notation(q) => q.lexical(),
-            AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => s.to_string(),
-            AtomicValue::Boolean(b) => b.to_string(),
             AtomicValue::Integer(i, _) => i.to_string(),
             AtomicValue::Decimal(d) => d.to_string(),
             AtomicValue::Float(f) => format_float(*f),
@@ -174,7 +192,7 @@ impl AtomicValue {
             AtomicValue::Duration(d, t) => d.format(*t),
             AtomicValue::Binary(b, AtomicType::HexBinary) => super::binary::format_hex(b),
             AtomicValue::Binary(b, _) => super::binary::format_base64(b),
-        }
+        })
     }
 }
 

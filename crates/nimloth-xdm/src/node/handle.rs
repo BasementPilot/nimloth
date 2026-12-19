@@ -1,5 +1,6 @@
 //! The [`Node`] handle.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
@@ -122,25 +123,31 @@ impl Node {
 
     /// The string value (`dm:string-value`).
     pub fn string_value(&self) -> String {
+        self.string_value_cow().into_owned()
+    }
+
+    /// The string value, which is only copied if several text nodes make it up.
+    pub fn string_value_cow(&self) -> Cow<'_, str> {
         if let Some(node) = self.with_content() {
-            return node.string_value();
+            return Cow::Owned(node.string_value());
         }
         match self.kind() {
             NodeKind::Document | NodeKind::Element => {
                 let data = &self.doc.data;
-                let mut out = String::new();
-                let end = self.data().end;
-                for i in self.id + 1..end {
-                    let n = &data.nodes[i as usize];
-                    if n.kind == NodeKind::Text {
-                        if let Some(v) = data.values.get(n.value as usize) {
-                            out.push_str(v);
-                        }
-                    }
-                }
-                out
+                let inside = data.nodes.get(self.id as usize + 1..self.data().end as usize).unwrap_or_default();
+                let mut texts = inside
+                    .iter()
+                    .filter(|n| n.kind == NodeKind::Text)
+                    .filter_map(|n| data.values.get(n.value as usize));
+                let Some(first) = texts.next() else { return Cow::Borrowed("") };
+                let Some(second) = texts.next() else { return Cow::Borrowed(first) };
+                let mut out = String::with_capacity(first.len() + second.len());
+                out.push_str(first);
+                out.push_str(second);
+                texts.for_each(|text| out.push_str(text));
+                Cow::Owned(out)
             }
-            _ => self.own_value().to_owned(),
+            _ => Cow::Borrowed(self.own_value()),
         }
     }
 
@@ -150,14 +157,23 @@ impl Node {
     ///
     /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
     pub fn string_value_within(&self, budget: &WorkBudget) -> Result<String> {
+        self.string_value_cow_within(budget).map(Cow::into_owned)
+    }
+
+    /// Like [`Node::string_value_cow`], but takes its steps from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
+    pub fn string_value_cow_within(&self, budget: &WorkBudget) -> Result<Cow<'_, str>> {
         if let Some(node) = self.with_content() {
-            return node.string_value_within(budget);
+            return node.string_value_within(budget).map(Cow::Owned);
         }
         // Collecting the text goes through all descendants.
         if matches!(self.kind(), NodeKind::Document | NodeKind::Element) {
             budget.spend(u64::from(self.data().end - self.id) / 64)?;
         }
-        let s = self.string_value();
+        let s = self.string_value_cow();
         budget.spend_text(s.len())?;
         Ok(s)
     }
@@ -225,7 +241,7 @@ impl Node {
         };
         let element = if self.kind() == NodeKind::Attribute { self.parent() } else { Some(self.clone()) };
         let resolve = |prefix: Option<&str>| element.as_ref().and_then(|e| e.lookup_namespace(prefix));
-        simple.parse(&self.string_value_within(budget)?, &ValueContext::new(&resolve, budget))
+        simple.parse(&self.string_value_cow_within(budget)?, &ValueContext::new(&resolve, budget))
     }
 
     /// The typed value of a node without type annotation.
@@ -234,7 +250,7 @@ impl Node {
     /// `xs:untypedAtomic`; comments, processing instructions and namespace
     /// nodes produce `xs:string`.
     pub fn untyped_value(&self) -> AtomicValue {
-        self.untyped(self.string_value())
+        self.untyped(&self.string_value_cow())
     }
 
     /// Like [`Node::untyped_value`], but takes its steps from `budget`.
@@ -243,10 +259,10 @@ impl Node {
     ///
     /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
     pub fn untyped_value_within(&self, budget: &WorkBudget) -> Result<AtomicValue> {
-        Ok(self.untyped(self.string_value_within(budget)?))
+        Ok(self.untyped(&self.string_value_cow_within(budget)?))
     }
 
-    fn untyped(&self, value: String) -> AtomicValue {
+    fn untyped(&self, value: &str) -> AtomicValue {
         let s: Arc<str> = Arc::from(value);
         match self.kind() {
             NodeKind::Comment | NodeKind::ProcessingInstruction | NodeKind::Namespace => AtomicValue::string(s),
@@ -401,6 +417,11 @@ impl Node {
         .filter(|(_, node)| node.kind == NodeKind::Element)
         .flat_map(|(data, node)| data.namespaces.iter().skip(node.ns_start as usize).take(node.ns_count as usize))
         .map(|(prefix, uri)| (prefix.as_deref(), &**uri))
+    }
+
+    /// Whether this is an element with namespace declarations of its own.
+    pub fn has_namespace_declarations(&self) -> bool {
+        self.kind() == NodeKind::Element && self.data().ns_count > 0
     }
 
     /// The namespace declarations made on this element itself, as

@@ -68,7 +68,7 @@ fn duplicates_option(options: &Sequence) -> Result<Duplicates> {
         [Item::Atomic(a)] if a.as_str().is_some() => string_arg(value),
         _ => return Err(Error::new("XPTY0004", "the 'duplicates' option must be a string")),
     };
-    Ok(match text.as_str() {
+    Ok(match &*text {
         "reject" => Duplicates::Reject,
         "use-first" => Duplicates::UseFirst,
         "use-last" => Duplicates::UseLast,

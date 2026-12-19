@@ -15,7 +15,7 @@ use nimloth_xdm::budget::atomic_cost;
 use nimloth_xdm::node::Axis;
 use nimloth_xdm::types::KindTest;
 use nimloth_xdm::{
-    AtomicType, AtomicValue, ErrorCategory, Integer, Item, Node, Result, Sequence, SequenceIdentity, WorkBudget,
+    AtomicType, AtomicValue, Atoms, ErrorCategory, Integer, Item, Node, Result, Sequence, SequenceIdentity, WorkBudget,
 };
 
 use super::order::{Collected, Keys, Matches, Ordered, Places, Tree};
@@ -133,7 +133,7 @@ impl Indexes {
     pub(crate) fn contains(
         &self,
         sequence: &Sequence,
-        values: impl FnOnce() -> Result<Vec<AtomicValue>>,
+        values: impl FnOnce() -> Result<Atoms>,
         budget: &WorkBudget,
     ) -> Result<Option<bool>> {
         let Some(identity) = sequence.identity() else { return Ok(None) };
@@ -662,7 +662,7 @@ impl Evaluator<'_> {
 
     /// The values that keys are compared with. An error is for the evaluation without the
     /// index to raise.
-    fn values(&mut self, bound: &Bound, other: &Ir, focus: Option<&Focus>) -> Result<Option<Vec<AtomicValue>>> {
+    fn values(&mut self, bound: &Bound, other: &Ir, focus: Option<&Focus>) -> Result<Option<Atoms>> {
         match self.eval(other, focus).and_then(|v| self.atomize(&v)) {
             Err(e) if e.category() == ErrorCategory::Limit => Err(e),
             Err(_) => Ok(None),

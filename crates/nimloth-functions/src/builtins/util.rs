@@ -1,6 +1,8 @@
 //! Helpers for argument access. Arguments have already passed the function
 //! conversion rules, so their shapes match the declared signature.
 
+use std::borrow::Cow;
+
 use nimloth_xdm::{AtomicValue, Error, Item, Node, Result, Sequence, WorkBudget, namespaces};
 
 use crate::context::FunctionContext;
@@ -12,13 +14,13 @@ pub(crate) fn opt_atomic(arg: &Sequence) -> Option<&AtomicValue> {
 
 /// The string value of an `xs:string?` argument (`""` when empty).
 /// Converted arguments of atomic type are always atomic values.
-pub(crate) fn string_arg(arg: &Sequence) -> String {
+pub(crate) fn string_arg(arg: &Sequence) -> Cow<'_, str> {
     opt_string(arg).unwrap_or_default()
 }
 
 /// An `xs:string?` argument, `None` when empty.
-pub(crate) fn opt_string(arg: &Sequence) -> Option<String> {
-    arg.first().and_then(Item::as_atomic).map(AtomicValue::string_value)
+pub(crate) fn opt_string(arg: &Sequence) -> Option<Cow<'_, str>> {
+    arg.first().and_then(Item::as_atomic).map(AtomicValue::string_value_cow)
 }
 
 /// An `xs:integer` argument as `i128`.
@@ -71,17 +73,16 @@ pub(crate) use crate::collation::Collation;
 pub(crate) fn collation(ctx: &dyn FunctionContext, arg: Option<&Sequence>) -> Result<Collation> {
     let uri = match arg {
         Some(a) => string_arg(a),
-        None => ctx.default_collation().to_owned(),
+        None => Cow::Borrowed(ctx.default_collation()),
     };
     // A relative collation URI is resolved against the static base URI
     // (F&O §5.3.1).
     let uri = if nimloth_xdm::uri::is_absolute(&uri) {
         uri
     } else {
-        ctx.static_base_uri().and_then(|base| nimloth_xdm::uri::resolve(base, &uri)).unwrap_or(uri)
+        ctx.static_base_uri().and_then(|base| nimloth_xdm::uri::resolve(base, &uri)).map_or(uri, Cow::Owned)
     };
-    let uri = ctx.collation_alias(&uri).map_or(uri, str::to_owned);
-    crate::collation::by_uri(&uri, namespaces::CODEPOINT_COLLATION)
+    crate::collation::by_uri(ctx.collation_alias(&uri).unwrap_or(&uri), namespaces::CODEPOINT_COLLATION)
 }
 
 /// Equality of atomic values for `fn:distinct-values`, `fn:index-of` and

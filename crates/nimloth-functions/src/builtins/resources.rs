@@ -5,6 +5,7 @@
 
 use nimloth_xdm::{AtomicValue, DocumentBuilder, Error, ErrorCategory, Item, Node, NodeKind, Result, Sequence, uri};
 use nimloth_xml::ParseOptions;
+use std::borrow::Cow;
 
 use super::Registrar;
 use super::util::{opt_string, string_arg};
@@ -26,9 +27,13 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add_context("unparsed-text-available", &["xs:string?"], "xs:boolean", fn_unparsed_text_available);
     r.add_context("unparsed-text-available", &["xs:string?", "xs:string"], "xs:boolean", fn_unparsed_text_available);
     r.add_context("collection", &[], "item()*", |ctx, _| collection(ctx, None));
-    r.add_context("collection", &["xs:string?"], "item()*", |ctx, a| collection(ctx, opt_string(&a[0])));
+    r.add_context("collection", &["xs:string?"], "item()*", |ctx, a| {
+        collection(ctx, opt_string(&a[0]).map(Cow::into_owned))
+    });
     r.add_context("uri-collection", &[], "xs:anyURI*", |ctx, _| uri_collection(ctx, None));
-    r.add_context("uri-collection", &["xs:string?"], "xs:anyURI*", |ctx, a| uri_collection(ctx, opt_string(&a[0])));
+    r.add_context("uri-collection", &["xs:string?"], "xs:anyURI*", |ctx, a| {
+        uri_collection(ctx, opt_string(&a[0]).map(Cow::into_owned))
+    });
     r.add_context("json-doc", &["xs:string?"], "item()?", fn_json_doc);
     r.add_context("json-doc", &["xs:string?", "map(*)"], "item()?", fn_json_doc);
     r.add_context("parse-xml", &["xs:string?"], "document-node()?", fn_parse_xml);

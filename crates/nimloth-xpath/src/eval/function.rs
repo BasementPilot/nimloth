@@ -450,13 +450,9 @@ impl Evaluator<'_> {
     /// A map key: exactly one atomic value after atomization.
     pub(super) fn single_key(&self, arg: &Sequence) -> Result<AtomicValue> {
         let mut atoms = self.atomize(arg)?;
-        if atoms.len() != 1 {
-            return Err(Error::new(
-                "XPTY0004",
-                format!("a map key must be a single atomic value, got {} items", atoms.len()),
-            ));
-        }
-        Ok(atoms.swap_remove(0))
+        let count = atoms.len();
+        let wrong = || Error::new("XPTY0004", format!("a map key must be a single atomic value, got {count} items"));
+        if count == 1 { atoms.pop().ok_or_else(wrong) } else { Err(wrong()) }
     }
 
     /// An array position: a single integer.

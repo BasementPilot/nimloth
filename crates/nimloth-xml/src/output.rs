@@ -334,6 +334,11 @@ impl Default for OutputParams {
 }
 
 impl OutputParams {
+    /// Whether text is written without character mapping and normalization.
+    fn is_direct(&self) -> bool {
+        self.character_map.is_empty() && self.normalization.is_none()
+    }
+
     /// Character mapping and Unicode normalization (§4, rules c and d).
     fn runs<'s>(&'s self, s: &'s str) -> Vec<Run<'s>> {
         let text = |part: &'s str| Run::Text(self.normalized(part));
@@ -386,6 +391,9 @@ impl OutputParams {
 
     /// Appends a string as the text output method writes it (§8).
     pub(crate) fn plain_text(&self, s: &str, out: &mut String) {
+        if self.is_direct() {
+            return out.push_str(s);
+        }
         for run in self.runs(s) {
             out.push_str(match &run {
                 Run::Mapped(s) => s,
@@ -676,7 +684,7 @@ impl<'a> ItemMarkup<'a> {
                 if self.previous_atomic && separator.is_none() {
                     writer.text(" ", out)?;
                 }
-                writer.text(&a.string_value(), out)?;
+                writer.text(&a.string_value_cow(), out)?;
                 self.previous_atomic = true;
                 Ok(())
             }
@@ -847,7 +855,7 @@ pub(crate) fn node_markup(node: &Node, params: &OutputParams, budget: &WorkBudge
             let mut out = String::new();
             writer.name(&node.name().map(|n| n.lexical()).unwrap_or_default(), &mut out)?;
             out.push_str("=\"");
-            writer.attribute_value(&node.string_value(), &mut out)?;
+            writer.attribute_value(&node.string_value_cow(), &mut out)?;
             out.push('"');
             Ok(out)
         }
@@ -981,7 +989,8 @@ const HTML_5_VOID: [&str; 4] = ["keygen", "source", "track", "wbr"];
 
 /// An open element whose start tag was written.
 struct Written {
-    name: String,
+    /// Where its name starts in the names of the open elements.
+    name: usize,
     /// Whether its start tag ended, because it has content.
     has_content: bool,
     /// What an element without content has instead of an end tag.
@@ -1024,6 +1033,10 @@ struct Writer<'a> {
     lenient: bool,
     doctype_written: bool,
     open: Vec<Written>,
+    /// The names of the open elements, one after the other.
+    names: String,
+    /// Whether the version of HTML is 5.0.
+    html5: bool,
     top: Top,
     /// Decides about indentation, if there is any.
     layout: Option<Box<Layout>>,
@@ -1058,8 +1071,17 @@ fn is_content_type_meta(node: &Node) -> bool {
         && node.name().is_some_and(|n| n.local_name().eq_ignore_ascii_case("meta"))
         && node.attributes().any(|a| {
             a.name().is_some_and(|n| n.local_name().eq_ignore_ascii_case("http-equiv"))
-                && a.string_value().trim().eq_ignore_ascii_case("content-type")
+                && a.string_value_cow().trim().eq_ignore_ascii_case("content-type")
         })
+}
+
+/// The local name of an element in lower case.
+fn lower_name(node: &Node) -> Cow<'_, str> {
+    let local = node.name().map(QName::local_name).unwrap_or_default();
+    match local.bytes().any(|b| b.is_ascii_uppercase()) {
+        true => Cow::Owned(local.to_ascii_lowercase()),
+        false => Cow::Borrowed(local),
+    }
 }
 
 fn key(q: &QName) -> (Option<String>, String) {
@@ -1077,6 +1099,8 @@ impl<'a> Writer<'a> {
             lenient: false,
             doctype_written: false,
             open: Vec::new(),
+            names: String::new(),
+            html5: params.is_html5(),
             top: Top::default(),
             layout: (params.indent && params.method != Method::Text)
                 .then(|| Box::new(Layout::new(matches!(params.method, Method::Html | Method::Xhtml)))),
@@ -1098,16 +1122,44 @@ impl<'a> Writer<'a> {
     /// Whether prefixes of elements are dropped: prefix normalization of the
     /// xhtml method (§6), and the same rule of the html method (§7.1).
     fn drops_prefixes(&self) -> bool {
-        self.html_like() && self.params.is_html5()
+        self.html_like() && self.html5
     }
 
     /// The name of an element as it is written.
     fn element_name(&self, node: &Node) -> String {
-        let Some(name) = node.name() else { return String::new() };
-        if self.drops_prefixes() && name.namespace().is_some_and(is_unprefixed_namespace) {
-            return name.local_name().to_owned();
+        let mut name = String::new();
+        self.add_name(node, &mut name);
+        name
+    }
+
+    fn add_name(&self, node: &Node, out: &mut String) {
+        let Some(name) = node.name() else { return };
+        let drops = self.drops_prefixes() && name.namespace().is_some_and(is_unprefixed_namespace);
+        if let Some(prefix) = name.prefix().filter(|_| !drops) {
+            out.push_str(prefix);
+            out.push(':');
         }
-        name.lexical()
+        out.push_str(name.local_name());
+    }
+
+    /// Whether an element needs no declarations: it makes none, and its name has the
+    /// default namespace that there is.
+    fn declares_nothing(&self, node: &Node, depth: usize) -> bool {
+        let Some(name) = node.name() else { return false };
+        if depth == 0 || node.has_namespace_declarations() {
+            return false;
+        }
+        if !self.drops_prefixes() {
+            return true;
+        }
+        // What elements before this one declared must not count any more.
+        if self.written.last().is_some_and(|(d, _)| *d >= depth) {
+            return false;
+        }
+        let uri = name.namespace().unwrap_or_default();
+        let needs_default = name.prefix().is_none() || is_unprefixed_namespace(uri);
+        let default = || self.bindings.get(&None).and_then(|uris| uris.last()).map_or("", String::as_str);
+        (!needs_default || default() == uri) && node.attributes().all(|a| a.name().is_none_or(|n| n.prefix().is_none()))
     }
 
     /// The namespace declarations to write for an element.
@@ -1167,7 +1219,7 @@ impl<'a> Writer<'a> {
     /// Whether an HTML element never has content. The html method also counts
     /// those of earlier versions in HTML 5.
     fn is_void(&self, local: &str) -> bool {
-        let html5 = self.params.is_html5();
+        let html5 = self.html5;
         HTML_VOID.contains(&local)
             || (html5 && HTML_5_VOID.contains(&local))
             || ((!html5 || self.params.method == Method::Html) && HTML_4_VOID.contains(&local))
@@ -1182,9 +1234,9 @@ impl<'a> Writer<'a> {
         }
         let ns = node.name().and_then(QName::namespace);
         match self.params.method {
-            Method::Html => ns.is_none() || (ns == Some(namespaces::XHTML) && self.params.is_html5()),
+            Method::Html => ns.is_none() || (ns == Some(namespaces::XHTML) && self.html5),
             // At version 5.0 a name in no namespace also qualifies (§6).
-            Method::Xhtml => ns == Some(namespaces::XHTML) || (ns.is_none() && self.params.is_html5()),
+            Method::Xhtml => ns == Some(namespaces::XHTML) || (ns.is_none() && self.html5),
             _ => false,
         }
     }
@@ -1203,7 +1255,7 @@ impl<'a> Writer<'a> {
             ("SERE0006", allowed)
         } else {
             let control = is_xml11_restricted_char(c) || c == '\u{85}';
-            ("SERE0014", !control || self.params.method != Method::Html || self.params.is_html5())
+            ("SERE0014", !control || self.params.method != Method::Html || self.html5)
         };
         if allowed {
             return Ok(());
@@ -1229,6 +1281,13 @@ impl<'a> Writer<'a> {
     }
 
     fn expanded_text(&self, s: &str, out: &mut String) -> Result<()> {
+        if self.params.is_direct() {
+            if self.params.method == Method::Text {
+                out.push_str(s);
+                return Ok(());
+            }
+            return self.escaped_text(s, out);
+        }
         for run in self.params.text_runs(s)? {
             match run {
                 Run::Mapped(s) => out.push_str(s),
@@ -1278,6 +1337,9 @@ impl<'a> Writer<'a> {
 
     /// Text that allows no character references (script, style).
     fn raw_text(&self, s: &str, out: &mut String) -> Result<()> {
+        if self.params.is_direct() {
+            return self.literal(s, out);
+        }
         for run in self.params.text_runs(s)? {
             match run {
                 Run::Mapped(s) => out.push_str(s),
@@ -1364,6 +1426,9 @@ impl<'a> Writer<'a> {
     }
 
     fn attribute_value(&self, s: &str, out: &mut String) -> Result<()> {
+        if self.params.is_direct() {
+            return self.escaped_value(s, out);
+        }
         for run in self.params.runs(s) {
             match run {
                 Run::Mapped(s) => out.push_str(s),
@@ -1418,12 +1483,12 @@ impl<'a> Writer<'a> {
         // Text before the first element may only be whitespace (§6.1.7,
         // §7.4.6).
         let html5 = self.html_like()
-            && self.params.is_html5()
+            && self.html5
             && self.is_html_element(node)
             && !self.top.text
             && node
                 .axis(nimloth_xdm::node::Axis::PrecedingSibling)
-                .all(|n| n.kind() != NodeKind::Text || n.string_value().trim().is_empty());
+                .all(|n| n.kind() != NodeKind::Text || n.string_value_cow().trim().is_empty());
         let quote = |system: &str| if system.contains('"') { '\'' } else { '"' };
         match (&self.params.doctype_public, &self.params.doctype_system) {
             (Some(public), Some(system)) => {
@@ -1461,14 +1526,15 @@ impl<'a> Writer<'a> {
 
     /// What matters about an element that starts.
     fn element(&self, node: &Node, around: Option<Element>) -> Element {
-        let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
+        // The names of elements only matter for HTML.
+        let local = if self.html_like() { lower_name(node) } else { Cow::Borrowed("") };
         let html = self.is_html_element(node);
         // Before HTML 5, elements of XHTML are unknown ones for the html method
         // (§7.1), but the rule for the head speaks of every `head` (§7.4.13).
         let foreign = !html && self.params.method == Method::Html && node.name().is_some_and(is_xhtml);
-        let formatted = matches!(local.as_str(), "pre" | "script" | "style" | "title" | "textarea");
-        let space = node.attribute(Some(namespaces::XML), "space").map(|a| a.string_value());
-        let preserve = match space.as_deref() {
+        let formatted = matches!(&*local, "pre" | "script" | "style" | "title" | "textarea");
+        let space = node.attribute(Some(namespaces::XML), "space");
+        let preserve = match space.as_ref().map(Node::string_value_cow).as_deref() {
             Some("preserve") => true,
             Some("default") => false,
             _ => around.is_some_and(|a| a.preserve),
@@ -1477,7 +1543,7 @@ impl<'a> Writer<'a> {
             meta: self.params.include_content_type && (html || foreign) && local == "head",
             indentable: !(self.html_like() && formatted),
             preserve: preserve || self.suppresses_indentation(node),
-            inline: self.html_like() && HTML_INLINE.contains(&local.as_str()),
+            inline: self.html_like() && HTML_INLINE.contains(&&*local),
         }
     }
 
@@ -1674,17 +1740,20 @@ impl<'a> Writer<'a> {
             }
             self.doctype(node, out);
         }
-        self.start_tag(node, depth, out)?;
+        let name = self.names.len();
+        let mut names = std::mem::take(&mut self.names);
+        self.add_name(node, &mut names);
+        self.names = names;
         let html = self.is_html_element(node);
-        let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
+        let local = if html { lower_name(node) } else { Cow::Borrowed("") };
+        self.start_tag(node, depth, (name, html, &local), out)?;
         let is_html = self.params.method == Method::Html;
         let empty = match html {
             true if self.is_void(&local) => Empty::Void,
             _ if html || self.params.method == Method::Xhtml => Empty::EndTag,
             _ => Empty::Closed,
         };
-        let name = self.element_name(node);
-        let raw = self.is_raw() || html && is_html && matches!(local.as_str(), "script" | "style");
+        let raw = self.is_raw() || html && is_html && matches!(&*local, "script" | "style");
         self.open.push(Written { name, has_content: false, empty, indented, has_nodes: false, raw });
         if element.meta {
             self.meta(!html, depth, out)?;
@@ -1701,7 +1770,8 @@ impl<'a> Writer<'a> {
         if head.indented {
             self.newline(depth + 1, out);
         }
-        let prefix = head.name.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
+        let head = self.names.get(head.name..).unwrap_or_default();
+        let prefix = head.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
         out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
         let media = self.params.media_type.as_deref().unwrap_or("text/html");
         self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out)?;
@@ -1721,23 +1791,25 @@ impl<'a> Writer<'a> {
                 Empty::Void => out.push_str(if self.params.method == Method::Html { ">" } else { " />" }),
                 Empty::EndTag => {
                     out.push_str("></");
-                    out.push_str(&element.name);
+                    out.push_str(self.names.get(element.name..).unwrap_or_default());
                     out.push('>');
                 }
             }
+            self.names.truncate(element.name);
             return Ok(());
         }
         if element.indented && element.has_nodes {
             self.newline(self.open.len(), out);
         }
         out.push_str("</");
-        out.push_str(&element.name);
+        out.push_str(self.names.get(element.name..).unwrap_or_default());
         out.push('>');
+        self.names.truncate(element.name);
         Ok(())
     }
 
     fn text_node(&mut self, node: &Node, out: &mut String) -> Result<()> {
-        let text = node.string_value();
+        let text = node.string_value_cow();
         self.has_content(out);
         if self.open.last().is_some_and(|o| o.indented) {
             return Ok(());
@@ -1753,7 +1825,8 @@ impl<'a> Writer<'a> {
             && node.parent().is_some_and(|p| p.name().is_some_and(|n| self.cdata.contains(&key(n))));
         // cdata-section-elements applies to HTML only in XML
         // islands, i.e. outside HTML elements (§7.4.4).
-        let in_html = self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));
+        let in_html =
+            cdata && self.params.method == Method::Html && node.parent().is_some_and(|p| self.is_html_element(&p));
         let write = |writer: &mut Self, text: &str, out: &mut String| {
             if cdata && writer.params.method != Method::Text && !in_html {
                 writer.cdata_text(text, out)
@@ -1777,7 +1850,7 @@ impl<'a> Writer<'a> {
     /// Writes a comment or a processing instruction.
     fn other(&mut self, node: &Node, out: &mut String) -> Result<()> {
         self.before_node(out)?;
-        let data = node.string_value();
+        let data = node.string_value_cow();
         if node.kind() == NodeKind::Comment {
             out.push_str("<!--");
             self.literal(&data, out)?;
@@ -1801,9 +1874,16 @@ impl<'a> Writer<'a> {
     fn attributes(&self, node: &Node, html: bool, element: &str, out: &mut String) -> Result<()> {
         for attribute in node.attributes() {
             out.push(' ');
-            let name = attribute.name().map(|n| n.lexical()).unwrap_or_default();
-            self.name(&name, out)?;
-            let value = attribute.string_value();
+            let Some(name) = attribute.name() else { continue };
+            if let Some(prefix) = name.prefix() {
+                self.name(prefix, out)?;
+                out.push(':');
+                self.literal(name.local_name(), out)?;
+            } else {
+                self.name(name.local_name(), out)?;
+            }
+            let value = attribute.string_value_cow();
+            let name = if html { name.lexical() } else { String::new() };
             let lower = name.to_ascii_lowercase();
             if html
                 && self.params.method == Method::Html
@@ -1816,7 +1896,7 @@ impl<'a> Writer<'a> {
             if self.is_raw() {
                 self.raw_text(&value, out)?;
             } else if html && self.params.escape_uri_attributes && is_uri_attribute(element, &lower) {
-                let value = self.params.normalize_nfc.map_or_else(|| value.clone(), |f| f(&value));
+                let value = self.params.normalize_nfc.map_or_else(|| value.to_string(), |f| f(&value));
                 // URI escaping takes the place of mapping and normalization.
                 self.escaped_value(&escape_uri(&value), out)?;
             } else {
@@ -1828,11 +1908,17 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes the start tag of an element up to its attributes.
-    fn start_tag(&mut self, node: &Node, depth: usize, out: &mut String) -> Result<()> {
-        let name = self.element_name(node);
+    fn start_tag(
+        &mut self,
+        node: &Node,
+        depth: usize,
+        (name, html, local): (usize, bool, &str),
+        out: &mut String,
+    ) -> Result<()> {
         out.push('<');
-        self.name(&name, out)?;
-        for (prefix, uri) in self.declarations(node, depth) {
+        self.name(self.names.get(name..).unwrap_or_default(), out)?;
+        let declarations = if self.declares_nothing(node, depth) { Vec::new() } else { self.declarations(node, depth) };
+        for (prefix, uri) in declarations {
             match prefix {
                 Some(p) => {
                     out.push_str(" xmlns:");
@@ -1844,9 +1930,7 @@ impl<'a> Writer<'a> {
             self.escaped_value(&uri, out)?;
             out.push('"');
         }
-        let html = self.is_html_element(node);
-        let local = node.name().map(|n| n.local_name().to_ascii_lowercase()).unwrap_or_default();
-        self.attributes(node, html, &local, out)
+        self.attributes(node, html, local, out)
     }
 }
 
@@ -1908,9 +1992,9 @@ fn json_atomic(a: &AtomicValue, params: &OutputParams, out: &mut String) -> Resu
             if a.to_f64().is_some_and(|f| !f.is_finite()) {
                 return Err(Error::new("SERE0020", "NaN and infinity cannot be serialized as JSON"));
             }
-            out.push_str(&a.string_value());
+            out.push_str(&a.string_value_cow());
         }
-        a => json_string(&a.string_value(), params, out)?,
+        a => json_string(&a.string_value_cow(), params, out)?,
     }
     Ok(())
 }

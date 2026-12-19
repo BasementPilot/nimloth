@@ -108,7 +108,7 @@ enum Inherits {
 
 struct NewAttribute {
     name: QName,
-    value: String,
+    value: Box<str>,
     ty: Option<Arc<SchemaType>>,
     /// Whether the original was an ID or held references.
     id: bool,
@@ -202,6 +202,8 @@ pub struct Tree {
     /// How the nodes in items are copied.
     mode: CopyMode,
     flow: Option<Flow>,
+    /// The memory for the attributes of the next element.
+    spare: Vec<NewAttribute>,
 }
 
 impl std::fmt::Debug for Tree {
@@ -232,6 +234,7 @@ impl Tree {
             strip: false,
             mode: CopyMode::default(),
             flow: None,
+            spare: Vec::new(),
         }
     }
 
@@ -315,7 +318,7 @@ impl Tree {
     pub fn item(&mut self, item: &Item, budget: &WorkBudget) -> Result<()> {
         match item {
             Item::Atomic(value) => {
-                let text = value.string_value();
+                let text = value.string_value_cow();
                 budget.spend_text(text.len())?;
                 if self.atomic {
                     self.plain(" ")?;
@@ -425,7 +428,7 @@ impl Tree {
                 && (is(&SchemaType::of_atomic(AtomicType::IdRef))
                     || SchemaType::builtin("IDREFS").is_some_and(|t| is(&t)));
         let ty = if start.strip { None } else { ty };
-        let new = NewAttribute { name: name.clone(), value: value.to_owned(), ty, id, idrefs };
+        let new = NewAttribute { name: name.clone(), value: Box::from(value), ty, id, idrefs };
         if let (Some(code), true) = (self.rules.duplicate, start.attributes.iter().any(|a| a.name == *name)) {
             return Err(Error::new(code, format!("there are two attributes '{}'", name.lexical())));
         }
@@ -451,7 +454,12 @@ impl Tree {
                 "an element in no namespace cannot have a default namespace",
             ));
         }
-        let prefix: Option<Arc<str>> = prefix.map(Arc::from);
+        // Usually it is the same as around the element.
+        let around = self.open.last().and_then(|o| binding(&o.scope, prefix)).filter(|(_, bound)| ***bound == *uri);
+        let (prefix, shared) = match around {
+            Some((prefix, uri)) => (prefix.clone(), Some(Arc::clone(uri))),
+            None => (prefix.map(Arc::from), None),
+        };
         if let Some(existing) = start.namespaces.get(&prefix) {
             if **existing != *uri {
                 let prefix = prefix.as_deref().unwrap_or("the default namespace");
@@ -462,7 +470,7 @@ impl Tree {
             }
             return Ok(());
         }
-        start.namespaces.insert(prefix, Arc::from(uri));
+        start.namespaces.insert(prefix, shared.unwrap_or_else(|| Arc::from(uri)));
         Ok(())
     }
 
@@ -532,7 +540,7 @@ impl Tree {
             name: name.clone(),
             namespaces: Bindings::new(),
             offered: Vec::new(),
-            attributes: Vec::new(),
+            attributes: std::mem::take(&mut self.spare),
             inherit,
             strip: false,
             inherits,
@@ -554,10 +562,59 @@ impl Tree {
         self.divide()
     }
 
-    /// Completes the start tag: every name has a namespace node, and the
-    /// prefixes are unique (§5.7.3).
+    /// Completes the start tag.
     fn flush(&mut self) -> Result<()> {
-        let Some(mut start) = self.start.take() else { return Ok(()) };
+        match self.start.take() {
+            Some(start) => self.flush_start(start),
+            None => Ok(()),
+        }
+    }
+
+    /// The namespaces of an element, if they are just those around it, also for
+    /// its children.
+    fn same_scope(&self, start: &Start) -> Option<Rc<Bindings>> {
+        if !matches!(start.inherits, Inherits::All) {
+            return None;
+        }
+        let open = self.open.last()?;
+        let inherited = if start.nested { &open.nested } else { &open.passes };
+        let scope = Rc::ptr_eq(inherited, &open.scope).then_some(&open.scope)?;
+        if scope.len() > FEW_BINDINGS {
+            return None;
+        }
+        let bound = |prefix: Option<&str>, uri: &str| binding(scope, prefix).is_some_and(|(_, u)| **u == *uri);
+        let name = match start.name.namespace() {
+            None => start.name.prefix().is_none() && binding(scope, None).is_none(),
+            Some(uri) => uri != XML && bound(start.name.prefix(), uri),
+        };
+        let fits =
+            name && start.attributes.iter().all(|a| match (a.name.namespace(), a.name.prefix()) {
+                (None, _) => true,
+                (Some(uri), Some(prefix)) => {
+                    if uri == XML {
+                        prefix == "xml"
+                    } else {
+                        bound(Some(prefix), uri)
+                    }
+                }
+                (Some(_), None) => false,
+            }) && start.namespaces.iter().all(|(p, u)| bound(p.as_deref(), u))
+                && start.offered.iter().all(|(p, u)| bound(p.as_deref(), u));
+        fits.then(|| Rc::clone(scope))
+    }
+
+    fn flush_start(&mut self, start: Start) -> Result<()> {
+        let Some(scope) = self.same_scope(&start) else { return self.flush_with_namespaces(start) };
+        let Start { name, attributes, ty, nilled, id, idrefs, strip, .. } = start;
+        let node = self.write_start(name, &[], attributes, (ty, nilled, id, idrefs))?;
+        let (passes, nested) = (Rc::clone(&scope), Rc::clone(&scope));
+        self.open.push(Open { scope, passes, nested, strip, node, written: false });
+        Ok(())
+    }
+
+    /// Every name has a namespace node, and the prefixes are unique (§5.7.3).
+    #[inline(never)]
+    fn flush_with_namespaces(&mut self, mut start: Start) -> Result<()> {
         let (outer, inherited) = match self.open.last() {
             Some(open) => (Rc::clone(&open.scope), Rc::clone(if start.nested { &open.nested } else { &open.passes })),
             None => {
@@ -618,32 +675,8 @@ impl Tree {
             Rc::new(scope)
         };
         let list: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), &**u)).collect();
-        self.builder.start_element(name, &list)?;
-        let element = self.builder.last_node();
-        if let Some(ty) = &start.ty {
-            self.builder.annotate(element, ty, start.nilled);
-        }
-        if let Some(id) = &start.id {
-            let owner = self.open.last().map_or(element, |o| o.node);
-            self.builder.mark_id(element, owner, crate::chars::trim_xml_whitespace(id));
-        }
-        if start.idrefs {
-            self.builder.mark_idrefs(element);
-        }
-        for NewAttribute { name, value, ty, id, idrefs } in attributes {
-            let is_xml_id = name.is(Some(namespaces::XML), "id");
-            self.builder.attribute(name, &value)?;
-            let node = self.builder.last_node();
-            if let Some(ty) = ty {
-                self.builder.annotate(node, &ty, false);
-            }
-            if id && !is_xml_id {
-                self.builder.mark_id(node, element, crate::chars::trim_xml_whitespace(&value));
-            }
-            if idrefs {
-                self.builder.mark_idrefs(node);
-            }
-        }
+        let whole = (start.ty.take(), start.nilled, start.id.take(), start.idrefs);
+        let element = self.write_start(name, &list, attributes, whole)?;
         let passes = if start.inherit { Rc::clone(&scope) } else { Rc::clone(&inherited) };
         let mut nested = Rc::clone(&passes);
         if start.inherit {
@@ -661,6 +694,46 @@ impl Tree {
         }
         self.open.push(Open { scope, passes, nested, strip: start.strip, node: element, written: false });
         Ok(())
+    }
+
+    /// Writes a start tag with names that are complete, and what is known about the
+    /// element as a whole: its type, whether it is nilled, its ID, whether it refers to
+    /// some.
+    fn write_start(
+        &mut self,
+        name: QName,
+        declarations: &[(Option<&str>, &str)],
+        mut attributes: Vec<NewAttribute>,
+        (ty, nilled, id, idrefs): (Option<Arc<SchemaType>>, bool, Option<String>, bool),
+    ) -> Result<NodeHandle> {
+        self.builder.start_element(name, declarations)?;
+        let element = self.builder.last_node();
+        if let Some(ty) = &ty {
+            self.builder.annotate(element, ty, nilled);
+        }
+        if let Some(id) = &id {
+            let owner = self.open.last().map_or(element, |o| o.node);
+            self.builder.mark_id(element, owner, crate::chars::trim_xml_whitespace(id));
+        }
+        if idrefs {
+            self.builder.mark_idrefs(element);
+        }
+        for NewAttribute { name, value, ty, id, idrefs } in attributes.drain(..) {
+            let own = (id && !name.is(Some(namespaces::XML), "id")).then(|| value.clone());
+            self.builder.owned_attribute(name, value, super::AttributeType::Untyped)?;
+            let node = self.builder.last_node();
+            if let Some(ty) = ty {
+                self.builder.annotate(node, &ty, false);
+            }
+            if let Some(id) = own {
+                self.builder.mark_id(node, element, crate::chars::trim_xml_whitespace(&id));
+            }
+            if idrefs {
+                self.builder.mark_idrefs(node);
+            }
+        }
+        self.spare = attributes;
+        Ok(element)
     }
 
     /// Copies the unparsed entities of a document.
@@ -681,8 +754,7 @@ impl Tree {
             (None, None) => self.strip,
         };
         let mode = &CopyMode { strip: mode.strip || strip, ..*mode };
-        let keep =
-            |node: &Node| if mode.strip { None } else { node.type_annotation().filter(|_| node.document().is_typed()) };
+        let keep = |node: &Node| if mode.strip || !node.document().is_typed() { None } else { node.type_annotation() };
         match node.kind() {
             NodeKind::Document => {
                 // Its children take its place.
@@ -697,7 +769,7 @@ impl Tree {
             }
             NodeKind::Text => {
                 self.atomic = false;
-                let length = node.string_value().len();
+                let length = node.string_value_cow().len();
                 budget.spend_text(length)?;
                 if length > 0 {
                     self.flush()?;
@@ -706,7 +778,7 @@ impl Tree {
                 }
                 Ok(())
             }
-            NodeKind::Comment => self.comment(&node.string_value()),
+            NodeKind::Comment => self.comment(&node.string_value_cow()),
             NodeKind::ProcessingInstruction => {
                 let name = node.name().map(|n| n.local_name().to_owned()).unwrap_or_default();
                 self.processing_instruction(&name, &node.string_value())
@@ -715,7 +787,7 @@ impl Tree {
                 let Some(name) = node.name() else { return Ok(()) };
                 let ids =
                     if mode.strip && self.rules.strip_ids { (false, false) } else { (node.is_id(), node.is_idrefs()) };
-                self.attribute(name, &node.string_value(), keep(node), ids)
+                self.attribute(name, &node.string_value_cow(), keep(node), ids)
             }
             NodeKind::Namespace => self.namespace(node.name().map(QName::local_name), &node.string_value()),
             NodeKind::Element => self.copy_element(node, mode, budget),
@@ -797,7 +869,7 @@ impl Tree {
         }
         for attribute in node.attributes() {
             let Some(name) = attribute.name() else { continue };
-            let value = attribute.string_value();
+            let value = attribute.string_value_cow();
             budget.spend_text(value.len())?;
             let ty = if typed { attribute.type_annotation() } else { None };
             let ids = if mode.strip && self.rules.strip_ids {
@@ -872,6 +944,17 @@ pub fn check_copy(node: &Node, mode: &CopyMode, rules: &Rules, budget: &WorkBudg
         }
         _ => Ok(()),
     }
+}
+
+/// Up to so many namespaces are searched one by one.
+const FEW_BINDINGS: usize = 16;
+
+/// What a prefix is bound to, if there are few namespaces.
+fn binding<'a>(scope: &'a Bindings, prefix: Option<&str>) -> Option<(&'a Option<Arc<str>>, &'a Arc<str>)> {
+    if scope.len() > FEW_BINDINGS {
+        return None;
+    }
+    scope.iter().find(|(p, _)| p.as_deref() == prefix)
 }
 
 /// Binds the prefix of an element name. If another namespace already has

@@ -19,7 +19,7 @@ pub fn convert_argument(
     limits: &EvaluationLimits,
     budget: &WorkBudget,
 ) -> Result<Sequence> {
-    let atomize = |value: &Sequence| value.atomize_within(budget, limits.max_sequence_length);
+    let atomize = |value: &Sequence| value.atoms_within(budget, limits.max_sequence_length);
     let converted = match &expected.item {
         Some(ItemType::Atomic(target)) => {
             let target = *target;
@@ -40,11 +40,7 @@ pub fn convert_argument(
                     Err(type_mismatch(&value, expected))
                 };
             }
-            let mut out = Vec::with_capacity(value.len());
-            for a in atomize(&value)? {
-                out.push(Item::Atomic(convert_atomic(a, target)?));
-            }
-            Sequence::from_vec(out)
+            atomize(&value)?.convert(|a| convert_atomic(a, target))?
         }
         Some(ItemType::Schema(target)) => {
             let mut out = Vec::with_capacity(value.len());
@@ -57,17 +53,10 @@ pub fn convert_argument(
             }
             Sequence::from_vec(out)
         }
-        Some(ItemType::Numeric) => {
-            let mut out = Vec::with_capacity(value.len());
-            for a in atomize(&value)? {
-                let a = match a {
-                    AtomicValue::UntypedAtomic(s) => nimloth_xdm::atomic::cast_from_str(&s, AtomicType::Double)?,
-                    other => other,
-                };
-                out.push(Item::Atomic(a));
-            }
-            Sequence::from_vec(out)
-        }
+        Some(ItemType::Numeric) => atomize(&value)?.convert(|a| match a {
+            AtomicValue::UntypedAtomic(s) => nimloth_xdm::atomic::cast_from_str(&s, AtomicType::Double),
+            other => Ok(other),
+        })?,
         // Function coercion (§3.1.5.3): any function item of the right
         // arity is accepted and wrapped so that its result is converted to
         // the expected type when it is called.

@@ -9,7 +9,7 @@ use nimloth_xdm::{Error, Item, Node, NodeKind, Result, Sequence};
 use nimloth_xpath::{Focus, Joining};
 
 use super::tree::Out;
-use super::{CurrentRule, Cx, Frame, Passed, Runtime};
+use super::{CurrentRule, Cx, Dynamic, Frame, Passed, Runtime, Tunnel};
 use crate::ir::*;
 
 /// Which rules are considered.
@@ -95,10 +95,20 @@ impl Runtime {
         self.check_stack()?;
         self.budget().spend_items(items.len())?;
         let size = items.len();
+        // Siblings often have the same rule, and then the same context but for the focus.
+        let mut last: Option<(Option<usize>, Rc<Dynamic>)> = None;
         for (index, item) in items.iter().enumerate() {
             self.check_typed(item, mode)?;
             let rule = self.find_rule(item, mode, Range::All)?;
-            let cx = cx.focused(item.clone(), index + 1, size);
+            let dynamic = match &last {
+                Some((before, dynamic)) if *before == rule => Rc::clone(dynamic),
+                _ => {
+                    let dynamic = self.rule_context(rule, mode, &passed.tunnel, &cx.dynamic);
+                    last = Some((rule, Rc::clone(&dynamic)));
+                    dynamic
+                }
+            };
+            let cx = Cx { focus: Some(Focus { item: item.clone(), position: index + 1, size }), dynamic };
             self.run_rule(rule, mode, passed.clone(), &cx, Joining::alone(), out)?;
         }
         Ok(())
@@ -251,6 +261,26 @@ impl Runtime {
         Ok(best)
     }
 
+    /// The context in which a rule is executed.
+    #[inline(never)]
+    fn rule_context(&self, rule: Option<usize>, mode: usize, tunnel: &Tunnel, dynamic: &Rc<Dynamic>) -> Rc<Dynamic> {
+        let Some(current) = self.program.modes.get(mode) else { return Rc::clone(dynamic) };
+        let index = rule.unwrap_or(current.rules.len());
+        // A rule that is applied to the children as well has the same context there.
+        let same = dynamic.rule.as_ref().is_some_and(|r| r.mode == mode && r.index == index)
+            && dynamic.mode == Some(mode)
+            && Rc::ptr_eq(&dynamic.tunnel, tunnel);
+        if same {
+            return Rc::clone(dynamic);
+        }
+        Rc::new(Dynamic {
+            rule: Some(CurrentRule { mode, index }),
+            mode: Some(mode),
+            tunnel: Rc::clone(tunnel),
+            ..(**dynamic).clone()
+        })
+    }
+
     /// Executes a rule, or the built-in one.
     #[inline(never)]
     fn run_rule(
@@ -264,20 +294,8 @@ impl Runtime {
     ) -> Result<()> {
         let program = Arc::clone(&self.program);
         let Some(current) = program.modes.get(mode) else { return Ok(()) };
-        let index = rule.unwrap_or(current.rules.len());
-        // A rule that is applied to the children as well has the same context there.
-        let same = cx.dynamic.rule.as_ref().is_some_and(|r| r.mode == mode && r.index == index)
-            && cx.dynamic.mode == Some(mode)
-            && Rc::ptr_eq(&cx.dynamic.tunnel, &passed.tunnel);
-        let cx = if same {
-            cx.clone()
-        } else {
-            cx.with(|d| {
-                d.rule = Some(CurrentRule { mode, index });
-                d.mode = Some(mode);
-                d.tunnel = Rc::clone(&passed.tunnel);
-            })
-        };
+        let dynamic = self.rule_context(rule, mode, &passed.tunnel, &cx.dynamic);
+        let cx = Cx { focus: cx.focus.clone(), dynamic };
         match rule.and_then(|r| current.rules.get(r)) {
             Some(rule) => self.call_template(rule.template, passed, &cx, join, out),
             None => self.built_in(current, mode, passed, &cx, join, out),

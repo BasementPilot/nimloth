@@ -157,30 +157,38 @@ impl Evaluator<'_> {
     pub(super) fn convert_arguments(
         &self,
         function: &FunctionDefinition,
-        values: Vec<Sequence>,
+        mut values: Vec<Sequence>,
         spans: &[nimloth_xdm::Span],
     ) -> Result<Vec<Sequence>> {
+        self.convert_each(function, &mut values, |i| spans.get(i).copied())?;
+        Ok(values)
+    }
+
+    /// The same for values in their place. `span` is where an argument is.
+    fn convert_each(
+        &self,
+        function: &FunctionDefinition,
+        values: &mut [Sequence],
+        span: impl Fn(usize) -> Option<nimloth_xdm::Span>,
+    ) -> Result<()> {
         let signature = function.signature();
         // Functions of the host language keep user-defined types.
         let strip = |ty| move |v| if function.is_of_host() { v } else { strip_annotations(v, ty) };
-        values
-            .into_iter()
-            .enumerate()
-            .map(|(i, value)| match signature.param_type(i) {
-                Some(ty) => self.convert(value, ty).map(strip(ty)).map_err(|e| {
-                    let e = if e.is("XPTY0004") {
-                        Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
-                    } else {
-                        e
-                    };
-                    match spans.get(i) {
-                        Some(span) => e.with_span(*span),
-                        None => e,
-                    }
-                }),
-                None => Ok(value),
-            })
-            .collect()
+        for (i, value) in values.iter_mut().enumerate() {
+            let Some(ty) = signature.param_type(i) else { continue };
+            *value = self.convert(std::mem::take(value), ty).map(strip(ty)).map_err(|e| {
+                let e = if e.is("XPTY0004") {
+                    Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
+                } else {
+                    e
+                };
+                match span(i) {
+                    Some(span) => e.with_span(span),
+                    None => e,
+                }
+            })?;
+        }
+        Ok(())
     }
 
     /// Invokes a built-in function with converted arguments and a focus.
@@ -230,8 +238,33 @@ impl Evaluator<'_> {
         args: &[Ir],
         focus: Option<&Focus>,
     ) -> Result<Sequence> {
+        if let [arg] = args {
+            return self.call_with_one(function, arg, focus);
+        }
         let values = self.arguments(function, args, focus)?;
         self.invoke_builtin(function, &values, focus)
+    }
+
+    #[inline(never)]
+    fn call_with_one(&mut self, function: &FunctionDefinition, arg: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
+        let value = self.argument(function, 0, arg, focus)?;
+        let mut values = [value];
+        self.convert_each(function, &mut values, |_| Some(arg.span))?;
+        self.invoke_builtin(function, &values, focus)
+    }
+
+    fn argument(
+        &mut self,
+        function: &FunctionDefinition,
+        index: usize,
+        arg: &Ir,
+        focus: Option<&Focus>,
+    ) -> Result<Sequence> {
+        if self.may_read() && takes_atoms(function, index) {
+            self.eval_atoms(arg, focus)
+        } else {
+            self.eval(arg, focus)
+        }
     }
 
     /// The converted arguments of a call.
@@ -243,12 +276,10 @@ impl Evaluator<'_> {
         focus: Option<&Focus>,
     ) -> Result<Vec<Sequence>> {
         let mut values = Vec::with_capacity(args.len());
-        let may_read = self.may_read();
         for (i, arg) in args.iter().enumerate() {
-            let only_atoms = may_read && takes_atoms(function, i);
-            values.push(if only_atoms { self.eval_atoms(arg, focus)? } else { self.eval(arg, focus)? });
+            values.push(self.argument(function, i, arg, focus)?);
         }
-        let spans: Vec<_> = args.iter().map(|a| a.span).collect();
-        self.convert_arguments(function, values, &spans)
+        self.convert_each(function, &mut values, |i| args.get(i).map(|a| a.span))?;
+        Ok(values)
     }
 }

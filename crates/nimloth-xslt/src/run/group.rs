@@ -1,5 +1,6 @@
 //! Sorting (§13) and grouping (§14).
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -76,7 +77,7 @@ pub(super) fn within_group(group: &Group, position: usize, size: usize, outer: &
 
 impl Runtime {
     pub(super) fn order(self: &Rc<Self>, key: &SortKey, cx: &Cx, frame: &Frame) -> Result<Order> {
-        let attribute = |avt: &Option<Avt>| self.optional_avt(avt, cx, frame);
+        let attribute = |avt| self.optional_avt(avt, cx, frame);
         let wrong = |name: &str, value: &str| Error::new("XTDE0030", format!("'{value}' is not permitted for {name}"));
         let descending = match attribute(&key.order)?.as_deref().map(str::trim) {
             None | Some("ascending") => false,
@@ -147,7 +148,7 @@ impl Runtime {
     ) -> Result<(SortValue, Sequence)> {
         let value = self.content(&key.content, cx, frame)?;
         let atoms = self.atomize(&value)?;
-        let atom = match atoms.as_slice() {
+        let atom = match &*atoms {
             [] if order.number => return Ok((SortValue::Value(AtomicValue::Double(f64::NAN)), Sequence::empty())),
             [] => return Ok((SortValue::Empty, Sequence::empty())),
             [one] => one.clone(),
@@ -163,7 +164,7 @@ impl Runtime {
             };
             return Ok((SortValue::Value(number), original));
         }
-        let text = if order.text { Some(atom.string_value()) } else { atom.plain().as_str().map(str::to_owned) };
+        let text = if order.text { Some(atom.string_value_cow()) } else { atom.plain().as_str().map(Cow::Borrowed) };
         Ok(match text {
             Some(text) => {
                 order.collation.charge(text.len(), self.budget())?;

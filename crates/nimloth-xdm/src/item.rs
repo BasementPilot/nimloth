@@ -1,5 +1,6 @@
 //! XDM items.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -30,9 +31,18 @@ impl Item {
     /// The string value (`fn:string`); function items, maps and arrays have
     /// none (`FOTY0014`).
     pub fn string_value(&self) -> Result<String> {
+        self.string_value_cow().map(Cow::into_owned)
+    }
+
+    /// The string value, which is only copied if it is not stored as one string.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Item::string_value`].
+    pub fn string_value_cow(&self) -> Result<Cow<'_, str>> {
         match self {
-            Item::Atomic(a) => Ok(a.string_value()),
-            Item::Node(n) => Ok(n.string_value()),
+            Item::Atomic(a) => Ok(a.string_value_cow()),
+            Item::Node(n) => Ok(n.string_value_cow()),
             _ => Err(Error::new("FOTY0014", format!("{} has no string value", self.describe()))),
         }
     }
@@ -44,10 +54,19 @@ impl Item {
     /// Those of [`Item::string_value`]; `err:XPDY0130` if the budget has no steps left,
     /// `nmlt:NMLT0008` if it was cancelled.
     pub fn string_value_within(&self, budget: &WorkBudget) -> Result<String> {
+        self.string_value_cow_within(budget).map(Cow::into_owned)
+    }
+
+    /// Like [`Item::string_value_cow`], but takes its steps from `budget`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Item::string_value_within`].
+    pub fn string_value_cow_within(&self, budget: &WorkBudget) -> Result<Cow<'_, str>> {
         match self {
-            Item::Node(n) => n.string_value_within(budget),
+            Item::Node(n) => n.string_value_cow_within(budget),
             other => {
-                let s = other.string_value()?;
+                let s = other.string_value_cow()?;
                 budget.spend_text(s.len())?;
                 Ok(s)
             }

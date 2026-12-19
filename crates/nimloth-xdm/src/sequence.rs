@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use crate::atomic::{AtomicValue, Decimal};
-use crate::budget::WorkBudget;
+use crate::budget::{WorkBudget, atomic_cost};
 use crate::error::{Error, Result};
 use crate::item::Item;
 use crate::node::Node;
@@ -177,6 +177,22 @@ impl Sequence {
         Ok(out)
     }
 
+    /// The same, which needs no memory for the value of a single item.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Sequence::atomize_within`].
+    pub fn atoms_within(&self, budget: &WorkBudget, max_length: usize) -> Result<Atoms> {
+        let value = match self.as_slice() {
+            [] => return Ok(Atoms::None),
+            [Item::Atomic(a)] if max_length > 0 => a.clone(),
+            [Item::Node(n)] if max_length > 0 && !n.document().is_typed() => n.untyped_value_within(budget)?,
+            _ => return self.atomize_within(budget, max_length).map(Atoms::Many),
+        };
+        budget.spend(1 + atomic_cost(&value))?;
+        Ok(Atoms::One(value))
+    }
+
     /// The effective boolean value (XPath 3.1 §2.4.3).
     pub fn effective_boolean_value(&self) -> Result<bool> {
         let items = self.as_slice();
@@ -212,6 +228,79 @@ impl Sequence {
     }
 }
 
+/// The values of an atomized sequence.
+#[derive(Clone, Debug, Default)]
+pub enum Atoms {
+    /// No value.
+    #[default]
+    None,
+    /// The only value.
+    One(AtomicValue),
+    /// The values of other sequences.
+    Many(Vec<AtomicValue>),
+}
+
+impl Atoms {
+    /// The last value.
+    pub fn pop(&mut self) -> Option<AtomicValue> {
+        match self {
+            Atoms::Many(values) => values.pop(),
+            _ => match std::mem::take(self) {
+                Atoms::One(value) => Some(value),
+                _ => None,
+            },
+        }
+    }
+
+    /// The sequence of the values after `change`.
+    ///
+    /// # Errors
+    ///
+    /// The first one of `change`.
+    pub fn convert(self, mut change: impl FnMut(AtomicValue) -> Result<AtomicValue>) -> Result<Sequence> {
+        match self {
+            Atoms::None => Ok(Sequence::empty()),
+            Atoms::One(value) => change(value).map(Sequence::one),
+            Atoms::Many(values) => {
+                let items: Result<Vec<Item>> = values.into_iter().map(|v| change(v).map(Item::Atomic)).collect();
+                items.map(Sequence::from_vec)
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for Atoms {
+    type Target = [AtomicValue];
+    fn deref(&self) -> &[AtomicValue] {
+        match self {
+            Atoms::None => &[],
+            Atoms::One(value) => std::slice::from_ref(value),
+            Atoms::Many(values) => values,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Atoms {
+    type Item = &'a AtomicValue;
+    type IntoIter = std::slice::Iter<'a, AtomicValue>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl IntoIterator for Atoms {
+    type Item = AtomicValue;
+    type IntoIter = std::iter::Chain<std::option::IntoIter<AtomicValue>, std::vec::IntoIter<AtomicValue>>;
+    fn into_iter(self) -> Self::IntoIter {
+        let (one, many) = match self {
+            Atoms::None => (None, Vec::new()),
+            Atoms::One(value) => (Some(value), Vec::new()),
+            Atoms::Many(values) => (None, values),
+        };
+        one.into_iter().chain(many)
+    }
+}
+
 impl<'a> IntoIterator for &'a Sequence {
     type Item = &'a Item;
     type IntoIter = std::slice::Iter<'a, Item>;
@@ -222,7 +311,15 @@ impl<'a> IntoIterator for &'a Sequence {
 
 impl FromIterator<Item> for Sequence {
     fn from_iter<I: IntoIterator<Item = Item>>(iter: I) -> Self {
-        Self::from_vec(iter.into_iter().collect())
+        // Most sequences have at most one item, which needs no memory of its own.
+        let mut iter = iter.into_iter();
+        let Some(first) = iter.next() else { return Self::empty() };
+        let Some(second) = iter.next() else { return Self::one(first) };
+        let mut items = Vec::with_capacity(2 + iter.size_hint().0);
+        items.push(first);
+        items.push(second);
+        items.extend(iter);
+        Self::from_vec(items)
     }
 }
 

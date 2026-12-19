@@ -262,7 +262,6 @@ impl Evaluator<'_> {
             return value_compare(&l, &r, op, 0).map(Sequence::from);
         }
         let equality = matches!(op, ComparisonOp::Eq | ComparisonOp::Ne);
-        let numbers = |values: &[AtomicValue]| values.iter().map(number).collect::<Vec<_>>();
         let (left, right) = (self.atomize(&l)?, self.atomize(&r)?);
         let tz = self.env.implicit_timezone;
         for a in &left {
@@ -270,8 +269,7 @@ impl Evaluator<'_> {
                 self.spend(1)?;
                 let numeric = !equality || a.is_numeric() || b.is_numeric();
                 let holds = if numeric {
-                    let pair = numbers(&[a.clone(), b.clone()]);
-                    value_compare(&pair[0], &pair[1], op, tz)?
+                    value_compare(&number(a), &number(b), op, tz)?
                 } else {
                     let (a, b) = (Sequence::from(a.clone()), Sequence::from(b.clone()));
                     let resolve = |prefix: Option<&str>| self.namespace(prefix);
@@ -293,7 +291,12 @@ impl Evaluator<'_> {
         Ok(match (rule, first) {
             (Compatibility::First, first) => first.map(Sequence::one).unwrap_or_default(),
             (Compatibility::String, None) => Sequence::from(""),
-            (Compatibility::String, Some(item)) => Sequence::from(item.string_value_within(self.env.budget)?.as_str()),
+            (Compatibility::String, Some(Item::Atomic(value))) => {
+                let value = value.to_xs_string();
+                self.env.budget.spend_text(value.as_str().map_or(0, str::len))?;
+                Sequence::from(value)
+            }
+            (Compatibility::String, Some(item)) => Sequence::from(&*item.string_value_cow_within(self.env.budget)?),
             (Compatibility::Number, first) => {
                 let atom = match first {
                     Some(item) => self.atomize(&Sequence::one(item))?.into_iter().next(),
@@ -325,7 +328,7 @@ impl Evaluator<'_> {
         for operand in [a, b] {
             let value = self.eval_operand(operand, focus)?;
             if let Some(v) = self.single_atomic(value, "the || operator")? {
-                s.push_str(&v.string_value());
+                s.push_str(&v.string_value_cow());
             }
         }
         self.env.limits.check_string_length(s.len())?;

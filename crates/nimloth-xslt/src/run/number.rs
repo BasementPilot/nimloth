@@ -1,8 +1,8 @@
 //! `xsl:number` (§12).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use nimloth_functions::format_numeral;
 use nimloth_xdm::chars::is_xml_whitespace;
@@ -82,7 +82,7 @@ impl Runtime {
         let mut places = match &i.value {
             Some(value) => {
                 let value = self.eval(value, cx, frame)?;
-                self.supplied(i, self.atomize(&value)?)?
+                self.supplied(i, self.atomize(&value)?.into_iter().collect())?
             }
             None => {
                 let selected = self.numbered(i, cx, frame)?;
@@ -268,8 +268,8 @@ impl Runtime {
 
     /// Writes numbers as a string (§12.4).
     fn format(self: &Rc<Self>, i: &Number, places: &[Place], cx: &Cx, frame: &Frame) -> Result<String> {
-        let get = |avt: &Option<Avt>| self.optional_avt(avt, cx, frame);
-        let format = Format::parse(&get(&i.format)?.unwrap_or_else(|| Arc::from("1")));
+        let get = |avt| self.optional_avt(avt, cx, frame);
+        let format = Format::parse(&get(&i.format)?.unwrap_or(Cow::Borrowed("1")));
         let lang = get(&i.lang)?.filter(|l| !l.is_empty());
         let resources = &self.xpath.resources;
         if let Some(lang) = &lang {

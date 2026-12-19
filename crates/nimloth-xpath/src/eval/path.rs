@@ -37,6 +37,25 @@ fn nodes_of(seq: &Sequence, operator: &str) -> Result<Vec<Node>> {
         .collect()
 }
 
+/// The union of nodes that are in document order, all those of one operand before those of
+/// the other, such as `@* | node()`.
+fn union_of_ordered(l: &[Item], r: &[Item]) -> Option<Sequence> {
+    let is_before = |a: &Item, b: &Item| matches!((a, b), (Item::Node(a), Item::Node(b)) if a < b);
+    let in_order = |items: &[Item]| {
+        items.iter().all(|i| i.as_node().is_some()) && items.windows(2).all(|w| is_before(&w[0], &w[1]))
+    };
+    if !in_order(l) || !in_order(r) {
+        return None;
+    }
+    let (first, second) = match (l.first(), l.last(), r.first(), r.last()) {
+        (Some(_), Some(end), Some(start), Some(_)) if is_before(end, start) => (l, r),
+        (Some(start), Some(_), Some(_), Some(end)) if is_before(end, start) => (r, l),
+        (Some(_), Some(_), Some(_), Some(_)) => return None,
+        _ => (l, r),
+    };
+    Some(first.iter().chain(second).cloned().collect())
+}
+
 /// `union`, `intersect` and `except`.
 pub(super) fn set_operation(op: SetOp, l: &Sequence, r: &Sequence) -> Result<Sequence> {
     let name = match op {
@@ -44,6 +63,9 @@ pub(super) fn set_operation(op: SetOp, l: &Sequence, r: &Sequence) -> Result<Seq
         SetOp::Intersect => "intersect",
         SetOp::Except => "except",
     };
+    if let (SetOp::Union, Some(joined)) = (&op, union_of_ordered(l.as_slice(), r.as_slice())) {
+        return Ok(joined);
+    }
     let mut left = nodes_of(l, name)?;
     let mut right = nodes_of(r, name)?;
     let result = match op {
@@ -64,6 +86,9 @@ pub(super) fn set_operation(op: SetOp, l: &Sequence, r: &Sequence) -> Result<Seq
 /// that is none.
 fn exact_enough(a: &AtomicValue) -> Option<f64> {
     let f = a.to_f64()?;
+    if !matches!(a.plain(), AtomicValue::Decimal(_)) {
+        return Some(f);
+    }
     let rounded = f.fract() == 0.0 && f.abs() < 9.0e15 && {
         let integer = AtomicValue::from(f as i64);
         !value_compare(a, &integer, ComparisonOp::Eq, 0).unwrap_or(false)
@@ -530,6 +555,20 @@ impl<'a> Evaluator<'a> {
             scanned += 1;
             matches(test, axis, n)
         });
+        // Without other predicates the nodes are the result.
+        let whole = match &first {
+            Some((position, [])) => {
+                Some(Sequence::from_iter(position.and_then(|k| matching.nth(k - 1)).map(Item::Node)))
+            }
+            None if predicates.is_empty() && !axis.is_reverse() => Some(matching.by_ref().map(Item::Node).collect()),
+            _ => None,
+        };
+        if let Some(whole) = whole {
+            self.spend(scanned)?;
+            self.note_step(key, node, scanned);
+            self.check_length(whole.len())?;
+            return Ok(whole);
+        }
         // A leading `[position() < N]` (and similar) slices the axis.
         let window = predicates.split_first().and_then(|(p, rest)| Some((position_window(p)?, rest)));
         let (mut items, remaining): (Vec<Item>, &[Ir]) = match (first, window) {
