@@ -57,6 +57,22 @@ impl QName {
         self.namespace() == namespace.filter(|n| !n.is_empty()) && self.local_name() == local
     }
 
+    /// Whether the text of both names is the same memory, as for nodes of one document. Names for which
+    /// this is false can be equal.
+    pub fn is_same_memory(&self, other: &QName) -> bool {
+        let namespaces = match (&self.namespace, &other.namespace) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        namespaces && Arc::ptr_eq(&self.local, &other.local)
+    }
+
+    /// A number for the memory of the local name, for tables of names with
+    /// [`is_same_memory`](Self::is_same_memory).
+    pub fn memory(&self) -> usize {
+        self.local.as_ptr().addr()
+    }
+
     /// The URI-qualified form `Q{uri}local`.
     pub fn eqname(&self) -> String {
         format!("Q{{{}}}{}", self.namespace().unwrap_or(""), self.local)

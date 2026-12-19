@@ -131,7 +131,7 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
 - Built-in functions: `crates/nimloth-functions/src/builtins/` (register in `mod.rs`;
   list of all spec function names in `known.rs`)
 - XPath grammar: `crates/nimloth-xpath/src/parser/`; IR/compiler: `src/compile/`;
-  evaluator: `src/eval/` (first items without the rest: `stream.rs`, ADR 0021; streamed documents:
+  evaluator: `src/eval/` (small expressions without it: `short.rs`, which must take the same steps; first items without the rest: `stream.rs`, ADR 0021; streamed documents:
   `reading.rs`, ADR 0031; indexes:
   `index.rs`, `order.rs` and `src/compile/keys.rs`, ADR 0029; functions that cannot see the focus are listed there)
 - Regex engine: `crates/nimloth-functions/src/regex/`; Unicode tables:

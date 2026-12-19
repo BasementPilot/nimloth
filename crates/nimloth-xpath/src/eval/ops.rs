@@ -12,7 +12,7 @@ use crate::compile::ir::{Compatibility, Ir, IrKind, Lookup, NodeComparison, SetO
 type Value = Result<Sequence>;
 
 /// `fn:number`
-fn number(value: &AtomicValue) -> AtomicValue {
+pub(super) fn number(value: &AtomicValue) -> AtomicValue {
     cast(value.plain(), AtomicType::Double).unwrap_or(AtomicValue::Double(f64::NAN))
 }
 

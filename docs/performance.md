@@ -65,6 +65,25 @@ instead of 30 MB.
 Xalan in Java 21 is still faster after warming up. With parsing, best times in ms: `identity` 23, `table` 52, `rules` 24, `keys` 25,
 `recursion` 18. Its first run in a process takes 278 ms for `identity` and 339 ms for `table`, not counting the start of Java.
 
+### Short ways for small expressions and patterns
+
+Most expressions in stylesheets are as small as `@id`, `@*|node()` or `$gross > 100`. They have their values without an evaluator now
+(`eval/short.rs` in `nimloth-xpath`), and patterns of names and kinds, such as `order/item`, are compared without one
+(`simple` in `run/pattern.rs` of `nimloth-xslt`). The rules for the names of elements that came last are remembered, and rules without
+content need no context. This came after the table above. Best times in ms of three rounds in alternation, on one core while other programs
+were running, so only compare them with each other:
+
+| Stylesheet | Before | After |
+|---|---|---|
+| `identity` | 58 | 43 |
+| `rules` | 114 | 90 |
+| `keys` | 64 | 58 |
+
+The others are the same within the variation of the measurement (4%): they spend their time in functions, sorting and calls. Both ways take the
+same steps from the budget, which `crates/nimloth-xslt/tests/short_expressions.rs` checks together with values and errors.
+
+### Steps
+
 The number of steps (ADR 0014) has not changed for results that are trees. XPath gains less from this: most expressions on documents are up to 30% faster,
 `sum(for $i in 1 to 100000 ...)` is about 5% slower.
 

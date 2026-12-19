@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nimloth_xdm::node::Axis;
-use nimloth_xdm::{Error, Item, Node, NodeKind, Result, Sequence};
+use nimloth_xdm::{Error, Item, Node, NodeKind, QName, Result, Sequence};
 use nimloth_xpath::{Focus, Joining};
 
 use super::tree::Out;
@@ -20,6 +20,36 @@ enum Range {
     After(usize),
     /// Those of imported modules.
     Imported(usize),
+}
+
+/// How many names are remembered.
+const NAMES: usize = 64;
+
+/// The rules of modes for names, at places that depend on where the names are in memory. Documents
+/// have each name once, and keeping it here means that no other gets its place. This saves
+/// looking for names in a table that is safe against any names in documents.
+#[derive(Default)]
+pub(super) struct NamedRules(Vec<Option<NamedRule>>);
+
+/// A mode and a name with the places of its rules.
+type NamedRule = (usize, QName, Arc<[usize]>);
+
+impl NamedRules {
+    fn get(&mut self, mode: usize, name: &QName, find: impl FnOnce() -> Arc<[usize]>) -> Arc<[usize]> {
+        if self.0.is_empty() {
+            self.0.resize(NAMES, None);
+        }
+        // Memory is given out at multiples of 16.
+        let Some(place) = self.0.get_mut((name.memory() / 16 + mode) % NAMES) else { return find() };
+        match place {
+            Some((m, n, rules)) if *m == mode && n.is_same_memory(name) => Arc::clone(rules),
+            _ => {
+                let rules = find();
+                *place = Some((mode, name.clone(), Arc::clone(&rules)));
+                rules
+            }
+        }
+    }
 }
 
 impl Runtime {
@@ -100,6 +130,10 @@ impl Runtime {
         for (index, item) in items.iter().enumerate() {
             self.check_typed(item, mode)?;
             let rule = self.find_rule(item, mode, Range::All)?;
+            if rule.is_some_and(|rule| self.does_nothing(rule, mode)) {
+                self.budget().spend(1)?;
+                continue;
+            }
             let dynamic = match &last {
                 Some((before, dynamic)) if *before == rule => Rc::clone(dynamic),
                 _ => {
@@ -109,9 +143,15 @@ impl Runtime {
                 }
             };
             let cx = Cx { focus: Some(Focus { item: item.clone(), position: index + 1, size }), dynamic };
-            self.run_rule(rule, mode, passed.clone(), &cx, Joining::alone(), out)?;
+            self.run_in(rule, mode, passed.clone(), &cx, Joining::alone(), out)?;
         }
         Ok(())
+    }
+
+    /// Whether the template of a rule has neither content nor anything to check.
+    fn does_nothing(&self, rule: usize, mode: usize) -> bool {
+        let rule = self.program.modes.get(mode).and_then(|m| m.rules.get(rule));
+        rule.and_then(|r| self.program.templates.get(r.template)).is_some_and(Template::does_nothing)
     }
 
     /// Applies templates to one item.
@@ -204,13 +244,16 @@ impl Runtime {
     #[inline(never)]
     fn best_rule(self: &Rc<Self>, item: &Item, mode: usize, range: Range) -> Result<Option<usize>> {
         let program = Arc::clone(&self.program);
+        let number = mode;
         let Some(mode) = program.modes.get(mode) else { return Ok(None) };
-        let named: &[usize] = match item {
-            Item::Node(node) if node.kind() == NodeKind::Element => {
-                node.name().and_then(|n| mode.by_name.get(n)).map(Vec::as_slice).unwrap_or_default()
-            }
-            _ => &[],
+        let named = match item {
+            Item::Node(node) if node.kind() == NodeKind::Element && !mode.by_name.is_empty() => node.name().map(|n| {
+                let find = || mode.by_name.get(n).cloned().unwrap_or_default();
+                self.named_rules.borrow_mut().get(number, n, find)
+            }),
+            _ => None,
         };
+        let named = named.as_deref().unwrap_or_default();
         let (mut a, mut b) = (named.iter().copied().peekable(), mode.general.iter().copied().peekable());
         let bounds = match range {
             Range::Imported(index) => mode.rules.get(index).map(|r| (r.lowest, r.precedence)),
@@ -292,13 +335,27 @@ impl Runtime {
         join: Joining<'_>,
         out: &mut Out,
     ) -> Result<()> {
-        let program = Arc::clone(&self.program);
-        let Some(current) = program.modes.get(mode) else { return Ok(()) };
         let dynamic = self.rule_context(rule, mode, &passed.tunnel, &cx.dynamic);
         let cx = Cx { focus: cx.focus.clone(), dynamic };
+        self.run_in(rule, mode, passed, &cx, join, out)
+    }
+
+    /// The same in the context of the rule.
+    #[inline(never)]
+    fn run_in(
+        self: &Rc<Self>,
+        rule: Option<usize>,
+        mode: usize,
+        passed: Passed,
+        cx: &Cx,
+        join: Joining<'_>,
+        out: &mut Out,
+    ) -> Result<()> {
+        let program = Arc::clone(&self.program);
+        let Some(current) = program.modes.get(mode) else { return Ok(()) };
         match rule.and_then(|r| current.rules.get(r)) {
-            Some(rule) => self.call_template(rule.template, passed, &cx, join, out),
-            None => self.built_in(current, mode, passed, &cx, join, out),
+            Some(rule) => self.call_template(rule.template, passed, cx, join, out),
+            None => self.built_in(current, mode, passed, cx, join, out),
         }
     }
 

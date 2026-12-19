@@ -105,7 +105,8 @@ impl Compiler<'_, '_> {
                 }
                 // §5.5.3: without an axis, the test is for the node itself.
                 let is_document = matches!(test.as_ref(), NodeTest::Kind(KindTest::Document(_)));
-                let given = source.text.get(expr.span.start..).is_none_or(|t| !t.starts_with("document-node"));
+                let text = source.text.get(expr.span.start..).unwrap_or_default();
+                let given = !text.trim_start_matches(['(', ' ', '\t', '\r', '\n']).starts_with("document-node");
                 let axis = if first && is_document && !given { &Axis::SelfAxis } else { axis };
                 let predicates: Vec<&Expr> = predicates.iter().collect();
                 let predicates = self.predicates(source, &predicates)?;

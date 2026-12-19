@@ -17,8 +17,12 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ### Changed
 
-- Stylesheets are 1.3 to 2.2 times as fast, depending on what they do: copies, tables and rules most, groups least. The results are
+- Stylesheets are 1.3 to 2.7 times as fast, depending on what they do: copies, tables and rules most, groups least. The results are
   the same ([performance.md](docs/performance.md)).
+
+### Fixed
+
+- XSLT: the pattern `document-node()` in parentheses, such as `(document-node())`, matched nothing.
 
 ## [0.2.0] - 2026-12-19
 

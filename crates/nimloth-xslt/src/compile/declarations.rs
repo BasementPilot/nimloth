@@ -1400,12 +1400,14 @@ pub(super) fn sort_rules(mode: &mut Mode) {
     });
     mode.by_name.clear();
     mode.general.clear();
+    let mut by_name: HashMap<QName, Vec<usize>> = HashMap::new();
     for (i, rule) in mode.rules.iter().enumerate() {
         match element_name(&rule.pattern) {
-            Some(name) => mode.by_name.entry(name).or_default().push(i),
+            Some(name) => by_name.entry(name).or_default().push(i),
             None => mode.general.push(i),
         }
     }
+    mode.by_name = by_name.into_iter().map(|(name, rules)| (name, rules.into())).collect();
 }
 
 fn not_implemented(elem: &Elem) -> Error {

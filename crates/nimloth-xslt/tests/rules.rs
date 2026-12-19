@@ -448,3 +448,113 @@ fn every_rule() {
     }
     assert!(wrong.is_empty(), "{} rules:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// Patterns of names and kinds have a short way. A predicate that is always true takes
+/// the long one, which has to find the same.
+#[test]
+fn simple_patterns() {
+    let source =
+        "<r a='1'><!--c--><o><i s='2'>t</i><i/><p:o xmlns:p='urn:f'><i/></p:o></o><i/><?q x?><o>u<r><o/></r></o></r>";
+    let patterns = [
+        "r",
+        "o",
+        "i",
+        "f:o",
+        "*",
+        "f:*",
+        "*:o",
+        "@*",
+        "@a",
+        "@s",
+        "node()",
+        "text()",
+        "comment()",
+        "processing-instruction()",
+        "processing-instruction(q)",
+        "element()",
+        "element(i)",
+        "attribute(s)",
+        "document-node()",
+        "/",
+        "/r",
+        "/*",
+        "/i",
+        "/@a",
+        "o/i",
+        "r/o/i",
+        "/r/o/i",
+        "o/@s",
+        "i/@s",
+        "*/*/*",
+        "r/o/r/o",
+        "@*|node()",
+        "o|i/@s|/r",
+        "(o|r)/i",
+        "(/|r)/o",
+        "/node()",
+        "/comment()",
+        "o/text()",
+        "o/node()|/r/@a",
+        "i/text()",
+        "self::o/i",
+        "o//i",
+        "//i",
+        "o/descendant::i",
+        "child-or-top::i/@s",
+    ];
+    let visit = |pattern: &str| {
+        run(
+            &format!(
+                "<xsl:mode name='m' on-no-match='deep-skip'/><xsl:template match='{pattern}' mode='m'>Y</xsl:template>
+                 <xsl:template match='/'><xsl:variable name='e' as='element()*'><i s='3'><o><i/></o></i><r><i/></r></xsl:variable>
+                 <xsl:variable name='a' as='attribute()*'><xsl:attribute name='s'/></xsl:variable>
+                 <xsl:for-each select='/, //node(), //@*, $e//(.|node()|@*), $a'><xsl:variable name='n' as='item()*'>
+                 <xsl:apply-templates select='.' mode='m'/></xsl:variable>{{if (exists($n)) then 1 else 0}}</xsl:for-each></xsl:template>"
+            ),
+            source,
+        )
+    };
+    assert!(visit("(document-node())").unwrap().contains('1'));
+    let mut found = 0;
+    for pattern in patterns {
+        // Other axes are not allowed in patterns.
+        let Ok(short) = visit(pattern) else { continue };
+        let long = visit(&format!("({pattern})[true()]")).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        assert_eq!(short, long, "{pattern}");
+        found += usize::from(short.contains('1'));
+    }
+    assert!(found > 35, "{found}");
+}
+
+#[test]
+fn rules_without_content() {
+    // They have no result, but their parameters and types count.
+    let source = "<r><a/><b/><a>t</a><c/></r>";
+    let rest = "<xsl:template match='c'>c</xsl:template>";
+    assert_eq!(run(&format!("<xsl:template match='a|b'/>{rest}"), source).unwrap(), "c");
+    let required = "<xsl:template match='a'><xsl:param name='p' required='yes'/></xsl:template>";
+    assert!(run(required, source).unwrap_err().is("XTDE0700"));
+    assert!(run("<xsl:template match='a' as='item()'/>", source).unwrap_err().is("XTTE0505"));
+    let typed = "<xsl:template match='a'><xsl:context-item as='element(x)' use='required'/></xsl:template>";
+    assert!(run(typed, source).unwrap_err().is("XTTE0590"));
+}
+
+#[test]
+fn many_names() {
+    // More names than are remembered, in two modes and with names that no rule has.
+    let names: Vec<String> = (0..300).map(|i| format!("n{i}")).collect();
+    let mut rules = String::from(
+        "<xsl:template match='/'><xsl:apply-templates select='r/*'/>|<xsl:apply-templates select='r/*' mode='m'/></xsl:template>",
+    );
+    for (i, name) in names.iter().enumerate().filter(|(i, _)| i % 3 != 0) {
+        rules += &format!(
+            "<xsl:template match='{name}'>{i},</xsl:template><xsl:template match='{name}' mode='m'>m{i},</xsl:template>"
+        );
+    }
+    let content: String = names.iter().chain(&names).map(|n| format!("<{n}/>")).collect();
+    let expected = |start: &str| -> String {
+        (0..600).map(|i| i % 300).filter(|i| i % 3 != 0).map(|i| format!("{start}{i},")).collect()
+    };
+    let result = run(&rules, &format!("<r>{content}</r>")).unwrap();
+    assert_eq!(result, format!("{}|{}", expected(""), expected("m")));
+}

@@ -527,6 +527,17 @@ pub(crate) struct Template {
     pub context: ContextItem,
 }
 
+impl Template {
+    /// Whether it neither has content nor needs anything for an item.
+    pub fn does_nothing(&self) -> bool {
+        self.body.is_empty()
+            && self.params.is_empty()
+            && self.ty.is_none()
+            && self.context.ty.is_none()
+            && !self.is_abstract
+    }
+}
+
 /// `xsl:context-item` and `xsl:global-context-item`.
 #[derive(Clone, Debug)]
 pub(crate) struct ContextItem {
@@ -600,7 +611,7 @@ pub(crate) struct Mode {
     pub accumulators: Vec<usize>,
     pub streamable: bool,
     /// Rules that match elements of one name only, and the others, by index.
-    pub by_name: HashMap<QName, Vec<usize>>,
+    pub by_name: HashMap<QName, Arc<[usize]>>,
     pub general: Vec<usize>,
     pub package: usize,
     /// Whether there is an `xsl:mode`, or `xsl:expose` names the mode.

@@ -19,6 +19,7 @@ use crate::compile::{self, ir::Ir};
 use crate::eval::joint::Joining;
 use crate::eval::parts::{PartSink, Receiver};
 use crate::eval::reading::PathReader;
+use crate::eval::short;
 use crate::eval::{Documents, Environment, Evaluator, Focus, Host, StaticPart};
 use crate::parser;
 use crate::static_context::StaticContext;
@@ -179,6 +180,8 @@ pub struct CompiledExpression {
     stat: Arc<StaticPart>,
     /// The declared type of the context item, which the compiler relied on.
     context_item_type: Option<SequenceType>,
+    /// Whether it may be evaluated without an evaluator.
+    is_short: bool,
 }
 
 impl fmt::Debug for CompiledExpression {
@@ -321,6 +324,7 @@ fn finish(
     let result = compile::compile(ast, context, &prepared.stat, budget, scope);
     let compiled = result.map_err(|e| e.locate(source))?;
     Ok(CompiledExpression {
+        is_short: short::is_short(&compiled.ir),
         ir: compiled.ir,
         slots: compiled.slots,
         externals: compiled.externals,
@@ -480,6 +484,32 @@ impl CompiledExpression {
             Evaluated::Value(value) => Ok(value),
             Evaluated::Call(..) => Err(Error::new("XPST0003", "internal error: a call was not expected")),
         }
+    }
+
+    /// Like [`evaluate_hosted`](CompiledExpression::evaluate_hosted) for small expressions whose value
+    /// does not depend on the program, and without a streamed document. `None` means that this one
+    /// needs the other way.
+    ///
+    /// # Errors
+    ///
+    /// Type errors and dynamic errors.
+    pub fn evaluate_short(
+        &self,
+        program: &ProgramContext,
+        focus: Option<&Focus>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+    ) -> Result<Option<Sequence>> {
+        if !self.is_short || program.limits.max_depth < short::MAX_DEPTH {
+            return Ok(None);
+        }
+        let short = short::Short {
+            externals: variables,
+            budget: &program.budget,
+            max_length: program.limits.max_sequence_length,
+            implicit_timezone: program.implicit_timezone,
+            focus,
+        };
+        short.eval(&self.ir).map_err(|e| self.locate(e))
     }
 
     /// Like [`evaluate_hosted`](CompiledExpression::evaluate_hosted). With

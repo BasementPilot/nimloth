@@ -17,6 +17,7 @@ pub(crate) mod path;
 mod query;
 mod range;
 pub(crate) mod reading;
+pub(crate) mod short;
 mod stream;
 
 use std::collections::HashMap;

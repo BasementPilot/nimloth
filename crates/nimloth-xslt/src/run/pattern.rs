@@ -2,6 +2,7 @@
 //! an expression, selects it from some node of its tree: its origin. Steps
 //! are tested from the last one to the first.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use nimloth_xdm::node::Axis;
@@ -36,6 +37,13 @@ struct Matcher<'a, 'f> {
 impl Runtime {
     /// Whether an item matches a pattern. Errors mean that it does not.
     pub fn matches(self: &Rc<Self>, pattern: &Pattern, item: &Item, frame: &Frame) -> Result<bool> {
+        if let Item::Node(node) = item {
+            let mut steps = 1;
+            if let Some(result) = simple(pattern, node, &mut steps) {
+                self.budget().spend(steps)?;
+                return Ok(result);
+            }
+        }
         self.budget().spend(1)?;
         let matcher = Matcher { runtime: self, frame, dynamic: Rc::clone(&self.blank), item };
         let result = match (pattern, item) {
@@ -308,6 +316,52 @@ impl Matcher<'_, '_> {
             })
             .collect()
     }
+}
+
+/// Whether a node matches a pattern of names and kinds of nodes only, such as `@*|node()` or
+/// `order/item`. `None` is for other patterns. `steps` counts those that [`Matcher`] would take.
+fn simple(pattern: &Pattern, node: &Node, steps: &mut u64) -> Option<bool> {
+    let (mut pattern, mut node) = (pattern, Cow::Borrowed(node));
+    loop {
+        let (above, step) = match pattern {
+            Pattern::Root => return Some(node.kind() == NodeKind::Document && node.parent().is_none()),
+            Pattern::Union(all) => {
+                for pattern in all {
+                    if simple(pattern, &node, steps)? {
+                        return Some(true);
+                    }
+                }
+                return Some(false);
+            }
+            Pattern::Step(step) => (None, step),
+            Pattern::Path(above, last) => match &**last {
+                Pattern::Step(step) => (Some(above), step),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !step.predicates.is_empty() {
+            return None;
+        }
+        if !simple_step(step, &node)? {
+            return Some(false);
+        }
+        // The node itself is at the top: only a single step selects it.
+        let Some(parent) = node.parent() else { return Some(above.is_none()) };
+        *steps += 1;
+        let Some(above) = above else { return Some(true) };
+        (pattern, node) = (above, Cow::Owned(parent));
+    }
+}
+
+/// Whether a node is one that a step to children or attributes selects from somewhere.
+fn simple_step(step: &Step, node: &Node) -> Option<bool> {
+    let belongs = match step.axis {
+        Axis::Attribute => node.kind() == NodeKind::Attribute,
+        Axis::Child => !matches!(node.kind(), NodeKind::Attribute | NodeKind::Namespace | NodeKind::Document),
+        _ => return None,
+    };
+    Some(belongs && step.test.selects(step.axis, node))
 }
 
 /// The places where a path to `node` can start.

@@ -239,6 +239,8 @@ pub(crate) struct Runtime {
     counted: RefCell<number::Counted>,
     /// Memory for variables that nobody uses at the moment.
     spare_slots: RefCell<Vec<Vec<Sequence>>>,
+    /// The rules for the names of elements that came last.
+    named_rules: RefCell<rules::NamedRules>,
     /// What steps of patterns with positions selected last.
     siblings: RefCell<pattern::Siblings>,
     pub keys: RefCell<keys::Indexes>,
@@ -374,6 +376,7 @@ impl Runtime {
             read: RefCell::default(),
             prepared_documents: RefCell::default(),
             siblings: RefCell::default(),
+            named_rules: RefCell::default(),
             streams: RefCell::default(),
             streamed: Cell::default(),
             destination: setup.destination,
@@ -404,6 +407,12 @@ impl Runtime {
     pub fn eval_for(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
         if self.xpath.documents.is_streaming() {
             return self.eval_streaming(xp, cx, frame, initial);
+        }
+        if let Xp::Expression(expression, variables, _) = xp {
+            let variable = |index| self.variable(variables, index, frame);
+            if let Some(value) = expression.evaluate_short(&self.xpath, cx.focus.as_ref(), &variable)? {
+                return Ok(value);
+            }
         }
         self.eval_hosted(xp, cx, frame, initial)
     }
@@ -732,25 +741,31 @@ impl Runtime {
         if template.is_abstract {
             return Err(Error::new("XTDE3052", "the template is abstract"));
         }
-        let mut cx = Cx { focus: cx.focus.clone(), dynamic: Rc::clone(&cx.dynamic) };
+        let mut changed;
+        let mut cx = cx;
         if !Rc::ptr_eq(&cx.dynamic.tunnel, &passed.tunnel) || cx.dynamic.merge_key.is_some() {
-            cx = cx.with(|d| {
+            changed = cx.with(|d| {
                 d.tunnel = Rc::clone(&passed.tunnel);
                 d.merge_group = None;
                 d.merge_key = None;
             });
+            cx = &changed;
         }
-        self.context_item(template, &mut cx)?;
+        self.context_item(template, cx)?;
+        if template.context.usage == Usage::Absent {
+            changed = Cx { focus: None, dynamic: Rc::clone(&cx.dynamic) };
+            cx = &changed;
+        }
         let mut slots = self.slots(template.slots);
         let mut frame = Frame::new(&mut slots, join.lend());
-        self.bind(template, &passed, &cx, &mut frame)?;
+        self.bind(template, &passed, cx, &mut frame)?;
         drop(passed);
         let Some(ty) = &template.ty else {
-            let flow = self.exec_until_call(&template.body, &cx, &mut frame, out, true);
+            let flow = self.exec_until_call(&template.body, cx, &mut frame, out, true);
             self.give_back(slots);
             return flow;
         };
-        let value = self.body(&template.body, &cx, &mut frame)?;
+        let value = self.body(&template.body, cx, &mut frame)?;
         let value = self.convert(value, ty, "XTTE0505")?;
         out.sequence(&value, self.budget())?;
         Ok(Flow::Normal)
@@ -758,10 +773,9 @@ impl Runtime {
 
     /// `xsl:context-item` (§10.1.1)
     #[inline(never)]
-    fn context_item(&self, template: &Template, cx: &mut Cx) -> Result<()> {
+    fn context_item(&self, template: &Template, cx: &Cx) -> Result<()> {
         let context = &template.context;
         if context.usage == Usage::Absent {
-            cx.focus = None;
             return Ok(());
         }
         let Some(item) = cx.item() else {
