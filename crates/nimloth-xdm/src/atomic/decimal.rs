@@ -195,6 +195,12 @@ impl Decimal {
 
     /// The nearest double.
     pub fn to_f64(&self) -> f64 {
+        // Both are exact then, and a division rounds once.
+        if let (Some(m), Some(p)) = (self.mantissa.to_i128(), EXACT_POWERS.get(self.scale as usize)) {
+            if m.unsigned_abs() <= 1 << 53 {
+                return m as f64 / p;
+            }
+        }
         self.to_string().parse().unwrap_or(f64::NAN)
     }
 
@@ -371,6 +377,12 @@ impl PartialOrd for Decimal {
         Some(self.cmp(other))
     }
 }
+
+/// The powers of ten that doubles have exactly.
+pub(crate) const EXACT_POWERS: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20,
+    1e21, 1e22,
+];
 
 /// The canonical representation (F&O §19.1.2.2): no exponent, no trailing
 /// fractional zeros and no decimal point for integral values.

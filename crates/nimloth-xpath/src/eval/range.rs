@@ -73,14 +73,14 @@ impl Evaluator<'_> {
         args: &[Ir],
         focus: Option<&Focus>,
     ) -> Result<Option<Sequence>> {
-        let name = function.name();
-        if name.namespace() != Some(namespaces::FN) {
-            return Ok(None);
-        }
         let Some(first) = args.first() else {
             return Ok(None);
         };
         if !matches!(first.kind, IrKind::Range(..)) {
+            return Ok(None);
+        }
+        let name = function.name();
+        if name.namespace() != Some(namespaces::FN) {
             return Ok(None);
         }
         match (name.local_name(), args.len()) {

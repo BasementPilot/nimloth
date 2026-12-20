@@ -75,6 +75,9 @@ pub(crate) fn collation(ctx: &dyn FunctionContext, arg: Option<&Sequence>) -> Re
         Some(a) => string_arg(a),
         None => Cow::Borrowed(ctx.default_collation()),
     };
+    if uri == namespaces::CODEPOINT_COLLATION && ctx.collation_alias(&uri).is_none() {
+        return Ok(Collation::Codepoint);
+    }
     // A relative collation URI is resolved against the static base URI
     // (F&O §5.3.1).
     let uri = if nimloth_xdm::uri::is_absolute(&uri) {

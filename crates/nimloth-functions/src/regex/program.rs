@@ -63,6 +63,19 @@ pub(crate) struct Program {
     pub(crate) counters: usize,
 }
 
+impl Program {
+    /// The sets of an expression that is nothing but characters one after the other, such as `, ` or `[0-9]`.
+    pub(crate) fn plain_sets(&self) -> Option<Vec<usize>> {
+        let [Inst::Split(3, 1), Inst::Any, Inst::Jmp(0), Inst::Save(0), middle @ .., Inst::Save(1), Inst::Match] =
+            &self.insts[..]
+        else {
+            return None;
+        };
+        let sets = middle.iter().map(|inst| if let Inst::Set(set) = inst { Some(*set) } else { None });
+        sets.collect::<Option<Vec<_>>>().filter(|sets| !sets.is_empty())
+    }
+}
+
 pub(crate) struct Options {
     pub(crate) dot_all: bool,
     pub(crate) multiline: bool,

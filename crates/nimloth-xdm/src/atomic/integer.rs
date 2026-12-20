@@ -260,7 +260,11 @@ impl PartialOrd for Integer {
 impl fmt::Display for Integer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
-            Repr::Small(v) => fmt::Display::fmt(v, f),
+            // Numbers of 64 bits are quicker to write.
+            Repr::Small(v) => match i64::try_from(*v) {
+                Ok(v) => fmt::Display::fmt(&v, f),
+                Err(_) => fmt::Display::fmt(v, f),
+            },
             Repr::Big(b) => fmt::Display::fmt(b, f),
         }
     }

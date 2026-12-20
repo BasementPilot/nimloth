@@ -1,6 +1,7 @@
 //! The function conversion rules (XPath 3.1 §3.1.5.2).
 
 use nimloth_xdm::atomic::cast;
+use nimloth_xdm::budget::atomic_cost;
 use std::sync::Arc;
 
 use nimloth_xdm::schema::{ValueContext, Variety};
@@ -19,6 +20,14 @@ pub fn convert_argument(
     limits: &EvaluationLimits,
     budget: &WorkBudget,
 ) -> Result<Sequence> {
+    // Most arguments have the type already. These are the steps of the general way.
+    if let (Some(ItemType::Atomic(target)), [Item::Atomic(a)]) = (&expected.item, value.as_slice()) {
+        let same = !matches!(a, AtomicValue::Annotated(_)) && a.atomic_type() == *target;
+        if same && limits.max_sequence_length > 0 && expected.occurrence.allows(1) {
+            budget.spend(2 + atomic_cost(a))?;
+            return Ok(value);
+        }
+    }
     let atomize = |value: &Sequence| value.atoms_within(budget, limits.max_sequence_length);
     let converted = match &expected.item {
         Some(ItemType::Atomic(target)) => {
@@ -188,6 +197,7 @@ fn convert_atomic(value: AtomicValue, target: AtomicType) -> Result<AtomicValue>
     };
     let value = if promoted { value.into_plain() } else { value };
     match value {
+        AtomicValue::UntypedAtomic(text) if target == AtomicType::String => Ok(AtomicValue::string(text)),
         AtomicValue::UntypedAtomic(_) if target != AtomicType::AnyAtomic => {
             if matches!(target, AtomicType::QName | AtomicType::Notation) {
                 let message = format!("an untyped value cannot be converted to xs:{}", target.local_name());
@@ -246,6 +256,35 @@ mod tests {
         assert_eq!(r.first().unwrap().string_value().unwrap(), "2");
         let r = convert(Sequence::from(AtomicValue::untyped("2")), &t("xs:numeric?")).unwrap();
         assert_eq!(r.first().unwrap().as_atomic().unwrap().atomic_type(), AtomicType::Double);
+    }
+
+    /// Values that have the type already take the same steps as those with a user-defined type, which
+    /// go the general way.
+    #[test]
+    fn values_of_the_expected_type() {
+        let steps = |value: &AtomicValue, ty: &str| {
+            let budget = WorkBudget::new(1 << 30);
+            let value = Sequence::from(value.clone());
+            let result = convert_argument(value, &t(ty), &EvaluationLimits::default(), &budget).unwrap();
+            (result.first().unwrap().string_value().unwrap(), budget.spent())
+        };
+        let values = [
+            (AtomicValue::string("x".repeat(1000)), "xs:string?"),
+            (AtomicValue::string(""), "xs:string"),
+            (AtomicValue::from(5), "xs:integer*"),
+            (AtomicValue::Double(0.5), "xs:double+"),
+            (AtomicValue::from(true), "xs:boolean"),
+        ];
+        for (value, ty) in values {
+            let annotated = value.clone().annotate(&SchemaType::of_atomic(value.atomic_type()));
+            assert!(matches!(annotated, AtomicValue::Annotated(_)));
+            assert_eq!(steps(&value, ty), steps(&annotated, ty), "{ty}");
+        }
+        let limits = EvaluationLimits::default().max_sequence_length(0);
+        let result = convert_argument(Sequence::from("x"), &t("xs:string"), &limits, &WorkBudget::unlimited());
+        assert!(result.is_err());
+        let text = convert(Sequence::from(AtomicValue::untyped("a")), &t("xs:string")).unwrap();
+        assert_eq!(text.first().unwrap().as_atomic().unwrap().atomic_type(), AtomicType::String);
     }
 
     #[test]

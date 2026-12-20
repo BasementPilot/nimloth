@@ -91,9 +91,9 @@ fn fn_format_number(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seq
             ctx.decimal_format(Some(&qname))
                 .ok_or_else(|| Error::new("FODF1280", format!("unknown decimal format '{name}'")))?
         }
-        None => ctx.decimal_format(None).unwrap_or_default(),
+        None => ctx.decimal_format(None).unwrap_or_else(|| crate::DecimalFormat::standard()),
     };
-    let result = format_number(opt_atomic(&a[0]), &string_arg(&a[1]), &format)?;
+    let result = format_number(opt_atomic(&a[0]), &string_arg(&a[1]), format)?;
     string_result(ctx, result)
 }
 

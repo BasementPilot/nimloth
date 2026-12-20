@@ -1,8 +1,8 @@
 //! Evaluation of individual expression kinds (one method per IR variant).
 
-use nimloth_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, cast, negate, value_compare};
+use nimloth_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, cast, cast_from_str, negate, value_compare};
 use nimloth_xdm::types::SequenceType;
-use nimloth_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, Result, Sequence};
+use nimloth_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, Node, Result, Sequence, WorkBudget};
 
 use super::{Evaluator, Focus, compare, index, path};
 use crate::ast::CastTarget;
@@ -14,6 +14,14 @@ type Value = Result<Sequence>;
 /// `fn:number`
 pub(super) fn number(value: &AtomicValue) -> AtomicValue {
     cast(value.plain(), AtomicType::Double).unwrap_or(AtomicValue::Double(f64::NAN))
+}
+
+/// The same for a node without type. Its value needs no memory.
+pub(super) fn number_of_node(node: &Node, budget: &WorkBudget) -> Result<AtomicValue> {
+    let text = node.string_value_cow_within(budget)?;
+    budget.spend(1)?;
+    budget.spend_text(text.len())?;
+    Ok(cast_from_str(&text, AtomicType::Double).unwrap_or(AtomicValue::Double(f64::NAN)))
 }
 
 impl Evaluator<'_> {
@@ -297,6 +305,11 @@ impl Evaluator<'_> {
                 Sequence::from(value)
             }
             (Compatibility::String, Some(item)) => Sequence::from(&*item.string_value_cow_within(self.env.budget)?),
+            (Compatibility::Number, Some(Item::Node(node)))
+                if self.env.limits.max_sequence_length > 0 && !node.document().is_typed() =>
+            {
+                Sequence::from(number_of_node(&node, self.env.budget)?)
+            }
             (Compatibility::Number, first) => {
                 let atom = match first {
                     Some(item) => self.atomize(&Sequence::one(item))?.into_iter().next(),

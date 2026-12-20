@@ -1,5 +1,8 @@
 //! `fn:format-number` and decimal formats (F&O 3.1 §4.7).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use nimloth_xdm::{AtomicValue, Error, Result};
 
 use super::numbering::{digit_zero, picture_error};
@@ -52,6 +55,12 @@ impl Default for DecimalFormat {
 }
 
 impl DecimalFormat {
+    /// The default one.
+    pub fn standard() -> &'static DecimalFormat {
+        static STANDARD: std::sync::LazyLock<DecimalFormat> = std::sync::LazyLock::new(DecimalFormat::default);
+        &STANDARD
+    }
+
     /// Sets a property by its name as used in XSLT, XQuery and QT3
     /// (`decimal-separator`, `grouping-separator`, ...). Single-character
     /// properties must have a one-character value; `zero-digit` must be a
@@ -131,6 +140,36 @@ struct SubPicture {
     exponent: Option<usize>,
     percent: bool,
     per_mille: bool,
+}
+
+/// The sub-pictures for positive and for negative numbers.
+type Pictures = (SubPicture, Option<SubPicture>);
+
+thread_local! {
+    /// The last picture, as programs often use the same one again and again.
+    #[allow(clippy::missing_const_for_thread_local, reason = "it is const")]
+    static LAST: RefCell<Option<(String, DecimalFormat, Rc<Pictures>)>> = const { RefCell::new(None) };
+}
+
+fn pictures(picture: &str, df: &DecimalFormat) -> Result<Rc<Pictures>> {
+    let known = LAST.with_borrow(|last| {
+        last.as_ref().filter(|(text, format, _)| text == picture && format == df).map(|(_, _, known)| Rc::clone(known))
+    });
+    if let Some(known) = known {
+        return Ok(known);
+    }
+    let chars: Vec<char> = picture.chars().collect();
+    let parts: Vec<&[char]> = chars.split(|c| *c == df.pattern_separator).collect();
+    if parts.len() > 2 {
+        return Err(picture_error(format!("picture '{picture}' has more than two sub-pictures")));
+    }
+    let positive = analyse(parts[0], df)?;
+    let negative = parts.get(1).map(|p| analyse(p, df)).transpose()?;
+    let pictures = Rc::new((positive, negative));
+    if picture.len() <= 256 {
+        LAST.set(Some((picture.to_owned(), df.clone(), Rc::clone(&pictures))));
+    }
+    Ok(pictures)
 }
 
 fn analyse(picture: &[char], df: &DecimalFormat) -> Result<SubPicture> {
@@ -393,6 +432,9 @@ fn decompose(value: &AtomicValue) -> Option<(bool, Option<Digits>)> {
 }
 
 fn insert_grouping(digits: &[char], positions: &[usize], capacity: usize, separator: char) -> String {
+    if positions.is_empty() {
+        return digits.iter().collect();
+    }
     let positions: std::collections::HashSet<usize> = positions.iter().copied().collect();
     // Regular grouping: every multiple of the smallest position that lies
     // within the integer part of the picture holds a separator.
@@ -421,24 +463,16 @@ fn insert_grouping(digits: &[char], positions: &[usize], capacity: usize, separa
 /// Formats `value` with `picture` (§4.7.5). `None` stands for an empty
 /// argument (formatted as NaN).
 pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &DecimalFormat) -> Result<String> {
-    let chars: Vec<char> = picture.chars().collect();
-    let parts: Vec<&[char]> = chars.split(|c| *c == df.pattern_separator).collect();
-    if parts.len() > 2 {
-        return Err(picture_error(format!("picture '{picture}' has more than two sub-pictures")));
-    }
-    let positive = analyse(parts[0], df)?;
-    let negative = match parts.get(1) {
-        Some(p) => Some(analyse(p, df)?),
-        None => None,
-    };
+    let pictures = pictures(picture, df)?;
+    let (positive, negative) = &*pictures;
     let Some((is_negative, magnitude)) = value.and_then(decompose) else {
         return Ok(df.nan.clone());
     };
     // The sign selects the sub-picture; only that sub-picture's percent or
     // per-mille sign scales the value (§4.7.5 steps 2 and 3).
-    let sp = match (&negative, is_negative) {
+    let sp = match (negative, is_negative) {
         (Some(n), true) => n,
-        _ => &positive,
+        _ => positive,
     };
     let multiplier = match (sp.percent, sp.per_mille) {
         (true, _) => 100.0,
@@ -505,9 +539,8 @@ pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &Dec
     out.push_str(&insert_grouping(&integer, &sp.integer_grouping, sp.integer_digit_positions, df.grouping_separator));
     if !fraction.is_empty() {
         out.push(df.decimal_separator);
-        let grouping: std::collections::HashSet<usize> = sp.fraction_grouping.iter().copied().collect();
         for (i, c) in fraction.iter().enumerate() {
-            if i > 0 && grouping.contains(&i) {
+            if i > 0 && sp.fraction_grouping.contains(&i) {
                 out.push(df.grouping_separator);
             }
             out.push(*c);

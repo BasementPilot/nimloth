@@ -12,7 +12,7 @@ mod parse;
 mod program;
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nimloth_xdm::{Error, Result, WorkBudget};
 
@@ -30,6 +30,10 @@ pub(crate) struct Regex {
     parents: Vec<Option<usize>>,
     case_insensitive: bool,
     memoize: bool,
+    /// The sets of an expression without anything else.
+    plain: Option<Vec<usize>>,
+    /// Whether it matches the empty string, and the steps for finding out.
+    empty: OnceLock<(bool, u64)>,
 }
 
 /// A regular expression of an XML Schema `pattern` facet, which matches
@@ -48,7 +52,15 @@ impl SchemaPattern {
         let parsed = parse::schema(pattern)?;
         let program = program::compile(&parsed.root, &Options { dot_all: false, multiline: false })?;
         let memoize = program.counters == 0;
-        Ok(Self(Regex { program, groups: 0, parents: vec![None], case_insensitive: false, memoize }))
+        Ok(Self(Regex {
+            program,
+            groups: 0,
+            parents: vec![None],
+            case_insensitive: false,
+            memoize,
+            plain: None,
+            empty: OnceLock::new(),
+        }))
     }
 
     /// Whether the pattern matches the whole of `text`.
@@ -145,7 +157,9 @@ impl Regex {
         let options = Options { dot_all: s, multiline: m && !q };
         let program = program::compile(&parsed.root, &options)?;
         let memoize = !parsed.has_backrefs && program.counters == 0;
-        Ok(Self { program, groups: parsed.groups, parents: parsed.parents, case_insensitive: i, memoize })
+        let plain = program.plain_sets();
+        let (groups, parents) = (parsed.groups, parsed.parents);
+        Ok(Self { program, groups, parents, case_insensitive: i, memoize, plain, empty: OnceLock::new() })
     }
 
     /// Compiles `pattern` with `flags`, reusing recently compiled
@@ -208,7 +222,60 @@ impl Regex {
 
     /// Whether the expression matches the zero-length string.
     pub(crate) fn matches_empty(&self, budget: &WorkBudget) -> Result<bool> {
-        Ok(self.find(&[], 0, budget)?.is_some())
+        if let Some((matches, steps)) = self.empty.get() {
+            budget.spend(*steps)?;
+            return Ok(*matches);
+        }
+        let before = budget.spent();
+        let matches = self.find(&[], 0, budget)?.is_some();
+        self.empty.get_or_init(|| (matches, budget.spent() - before));
+        Ok(matches)
+    }
+
+    /// Whether [`Regex::each_plain`] can be used.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.plain.is_some()
+    }
+
+    /// The spans in bytes of the matches of a plain expression, like [`Regex::find_all`] and with the same
+    /// steps, until `found` returns `false`.
+    pub(crate) fn each_plain(
+        &self,
+        text: &str,
+        budget: &WorkBudget,
+        found: &mut dyn FnMut(usize, usize) -> Result<bool>,
+    ) -> Result<()> {
+        /// What the machine takes besides the sets for a place that matches, one that does not, and the end.
+        const MATCH: u64 = 4;
+        const MISMATCH: u64 = 4;
+        const END: u64 = 4;
+        let Some(sets) = &self.plain else { return Ok(()) };
+        let sets: Vec<_> = sets.iter().filter_map(|set| self.program.sets.get(*set)).collect();
+        let mut steps = exec::Steps::new(budget);
+        let mut start = 0;
+        let mut taken = 0;
+        steps.take_block(8)?;
+        while let Some(rest) = text.get(start..).filter(|rest| !rest.is_empty()) {
+            let mut chars = rest.chars();
+            let matching = sets.iter().take_while(|set| chars.next().is_some_and(|c| set.contains(c))).count();
+            if matching < sets.len() {
+                taken += MISMATCH + matching as u64 + 1;
+                start += rest.chars().next().map_or(1, char::len_utf8);
+            } else {
+                taken += MATCH + matching as u64;
+                let end = text.len() - chars.as_str().len();
+                steps.take_many(std::mem::take(&mut taken))?;
+                if !found(start, end)? {
+                    return Ok(());
+                }
+                start = end;
+                steps.take_block(8)?;
+            }
+            if taken > 4096 {
+                steps.take_many(std::mem::take(&mut taken))?;
+            }
+        }
+        steps.take_many(taken + END)
     }
 
     /// All non-overlapping matches, left to right.
@@ -240,6 +307,51 @@ mod tests {
             .find(&chars, 0, &WorkBudget::unlimited())
             .unwrap()
             .is_some()
+    }
+
+    /// The short way finds the same as the machine, with the same steps.
+    #[test]
+    fn plain_expressions() {
+        let texts =
+            ["", "a", " ", "a b  c", "xx, yy, ,", "ä 5ö0é", "aab", "aaa", "abab", ", ", "0123456789 x0 ", "Ab aB"];
+        let long = "one two, three ".repeat(400);
+        for (pattern, flags) in
+            [(" ", ""), ("[0-5]", ""), (", ", ""), ("ab", "i"), ("aa", ""), ("\\s", ""), ("[^a ]b", ""), (".", "q")]
+        {
+            let regex = Regex::compile(pattern, flags).unwrap();
+            assert!(regex.is_plain(), "{pattern}");
+            for text in texts.into_iter().chain([long.as_str()]) {
+                let chars: Vec<char> = text.chars().collect();
+                let place = |at: usize| chars.iter().take(at).map(|c| c.len_utf8()).sum::<usize>();
+                let (a, b, c, d) = (
+                    WorkBudget::new(1 << 40),
+                    WorkBudget::new(1 << 40),
+                    WorkBudget::new(1 << 40),
+                    WorkBudget::new(1 << 40),
+                );
+                let all = regex.find_all(&chars, &a).unwrap();
+                let expected: Vec<_> = all.iter().map(|m| (place(m.span().0), place(m.span().1))).collect();
+                let mut found = Vec::new();
+                let mut add = |s, e| {
+                    found.push((s, e));
+                    Ok(true)
+                };
+                regex.each_plain(text, &b, &mut add).unwrap();
+                assert_eq!((found, b.spent()), (expected.clone(), a.spent()), "{pattern} in {text}");
+                let first = regex.find(&chars, 0, &c).unwrap().is_some();
+                regex.each_plain(text, &d, &mut |_, _| Ok(false)).unwrap();
+                assert_eq!((first, c.spent()), (!expected.is_empty(), d.spent()), "{pattern} in {text}");
+            }
+            let spent = |regex: &Regex| {
+                let budget = WorkBudget::new(1 << 40);
+                assert!(!regex.matches_empty(&budget).unwrap());
+                budget.spent()
+            };
+            assert_eq!(spent(&regex), spent(&regex));
+        }
+        for pattern in ["a|b", "a*", "(a)", "^a", "a$", ".", "a{2,3}", ""] {
+            assert!(!Regex::compile(pattern, "").unwrap().is_plain(), "{pattern}");
+        }
     }
 
     #[test]

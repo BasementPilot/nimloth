@@ -193,9 +193,9 @@ pub trait FunctionContext {
     }
     /// The decimal format with the given name (`None` for the default
     /// decimal format) from the static context.
-    fn decimal_format(&self, name: Option<&nimloth_xdm::QName>) -> Option<crate::DecimalFormat> {
+    fn decimal_format(&self, name: Option<&nimloth_xdm::QName>) -> Option<&crate::DecimalFormat> {
         match name {
-            None => Some(crate::DecimalFormat::default()),
+            None => Some(crate::DecimalFormat::standard()),
             Some(_) => None,
         }
     }

@@ -43,6 +43,14 @@ fn text(chars: &[char], (s, e): (usize, usize)) -> String {
 
 fn fn_matches(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let regex = regex(ctx, a, 1, 2)?;
+    if regex.is_plain() {
+        let mut matches = false;
+        regex.each_plain(&string_arg(&a[0]), ctx.budget(), &mut |_, _| {
+            matches = true;
+            Ok(false)
+        })?;
+        return Ok(Sequence::from(matches));
+    }
     let input: Vec<char> = string_arg(&a[0]).chars().collect();
     Ok(Sequence::from(regex.find(&input, 0, ctx.budget())?.is_some()))
 }
@@ -111,6 +119,9 @@ fn fn_replace(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence>
         replacement(&template, regex.groups())?
     };
     require_nonempty_matches(ctx, &regex)?;
+    if regex.is_plain() {
+        return replace_plain(ctx, &regex, &string_arg(&a[0]), &parts);
+    }
     let input: Vec<char> = string_arg(&a[0]).chars().collect();
     let mut out = String::new();
     let mut last = 0;
@@ -135,6 +146,42 @@ fn fn_replace(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence>
     string_result(ctx, out)
 }
 
+fn replace_plain(ctx: &dyn FunctionContext, regex: &Regex, input: &str, parts: &[Part]) -> Result<Sequence> {
+    let mut out = String::with_capacity(input.len());
+    let mut last = 0;
+    regex.each_plain(input, ctx.budget(), &mut |s, e| {
+        out.push_str(input.get(last..s).unwrap_or_default());
+        ctx.budget().spend_items(parts.len())?;
+        for part in parts {
+            match part {
+                Part::Literal(l) => out.push_str(l),
+                Part::Group(0) => out.push_str(input.get(s..e).unwrap_or_default()),
+                Part::Group(_) => {}
+            }
+        }
+        ctx.limits().check_string_length(out.len())?;
+        last = e;
+        Ok(true)
+    })?;
+    out.push_str(input.get(last..).unwrap_or_default());
+    string_result(ctx, out)
+}
+
+fn tokenize_plain(ctx: &dyn FunctionContext, regex: &Regex, input: &str) -> Result<Sequence> {
+    let token =
+        |s: usize, e: usize| Item::Atomic(nimloth_xdm::AtomicValue::string(input.get(s..e).unwrap_or_default()));
+    let mut out = Vec::new();
+    let mut last = 0;
+    regex.each_plain(input, ctx.budget(), &mut |s, e| {
+        out.push(token(last, s));
+        last = e;
+        ctx.limits().check_sequence_length(out.len())?;
+        Ok(true)
+    })?;
+    out.push(token(last, input.len()));
+    Ok(Sequence::from_vec(out))
+}
+
 fn fn_tokenize_space(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let s = string_arg(&a[0]);
     let mut out = Vec::new();
@@ -148,10 +195,14 @@ fn fn_tokenize_space(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
 fn fn_tokenize(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let regex = regex(ctx, a, 1, 2)?;
     require_nonempty_matches(ctx, &regex)?;
-    let input: Vec<char> = string_arg(&a[0]).chars().collect();
+    let input = string_arg(&a[0]);
     if input.is_empty() {
         return Ok(Sequence::empty());
     }
+    if regex.is_plain() {
+        return tokenize_plain(ctx, &regex, &input);
+    }
+    let input: Vec<char> = input.chars().collect();
     let mut out = Vec::new();
     let mut last = 0;
     for m in regex.find_all(&input, ctx.budget())? {

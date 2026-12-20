@@ -143,14 +143,17 @@ impl FunctionContext for CallContext<'_, '_> {
         self.eval.stat.schema.as_deref()
     }
 
-    fn decimal_format(&self, name: Option<&QName>) -> Option<nimloth_functions::DecimalFormat> {
+    fn decimal_format(&self, name: Option<&QName>) -> Option<&nimloth_functions::DecimalFormat> {
         match self.eval.stat.decimal_formats.get(&name.cloned()) {
-            Some(f) => Some(f.clone()),
-            None if name.is_none() => Some(nimloth_functions::DecimalFormat::default()),
+            Some(f) => Some(f),
+            None if name.is_none() => Some(nimloth_functions::DecimalFormat::standard()),
             None => None,
         }
     }
 }
+
+/// Calls with up to so many arguments keep them in their frame.
+const FEW_ARGUMENTS: usize = 3;
 
 impl Evaluator<'_> {
     /// Converts arguments to a built-in function's parameter types.
@@ -241,6 +244,9 @@ impl Evaluator<'_> {
         if let [arg] = args {
             return self.call_with_one(function, arg, focus);
         }
+        if (2..=FEW_ARGUMENTS).contains(&args.len()) {
+            return self.call_with_few(function, args, focus);
+        }
         let values = self.arguments(function, args, focus)?;
         self.invoke_builtin(function, &values, focus)
     }
@@ -251,6 +257,18 @@ impl Evaluator<'_> {
         let mut values = [value];
         self.convert_each(function, &mut values, |_| Some(arg.span))?;
         self.invoke_builtin(function, &values, focus)
+    }
+
+    /// The same for a few arguments, which need no memory.
+    #[inline(never)]
+    fn call_with_few(&mut self, function: &FunctionDefinition, args: &[Ir], focus: Option<&Focus>) -> Result<Sequence> {
+        let mut values: [Sequence; FEW_ARGUMENTS] = Default::default();
+        for (i, (arg, value)) in args.iter().zip(&mut values).enumerate() {
+            *value = self.argument(function, i, arg, focus)?;
+        }
+        let values = values.get_mut(..args.len()).unwrap_or_default();
+        self.convert_each(function, values, |i| args.get(i).map(|a| a.span))?;
+        self.invoke_builtin(function, values, focus)
     }
 
     fn argument(

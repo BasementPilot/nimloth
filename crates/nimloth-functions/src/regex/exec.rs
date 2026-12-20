@@ -33,8 +33,18 @@ impl<'a> Steps<'a> {
         if self.left % STEPS_PER_UNIT == 0 { self.budget.spend(1) } else { Ok(()) }
     }
 
+    /// Takes `count` steps at once.
+    pub(crate) fn take_many(&mut self, count: u64) -> Result<()> {
+        let Some(left) = self.left.checked_sub(count) else {
+            return Err(Error::dynamic_limit("regular expression matching takes too many steps"));
+        };
+        let units = self.left.div_ceil(STEPS_PER_UNIT) - left.div_ceil(STEPS_PER_UNIT);
+        self.left = left;
+        self.budget.spend(units)
+    }
+
     /// Takes the steps for touching `count` characters or slots.
-    fn take_block(&self, count: usize) -> Result<()> {
+    pub(crate) fn take_block(&self, count: usize) -> Result<()> {
         self.budget.spend(count as u64 / STEPS_PER_UNIT)
     }
 }

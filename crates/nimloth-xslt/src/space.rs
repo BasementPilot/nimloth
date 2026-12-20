@@ -46,6 +46,8 @@ pub(crate) fn strip(root: &Node, rules: &[SpaceRule], strip_types: bool, budget:
     let mut builder = DocumentBuilder::new();
     if root.kind() != NodeKind::Document {
         builder.parentless();
+    } else {
+        builder.expect_like(document);
     }
     if let Some(uri) = document.document_uri() {
         builder.set_document_uri(uri);

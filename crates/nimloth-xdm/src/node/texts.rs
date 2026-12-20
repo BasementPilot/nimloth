@@ -27,6 +27,12 @@ impl Texts {
         self.text.get(start..end)
     }
 
+    /// Reserves memory for as much as `others` have.
+    pub fn reserve(&mut self, others: &Texts) {
+        self.text.reserve(others.text.len());
+        self.ends.reserve(others.ends.len());
+    }
+
     fn open_start(&self) -> usize {
         self.ends.last().copied().unwrap_or(0)
     }

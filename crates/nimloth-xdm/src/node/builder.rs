@@ -468,6 +468,12 @@ impl DocumentBuilder {
         }
     }
 
+    /// Reserves the memory for a tree that is about as large as another one.
+    pub fn expect_like(&mut self, document: &Document) {
+        self.nodes.reserve(document.data.nodes.len());
+        self.values.reserve(&document.data.values);
+    }
+
     /// Makes the document element the root of the tree: the tree then has
     /// no document node (used for XSD assertions).
     pub fn parentless(&mut self) {

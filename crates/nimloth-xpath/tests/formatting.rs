@@ -57,6 +57,12 @@ fn named_decimal_formats() {
     let expr = compile("format-number(1234.5, '#.##0,00', 'de')", &context).unwrap();
     let result = expr.evaluate(&DynamicContext::new()).unwrap();
     assert_eq!(result.first().unwrap().string_value().unwrap(), "1.234,50");
+    // The same picture means something else in another format, also right after it was used.
+    let source = "for $i in 1 to 3 return \
+                  (format-number(1234.5, '0,0'), format-number(1234.5, '0,0', 'de'), format-number(-2, '0;0-'))";
+    let result = compile(source, &context).unwrap().evaluate(&DynamicContext::new()).unwrap();
+    let found: Vec<String> = result.iter().map(|i| i.string_value().unwrap()).collect();
+    assert_eq!(found, ["1,2,3,4", "1234,5", "2-"].repeat(3));
     assert!(DecimalFormat::default().set_property("zero-digit", "1").is_err());
 }
 

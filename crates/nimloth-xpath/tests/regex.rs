@@ -29,6 +29,20 @@ fn matches() {
     assert_eval("matches('bcd', '^[a-z-[aeiou]]+$')", "true");
 }
 
+/// Expressions of single characters have a way of their own.
+#[test]
+fn plain_characters() {
+    assert_eval("string-join(tokenize('a, b,c, ', ', '), '|')", "a|b,c|");
+    assert_eval("string-join(tokenize(' ä ö', ' '), '|')", "|ä|ö");
+    assert_eval("count(tokenize('', ' '))", "0");
+    assert_eval("replace('aé1é2', 'é[0-9]', '<$0$1>')", "a<é1><é2>");
+    assert_eval("replace('aaa', 'aa', 'b')", "ba");
+    assert_eval("replace('a.b', '.', '$', 'q')", "a$b");
+    assert_eval("replace('Ab', 'a', 'x', 'i')", "xb");
+    assert_eval("matches('xyz', 'yz') and not(matches('xyz', 'zy')) and not(matches('', 'a'))", "true");
+    assert_error("replace('a', 'a', '$')", "FORX0004");
+}
+
 #[test]
 fn matches_errors() {
     assert_error("matches('a', '(')", "FORX0002");

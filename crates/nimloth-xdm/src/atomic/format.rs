@@ -69,10 +69,40 @@ pub fn parse_double_lexical(s: &str) -> Option<f64> {
         "NaN" => return Some(f64::NAN),
         _ => {}
     }
+    if let Some(value) = parse_short(s) {
+        return Some(value);
+    }
     if !is_numeric_lexical(s) {
         return None;
     }
     s.parse::<f64>().ok()
+}
+
+/// Numbers of up to 15 digits without exponent: the digits and the power of ten are exact as doubles,
+/// so that the division gives the nearest double.
+fn parse_short(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    let (negative, bytes) = match bytes.split_first()? {
+        (b'-', rest) => (true, rest),
+        (b'+', rest) => (false, rest),
+        _ => (false, bytes),
+    };
+    let (mut value, mut digits, mut point) = (0u64, 0usize, None);
+    for b in bytes {
+        match b {
+            b'0'..=b'9' if digits < 15 => {
+                value = value * 10 + u64::from(b - b'0');
+                digits += 1;
+            }
+            b'.' if point.is_none() => point = Some(digits),
+            _ => return None,
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let value = value as f64 / super::decimal::EXACT_POWERS.get(digits - point.unwrap_or(digits))?;
+    Some(if negative { -value } else { value })
 }
 
 fn is_numeric_lexical(s: &str) -> bool {
@@ -100,6 +130,50 @@ fn is_numeric_lexical(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_numbers_are_parsed_like_others() {
+        for s in [
+            "0",
+            "-0",
+            "+1",
+            "1.",
+            ".5",
+            "-.5",
+            "12.50",
+            "0.1",
+            "999999999999999",
+            "0.000000000000001",
+            "0.3",
+            "1.005",
+            "123456789.12345",
+            "-273.15",
+            "000.10",
+            "4.35",
+            "1234567890123456",
+            "0.1234567890123456",
+        ] {
+            let expected = s.parse::<f64>().unwrap();
+            assert_eq!(parse_double_lexical(s).map(f64::to_bits), Some(expected.to_bits()), "{s}");
+            let decimal = crate::Decimal::parse(s).unwrap();
+            let expected = decimal.to_string().parse::<f64>().unwrap();
+            assert_eq!(decimal.to_f64().to_bits(), expected.to_bits(), "{s}");
+        }
+        for s in ["", "+", "-", ".", "1.2.3", "1-", " 1", "a"] {
+            assert_eq!(parse_double_lexical(s), None, "{s}");
+        }
+        let mut seed = 7u64;
+        for _ in 0..20_000 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let (digits, scale) = ((seed >> 20) % 10u64.pow((seed >> 12) as u32 % 18), (seed >> 8) as usize % 24);
+            let text = format!("{digits:0>width$}", width = scale + 1);
+            let (whole, fraction) = text.split_at(text.len() - scale);
+            let text = format!("{whole}.{fraction}");
+            let expected = text.parse::<f64>().unwrap().to_bits();
+            assert_eq!(parse_double_lexical(&text).map(f64::to_bits), Some(expected), "{text}");
+            assert_eq!(crate::Decimal::parse(&text).unwrap().to_f64().to_bits(), expected, "{text}");
+        }
+    }
 
     #[test]
     fn doubles() {

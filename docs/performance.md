@@ -99,6 +99,28 @@ borrowed from the text of the document unless references or line ends change the
 one buffer. Long stretches of ASCII are skipped at once when characters are checked. Large trees give back the memory that they reserved but do not
 need; for that moment, some of it exists twice.
 
+### Numbers, patterns and arguments
+
+After that, best times in ms of three rounds in alternation, on one core:
+
+| Stylesheet | Before | After |
+|---|---|---|
+| `table` | 105 | 95 |
+| `rules` | 77 | 74 |
+| `recursion` | 43 | 38 |
+| `functions` | 18.0 | 15.6 |
+| `strings` | 81 | 47.5 |
+
+`identity`, `keys` and `groups` are the same within the variation of the measurement.
+
+- Regular expressions that are only characters one after the other, such as `, ` or `[0-9]`, are searched in the text directly
+  (`each_plain` in `regex/mod.rs`). Whether an expression matches the empty string is found out once.
+- Decimals and numbers in text with up to 15 digits become doubles with one exact division instead of through text.
+- Arguments that have the expected type are not converted, and calls with up to three arguments need no memory for them.
+- `fn:format-number` remembers the last picture.
+
+All of them take the same steps as before. What is left is spread over many small places.
+
 ### Steps
 
 The number of steps (ADR 0014) has not changed for results that are trees. XPath gains less from this: most expressions on documents are up to 30% faster,

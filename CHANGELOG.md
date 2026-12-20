@@ -4,6 +4,12 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Breaking changes
+
+None for the crate `nimloth`, the program and the JavaScript API. In the inner crates, whose interfaces are not promised:
+
+- `nimloth-functions`: `FunctionContext::decimal_format` returns a reference.
+
 ### Added
 
 - XSLT, XQuery and Schematron: functions of the host program. `function` of their builders takes a closure, `declare_function` a
@@ -24,6 +30,8 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
   the error `nmlt:NMLT0001`, in debug builds sometimes 60. The steps for such rows with more than 32 operators can be fewer.
 - Parsing to a tree takes 45% less time, and the tree of a document a third less memory
   ([performance.md](docs/performance.md)).
+- `fn:replace`, `fn:tokenize` and `fn:matches` are faster with expressions of plain characters, such as `', '` or `[0-9]`, and
+  `fn:format-number` with the same picture again.
 - Stylesheets are 1.3 to 2.7 times as fast, depending on what they do: copies, tables and rules most, groups least. The results are
   the same ([performance.md](docs/performance.md)).
 

@@ -6,7 +6,7 @@ use nimloth_xdm::budget::atomic_cost;
 use nimloth_xdm::node::Axis;
 use nimloth_xdm::{AtomicValue, Item, Node, Result, Sequence, WorkBudget};
 
-use super::ops::number;
+use super::ops::{number, number_of_node};
 use super::{Externals, Focus, path};
 use crate::ast::NodeTest;
 use crate::compile::ir::{Compatibility, Ir, IrKind, SetOp};
@@ -132,17 +132,16 @@ impl Short<'_> {
 
     /// `fn:number` of a number or a node without type.
     fn number_of(&self, item: &Item, steps: &WorkBudget) -> Result<Option<AtomicValue>> {
-        let untyped;
-        let value = match item {
-            Item::Atomic(value) if value.is_numeric() => value,
-            Item::Node(node) if self.max_length > 0 && !node.document().is_typed() => {
-                untyped = node.untyped_value_within(steps)?;
-                &untyped
+        match item {
+            Item::Atomic(value) if value.is_numeric() => {
+                steps.spend(1 + atomic_cost(value))?;
+                Ok(Some(number(value)))
             }
-            _ => return Ok(None),
-        };
-        steps.spend(1 + atomic_cost(value))?;
-        Ok(Some(number(value)))
+            Item::Node(node) if self.max_length > 0 && !node.document().is_typed() => {
+                number_of_node(node, steps).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Comparisons of two single items of which one is a number.
