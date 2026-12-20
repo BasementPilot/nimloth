@@ -297,7 +297,17 @@ impl Parser<'_> {
     /// grammar production, keeping deep nesting cheap. Operators are
     /// left-associative except comparisons and `to`, which do not associate.
     pub(super) fn operator_expr(&mut self, min_precedence: u8) -> Result<Expr> {
-        let mut lhs = self.typed_operand()?;
+        let lhs = self.typed_operand()?;
+        // Most operands have no operator. What follows is not here, so that they need little stack.
+        match self.binary_operator() {
+            Some((_, precedence)) if precedence >= min_precedence => self.operators(lhs, min_precedence),
+            _ => Ok(lhs),
+        }
+    }
+
+    /// The operators after the first operand, and the other operands.
+    #[inline(never)]
+    fn operators(&mut self, mut lhs: Expr, min_precedence: u8) -> Result<Expr> {
         let mut grown = 0;
         let mut run = Run::default();
         while let Some((op, precedence)) = self.binary_operator() {
@@ -334,8 +344,30 @@ impl Parser<'_> {
     /// function per grammar production, which keeps the stack cost of each
     /// nesting level low.
     fn typed_operand(&mut self) -> Result<Expr> {
-        // UnaryExpr ::= ("-" | "+")* ValueExpr
         let start = self.span();
+        let mut grown = 0;
+        let is_signed = self.at_sym(Sym::Minus) || self.at_sym(Sym::Plus);
+        let signs = if is_signed { self.signs(&mut grown)? } else { Vec::new() };
+        let mut expr = if self.query && self.at_value_expr() { self.value_expr()? } else { self.path_expr()? };
+        if self.at_sym(Sym::Bang) {
+            expr = self.simple_maps(expr, &mut grown)?;
+        }
+        if is_signed {
+            expr = Self::with_signs(signs, expr, start);
+        }
+        if self.at_sym(Sym::Arrow) {
+            expr = self.arrows(expr, &mut grown)?;
+        }
+        let expr = self.type_operators(expr)?;
+        self.depth -= grown;
+        Ok(expr)
+    }
+
+    // These are functions of their own to keep the frame of `typed_operand` small. `grown` counts the
+    // levels that the expression got.
+    /// UnaryExpr ::= ("-" | "+")* ValueExpr
+    #[inline(never)]
+    fn signs(&mut self, grown: &mut usize) -> Result<Vec<bool>> {
         let mut signs = Vec::new();
         loop {
             if self.eat_sym(Sym::Minus) {
@@ -343,25 +375,38 @@ impl Parser<'_> {
             } else if self.eat_sym(Sym::Plus) {
                 signs.push(false);
             } else {
-                break;
+                return Ok(signs);
             }
             self.enter()?;
+            *grown += 1;
         }
-        // SimpleMapExpr ::= PathExpr ("!" PathExpr)*
-        let mut expr = if self.query && self.at_value_expr() { self.value_expr()? } else { self.path_expr()? };
-        let mut grown = signs.len();
+    }
+
+    #[inline(never)]
+    fn with_signs(signs: Vec<bool>, mut expr: Expr, start: Span) -> Expr {
+        for negate in signs.into_iter().rev() {
+            let span = start.to(expr.span);
+            expr = Expr::new(ExprKind::Unary { negate, operand: boxed(expr) }, span);
+        }
+        expr
+    }
+
+    /// SimpleMapExpr ::= PathExpr ("!" PathExpr)*
+    #[inline(never)]
+    fn simple_maps(&mut self, mut expr: Expr, grown: &mut usize) -> Result<Expr> {
         while self.eat_sym(Sym::Bang) {
             let rhs = self.path_expr()?;
             let span = expr.span.to(rhs.span);
             expr = Expr::new(ExprKind::SimpleMap { lhs: boxed(expr), rhs: boxed(rhs) }, span);
             self.enter()?;
-            grown += 1;
+            *grown += 1;
         }
-        for negate in signs.into_iter().rev() {
-            let span = start.to(expr.span);
-            expr = Expr::new(ExprKind::Unary { negate, operand: boxed(expr) }, span);
-        }
-        // ArrowExpr: `E => f(a, b)` is rewritten to `f(E, a, b)`.
+        Ok(expr)
+    }
+
+    /// ArrowExpr: `E => f(a, b)` is rewritten to `f(E, a, b)`.
+    #[inline(never)]
+    fn arrows(&mut self, mut expr: Expr, grown: &mut usize) -> Result<Expr> {
         while self.at_sym(Sym::Arrow) {
             self.advance();
             let start = expr.span;
@@ -381,10 +426,8 @@ impl Parser<'_> {
                 Err(function) => Expr::new(ExprKind::DynamicCall { function, args }, span),
             };
             self.enter()?;
-            grown += 1;
+            *grown += 1;
         }
-        let expr = self.type_operators(expr)?;
-        self.depth -= grown;
         Ok(expr)
     }
 
