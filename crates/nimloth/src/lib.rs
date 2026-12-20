@@ -150,6 +150,19 @@ pub use schema::{Schema, SchemaBuilder, Validation};
 pub use validator::{Problem, ProblemCause, ValidationReport, Validator};
 pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 
+/// What the language server of the program `nimloth` needs to know. It is not a part of the promised interface.
+#[cfg(feature = "xslt")]
+#[doc(hidden)]
+pub mod editor {
+    pub use nimloth_functions::FunctionSignature;
+    pub use nimloth_xslt::vocabulary;
+
+    /// The functions that all languages have.
+    pub fn functions() -> Vec<FunctionSignature> {
+        nimloth_functions::FunctionLibrary::standard().iter().map(|f| f.signature().clone()).collect()
+    }
+}
+
 /// The Nimloth version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

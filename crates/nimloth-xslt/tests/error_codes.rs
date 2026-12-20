@@ -5,6 +5,7 @@
 mod common;
 
 use common::{compile_with, document, fails, files, invalid, refuses, sheet};
+use nimloth_xml::ParseOptions;
 use nimloth_xslt::{Stylesheet, Transformation};
 
 /// A declaration of elements for tests with types.
@@ -249,4 +250,43 @@ fn evaluate() {
     refuses("<xsl:evaluate xpath=\"'1'\" with-params='1'/>", "<a/>", "XTTE3165");
     refuses("<xsl:evaluate xpath=\"'1'\" with-params=\"map{'a': 1}\"/>", "<a/>", "XTTE3165");
     refuses("<xsl:evaluate xpath=\"'1'\" namespace-context='1, 2'/>", "<a/>", "XTTE3170");
+}
+
+#[test]
+fn all_errors_at_once() {
+    let sheet = "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>
+<xsl:variable name='a' select='1 + $b'/>
+<xsl:template match='x['/>
+<xsl:template match='y'><xsl:if tst='1'/><xsl:variable name='c' select='f()'/>
+<a b='{$c}{$d}'/><xsl:value-of select=\"1 + 'a'\"/><xsl:call-template name='t'/></xsl:template></xsl:stylesheet>";
+    let check = |text: &str, steps: u64| {
+        let document = nimloth_xml::parse_str(text, &ParseOptions::default().line_numbers(true)).unwrap();
+        Stylesheet::builder().max_steps(steps).check(&document.root())
+    };
+    let shown = |error: &nimloth_xdm::Error| {
+        let origin = error.origin().unwrap();
+        let place = origin.expression.as_ref().map(|(text, span)| match span {
+            Some(span) => text[span.start..span.end].to_owned(),
+            None => text.to_string(),
+        });
+        (error.code().local_name().to_owned(), origin.line.unwrap(), place.unwrap_or_default())
+    };
+    let found: Vec<_> = check(sheet, u64::MAX).iter().map(shown).collect();
+    for (code, line, place) in [
+        ("XPST0008", 2, "$b"),
+        ("XTSE0340", 3, ""),
+        ("XTSE0010", 4, ""),
+        ("XPST0017", 4, "f()"),
+        // `$c` is declared, although its value is wrong.
+        ("XPST0008", 5, "$d"),
+        ("XPTY0004", 5, "1 + 'a'"),
+        ("XTSE0650", 5, ""),
+    ] {
+        let is_same = |f: &&(String, u32, String)| f.0 == code && f.1 == line && (place.is_empty() || f.2 == place);
+        assert_eq!(found.iter().filter(is_same).count(), 1, "{code} in line {line}: {found:?}");
+    }
+    assert_eq!(found.len(), 7, "{found:?}");
+    // Limits end the work.
+    assert_eq!(check(sheet, 10).last().unwrap().code().local_name(), "XPDY0130");
+    assert!(check("<a xsl:version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'/>", u64::MAX).is_empty());
 }

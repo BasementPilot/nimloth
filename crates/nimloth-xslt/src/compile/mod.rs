@@ -18,14 +18,14 @@ use nimloth_functions::{FunctionDefinition, FunctionLibrary, FunctionSignature, 
 use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{
-    Error, ErrorCategory, Node, QName, Result, SchemaComponents, Sequence, WorkBudget, XmlVersion, namespaces,
+    Error, ErrorCategory, Node, Origin, QName, Result, SchemaComponents, Sequence, WorkBudget, XmlVersion, namespaces,
 };
 use nimloth_xpath::{CompiledExpression, PreparedContext};
 
 pub(crate) use check::check_attributes;
 
 use crate::ir::*;
-use crate::loader::{Loader, Module, Top, static_context};
+use crate::loader::{Loader, Module, Top, is_limit, static_context};
 use crate::profile::ProfileKind;
 use crate::tree::{Elem, Scope, XSL, error};
 
@@ -67,6 +67,10 @@ pub(crate) struct Shared<'a> {
     /// The next import precedence.
     pub precedence: usize,
     pub order: usize,
+    /// The errors so far, if all are wanted, also those that only count when the expression is evaluated.
+    pub problems: Option<Vec<Error>>,
+    /// Whether one of them prevents the stylesheet from running.
+    pub failed: bool,
 }
 
 /// A declaration with its import precedence.
@@ -169,6 +173,7 @@ struct Call {
     params: Vec<QName>,
     compatible: bool,
     name: QName,
+    origin: Arc<Origin>,
 }
 
 /// The variables of a template, function or other component.
@@ -306,6 +311,11 @@ pub(crate) fn compile(shared: &mut Shared<'_>, element: &Node) -> Result<usize> 
 
 /// Adds the position in the stylesheet to the message of an error.
 pub(crate) fn locate(error: Error, elem: &Elem) -> Error {
+    locate_in(error, elem, None)
+}
+
+/// The same for an error in an expression.
+pub(crate) fn locate_in(error: Error, elem: &Elem, expression: Option<&str>) -> Error {
     if error.origin().is_some() || matches!(error.category(), ErrorCategory::Limit) {
         return error;
     }
@@ -314,7 +324,8 @@ pub(crate) fn locate(error: Error, elem: &Elem) -> Error {
     } else {
         format!("{} (in {})", error.message(), elem.describe())
     };
-    Error::custom(error.code().clone(), message).with_origin(&std::sync::Arc::new(elem.origin()))
+    let expression = expression.map(|text| (Arc::from(text), error.span()));
+    Error::custom(error.code().clone(), message).with_origin(&Arc::new(Origin { expression, ..elem.origin() }))
 }
 
 impl Compiler<'_, '_> {
@@ -362,6 +373,18 @@ impl Compiler<'_, '_> {
         Ok(prepared)
     }
 
+    /// Keeps an error if all of them are wanted, so that the compilation can go on.
+    fn tolerate(&mut self, error: Error) -> Result<()> {
+        match &mut self.shared.problems {
+            Some(problems) if !is_limit(&error) => {
+                self.shared.failed = true;
+                problems.push(error);
+                Ok(())
+            }
+            _ => Err(error),
+        }
+    }
+
     /// Where a variable is.
     fn variable(&self, unit: &Unit, name: &QName) -> Option<VarRef> {
         if let Some(slot) = unit.find(name) {
@@ -385,7 +408,7 @@ impl Compiler<'_, '_> {
         let prepared = self.prepared(&elem.scope)?;
         let budget = self.shared.budget;
         let compiled = prepared.compile(source, budget, &|name| self.variable(unit, name).is_some());
-        self.placed(elem, unit, compiled.map_err(|e| self.not_abstract(e)))
+        self.placed(elem, unit, source, compiled.map_err(|e| self.not_abstract(e)))
     }
 
     /// `XTSE3075` if an expression refers to an abstract `xsl:original`.
@@ -406,7 +429,7 @@ impl Compiler<'_, '_> {
     }
 
     /// Finds the variables of a compiled expression.
-    fn placed(&mut self, elem: &Elem, unit: &Unit, compiled: Result<CompiledExpression>) -> Result<Xp> {
+    fn placed(&mut self, elem: &Elem, unit: &Unit, source: &str, compiled: Result<CompiledExpression>) -> Result<Xp> {
         match compiled {
             Ok(compiled) => {
                 let variables = compiled
@@ -426,9 +449,16 @@ impl Compiler<'_, '_> {
             }
             Err(e) if self.is_deferred(elem, &e) => {
                 let e = if e.is("XPST0017") { Error::new("XTDE1425", e.message()) } else { e };
-                Ok(Xp::Failure(locate(e, elem)))
+                let e = locate_in(e, elem, Some(source));
+                if let Some(problems) = &mut self.shared.problems {
+                    problems.push(e.clone());
+                }
+                Ok(Xp::Failure(e))
             }
-            Err(e) => Err(locate(e, elem)),
+            Err(e) => {
+                let e = locate_in(e, elem, Some(source));
+                self.tolerate(e.clone()).map(|()| Xp::Failure(e))
+            }
         }
     }
 

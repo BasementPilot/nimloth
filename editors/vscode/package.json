@@ -1,0 +1,33 @@
+{
+  "name": "nimloth",
+  "displayName": "Nimloth",
+  "description": "Errors and help for XSLT 3.0, Schematron, XML Schema 1.1, XQuery 3.1 and XML while you write",
+  "version": "0.4.0",
+  "publisher": "basementpilot",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "repository": { "type": "git", "url": "https://github.com/BasementPilot/nimloth.git", "directory": "editors/vscode" },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages", "Linters"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:xml", "onLanguage:xsl", "onLanguage:xquery"],
+  "capabilities": { "untrustedWorkspaces": { "supported": true }, "virtualWorkspaces": false },
+  "contributes": {
+    "languages": [
+      { "id": "xml", "extensions": [".sch"] },
+      { "id": "xquery", "aliases": ["XQuery"], "extensions": [".xq", ".xqy", ".xql", ".xqm", ".xquery"], "configuration": "./xquery.json" }
+    ],
+    "configuration": {
+      "title": "Nimloth",
+      "properties": {
+        "nimloth.path": {
+          "type": "string",
+          "default": "nimloth",
+          "scope": "machine",
+          "description": "The program nimloth (version 0.4 or later): its full path, or its name if it is in the PATH."
+        }
+      }
+    },
+    "commands": [{ "command": "nimloth.restart", "title": "Restart the language server", "category": "Nimloth" }]
+  }
+}

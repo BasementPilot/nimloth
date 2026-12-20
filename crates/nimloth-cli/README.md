@@ -13,6 +13,9 @@ nimloth xslt --profile books.xsl books.xml
 nimloth help xslt
 ```
 
+`nimloth lsp` is a language server: it shows errors in editors while you write
+([how to set it up](https://github.com/BasementPilot/nimloth/blob/main/docs/editors.md)).
+
 Exit codes: 0 success, 1 error in an expression, query or stylesheet, or invalid document, 2 usage error, 3 input error.
 
 The program is meant for expressions, queries and stylesheets that you trust: they can read files and the environment.

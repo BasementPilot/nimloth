@@ -21,7 +21,7 @@ pub(crate) enum Content {
 /// The syntax of an element.
 pub(crate) struct Syntax {
     pub name: &'static str,
-    /// `i` for instructions, `d` for declarations.
+    /// Contains `i` for instructions and `d` for declarations.
     pub category: &'static str,
     /// Attributes: `name` or `name!` if it is required, and after `:` the
     /// kind of value. In `{}` it is an attribute value template.
@@ -298,6 +298,20 @@ pub(crate) fn permits(kind: &str, value: &str) -> bool {
         "prefix" => value.is_empty() || nimloth_xdm::chars::is_ncname(value),
         k if k.contains('|') => k.split('|').any(|k| k == value),
         _ => true,
+    }
+}
+
+/// The names of the elements that the element `parent` can have, for editors.
+pub(crate) fn children(parent: &str) -> Vec<&'static str> {
+    let names = |test: fn(&Syntax) -> bool| ELEMENTS.iter().filter(move |s| test(s)).map(|s| s.name);
+    match find(parent).map(|s| s.content) {
+        None | Some(Content::Empty | Content::Text) => Vec::new(),
+        Some(Content::Only(only)) => only.to_vec(),
+        Some(Content::Constructor(before, after)) => {
+            before.iter().copied().chain(names(Syntax::is_instruction)).chain(after.iter().copied()).collect()
+        }
+        Some(Content::Declarations(more)) => more.iter().copied().chain(names(Syntax::is_declaration)).collect(),
+        Some(Content::Any) => names(Syntax::is_instruction).collect(),
     }
 }
 

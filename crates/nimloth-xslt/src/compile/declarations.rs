@@ -84,6 +84,10 @@ impl Compiler<'_, '_> {
         }
         self.keys(&declarations)?;
         self.accumulators(&declarations)?;
+        if self.shared.failed {
+            // What follows would only be about the consequences.
+            return Ok(());
+        }
         self.compile_overrides(&overrides)?;
         self.finish()?;
         if self.shared.check_streamability || self.shared.program.streams {
@@ -777,24 +781,33 @@ impl Compiler<'_, '_> {
 
     fn bodies(&mut self, bodies: &Bodies) -> Result<()> {
         for (elem, symbol) in &bodies.variables {
-            let index = self.global(elem)?;
-            self.bind(super::packages::VARIABLE, *symbol, index);
+            match self.global(elem) {
+                Ok(index) => self.bind(super::packages::VARIABLE, *symbol, index),
+                Err(e) => self.tolerate(e)?,
+            }
         }
         for (elem, symbol) in &bodies.functions {
-            self.function_body(elem, *symbol)?;
+            self.function_body(elem, *symbol).or_else(|e| self.tolerate(e))?;
         }
         for (elems, symbol) in &bodies.sets {
-            let index = self.attribute_set(elems)?;
-            self.bind(super::packages::ATTRIBUTE_SET, *symbol, index);
+            match self.attribute_set(elems) {
+                Ok(index) => self.bind(super::packages::ATTRIBUTE_SET, *symbol, index),
+                Err(e) => self.tolerate(e)?,
+            }
         }
         for (d, symbol) in &bodies.templates {
-            let index = self.template(&d.elem)?;
-            if let Some(symbol) = symbol {
-                self.bind(super::packages::TEMPLATE, *symbol, index);
-            }
-            if d.elem.attr("match").is_some() {
-                self.rules(d.elem.as_ref(), index, (d.precedence, d.lowest, d.order), None)?;
-            }
+            self.template_with_rules(d, *symbol).or_else(|e| self.tolerate(e))?;
+        }
+        Ok(())
+    }
+
+    fn template_with_rules(&mut self, d: &Declaration, symbol: Option<usize>) -> Result<()> {
+        let index = self.template(&d.elem)?;
+        if let Some(symbol) = symbol {
+            self.bind(super::packages::TEMPLATE, symbol, index);
+        }
+        if d.elem.attr("match").is_some() {
+            self.rules(d.elem.as_ref(), index, (d.precedence, d.lowest, d.order), None)?;
         }
         Ok(())
     }
@@ -1355,7 +1368,8 @@ impl Compiler<'_, '_> {
                     return Err(error(
                         "XTSE0680",
                         format!("the template '{}' has no parameter ${}", call.name.lexical(), name.lexical()),
-                    ));
+                    )
+                    .with_origin(&call.origin));
                 }
             }
             let is_abstract = |(symbol, visibility): &(usize, Visibility)| {
@@ -1373,7 +1387,8 @@ impl Compiler<'_, '_> {
                             param.name.lexical(),
                             call.name.lexical()
                         ),
-                    ));
+                    )
+                    .with_origin(&call.origin));
                 }
             }
         }

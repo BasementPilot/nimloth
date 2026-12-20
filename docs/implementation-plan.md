@@ -19,10 +19,11 @@ input (ADR 0029). Rows of operators have any length, and errors tell which limit
 
 Since then: validation against XML Schema and Schematron in one call (`Validator`), violations while a document is read
 (`Schema::assess_reader`, `validateStream`), phases by condition, profiles, and lists of nodes by name (ADR 0029). A
-prototype showed that compiling expressions to closures gains nothing, but handling single values without sequences does (ADR 0036).
+prototype showed that compiling expressions to closures gains nothing, but handling single values without sequences does (ADR 0036). `nimloth lsp` brings all errors at once to editors (ADR 0037).
 
 Possible later, none of it decided: more expressions with single values, rules of the form `*[ends-with(name(), ...)]` without trying
-every element, and a language server for stylesheets and schemas, for which errors with places and profiles are there.
+every element; in editors, all uses of a name and renaming, proposals from the schema of a document, and more than the first error of queries
+and schemas.
 
 ## Plan for the known limitations
 

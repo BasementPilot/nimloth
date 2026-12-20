@@ -1,0 +1,415 @@
+//! What is wrong in a document, and where.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nimloth::{
+    Document, Error, ErrorCategory, FileResolver, ParseOptions, ResourceResolver, Resources, Result, Schema,
+    SchemaBuilder, Span, ValidationOptions, Validator, schematron, xquery, xslt,
+};
+
+use super::json::Json;
+use super::project::{Language, Project, Source, normalized, resolved, schemas_of};
+use super::scan::{Attribute, split, unescape};
+use super::text::word_length;
+use super::{names, query};
+
+/// How many steps a check takes at most.
+const MAX_STEPS: u64 = 200_000_000;
+
+/// Something to be shown in a document.
+pub(crate) struct Problem {
+    /// The normalized URI of the document.
+    pub uri: String,
+    pub range: Range<usize>,
+    pub is_warning: bool,
+    pub code: Option<String>,
+    pub message: String,
+}
+
+impl Problem {
+    fn of(error: &Error, uri: String, range: Range<usize>) -> Problem {
+        Problem {
+            uri,
+            range,
+            is_warning: false,
+            code: Some(error.code().local_name().to_owned()),
+            message: message(error),
+        }
+    }
+
+    /// Something about the document as a whole.
+    fn warning(source: &Source, message: String) -> Problem {
+        Problem { uri: source.uri.clone(), range: top(source), is_warning: true, code: None, message }
+    }
+
+    pub fn to_json(&self, source: &Source) -> Json {
+        let mut entries = vec![
+            ("range".to_owned(), source.text.range(&self.range)),
+            ("severity".to_owned(), Json::from(if self.is_warning { 2_usize } else { 1 })),
+            ("source".to_owned(), "nimloth".into()),
+            ("message".to_owned(), self.message.as_str().into()),
+        ];
+        entries.extend(self.code.as_deref().map(|code| ("code".to_owned(), code.into())));
+        Json::Map(entries)
+    }
+}
+
+#[derive(Clone)]
+enum Compiled {
+    Structure(Schema),
+    Rules(schematron::Schema),
+    /// Why there is none.
+    Wrong(String),
+}
+
+#[derive(Default)]
+pub(crate) struct Checker {
+    /// Schemas for documents, by what they are made of and whether they are rules.
+    schemas: HashMap<(bool, Vec<String>), Compiled>,
+}
+
+/// How documents are parsed, with the files in the same folder for entities.
+fn options(source: &Source) -> ParseOptions {
+    let path = nimloth::uri::file_uri_to_path(&source.uri);
+    let resolver = path.and_then(|path| FileResolver::new(Path::new(&path).parent()?).ok());
+    ParseOptions::default()
+        .document_uri(source.uri.clone())
+        .line_numbers(true)
+        .skip_unknown_entities(true)
+        .max_steps(MAX_STEPS)
+        .resolver(resolver.map(|resolver| Arc::new(resolver) as Arc<dyn ResourceResolver>))
+}
+
+fn parse(source: &Source) -> Result<Document> {
+    Document::parse_with(source.text.as_str(), &options(source))
+}
+
+/// Where everything comes from: from editors, then from files, and never from the network.
+fn resources(project: &Project) -> Arc<Resources> {
+    let mut resources = Resources::new();
+    resources.allow_file_access(true);
+    resources.set_skip_unknown_entities(true);
+    for source in project.open_documents() {
+        if source.language == Language::XQuery {
+            resources.add_text(&source.uri, source.text.as_str().as_bytes().to_vec());
+        } else if let Ok(document) = parse(&source) {
+            resources.add_document(&source.uri, document.as_xdm().clone());
+        }
+    }
+    Arc::new(resources)
+}
+
+impl Checker {
+    /// Forgets the schemas, after one of them could have changed.
+    pub fn forget(&mut self) {
+        self.schemas.clear();
+    }
+
+    /// The problems of a document that is not a part of another, with those in its parts.
+    pub fn check(&mut self, project: &mut Project, main: &Rc<Source>) -> Vec<Problem> {
+        if main.language == Language::XQuery {
+            return check_query(project, main);
+        }
+        let mut problems = Vec::new();
+        for part in project.closure(&main.uri).iter().filter(|p| p.is_open || p.uri == main.uri) {
+            if let Err(error) = parse(part) {
+                problems.push(Problem::of(&error, part.uri.clone(), place_in(&error, part)));
+            }
+        }
+        // The rest could only be wrong about a document that is not complete.
+        let document = match parse(main) {
+            Ok(document) if problems.is_empty() => document,
+            _ => return problems,
+        };
+        let root = document.root();
+        // A part of a schema that nothing known includes says nothing about the rest.
+        let outer = main.scan.root().map_or("", |root| split(main.scan.name(root)).1);
+        if main.language == Language::Schematron && outer != "schema" {
+            return problems;
+        }
+        let errors = match main.language {
+            Language::Xslt => {
+                let mut builder = xslt::Stylesheet::builder().resources(resources(project)).max_steps(MAX_STEPS);
+                for package in project.packages(main) {
+                    if let Ok(package) = parse(&package) {
+                        builder = builder.package(package.root());
+                    }
+                }
+                builder.check(&root)
+            }
+            Language::Schematron => {
+                schematron::Schema::builder().resources(resources(project)).max_steps(MAX_STEPS).check(&root)
+            }
+            Language::Xsd => {
+                let built = schema_builder(project).schema(&document).allow_undeclared(true).build();
+                built.map_or_else(|e| vec![e], |schema| schema.warnings().to_vec())
+            }
+            Language::XQuery | Language::Xml => return self.validate(project, main, &document),
+        };
+        for error in &errors {
+            let module = error.origin().and_then(|o| o.module.as_deref());
+            let uri = module.map_or_else(|| main.uri.clone(), normalized);
+            let Some(source) = project.source(&uri) else { continue };
+            let mut problem = Problem::of(error, uri, range_of(error, &source));
+            // They only count if something is evaluated.
+            problem.is_warning = matches!(error.category(), ErrorCategory::Type | ErrorCategory::Dynamic);
+            problems.push(problem);
+        }
+        if main.language == Language::Xsd && errors.iter().any(|e| e.message().starts_with("src-resolve: ")) {
+            undefined(&project.closure(&main.uri), &mut problems);
+        }
+        problems
+    }
+
+    /// Validates a document against the schemas that it names.
+    fn validate(&mut self, project: &mut Project, source: &Source, document: &Document) -> Vec<Problem> {
+        let mut structure = Vec::new();
+        let mut rules = Vec::new();
+        for (is_rules, href) in schemas_of(&source.scan) {
+            if let Some(uri) = resolved(&source.uri, &href) {
+                if is_rules { rules.push(vec![uri]) } else { structure.push(uri) }
+            }
+        }
+        let options = ValidationOptions::default().max_steps(MAX_STEPS);
+        let mut validator = Validator::new().resources(resources(project)).options(options);
+        for hint in ["warning", "info", "information", "hint"] {
+            validator = validator.hint(hint);
+        }
+        let mut problems = Vec::new();
+        let structure = (!structure.is_empty()).then_some((false, structure));
+        for (is_rules, uris) in structure.into_iter().chain(rules.into_iter().map(|uris| (true, uris))) {
+            match self.schema(project, is_rules, uris) {
+                Compiled::Structure(schema) => validator = validator.schema(schema),
+                Compiled::Rules(schema) => validator = validator.rules(schema),
+                Compiled::Wrong(message) => problems.push(Problem::warning(source, message)),
+            }
+        }
+        match validator.run(document) {
+            Ok(report) => problems.extend(report.problems().iter().map(|problem| Problem {
+                uri: source.uri.clone(),
+                range: element_range(source, problem.line(), &problem.location(), &problem.message()),
+                is_warning: problem.is_hint(),
+                code: problem.code().map(str::to_owned),
+                message: problem.message(),
+            })),
+            Err(error) => problems.push(Problem::warning(source, format!("the validation failed: {error}"))),
+        }
+        problems
+    }
+
+    fn schema(&mut self, project: &mut Project, is_rules: bool, uris: Vec<String>) -> Compiled {
+        let compiled = match self.schemas.get(&(is_rules, uris.clone())) {
+            Some(known) => return known.clone(),
+            None => compile(project, is_rules, &uris),
+        };
+        self.schemas.insert((is_rules, uris), compiled.clone());
+        compiled
+    }
+}
+
+fn compile(project: &mut Project, is_rules: bool, uris: &[String]) -> Compiled {
+    let mut documents = Vec::new();
+    for uri in uris {
+        let Some(source) = project.source(uri) else { continue };
+        match parse(&source) {
+            Ok(document) => documents.push(document),
+            Err(error) => return Compiled::Wrong(format!("the schema {uri} is not well-formed: {error}")),
+        }
+    }
+    let result = match (documents.as_slice(), is_rules) {
+        ([], _) => return Compiled::Wrong(format!("there is no file {}", uris.join(", "))),
+        ([rules], true) => {
+            let builder = schematron::Schema::builder().resources(resources(project)).max_steps(MAX_STEPS);
+            builder.compile(&rules.root()).map(Compiled::Rules)
+        }
+        _ => {
+            let builder = documents.iter().fold(schema_builder(project), |builder, d| builder.schema(d));
+            builder.build().map(Compiled::Structure)
+        }
+    };
+    result.unwrap_or_else(|error| Compiled::Wrong(format!("the schema has errors: {error}")))
+}
+
+/// Adds the other names in a schema that are not defined: the compiler ends with the first.
+fn undefined(parts: &[Rc<Source>], problems: &mut Vec<Problem>) {
+    let is_complete = parts.iter().flat_map(|p| &p.parts).all(|uri| parts.iter().any(|p| p.uri == *uri));
+    if !is_complete {
+        return;
+    }
+    let definitions: Vec<names::Definition> = parts.iter().flat_map(|part| names::definitions(part)).collect();
+    for source in parts.iter().filter(|part| part.language == Language::Xsd) {
+        for reference in names::references(source) {
+            let local = reference.key.rsplit('}').next().unwrap_or_default();
+            let chameleon = format!("{{}}{local}");
+            let is_known =
+                |d: &names::Definition| d.kind == reference.kind && (d.key == reference.key || d.key == chameleon);
+            let is_new = || !problems.iter().any(|p| p.uri == source.uri && p.range == reference.range);
+            if !definitions.iter().any(is_known) && is_new() {
+                problems.push(Problem {
+                    uri: source.uri.clone(),
+                    message: format!("src-resolve: '{}' is not defined", source.scan.slice(&reference.range)),
+                    range: reference.range,
+                    is_warning: false,
+                    code: Some("NMLT0006".to_owned()),
+                });
+            }
+        }
+    }
+}
+
+fn schema_builder(project: &Project) -> SchemaBuilder {
+    let options = ParseOptions::default().line_numbers(true).max_steps(MAX_STEPS);
+    let mut builder = Schema::builder().allow_file_access_with(options).max_steps(MAX_STEPS);
+    for source in project.open_documents().iter().filter(|s| s.language == Language::Xsd) {
+        if let Ok(document) = parse(source) {
+            builder = builder.available(&document);
+        }
+    }
+    builder
+}
+
+fn check_query(project: &Project, source: &Source) -> Vec<Problem> {
+    let text = source.text.as_str();
+    let builder = xquery::Query::builder().resources(resources(project)).base_uri(&source.uri).max_steps(MAX_STEPS);
+    let error = match query::library_namespace(text) {
+        None => builder.compile(text).err(),
+        // Modules can only be compiled as a part of a query.
+        Some(namespace) => {
+            let quoted = |text: &str| text.replace('&', "&amp;").replace('"', "\"\"");
+            let query = format!("import module \"{}\" at \"{}\"; ()", quoted(&namespace), quoted(&source.uri));
+            builder.compile(&query).err()
+        }
+    };
+    let Some(error) = error else { return Vec::new() };
+    let module = error.origin().and_then(|o| o.module.as_deref()).map(normalized);
+    let Some(module) = module.filter(|module| *module != source.uri) else {
+        return vec![Problem::of(&error, source.uri.clone(), place_in(&error, source))];
+    };
+    // Another module says it itself where it is open. Here it belongs to the import.
+    let name = module.rsplit('/').next().unwrap_or_default();
+    let range = text.find(name).map_or_else(|| source.text.whole_line(1), |start| start..start + name.len());
+    let mut problem = Problem::of(&error, source.uri.clone(), range);
+    problem.message = format!("in {name}: {}", problem.message);
+    vec![problem]
+}
+
+/// The place that an error of a parser names.
+fn place_in(error: &Error, source: &Source) -> Range<usize> {
+    let Some(place) = error.location() else { return source.text.whole_line(1) };
+    let range = source.text.word(place.line, place.column);
+    if range.is_empty() {
+        // After the end of a line or tag, what is before it can be shown.
+        let line = source.text.whole_line(place.line);
+        let before = source.text.as_str().get(line.start..range.start).unwrap_or_default();
+        return line.start + before.rfind('<').unwrap_or(0)..range.end.max(line.start);
+    }
+    range
+}
+
+/// The message with those of the causes, without the place, which one sees.
+fn message(error: &Error) -> String {
+    // `xsl:if: ...`
+    let text = error.message();
+    let shorter = text.split_once(": ").filter(|(start, _)| start.starts_with("xsl:") && !start.contains(' '));
+    let mut message = shorter.map_or(text, |(_, rest)| rest).to_owned();
+    if error.origin().is_some() && message.ends_with(')') {
+        let place = [" (in ", " (at /"].iter().filter_map(|start| message.rfind(start)).max();
+        message.truncate(place.unwrap_or(message.len()));
+    }
+    let mut next = error.cause();
+    while let Some(cause) = next {
+        if cause.message() != error.message() {
+            message.push_str(&format!("\ncaused by: {cause}"));
+        }
+        next = cause.cause();
+    }
+    message
+}
+
+/// The name of the outermost element.
+fn top(source: &Source) -> Range<usize> {
+    source.scan.elements.first().map_or(0..0, |e| e.name.clone())
+}
+
+/// The place of an error in a stylesheet or schema.
+fn range_of(error: &Error, source: &Source) -> Range<usize> {
+    let Some((origin, line)) = error.origin().and_then(|o| Some((o, o.line?))) else {
+        return if error.location().is_some() { place_in(error, source) } else { top(source) };
+    };
+    let what = error.message().split(" (at /").next().unwrap_or_default();
+    let expression = origin.expression.as_ref();
+    expression
+        .and_then(|(text, span)| expression_range(source, line, text, *span))
+        .unwrap_or_else(|| element_range(source, Some(line), "", what))
+}
+
+/// The elements whose names are in a line, counted from 1.
+fn elements_in(source: &Source, line: u32) -> impl Iterator<Item = usize> + '_ {
+    let line = usize::try_from(line).unwrap_or(usize::MAX);
+    let first = source.scan.elements.partition_point(move |e| source.text.line_of(e.start) + 1 < line);
+    let rest = source.scan.elements.iter().enumerate().skip(first);
+    rest.take_while(move |(_, e)| source.text.line_of(e.start) + 1 == line).map(|(i, _)| i)
+}
+
+/// Where an expression is that belongs to an element in a line.
+fn expression_range(source: &Source, line: u32, expression: &str, span: Option<Span>) -> Option<Range<usize>> {
+    let scan = &source.scan;
+    let mut candidates: Vec<Range<usize>> = Vec::new();
+    for index in elements_in(source, line) {
+        let Some(element) = scan.elements.get(index) else { continue };
+        candidates.extend(element.attributes.iter().map(|a| a.value.clone()));
+        // Text can have expressions in braces.
+        let first = scan.children(Some(index)).next().and_then(|c| scan.elements.get(c));
+        candidates.push(element.content..first.map_or(element.end, |c| c.start));
+    }
+    let braces = format!("{{{expression}}}");
+    let exact = candidates.iter().find(|r| unescape(scan.slice(r)).0 == expression);
+    let range = exact.or_else(|| candidates.iter().find(|r| unescape(scan.slice(r)).0.contains(&braces)))?;
+    let (text, offsets) = unescape(scan.slice(range));
+    let start = if exact.is_some() { 0 } else { text.find(&braces)? + 1 };
+    let used = expression.trim_end().len();
+    let (from, to) = match span {
+        // At the end of the expression there is nothing to show but its last character.
+        Some(span) if span.start >= used => {
+            (expression.trim_end().char_indices().next_back().map_or(0, |(i, _)| i), used)
+        }
+        Some(span) => {
+            let least = word_length(expression.get(span.start..).unwrap_or_default());
+            (span.start, span.end.max(span.start + least).min(expression.len()))
+        }
+        None => (0, expression.len()),
+    };
+    let place = |i: usize| offsets.get(start + i).map(|offset| range.start + offset);
+    Some(place(from)?..place(to)?)
+}
+
+/// The name of an element in a line, or of an attribute that the message names. `path` ends with the element.
+fn element_range(source: &Source, line: Option<u32>, path: &str, message: &str) -> Range<usize> {
+    let scan = &source.scan;
+    let Some(line) = line else { return top(source) };
+    // Paths have steps such as `Q{uri}name[1]`, and messages begin with the element: `<xsl:if>`, `xsl:if: ...`.
+    let step = path.rsplit('/').next().unwrap_or_default().split('[').next().unwrap_or_default();
+    let local = split(step.rsplit('}').next().unwrap_or_default()).1;
+    let word = message.trim_start_matches('<');
+    let word = word.get(..word_length(word)).unwrap_or_default().trim_end_matches(':');
+    let all: Vec<usize> = elements_in(source, line).collect();
+    let named = |wanted: &str| all.iter().copied().find(|i| split(scan.name(*i)).1 == wanted);
+    let found = named(local).or_else(|| named(split(word).1)).or_else(|| all.first().copied());
+    let Some(element) = found.and_then(|i| scan.elements.get(i)) else {
+        return source.text.whole_line(usize::try_from(line).unwrap_or(usize::MAX));
+    };
+    let after = message.split_once("attribute ").and_then(|(_, rest)| rest.split(' ').next());
+    let quoted: Vec<&str> = message.split('\'').skip(1).step_by(2).chain(after).collect();
+    let named = element.attributes.iter().find(|a| quoted.contains(&scan.slice(&a.name))).map(|a| &a.name);
+    let missing = message.split_once(" is not defined").and_then(|(start, _)| start.rsplit([' ', '}']).next());
+    let is_shown = |a: &&Attribute| {
+        let value = scan.slice(&a.value);
+        quoted.contains(&value) || missing.is_some_and(|missing| split(missing).1 == split(value).1)
+    };
+    let valued = || element.attributes.iter().find(is_shown).map(|a| &a.value).filter(|value| !value.is_empty());
+    named.or_else(valued).unwrap_or(&element.name).clone()
+}

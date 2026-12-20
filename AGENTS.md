@@ -176,6 +176,9 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   `js/wasi.js` (what the standard library needs), `test/{suite,streams,functions}.mjs`; a new option needs a place in
   the session, the types and the tests. One stack for nested programs:
   `nimloth_xdm::stack::on_this_stack`
+- Language server (ADR 0037): `crates/nimloth-cli/src/lsp/`: `mod.rs` (protocol, when to check), `check.rs` (errors and their places), `scan.rs`
+  (XML that is not complete), `project.rs` (documents and how they refer to each other), `names.rs`, `complete.rs`, `query.rs`. What it needs from the
+  crates: `nimloth::editor`, not promised. Extension for VS Code: `editors/vscode/` (its README.md has the test; run it after changes of either)
 - What hosts give to evaluations (ADR 0034, for other programs than expressions 0035): `crates/nimloth-functions/src/clock.rs` (time) and `src/host.rs` (functions that are only
   declared); analysis of expressions: `crates/nimloth-xpath/src/uses.rs`. The facade has features for XSD, XSLT, XQuery and Schematron: what
   needs them there has a `cfg`. `tests/integration/tests/step_counts.rs` is a promise: do not change its numbers in a patch version

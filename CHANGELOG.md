@@ -7,9 +7,15 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Breaking changes
 
 - `Violation` has a new field `line`, and its text ends with `(at /a/b, line 7)` where the line is known.
+- Errors in schemas have their document and line in `Error::origin`, and no longer the URI in the message.
+- In the inner crate `nimloth-xdm`, `Origin` has the new field `expression`: the text of the expression and the place in it.
 
 ### Added
 
+- `nimloth lsp`, a language server: editors show errors in stylesheets, rules, schemas, queries and documents while one writes them,
+  propose names, go to definitions and show signatures and an outline. See [docs/editors.md](docs/editors.md). An extension for VS Code is
+  in `editors/vscode`.
+- `StylesheetBuilder::check` and `SchemaBuilder::check` of Schematron give all errors at once, with the place in the expression.
 - `Validator` checks a document against an XML Schema and rules of Schematron in one call. Its `ValidationReport` has one list of
   problems with code, message, place and line. JavaScript has the same as `Nimloth.validate`.
 - `Schema::assess_reader` finds the violations in a document while it reads it, without having it in memory. In JavaScript:
@@ -31,6 +37,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 - `nimloth validate` with a schema and rules prints the violations of the schema even if a rule raises an error because of them.
 - Errors in documents that a schema of Schematron includes have the right line.
+- JavaScript: an error in an expression of a stylesheet has the line in the stylesheet, not that in the expression.
 
 ## [0.3.0] - 2026-12-20
 

@@ -8,6 +8,7 @@
 
 mod args;
 mod input;
+mod lsp;
 mod validate_command;
 mod xpath_command;
 mod xquery_command;
@@ -34,6 +35,7 @@ COMMANDS:
     validate    Validate documents against an XML Schema, Schematron or a DTD
     xslt        Transform a document with an XSLT 3.0 stylesheet
     xquery      Run an XQuery 3.1 query
+    lsp         Show errors in editors while you write (language server)
 
 Run 'nimloth help COMMAND' for the options of a command.";
 
@@ -80,6 +82,10 @@ fn run(arguments: Vec<String>) -> Status {
                 let _ = writeln!(stdout, "{}", xquery_command::HELP);
                 Status::Success
             }
+            Some("lsp") => {
+                let _ = writeln!(stdout, "{}", lsp::HELP);
+                Status::Success
+            }
             None => {
                 let _ = writeln!(stdout, "{USAGE}");
                 Status::Success
@@ -93,6 +99,7 @@ fn run(arguments: Vec<String>) -> Status {
         "validate" => validate_command::run(&arguments[1..], &mut stdout, &mut stderr),
         "xslt" => xslt_command::run(&arguments[1..], &mut stdout, &mut stderr),
         "xquery" => xquery_command::run(&arguments[1..], &mut stdout, &mut stderr),
+        "lsp" => lsp::run(&arguments[1..], &mut stdout, &mut stderr),
         other => {
             let _ = writeln!(stderr, "nimloth: unknown command '{other}'\n\n{USAGE}");
             Status::Usage

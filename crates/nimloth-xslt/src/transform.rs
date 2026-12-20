@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth_functions::{FunctionDefinition, FunctionLibrary, FunctionSignature, Resources, SharedFunctionHost};
 use nimloth_xdm::atomic::DateTime;
@@ -83,6 +83,8 @@ pub struct StylesheetBuilder {
     /// Whether the streaming feature is claimed, if the host says so.
     pub(crate) streaming: Option<bool>,
     pub(crate) lowest_packages: bool,
+    /// Where all errors go, if they are wanted.
+    problems: Option<Arc<Mutex<Vec<Error>>>>,
 }
 
 impl StylesheetBuilder {
@@ -323,6 +325,36 @@ impl StylesheetBuilder {
         self.compile_counting(stylesheet).0
     }
 
+    /// All errors that can be found in the stylesheet at once, for editors. Type errors that would only be
+    /// raised when the expression is evaluated are among them, with a category other than
+    /// [`ErrorCategory::Static`](nimloth_xdm::ErrorCategory::Static).
+    ///
+    /// [`Error::origin`] has the module, the line of the element, and the expression. The list is empty exactly
+    /// if [`StylesheetBuilder::compile`] succeeds and there are no such type errors. Where the structure is wrong
+    /// at the top level, only the first error is found.
+    ///
+    /// ```
+    /// use nimloth_xslt::Stylesheet;
+    ///
+    /// let text = "<x:transform version='3.0' xmlns:x='http://www.w3.org/1999/XSL/Transform'><x:template match='a'>
+    ///     <x:value-of select='$a'/><x:copy-of select='1 +'/></x:template></x:transform>";
+    /// let document = nimloth_xml::parse_document(text.as_bytes(), &nimloth_xml::ParseOptions::default())?;
+    /// let errors = Stylesheet::builder().check(&document.root());
+    /// assert_eq!(errors.len(), 2);
+    /// assert!(errors[0].is("XPST0008") && errors[1].is("XPST0003"));
+    /// # Ok::<(), nimloth_xdm::Error>(())
+    /// ```
+    pub fn check(mut self, stylesheet: &Node) -> Vec<Error> {
+        let problems = Arc::new(Mutex::new(Vec::new()));
+        self.problems = Some(Arc::clone(&problems));
+        let result = self.compile(stylesheet);
+        let mut all = std::mem::take(&mut *problems.lock().unwrap_or_else(PoisonError::into_inner));
+        all.extend(result.err());
+        let mut known = std::collections::HashSet::new();
+        all.retain(|e| known.insert((e.to_string(), e.origin().and_then(|o| o.expression.clone()))));
+        all
+    }
+
     /// Also gives the steps that it took.
     pub(crate) fn compile_counting(self, stylesheet: &Node) -> (Result<Stylesheet>, u64) {
         match self.compile_on_stack(stylesheet) {
@@ -402,8 +434,20 @@ impl StylesheetBuilder {
             open: Vec::new(),
             precedence: 0,
             order: 0,
+            problems: self.problems.as_ref().map(|_| Vec::new()),
+            failed: false,
         };
-        let main = crate::compile::compile(&mut shared, element)?;
+        let main = crate::compile::compile(&mut shared, element);
+        let found = shared.problems.take().unwrap_or_default();
+        // One of them stands for all: `check` gives every error once.
+        let failure = found.last().filter(|_| shared.failed).cloned();
+        if let Some(all) = &self.problems {
+            *all.lock().unwrap_or_else(PoisonError::into_inner) = found;
+        }
+        let main = main?;
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
         shared.program.uses_size = shared.size.here;
         if let Some(package) = shared.program.packages.get(main) {
             check_executable(package)?;

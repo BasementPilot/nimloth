@@ -158,4 +158,4 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Violations while a document is read (`Schema::assess_reader`, `validateStream`)
 - [x] Schematron: phases by condition (`when`, `#ANY`)
 - [x] Profiles of stylesheets and rules
-- [ ] Support for editors
+- [x] Support for editors (`nimloth lsp`, all errors at once, an extension for VS Code)

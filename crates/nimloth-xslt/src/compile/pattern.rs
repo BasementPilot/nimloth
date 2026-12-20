@@ -10,7 +10,7 @@ use nimloth_xpath::PreparedContext;
 use nimloth_xpath::ast::{BinaryOp, Expr, ExprKind, NodeTest};
 use nimloth_xsd::Schema;
 
-use super::{Compiler, Unit, locate};
+use super::{Compiler, Unit, locate_in};
 use crate::ir::{Pattern, Predicate, Step, Xp};
 use crate::tree::Elem;
 
@@ -35,8 +35,12 @@ impl Compiler<'_, '_> {
     pub(super) fn pattern(&mut self, elem: &Elem, unit: &Unit, source: &str) -> Result<Pattern> {
         let prepared = self.prepared(&elem.scope)?;
         let invalid = |e: Error| match e.code().local_name() {
-            "XPST0003" => elem.error("XTSE0340", format!("'{source}' is not a pattern: {}", e.message())),
-            _ => locate(e, elem),
+            "XPST0003" => {
+                let message = format!("{}: '{source}' is not a pattern: {}", elem.describe(), e.message());
+                let error = Error::new("XTSE0340", message);
+                locate_in(e.span().map(|span| error.clone().with_span(span)).unwrap_or(error), elem, Some(source))
+            }
+            _ => locate_in(e, elem, Some(source)),
         };
         let ast = prepared.parse(source, self.shared.budget).map_err(invalid)?;
         let source = Source { elem, unit, text: source, prepared: &prepared };
@@ -179,7 +183,7 @@ impl Compiler<'_, '_> {
                 }
             }
         }
-        self.placed(elem, unit, compiled)
+        self.placed(elem, unit, source.text, compiled)
     }
 }
 

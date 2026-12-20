@@ -202,13 +202,11 @@ impl Exporter {
         }
         let mut result = Value::Null;
         for error in causes.into_iter().rev() {
-            let location = error.location();
             let origin = error.origin();
-            let line = match (location, origin.and_then(|o| o.line)) {
-                (Some(location), _) => number(location.line),
-                (None, Some(line)) => Value::Number(f64::from(line)),
-                (None, None) => Value::Null,
-            };
+            let outer = origin.and_then(|o| o.line).and_then(|line| usize::try_from(line).ok());
+            // In a stylesheet the location is only that in the expression, and the line is that of the element.
+            let location = error.location().filter(|l| outer.is_none_or(|line| line == l.line));
+            let line = outer.or(location.map(|l| l.line)).map_or(Value::Null, number);
             // Better no value than none of the error.
             let value = error.value().and_then(|value| self.sequence(value).ok()).unwrap_or(Value::Null);
             result = Value::map([

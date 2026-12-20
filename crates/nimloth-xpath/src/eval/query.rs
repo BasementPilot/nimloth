@@ -39,7 +39,7 @@ impl StaticPart {
         match (&module.uri, error.location(), error.origin()) {
             (Some(uri), Some(location), None) => {
                 let line = u32::try_from(location.line).ok();
-                error.with_origin(&Arc::new(Origin { module: Some(Arc::clone(uri)), line }))
+                error.with_origin(&Arc::new(Origin { module: Some(Arc::clone(uri)), line, expression: None }))
             }
             _ => error,
         }

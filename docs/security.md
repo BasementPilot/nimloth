@@ -59,6 +59,10 @@ content becomes part of the document. The same holds for them: the resolver deci
 The command line tool enables file access and exposes the environment: it is
 meant for expressions written by its user.
 
+The language server (`nimloth lsp`) checks whatever is opened in an editor. Static expressions of stylesheets can read files while they are
+checked, but nothing leaves the program except messages for the editor: it writes no files and has no network, and each check has a limit of
+steps. The extension for VS Code does not take the path of the program from the settings of a folder.
+
 A stylesheet can read what the `Resources` of its transformation allow, and those of
 its builder while it is compiled. It chooses the URIs of result documents: a host that writes
 them must check these. The command line tool only writes them to the directory of

@@ -156,6 +156,9 @@ nimloth xquery --query "<n>{count(//book)}</n>" books.xml
 cat books.xml | nimloth xpath "//title" -
 ```
 
+`nimloth lsp` shows errors in stylesheets, rules, schemas and queries in your editor while you write them:
+[how to set it up](docs/editors.md).
+
 Exit codes: 0 success, 1 error in an expression, query or stylesheet, or invalid document, 2 usage error, 3 input error.
 
 ## JavaScript

@@ -23,7 +23,7 @@ pub(crate) fn invalid(node: &Node, message: impl Into<String>) -> Error {
 }
 
 pub(crate) fn place(node: &Node) -> Arc<Origin> {
-    Arc::new(Origin { module: node.root().document_uri().map(Arc::from), line: node.line() })
+    Arc::new(Origin { module: node.root().document_uri().map(Arc::from), line: node.line(), expression: None })
 }
 
 /// What is being included, to find inclusions in themselves.

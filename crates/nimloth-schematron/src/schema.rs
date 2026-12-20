@@ -217,6 +217,44 @@ impl SchemaBuilder {
         Ok(Self::program(model, chosen, variants, None))
     }
 
+    /// All errors that can be found in the schema at once, for editors, without regard to phases. They are like those of
+    /// [`StylesheetBuilder::check`](nimloth_xslt::StylesheetBuilder::check). What is wrong with the structure is found
+    /// before the expressions, and then it is the only error.
+    ///
+    /// ```
+    /// use nimloth_schematron::Schema;
+    ///
+    /// let text = "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><pattern>
+    ///     <rule context='a['><assert test='$x'/><report test='f()'/></rule></pattern></schema>";
+    /// let document = nimloth_xml::parse_document(text.as_bytes(), &nimloth_xml::ParseOptions::default())?;
+    /// assert_eq!(Schema::builder().check(&document.root()).len(), 3);
+    /// # Ok::<(), nimloth_xdm::Error>(())
+    /// ```
+    pub fn check(self, schema: &Node) -> Vec<Error> {
+        let budget = WorkBudget::new(self.max_steps.unwrap_or(u64::MAX)).with_cancellation(self.cancellation.clone());
+        let model = match Model::read(schema, Loader::new(Arc::clone(&self.resources), budget)) {
+            Ok(model) => model,
+            Err(error) => return vec![error],
+        };
+        let mut sheets: Vec<Result<Document>> =
+            model.sets.iter().map(|set| sheet::make(&model, None, set).map(|(document, _)| document)).collect();
+        let conditions: Vec<_> = model.phases.iter().filter_map(|phase| phase.when.as_ref()).enumerate().collect();
+        if !conditions.is_empty() {
+            sheets.push(sheet::choose(&model, conditions.into_iter()));
+        }
+        let mut all = Vec::new();
+        for sheet in sheets {
+            match sheet {
+                Ok(sheet) => all.extend(self.sheets().check(&sheet.root())),
+                Err(error) => all.push(error),
+            }
+        }
+        // What all patterns have in common is checked with each of them.
+        let mut known = std::collections::HashSet::new();
+        all.retain(|e: &Error| known.insert((e.to_string(), e.origin().and_then(|o| o.expression.clone()))));
+        all
+    }
+
     /// Compiles all phases that have a condition.
     fn conditional(&self, model: Model) -> Result<Schema> {
         let conditions = || model.phases.iter().filter_map(|phase| Some((phase, phase.when.as_ref()?)));
@@ -288,6 +326,10 @@ impl SchemaBuilder {
     }
 
     fn sheet(&self, model: &Model, document: &Document) -> Result<Stylesheet> {
+        self.sheets().compile(&document.root()).map_err(|e| e.with_origin(&place(&model.node)))
+    }
+
+    fn sheets(&self) -> StylesheetBuilder {
         let mut builder = self.sheets.clone().resources(Arc::clone(&self.resources));
         if let Some(steps) = self.max_steps {
             builder = builder.max_steps(steps);
@@ -295,7 +337,7 @@ impl SchemaBuilder {
         if let Some(token) = &self.cancellation {
             builder = builder.cancellation(token.clone());
         }
-        builder.compile(&document.root()).map_err(|e| e.with_origin(&place(&model.node)))
+        builder
     }
 }
 

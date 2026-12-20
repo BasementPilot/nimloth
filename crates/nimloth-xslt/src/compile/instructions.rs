@@ -61,7 +61,20 @@ impl Compiler<'_, '_> {
                     if !conditional {
                         parts.push(Conditional::Always(Instr::At(self.origin(child))));
                     }
-                    Conditional::Always(self.instruction(child, unit)?)
+                    let before = unit.locals.len();
+                    match self.instruction(child, unit) {
+                        Ok(instruction) => Conditional::Always(instruction),
+                        Err(e) => {
+                            self.tolerate(e)?;
+                            unit.locals.truncate(before);
+                            // What uses the variable is not wrong.
+                            let name = child.attr("name").filter(|_| child.is("variable"));
+                            if let Some(name) = name.and_then(|name| child.qname(name).ok()) {
+                                unit.declare(name);
+                            }
+                            continue;
+                        }
+                    }
                 }
             };
             if ended {
@@ -584,6 +597,7 @@ impl Compiler<'_, '_> {
             params: params.iter().filter(|p| !p.tunnel).map(|p| p.name.clone()).collect(),
             compatible: elem.scope.is_backwards(),
             name,
+            origin: self.origin(elem),
         });
         Ok(Instr::CallTemplate(Box::new((symbol, params, unit.streamable))))
     }

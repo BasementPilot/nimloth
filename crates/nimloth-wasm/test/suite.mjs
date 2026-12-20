@@ -466,6 +466,10 @@ export const tests = {
     fails("XTMM9000", () => nimloth.transform(XSL(`<xsl:template match="/"><xsl:message terminate="yes">m</xsl:message></xsl:template>`), "<a/>"));
     const error = fails("XTSE0010", () => nimloth.compileStylesheet(XSL("\n<xsl:none/>"), { uri: "http://e/s.xsl" }));
     equal([error.line, error.module], [2, "http://e/s.xsl"]);
+    // The line is that of the instruction, although the error has a place in the expression.
+    const divided = XSL(`<xsl:template match="/">\n\n<xsl:value-of select="1 idiv count(/b)"/></xsl:template>`);
+    const late = fails("FOAR0001", () => nimloth.transform(divided, "<a/>"));
+    equal([late.line, late.column], [3, null]);
   },
 
   "choices of the host for stylesheets"({ nimloth }) {

@@ -10,15 +10,17 @@ use std::sync::{Arc, Mutex};
 use nimloth_functions::SchemaPattern;
 use nimloth_xdm::atomic::cast_from_str;
 use nimloth_xdm::chars::{collapse_whitespace, is_ncname, is_qname, is_xml_whitespace};
-use nimloth_xdm::{AtomicType, Error, NimlothCode, Node, NodeKind, Result, namespaces};
+use nimloth_xdm::{AtomicType, Error, NimlothCode, Node, NodeKind, Origin, Result, namespaces};
 
 /// The error for an invalid schema; `rule` names the violated constraint.
 pub(crate) fn schema_error(rule: &str, message: impl AsRef<str>, node: &Node) -> Error {
-    let uri = node.document().document_uri().map(|u| format!(" in {u}")).unwrap_or_default();
-    Error::nimloth(
-        NimlothCode::InvalidSchema,
-        format!("{rule}: {} (at {}{uri})", message.as_ref(), describe_path(node)),
-    )
+    let message = format!("{rule}: {} (at {})", message.as_ref(), describe_path(node));
+    let module = node.document().document_uri().map(Arc::from);
+    Error::nimloth(NimlothCode::InvalidSchema, message).with_origin(&Arc::new(Origin {
+        module,
+        line: node.line(),
+        expression: None,
+    }))
 }
 
 /// The path of an element for messages, with the names of components.

@@ -129,7 +129,7 @@ impl<'a> Loader<'a> {
             };
             let Some(elem) = self.element(&node, &shell.scope, preserve)? else { continue };
             if elem.name.namespace().is_none() {
-                return Err(error("XTSE0130", format!("<{}> must be in a namespace", elem.name.local_name())));
+                return Err(elem.error("XTSE0130", "must be in a namespace at the top level"));
             }
             match elem.xsl() {
                 Some(kind @ ("include" | "import")) => {

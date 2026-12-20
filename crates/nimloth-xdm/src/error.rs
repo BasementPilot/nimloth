@@ -159,6 +159,8 @@ pub struct Origin {
     pub module: Option<Arc<str>>,
     /// The line in the module.
     pub line: Option<u32>,
+    /// For static errors in an expression or pattern: its text, and the place in it if that is known.
+    pub expression: Option<(Arc<str>, Option<Span>)>,
 }
 
 /// A structured Nimloth error.

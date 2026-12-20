@@ -671,3 +671,22 @@ fn declarations_cannot_hide_findings() {
         match='b' mode='n:rules0' priority='99'>x</xsl:template><pattern><rule context='b'><assert test='0'/></rule></pattern>";
     assert!(has_code(&run(content, "<b/>").unwrap_err(), "NMLT0002"));
 }
+
+#[test]
+fn all_errors_at_once() {
+    let check = |content: &str| {
+        let text = schema_text("queryBinding='xslt2'", content);
+        Schema::builder().check(&document("urn:a.sch", &text).root())
+    };
+    // `$x` is wrong once, although all patterns see it, and a phase with a condition counts as well.
+    let errors = check(
+        "<let name='v' value='$x'/><phase id='p' when='g()'><active pattern='b'/></phase>
+<pattern><rule context='a['><assert test='$y'/></rule></pattern>
+<pattern id='b'><rule context='a'><report test='1 +'/></rule></pattern>",
+    );
+    let mut found: Vec<_> = errors.iter().map(|e| (e.origin().unwrap().line.unwrap(), e.code().local_name())).collect();
+    found.sort_unstable();
+    assert_eq!(found, [(1, "XPST0008"), (1, "XPST0017"), (2, "XPST0008"), (2, "XTSE0340"), (3, "XPST0003")]);
+    assert_eq!(check("<pattern><rule/></pattern>").len(), 1);
+    assert!(check("<pattern><rule context='a'><assert test='b'/></rule></pattern>").is_empty());
+}

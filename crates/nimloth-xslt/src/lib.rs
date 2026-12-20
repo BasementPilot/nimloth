@@ -37,6 +37,42 @@ mod syntax;
 mod transform;
 mod tree;
 
+/// What editors need to know about the elements of XSLT.
+#[doc(hidden)]
+pub mod vocabulary {
+    /// An attribute that an element can have.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Attribute {
+        pub name: &'static str,
+        pub is_required: bool,
+        /// Whether the value is an attribute value template.
+        pub is_template: bool,
+        /// `b` for booleans, values with `|` between them, or a hint.
+        pub kind: &'static str,
+    }
+
+    /// The elements that the element `parent` can have.
+    pub fn children(parent: &str) -> Vec<&'static str> {
+        crate::syntax::children(parent)
+    }
+
+    /// The attributes of an element, without those that every element can have.
+    pub fn attributes(element: &str) -> Vec<Attribute> {
+        let all = crate::syntax::find(element).into_iter().flat_map(crate::syntax::Syntax::attributes);
+        all.map(|a| Attribute { name: a.name, is_required: a.required, is_template: a.template, kind: a.kind })
+            .collect()
+    }
+
+    /// The functions that expressions in stylesheets can call.
+    pub fn functions() -> Vec<nimloth_functions::FunctionSignature> {
+        let library = crate::functions::library(0, true);
+        library.iter().flat_map(|l| l.iter()).map(|f| f.signature().clone()).collect()
+    }
+
+    /// The attributes that every element can have.
+    pub const STANDARD: [&str; 9] = crate::syntax::STANDARD;
+}
+
 /// The namespace of an attribute `module` with which programs that write stylesheets say from which document an
 /// element of XSLT comes. The line of the element is one in that document.
 #[doc(hidden)]

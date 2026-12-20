@@ -198,7 +198,7 @@ impl Elem {
 
     /// Where the element is, for messages.
     pub fn origin(&self) -> Origin {
-        Origin { module: self.module().map(Arc::from), line: self.node.line() }
+        Origin { module: self.module().map(Arc::from), line: self.node.line(), expression: None }
     }
 
     /// Expands the name in an attribute.
