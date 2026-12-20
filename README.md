@@ -145,6 +145,7 @@ nimloth validate --use-locations books.xml
 nimloth validate --allow-undeclared --schema old.xsd books.xml
 nimloth validate --schematron rules.sch --allow warning invoice.xml
 nimloth validate --schematron rules.sch --svrl report.xml invoice.xml
+nimloth validate --schema invoice.xsd --schematron rules.sch --profile invoice.xml
 nimloth validate --dtd --entities . books.xml
 nimloth xpath --xinclude --entities . "count(//chapter)" book.xml
 nimloth xslt books.xsl books.xml

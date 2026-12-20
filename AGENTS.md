@@ -159,7 +159,9 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   (modules, imports), `run.rs` (variables, functions), `options.rs` (serialization),
   `schemas.rs`, `function.rs` (`fn:load-xquery-module`), `home.rs`
 - Schematron (ADR 0033): `crates/nimloth-schematron/src/`: `load.rs` (documents, inclusions, parameters), `model.rs` (what a
-  schema says), `sheet.rs` (the stylesheet for a pattern), `schema.rs` (API), `report.rs` (findings, SVRL)
+  schema says), `sheet.rs` (the stylesheet for a pattern), `schema.rs` (API), `report.rs` (findings, SVRL); together with XML Schema:
+  `crates/nimloth/src/validator.rs`
+- Profiles of stylesheets and rules: `crates/nimloth-xslt/src/profile.rs`; nodes by name: `ByName` in `crates/nimloth-xdm/src/node/document.rs`
 - Streaming (ADR 0031): nodes `crates/nimloth-xdm/src/node/stream.rs`; one pass for several branches `crates/nimloth-xpath/src/eval/joint.rs` and `crates/nimloth-xslt/src/run/fork.rs`, going back for them `node/tape.rs`; validation `crates/nimloth-xsd/src/reading.rs`, with the validator of `validate.rs` and
   `identity/checker.rs`; reading `crates/nimloth-xml/src/feed.rs`
   and `src/parser/pull.rs`; paths `crates/nimloth-xpath/src/eval/reading.rs`; instructions and accumulators

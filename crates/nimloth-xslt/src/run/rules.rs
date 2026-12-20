@@ -12,6 +12,7 @@ use super::candidates::RuleList;
 use super::tree::Out;
 use super::{CurrentRule, Cx, Dynamic, Frame, Passed, Runtime, Tunnel};
 use crate::ir::*;
+use crate::profile::ProfileKind;
 
 /// Which rules are considered.
 #[derive(Clone, Copy)]
@@ -135,6 +136,9 @@ impl Runtime {
                 self.budget().spend(1)?;
                 continue;
             }
+            if rule.is_none() && self.is_skipped(item, mode) {
+                continue;
+            }
             let dynamic = match &last {
                 Some((before, dynamic)) if *before == rule => Rc::clone(dynamic),
                 _ => {
@@ -147,6 +151,13 @@ impl Runtime {
             self.run_in(rule, mode, passed.clone(), &cx, Joining::alone(), out)?;
         }
         Ok(())
+    }
+
+    /// Whether the mode has nothing to do for an item without rule.
+    fn is_skipped(&self, item: &Item, mode: usize) -> bool {
+        let skips = |m: &Mode| m.no_match == NoMatch::DeepSkip && !m.warn_no_match;
+        self.program.modes.get(mode).is_some_and(skips)
+            && !matches!(item, Item::Node(node) if node.kind() == NodeKind::Document)
     }
 
     /// Whether the template of a rule has neither content nor anything to check.
@@ -244,11 +255,16 @@ impl Runtime {
 
     #[inline(never)]
     fn best_rule(self: &Rc<Self>, item: &Item, mode: usize, range: Range) -> Result<Option<usize>> {
-        let program = Arc::clone(&self.program);
+        let program = &self.program;
         let number = mode;
         let Some(mode) = program.modes.get(mode) else { return Ok(None) };
+        let is_element = matches!(item, Item::Node(node) if node.kind() == NodeKind::Element);
+        let general = if is_element { &mode.general } else { &mode.others };
+        if general.is_empty() && (!is_element || mode.by_name.is_empty()) {
+            return Ok(None);
+        }
         let named = match item {
-            Item::Node(node) if node.kind() == NodeKind::Element && !mode.by_name.is_empty() => node.name().map(|n| {
+            Item::Node(node) if is_element && !mode.by_name.is_empty() => node.name().map(|n| {
                 let find = || mode.by_name.get(n).cloned().unwrap_or_default();
                 self.named_rules.borrow_mut().get(number, n, find)
             }),
@@ -260,7 +276,7 @@ impl Runtime {
             Some(named) => named.candidates(node, &mut room, self.budget())?,
             None => &[],
         };
-        let general = mode.general.candidates(node, &mut more, self.budget())?;
+        let general = general.candidates(node, &mut more, self.budget())?;
         let (mut a, mut b) = (named.iter().copied().peekable(), general.iter().copied().peekable());
         let bounds = match range {
             Range::Imported(index) => mode.rules.get(index).map(|r| (r.lowest, r.precedence)),
@@ -290,7 +306,7 @@ impl Runtime {
                 if rule.precedence != found.precedence || rule.priority != found.priority {
                     break;
                 }
-                if rule.template == found.template || !self.matches(&rule.pattern, item, &Frame::of(&mut []))? {
+                if rule.template == found.template || !self.rule_matches(rule, item)? {
                     continue;
                 }
                 let name = mode.name.as_ref().map(|n| n.lexical()).unwrap_or_else(|| "#unnamed".to_owned());
@@ -301,7 +317,7 @@ impl Runtime {
                 self.warn(message);
                 break;
             }
-            if self.matches(&rule.pattern, item, &Frame::of(&mut []))? {
+            if self.rule_matches(rule, item)? {
                 best = Some(index);
                 if !mode.fail_on_multiple && !mode.warn_multiple {
                     break;
@@ -309,6 +325,14 @@ impl Runtime {
             }
         }
         Ok(best)
+    }
+
+    fn rule_matches(self: &Rc<Self>, rule: &Rule, item: &Item) -> Result<bool> {
+        let test = || self.matches(&rule.pattern, item, &Frame::of(&mut []));
+        match &self.profile {
+            None => test(),
+            Some(_) => self.measured((ProfileKind::Pattern, Arc::as_ptr(&rule.pattern) as usize), test),
+        }
     }
 
     /// The context in which a rule is executed.

@@ -291,6 +291,26 @@ impl Node {
         AxisIter::new(self, axis)
     }
 
+    /// The elements with a name among the descendants, with [`Axis::Descendant`], or also the node itself,
+    /// with [`Axis::DescendantOrSelf`]. With [`Axis::Attribute`], these are the attributes with the name of the node and of all its
+    /// descendants. They come in document order, and from a list that the document makes when it is needed
+    /// for the first time.
+    ///
+    /// It is `None` for other axes, and if there are so few descendants that it is as fast to look at them. That
+    /// only depends on the node.
+    pub fn named_descendants(&self, axis: Axis, name: &QName) -> Option<AxisIter> {
+        match axis {
+            Axis::Descendant | Axis::DescendantOrSelf | Axis::Attribute => AxisIter::named(self, axis, name),
+            _ => None,
+        }
+    }
+
+    /// Whether the node has so many descendants that a list of their names helps.
+    pub(crate) fn has_many_descendants(&self) -> bool {
+        let data = self.data();
+        matches!(data.kind, NodeKind::Element | NodeKind::Document) && data.end - self.id() >= 64
+    }
+
     /// Like [`Node::axis`], but takes the steps for finding the namespaces in
     /// scope from `budget`: there can be many declarations on ancestors.
     ///

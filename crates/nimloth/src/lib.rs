@@ -114,6 +114,8 @@ mod document;
 mod schema;
 #[cfg(feature = "schematron")]
 pub mod schematron;
+#[cfg(feature = "schematron")]
+mod validator;
 mod xpath;
 #[cfg(feature = "xquery")]
 pub mod xquery;
@@ -144,6 +146,8 @@ pub use nimloth_xpath::{EvaluationLimits, FunctionUse, FunctionUseKind};
 pub use nimloth_xsd::{Annotation, ComponentKind, RootMode, ValidationOptions, Violation};
 #[cfg(feature = "xsd")]
 pub use schema::{Schema, SchemaBuilder, Validation};
+#[cfg(feature = "schematron")]
+pub use validator::{Problem, ProblemCause, ValidationReport, Validator};
 pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 
 /// The Nimloth version.

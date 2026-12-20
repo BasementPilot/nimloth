@@ -17,7 +17,7 @@ use nimloth::{
     Document, DocumentReader, Node, NodeKind, ParseOptions, Schema, StreamedDocument, ValidationOptions, WorkBudget,
 };
 use nimloth_xdm::node::construct::XSLT;
-use nimloth_xsd::{NodeValidation, ValidationCodes};
+use nimloth_xsd::{NodeValidation, ValidationCodes, Violation};
 
 use crate::Rng;
 
@@ -709,6 +709,7 @@ fn check_instance(schema: &Schema, text: &str) -> Result<bool, String> {
         }
     }
     check_reading(schema, text, &document)?;
+    check_violations(schema, text, validation.violations())?;
     if !validation.is_valid() {
         return Ok(false);
     }
@@ -763,6 +764,28 @@ fn check_reading(schema: &Schema, text: &str, document: &Document) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// The violations that are found while a document is read are the same, except for the order, and for identity
+/// constraints once there are others.
+fn check_violations(schema: &Schema, text: &str, expected: &[Violation]) -> Result<(), String> {
+    let input = std::io::Cursor::new(text.as_bytes().to_vec());
+    let found = schema
+        .assess_reader(input, &ParseOptions::default(), &ValidationOptions::default())
+        .map_err(|e| format!("only while it is read: {e}"))?;
+    if found.len().max(expected.len()) >= 100 {
+        return Ok(());
+    }
+    let is_identity = |v: &&Violation| v.rule.starts_with("cvc-identity-constraint");
+    let with_others = !expected.iter().all(|v| is_identity(&v));
+    let list = |violations: &[Violation]| {
+        let kept = violations.iter().filter(|v| !with_others || !is_identity(v));
+        let mut list: Vec<(&str, String)> = kept.map(|v| (v.rule, v.message.clone())).collect();
+        list.sort();
+        list
+    };
+    let (expected, found) = (list(expected), list(&found));
+    if expected == found { Ok(()) } else { Err(format!("in memory: {expected:?}\nwhile it is read: {found:?}")) }
 }
 
 /// A schema that contains the schema for schema documents.

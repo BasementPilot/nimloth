@@ -47,6 +47,8 @@ pub const SVRL_NAMESPACE: &str = "http://purl.oclc.org/dsdl/svrl";
 pub const ALL_PHASES: &str = "#ALL";
 /// The phase that the schema names as its default, or all patterns.
 pub const DEFAULT_PHASE: &str = "#DEFAULT";
+/// The phase whose condition, its attribute `when`, holds for the document.
+pub const ANY_PHASE: &str = "#ANY";
 
 /// The examples in README.md are tests.
 #[cfg(doctest)]

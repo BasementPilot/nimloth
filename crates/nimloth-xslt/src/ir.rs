@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use nimloth_functions::{DecimalFormat, FunctionLibrary};
 use nimloth_xdm::node::Axis;
-use nimloth_xdm::types::SequenceType;
+use nimloth_xdm::types::{KindTest, SequenceType};
 use nimloth_xdm::{Error, Origin, QName, SchemaType, Sequence};
 use nimloth_xpath::ast::NodeTest;
 use nimloth_xpath::{CompiledExpression, PreparedContext};
@@ -490,7 +490,68 @@ pub(crate) enum Pattern {
     Filter(Box<Pattern>, Vec<Predicate>),
 }
 
+/// Which nodes a pattern can match, as far as names and kinds tell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Reach {
+    /// The names of elements, without the same one twice; `None` for elements of any name.
+    pub elements: Option<Vec<QName>>,
+    /// Whether it can match other nodes than elements, or items that are no nodes.
+    pub others: bool,
+}
+
+impl Reach {
+    const ALL: Reach = Reach { elements: None, others: true };
+    const ELEMENTS: Reach = Reach { elements: None, others: false };
+    const OTHERS: Reach = Reach { elements: Some(Vec::new()), others: true };
+
+    fn named(name: &QName) -> Reach {
+        Reach { elements: Some(vec![name.clone()]), others: false }
+    }
+
+    /// What a step matches.
+    fn of(axis: Axis, test: &NodeTest) -> Reach {
+        match (axis, test) {
+            (Axis::Attribute | Axis::Namespace, _) => Reach::OTHERS,
+            (_, NodeTest::Name(name)) => Reach::named(name),
+            (_, NodeTest::AnyName | NodeTest::Namespace(_) | NodeTest::LocalName(_)) => Reach::ELEMENTS,
+            (_, NodeTest::Kind(KindTest::Element(test))) => test.name.as_ref().map_or(Reach::ELEMENTS, Reach::named),
+            (_, NodeTest::Kind(KindTest::Text | KindTest::Comment)) => Reach::OTHERS,
+            _ => Reach::ALL,
+        }
+    }
+
+    fn or(mut self, other: Reach) -> Reach {
+        self.others |= other.others;
+        self.elements = match (self.elements, other.elements) {
+            (Some(mut names), Some(more)) => {
+                for name in more {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                Some(names)
+            }
+            _ => None,
+        };
+        self
+    }
+}
+
 impl Pattern {
+    /// Which nodes can match it.
+    pub fn reach(&self) -> Reach {
+        match self {
+            Pattern::Item(_) | Pattern::Nodes(_) => Reach::ALL,
+            Pattern::Root => Reach::OTHERS,
+            Pattern::Union(parts) => {
+                let none = Reach { elements: Some(Vec::new()), others: false };
+                parts.iter().map(Pattern::reach).fold(none, Reach::or)
+            }
+            Pattern::Intersect(a, _) | Pattern::Except(a, _) | Pattern::Filter(a, _) | Pattern::Path(_, a) => a.reach(),
+            Pattern::Step(step) => Reach::of(step.axis, &step.test),
+        }
+    }
+
     /// Whether a namespace node can match it.
     pub fn may_match_namespaces(&self) -> bool {
         match self {
@@ -612,9 +673,11 @@ pub(crate) struct Mode {
     pub visibility: Visibility,
     pub accumulators: Vec<usize>,
     pub streamable: bool,
-    /// Rules that match elements of one name only, and the others, by index.
+    /// Rules for elements of certain names, and rules for elements of any name, by index.
     pub by_name: HashMap<QName, Arc<RuleList>>,
     pub general: RuleList,
+    /// Rules for what is not an element.
+    pub others: RuleList,
     pub package: usize,
     /// Whether there is an `xsl:mode`, or `xsl:expose` names the mode.
     pub declared: bool,
@@ -845,4 +908,6 @@ pub(crate) struct Program {
     /// Whether an expression depends on the size of a focus that an instruction
     /// around it does not give.
     pub uses_size: bool,
+    /// Where the parts are, for profiles.
+    pub places: crate::profile::Places,
 }

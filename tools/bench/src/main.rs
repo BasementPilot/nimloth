@@ -5,10 +5,12 @@
 //! machine. Benchmarks are kept separate from correctness tests.
 //!
 //! `-- xslt [name]` measures only stylesheets, and `-- write <folder>` writes
-//! them as files for other processors.
+//! them as files for other processors. `-- rules <folder>` measures the rules for
+//! invoices that are in the folder.
 
 #![forbid(unsafe_code)]
 
+mod rules;
 mod stylesheets;
 
 use std::hint::black_box;
@@ -107,6 +109,7 @@ fn main() -> Result<(), nimloth::Error> {
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["xslt"] => return stylesheets::run(None, Duration::from_secs(2)),
         ["xslt", name] => return stylesheets::run(Some(name), Duration::from_secs(8)),
+        ["rules", folder] => return rules::run(folder.as_ref(), budget),
         ["write", folder] => {
             return stylesheets::write(folder.as_ref()).map_err(|e| nimloth::Error::new("FOER0000", e.to_string()));
         }

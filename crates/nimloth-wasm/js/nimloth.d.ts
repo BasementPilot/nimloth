@@ -51,6 +51,9 @@ export class Nimloth {
   /** Compiles a schema from one document or several. */
   compileSchema(documents: Source | Source[], options?: SchemaOptions): Schema;
 
+  /** Validates a document with a schema, with rules of Schematron, or with both, in one report. */
+  validate(document: Source, options: DocumentOptions): DocumentReport;
+
   /** Compiles a schema of ISO Schematron. */
   compileSchematron(schema: Source, options?: SchematronOptions): Schematron;
 
@@ -363,7 +366,65 @@ export class Schema implements Held {
   /** What `allowUndeclared` permitted. */
   readonly warnings: string[];
   validate(document: Source, options?: ValidateOptions): Validation;
+  /**
+   * Validates a document that comes in pieces and does not stay in memory. `path` does not say which of several
+   * elements with the same name is meant, but `line` does; and identity constraints are only checked until there is
+   * another violation.
+   */
+  validateStream(source: StreamSource, options?: ValidateOptions): StreamValidation;
+  /** The same, where the source may take its time (see {@link canStreamAsync}). */
+  validateStreamAsync(source: AsyncStreamSource, options?: ValidateOptions): Promise<StreamValidation>;
   free(): void;
+}
+
+export interface StreamValidation {
+  valid: boolean;
+  violations: Violation[];
+}
+
+/** Options for {@link Nimloth.validate}. */
+export interface DocumentOptions {
+  schema?: Schema | null;
+  rules?: Schematron | Schematron[];
+  /**
+   * Findings whose role, severity or one of whose flags is one of these words are only hints: a document with them
+   * is still valid.
+   */
+  hints?: string | string[];
+  /**
+   * Whether the rules are also applied to documents that do not conform to the schema; false by default, as an error in
+   * one of their expressions would hide what is wrong with the structure.
+   */
+  rulesAlways?: boolean;
+  schemaOptions?: ValidateOptions;
+  /** For all schemas of Schematron. */
+  rulesOptions?: SchematronValidateOptions;
+}
+
+export interface DocumentReport {
+  /** Whether there are no problems but hints. */
+  valid: boolean;
+  /** Whether the document conforms to the schema, which is also so if there is none. */
+  conforms: boolean;
+  /** Those of the schema, and then those of the rules. */
+  problems: Problem[];
+  /** The reports for `rules` in their order; empty if the rules were left out. */
+  reports: SchematronReport[];
+}
+
+export interface Problem {
+  source: "schema" | "rules";
+  /** The rule of the specification of XML Schema, or the ID of the assertion. */
+  code: string | null;
+  message: string;
+  /** A path such as `/order/item[2]` for the schema, and an XPath expression for rules. */
+  location: string;
+  line: number | null;
+  isHint: boolean;
+  /** The number of the schema of Schematron, from 0. */
+  rules: number | null;
+  /** All that is known about what a rule has found. */
+  finding: Finding | null;
 }
 
 export interface ValidateOptions {
@@ -396,7 +457,7 @@ export interface Violation {
   message: string;
   /** Where it is, for schemas. */
   path?: string;
-  /** Where it is, for document type definitions. */
+  /** The line, for schemas if the document was given as text or parsed with `parse`. */
   line?: number | null;
   column?: number | null;
 }
@@ -410,7 +471,8 @@ export interface SchematronOptions {
   uri?: string;
   /**
    * The phase to validate: a name, `#ALL` for all patterns, or `#DEFAULT` for the one
-   * that the schema names, which is the default.
+   * that the schema names, which is the default. With `#ANY` the first one counts whose condition (`when`)
+   * holds for the document.
    */
   phase?: string;
   /** With the documents that the schema includes and the modules that it imports. */
@@ -422,7 +484,7 @@ export interface SchematronOptions {
 export class Schematron implements Held {
   private constructor();
   readonly title: string | null;
-  /** `#ALL` for all patterns. */
+  /** `#ALL` for all patterns, and `#ANY` if it depends on the document. */
   readonly phase: string;
   /** The names of all phases of the schema. */
   readonly phases: string[];
@@ -441,6 +503,8 @@ export interface SchematronValidateOptions {
   maxSteps?: number;
   /** Whether the result has the report in SVRL as well. */
   svrl?: boolean;
+  /** Whether the result says what took how long, which makes the validation slower. */
+  profile?: boolean;
 }
 
 export interface SchematronReport {
@@ -449,8 +513,12 @@ export interface SchematronReport {
   findings: Finding[];
   /** How many times a rule was applied. With 0 the schema may be for other documents. */
   firedRules: number;
+  /** The phase, also the one that the document has chosen. */
+  phase: string;
   /** The report in SVRL, if the option `svrl` is set. */
   svrl: Node | null;
+  /** What took how long, if the option `profile` is set. */
+  profile: ProfileEntry[] | null;
 }
 
 /** An assertion that failed, or a report that is there. */
@@ -590,6 +658,8 @@ export interface StreamResult {
   readonly messages: Message[];
   readonly warnings: string[];
   readonly steps: number;
+  /** What took how long, if the option `profile` is set. */
+  readonly profile: ProfileEntry[] | null;
 }
 
 export interface TransformOptions extends RunOptions {
@@ -616,6 +686,8 @@ export interface TransformOptions extends RunOptions {
   buildTree?: boolean;
   /** Whether `xsl:assert` counts; false by default. */
   assertions?: boolean;
+  /** Whether the result says what took how long, which makes the transformation slower. */
+  profile?: boolean;
   /** Whether `xsl:evaluate` is allowed; true by default. */
   allowEvaluate?: boolean;
   onMessage?: (message: Message) => void;
@@ -639,10 +711,28 @@ export class TransformResult implements Held {
   readonly messages: Message[];
   readonly warnings: string[];
   readonly steps: number;
+  /** What took how long, if the option `profile` is set. */
+  readonly profile: ProfileEntry[] | null;
   /** The text of the principal result. */
   readonly text: string;
   toString(): string;
   free(): void;
+}
+
+/** What one part of a stylesheet or a schema of Schematron took. What took most by itself is the first in a list. */
+export interface ProfileEntry {
+  /** Rules of Schematron are templates, and their tests expressions. */
+  kind: "template" | "pattern" | "function" | "variable" | "expression";
+  text: string;
+  module: string | null;
+  line: number | null;
+  calls: number;
+  /** With everything that it called. The steps are always the same for the same input. */
+  steps: number;
+  ownSteps: number;
+  /** In milliseconds, with everything that it called. */
+  time: number;
+  ownTime: number;
 }
 
 export interface QueryOptions extends CompileOptions {

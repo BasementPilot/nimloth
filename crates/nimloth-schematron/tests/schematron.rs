@@ -188,10 +188,55 @@ fn phases() {
     assert_eq!(with("defaultPhase='two'", Some("#DEFAULT")).unwrap(), "a2 b2");
     assert_eq!(with("defaultPhase='two'", Some("#ALL")).unwrap(), "a0 b0");
     assert!(has_code(&with("", Some("three")).unwrap_err(), "NMLT0005"));
-    assert!(has_code(&with("", Some("#ANY")).unwrap_err(), "NMLT0002"));
+    assert!(has_code(&with("", Some("#ANY")).unwrap_err(), "NMLT0005"));
     assert!(has_code(&with("defaultPhase='three'", None).unwrap_err(), "NMLT0006"));
     fails("<phase id='p'><active pattern='none'/></phase>", "NMLT0006");
     fails("<phase id='p'/><phase id='p'/>", "NMLT0006");
+}
+
+#[test]
+fn documents_choose_their_phase() {
+    let content = format!(
+        "<ns prefix='x' uri='urn:x'/><let name='kind' value='string(/*/@kind)'/>\
+         <phase id='none'><active pattern='b'/></phase>\
+         <phase id='one' when=\"$kind = 'one'\"><active pattern='a'/><let name='v' value='1'/></phase>\
+         <phase id='two' when='x:d/b'><active pattern='a'/><active pattern='b'/><let name='v' value='2'/></phase>\
+         <phase id='bad' when='error()'><active pattern='a'/><let name='v' value='3'/></phase>\
+         <pattern id='a'>{}</pattern><pattern id='b'>{}</pattern>",
+        always("/*", "a<value-of select='$v'/>"),
+        always("/*", "b")
+    );
+    let text = schema_text("queryBinding='xslt2'", &content.replace("when='error()'", ""));
+    let builder = || Schema::builder().phase("#ANY");
+    let schema = builder().compile(&document("urn:s", &text).root()).unwrap();
+    assert_eq!(schema.phase(), "#ANY");
+    assert_eq!(schema.phases().len(), 4);
+    let run = |source: &str| {
+        let document = document("urn:in", source);
+        // The condition is about the document, also if only an element is validated.
+        let element = document.root().children().next().unwrap();
+        let report = schema.validate(&document.root())?;
+        assert_eq!(schema.validate(&element)?.phase(), report.phase());
+        Ok::<_, Error>(format!("{} {}", report.phase(), messages(&report).join(" ")))
+    };
+    assert_eq!(run("<a kind='one'/>").unwrap(), "one a1");
+    assert_eq!(run("<d xmlns='urn:x'><b xmlns=''/></d>").unwrap(), "two a2 b");
+    // The first one counts.
+    assert_eq!(run("<d kind='one' xmlns='urn:x'><b xmlns=''/></d>").unwrap(), "one a1");
+    assert!(has_code(&run("<a/>").unwrap_err(), "NMLT0005"));
+    // Conditions after one that holds are not evaluated, and errors are not hidden.
+    let text = schema_text("queryBinding='xslt2'", &content);
+    let schema = builder().compile(&document("urn:s", &text).root()).unwrap();
+    assert_eq!(schema.validate(&document("urn:in", "<a kind='one'/>").root()).unwrap().phase(), "one");
+    assert!(has_code(&schema.validate(&document("urn:in", "<a/>").root()).unwrap_err(), "FOER0000"));
+    let wrong = text.replace("when='error()'", "when='1 +'");
+    assert!(has_code(&builder().compile(&document("urn:s", &wrong).root()).unwrap_err(), "XPST0003"));
+    // With the name of a phase, its condition does not count.
+    let named = Schema::builder().phase("two").compile(&document("urn:s", &text).root()).unwrap();
+    assert_eq!(messages(&named.validate(&document("urn:in", "<a/>").root()).unwrap()), ["a2", "b"]);
+    let limits = EvaluationLimits::default().max_steps(5);
+    let error = Validation::new(&schema).limits(limits).run(&document("urn:in", "<a kind='one'/>").root()).unwrap_err();
+    assert_eq!(error.category(), ErrorCategory::Limit);
 }
 
 #[test]
@@ -416,6 +461,26 @@ fn inclusions() {
     }
     let error = compile("\n<include href='none.sch'/>").unwrap_err();
     assert!(error.to_string().contains("line 2 of http://e/main.sch"), "{error}");
+    // Errors are where the expression is, also in documents that are included.
+    let rule =
+        |test: &str| format!("<pattern {SCH}>\n<rule context='a'>\n<assert test='{test}'>x</assert></rule></pattern>");
+    let files = resources(&[
+        ("http://e/good.sch", &rule("1")),
+        ("http://e/static.sch", &rule("1 +")),
+        ("http://e/dynamic.sch", &rule("1 = \"x\"")),
+    ]);
+    let compile = |file: &str| {
+        let text = schema_text("queryBinding='xslt2'", &format!("<include href='{file}.sch'/>"));
+        Schema::builder().resources(Arc::clone(&files)).compile(&document("http://e/main.sch", &text).root())
+    };
+    let error = compile("static").unwrap_err().to_string();
+    assert!(error.contains("line 3 of http://e/static.sch"), "{error}");
+    let schema = compile("dynamic").unwrap();
+    let error = schema.validate(&source.root()).unwrap_err().to_string();
+    assert!(error.contains("line 3 of http://e/dynamic.sch"), "{error}");
+    let report = Validation::new(&compile("good").unwrap()).profile(true).run(&source.root()).unwrap();
+    let rule = report.profile().unwrap().entries().iter().find(|e| e.text() == "a").map(|e| (e.module(), e.line()));
+    assert_eq!(rule, Some((Some("http://e/good.sch"), Some(2))));
     // Without resources there is no access.
     let error =
         Schema::builder().compile(&document("http://e/m", &schema_text("", "<include href='lib.sch'/>")).root());

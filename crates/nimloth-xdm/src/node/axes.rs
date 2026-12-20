@@ -1,7 +1,8 @@
 //! Axis traversal (XPath 3.1 §3.3.2.1).
 
-use super::document::{NONE, NodeData};
+use super::document::{Listed, NONE, NodeData};
 use super::{Document, Node, NodeKind};
+use crate::QName;
 
 /// The XPath axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +93,8 @@ enum State {
         element: u32,
         nodes: std::vec::IntoIter<u32>,
     },
+    /// Nodes of a list that is made in advance.
+    Listed(Listed),
     /// A namespace node and then its ancestors.
     NamespaceAndAncestors {
         element: u32,
@@ -184,6 +187,19 @@ impl AxisIter {
         Self { doc, state }
     }
 
+    /// The nodes with a name on the axis `descendant` or `descendant-or-self`, or the attributes with it
+    /// of the node and its descendants. There is nothing if the node has few descendants, as
+    /// it is as fast to look at them, or if the document is being read.
+    pub(crate) fn named(node: &Node, axis: Axis, name: &QName) -> Option<Self> {
+        let (doc, id) = (node.document(), node.id());
+        if node.ns() != 0 || doc.data.part.is_some() || !node.has_many_descendants() {
+            return None;
+        }
+        let start = if axis == Axis::DescendantOrSelf { id } else { id + 1 };
+        let nodes = doc.data.named(name, axis == Axis::Attribute, start..node.data().end);
+        Some(Self { doc: doc.clone(), state: nodes.map_or(State::Done, State::Listed) })
+    }
+
     /// The axes of a node in a part of a streamed document that leave it, or
     /// that need the content of its top.
     #[cold]
@@ -256,6 +272,9 @@ impl Iterator for AxisIter {
                 State::Done => return None,
                 State::Namespaces { element, ref mut nodes } => {
                     return nodes.next().map(|ns| Node::namespace_node(self.doc.clone(), element, ns));
+                }
+                State::Listed(ref mut nodes) => {
+                    return nodes.next(&self.doc.data).map(|id| Node::new(self.doc.clone(), id));
                 }
                 State::NamespaceAndAncestors { element, ns } => {
                     self.state = State::Ancestors { next: element };

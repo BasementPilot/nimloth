@@ -26,6 +26,7 @@ pub(crate) use check::check_attributes;
 
 use crate::ir::*;
 use crate::loader::{Loader, Module, Top, static_context};
+use crate::profile::ProfileKind;
 use crate::tree::{Elem, Scope, XSL, error};
 
 /// A package that stylesheets can use.
@@ -418,7 +419,10 @@ impl Compiler<'_, '_> {
                     })
                     .collect::<Result<_>>()?;
                 self.shared.size.here |= compiled.reads_size();
-                Ok(Xp::Expression(Arc::new(compiled), variables, self.index))
+                let compiled = Arc::new(compiled);
+                let key = (ProfileKind::Expression, Arc::as_ptr(&compiled) as usize);
+                self.shared.program.places.add(key, compiled.source(), elem.module().as_deref(), elem.node.line());
+                Ok(Xp::Expression(compiled, variables, self.index))
             }
             Err(e) if self.is_deferred(elem, &e) => {
                 let e = if e.is("XPST0017") { Error::new("XTDE1425", e.message()) } else { e };

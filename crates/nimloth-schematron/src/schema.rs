@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nimloth_functions::{EvaluationLimits, Resources, SharedFunctionHost};
 use nimloth_xdm::uri::file_path_to_uri;
-use nimloth_xdm::{CancellationToken, Error, NimlothCode, Node, QName, Result, Sequence, WorkBudget};
+use nimloth_xdm::{CancellationToken, Document, Error, Item, NimlothCode, Node, QName, Result, Sequence, WorkBudget};
 use nimloth_xml::ParseOptions;
 use nimloth_xslt::{Stylesheet, StylesheetBuilder, Transformation};
 
@@ -14,7 +14,7 @@ use crate::load::{Loader, place};
 use crate::model::{Model, Phase, RuleSet};
 use crate::report::{Header, PatternInfo, Report};
 use crate::sheet::{self, Output};
-use crate::{ALL_PHASES, DEFAULT_PHASE};
+use crate::{ALL_PHASES, ANY_PHASE, DEFAULT_PHASE};
 
 struct Pattern {
     info: Arc<PatternInfo>,
@@ -22,9 +22,19 @@ struct Pattern {
     outputs: Vec<Output>,
 }
 
-struct Program {
+/// The patterns of a phase.
+struct Variant {
     header: Arc<Header>,
     patterns: Vec<Pattern>,
+}
+
+struct Program {
+    /// There is one, unless the phase depends on the document.
+    variants: Vec<Variant>,
+    /// Yields the number of the variant for a document.
+    chooser: Option<Stylesheet>,
+    title: Option<String>,
+    phase: String,
     phases: Vec<String>,
     warnings: Vec<String>,
 }
@@ -38,8 +48,8 @@ pub struct Schema {
 
 impl fmt::Debug for Schema {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let patterns = self.program.patterns.len();
-        f.debug_struct("Schema").field("phase", &self.program.header.phase).field("patterns", &patterns).finish()
+        let patterns: usize = self.program.variants.iter().map(|v| v.patterns.len()).sum();
+        f.debug_struct("Schema").field("phase", &self.program.phase).field("patterns", &patterns).finish()
     }
 }
 
@@ -90,12 +100,13 @@ impl Schema {
 
     /// The title of the schema.
     pub fn title(&self) -> Option<&str> {
-        self.program.header.title.as_deref()
+        self.program.title.as_deref()
     }
 
-    /// The phase that it was compiled for, `#ALL` for all patterns.
+    /// The phase that it was compiled for, `#ALL` for all patterns, and `#ANY` if it depends on the
+    /// document. Then [`Report::phase`] names the one that was chosen.
     pub fn phase(&self) -> &str {
-        &self.program.header.phase
+        &self.program.phase
     }
 
     /// The names of the phases that the schema has.
@@ -132,6 +143,10 @@ impl SchemaBuilder {
     /// Chooses a phase: its name, `#ALL` for all patterns, or `#DEFAULT` for
     /// the one that the schema names as its default, which is also what counts
     /// without this call. If the schema names none, it has all patterns.
+    ///
+    /// With `#ANY`, every document chooses: the first phase counts whose condition holds, its attribute
+    /// `when`. The expression is evaluated at the root of the document, and sees the variables of the
+    /// schema. If no condition holds, the validation is the error `nmlt:NMLT0005`.
     #[must_use]
     pub fn phase(mut self, name: &str) -> Self {
         self.phase = Some(name.to_owned());
@@ -193,27 +208,54 @@ impl SchemaBuilder {
     pub fn compile(self, schema: &Node) -> Result<Schema> {
         let budget = WorkBudget::new(self.max_steps.unwrap_or(u64::MAX)).with_cancellation(self.cancellation.clone());
         let model = Model::read(schema, Loader::new(Arc::clone(&self.resources), budget))?;
+        if self.phase.as_deref() == Some(ANY_PHASE) {
+            return self.conditional(model);
+        }
         let phase = self.chosen_phase(&model)?;
+        let variants = vec![self.variant(&model, phase)?];
+        let chosen = phase.map_or(ALL_PHASES, |p| &p.id).to_owned();
+        Ok(Self::program(model, chosen, variants, None))
+    }
+
+    /// Compiles all phases that have a condition.
+    fn conditional(&self, model: Model) -> Result<Schema> {
+        let conditions = || model.phases.iter().filter_map(|phase| Some((phase, phase.when.as_ref()?)));
+        let variants = conditions().map(|(phase, _)| self.variant(&model, Some(phase))).collect::<Result<Vec<_>>>()?;
+        if variants.is_empty() {
+            return Err(Error::nimloth(
+                NimlothCode::InvalidArgument,
+                "no phase of the schema has a condition ('when')",
+            ));
+        }
+        let sheet = sheet::choose(&model, conditions().map(|(_, when)| when).enumerate())?;
+        let chooser = self.sheet(&model, &sheet)?;
+        Ok(Self::program(model, ANY_PHASE.to_owned(), variants, Some(chooser)))
+    }
+
+    fn program(model: Model, phase: String, variants: Vec<Variant>, chooser: Option<Stylesheet>) -> Schema {
+        let phases = model.phases.iter().map(|p| p.id.clone()).collect();
+        let program = Program { variants, chooser, title: model.title, phase, phases, warnings: model.warnings };
+        Schema { program: Arc::new(program) }
+    }
+
+    fn variant(&self, model: &Model, phase: Option<&Phase>) -> Result<Variant> {
         let is_active = |set: &&RuleSet| match phase {
             Some(phase) => phase.active.iter().any(|(id, _)| set.id.as_ref() == Some(id)),
             None => true,
         };
         let mut patterns = Vec::new();
         for set in model.sets.iter().filter(is_active) {
-            patterns.push(self.pattern(&model, phase, set)?);
+            patterns.push(self.pattern(model, phase, set)?);
         }
-        let chosen = phase.map_or_else(|| ALL_PHASES.to_owned(), |p| p.id.clone());
-        let phases = model.phases.iter().map(|p| p.id.clone()).collect();
         let header = Header {
-            title: model.title,
-            version: model.version,
-            edition: model.edition,
-            phase: chosen,
-            namespaces: model.namespaces,
-            paragraphs: model.paragraphs,
+            title: model.title.clone(),
+            version: model.version.clone(),
+            edition: model.edition.clone(),
+            phase: phase.map_or(ALL_PHASES, |p| &p.id).to_owned(),
+            namespaces: model.namespaces.clone(),
+            paragraphs: model.paragraphs.clone(),
         };
-        let program = Program { header: Arc::new(header), patterns, phases, warnings: model.warnings };
-        Ok(Schema { program: Arc::new(program) })
+        Ok(Variant { header: Arc::new(header), patterns })
     }
 
     /// `None` stands for all patterns.
@@ -227,7 +269,6 @@ impl SchemaBuilder {
                     crate::load::invalid(&model.node, format!("the default phase '{name}' does not exist"))
                 }),
             },
-            "#ANY" => Err(Error::unsupported("choosing a phase by its condition (#ANY)")),
             name => find(name).map(Some).ok_or_else(|| {
                 Error::nimloth(NimlothCode::InvalidArgument, format!("the schema has no phase '{name}'"))
             }),
@@ -236,14 +277,6 @@ impl SchemaBuilder {
 
     fn pattern(&self, model: &Model, phase: Option<&Phase>, set: &RuleSet) -> Result<Pattern> {
         let (document, outputs) = sheet::make(model, phase, set)?;
-        let mut builder = self.sheets.clone().resources(Arc::clone(&self.resources));
-        if let Some(steps) = self.max_steps {
-            builder = builder.max_steps(steps);
-        }
-        if let Some(token) = &self.cancellation {
-            builder = builder.cancellation(token.clone());
-        }
-        let sheet = builder.compile(&document.root()).map_err(|e| e.with_origin(&place(&model.node)))?;
         let info = PatternInfo {
             is_group: set.is_group,
             id: set.id.clone(),
@@ -251,7 +284,18 @@ impl SchemaBuilder {
             role: set.role.clone(),
             has_documents: set.documents.is_some(),
         };
-        Ok(Pattern { info: Arc::new(info), sheet, outputs })
+        Ok(Pattern { info: Arc::new(info), sheet: self.sheet(model, &document)?, outputs })
+    }
+
+    fn sheet(&self, model: &Model, document: &Document) -> Result<Stylesheet> {
+        let mut builder = self.sheets.clone().resources(Arc::clone(&self.resources));
+        if let Some(steps) = self.max_steps {
+            builder = builder.max_steps(steps);
+        }
+        if let Some(token) = &self.cancellation {
+            builder = builder.cancellation(token.clone());
+        }
+        builder.compile(&document.root()).map_err(|e| e.with_origin(&place(&model.node)))
     }
 }
 
@@ -264,6 +308,7 @@ pub struct Validation<'s> {
     cancellation: Option<CancellationToken>,
     max_stack_bytes: Option<usize>,
     functions: Option<SharedFunctionHost>,
+    profile: bool,
 }
 
 impl fmt::Debug for Validation<'_> {
@@ -283,6 +328,7 @@ impl<'s> Validation<'s> {
             cancellation: None,
             max_stack_bytes: None,
             functions: None,
+            profile: false,
         }
     }
 
@@ -326,37 +372,70 @@ impl<'s> Validation<'s> {
         self
     }
 
+    /// Measures what rules, assertions and variables take, for [`Report::profile`]. Rules are
+    /// templates there, and tests expressions. By default, that does not happen, as it makes the
+    /// validation slower.
+    #[must_use]
+    pub fn profile(mut self, profile: bool) -> Self {
+        self.profile = profile;
+        self
+    }
+
     /// Validates a document, or an element with its content.
     ///
     /// # Errors
     ///
     /// Only if validity cannot be decided: dynamic errors in expressions, limits,
-    /// and documents that are missing.
+    /// documents that are missing, and `nmlt:NMLT0005` if the phase depends on the document and no
+    /// condition holds.
     pub fn run(&self, document: &Node) -> Result<Report> {
         let program = &self.schema.program;
-        let mut report = Report::new(Arc::clone(&program.header));
         let mut steps = self.limits.max_steps;
-        for pattern in &program.patterns {
-            let mut run = Transformation::new(&pattern.sheet)
-                .initial_mode(Some(sheet::start_mode()))
-                .source(document.clone())
-                .build_tree(false)
-                .resources(Arc::clone(&self.resources))
-                .limits(self.limits.clone().max_steps(steps));
-            if let Some(token) = &self.cancellation {
-                run = run.cancellation(token.clone());
+        let chosen = match &program.chooser {
+            None => Some(0),
+            Some(chooser) => {
+                let outcome = self.transformation(chooser, document.root(), steps).run();
+                steps = steps.saturating_sub(outcome.steps());
+                let results = outcome.into_result()?;
+                match results.principal().value().first() {
+                    Some(Item::Atomic(number)) => number.to_f64().map(|number| number as usize),
+                    _ => None,
+                }
             }
-            if let Some(host) = &self.functions {
-                run = run.functions(Arc::clone(host));
-            }
-            if let Some(bytes) = self.max_stack_bytes {
-                run = run.max_stack_bytes(bytes);
-            }
-            let outcome = run.run();
+        };
+        let variant = chosen.and_then(|number| program.variants.get(number)).ok_or_else(|| {
+            let message = "no phase has a condition ('when') that holds for the document";
+            Error::nimloth(NimlothCode::InvalidArgument, message)
+        })?;
+        let mut report = Report::new(Arc::clone(&variant.header));
+        for pattern in &variant.patterns {
+            let outcome = self.transformation(&pattern.sheet, document.clone(), steps).profile(self.profile).run();
             steps = steps.saturating_sub(outcome.steps());
+            if let Some(profile) = outcome.profile() {
+                report.measured(profile.clone());
+            }
             let results = outcome.into_result()?;
             report.add(&pattern.info, &pattern.outputs, results.principal().value())?;
         }
         Ok(report)
+    }
+
+    fn transformation<'t>(&self, sheet: &'t Stylesheet, source: Node, steps: u64) -> Transformation<'t> {
+        let mut run = Transformation::new(sheet)
+            .initial_mode(Some(sheet::start_mode()))
+            .source(source)
+            .build_tree(false)
+            .resources(Arc::clone(&self.resources))
+            .limits(self.limits.clone().max_steps(steps));
+        if let Some(token) = &self.cancellation {
+            run = run.cancellation(token.clone());
+        }
+        if let Some(host) = &self.functions {
+            run = run.functions(Arc::clone(host));
+        }
+        if let Some(bytes) = self.max_stack_bytes {
+            run = run.max_stack_bytes(bytes);
+        }
+        run
     }
 }

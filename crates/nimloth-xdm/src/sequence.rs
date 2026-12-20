@@ -136,6 +136,14 @@ impl Sequence {
         Self { repr: Repr::One(item.into()) }
     }
 
+    /// The item of a sequence that has one, or else the sequence.
+    pub fn into_one(self) -> std::result::Result<Item, Self> {
+        match self.repr {
+            Repr::One(item) => Ok(item),
+            repr => Err(Self { repr }),
+        }
+    }
+
     /// A sequence from a vector of items.
     pub fn from_vec(mut items: Vec<Item>) -> Self {
         match items.len() {

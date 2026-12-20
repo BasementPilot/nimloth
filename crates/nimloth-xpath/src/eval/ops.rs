@@ -377,12 +377,34 @@ impl Evaluator<'_> {
 
     #[inline(never)]
     pub(super) fn arithmetic(&mut self, op: ArithmeticOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
-        let l = self.eval_operand(a, focus)?;
-        // The operand is atomized before the other one is evaluated, for the
-        // order of errors.
-        let l = self.operand(l)?;
+        let l = match self.at_hand(a) {
+            Some((l, steps)) => {
+                self.env.budget.spend(steps)?;
+                if let Some((r, steps)) = self.at_hand(b) {
+                    self.env.budget.spend(steps)?;
+                    return self.calculated(op, l, r);
+                }
+                Some(l.clone())
+            }
+            None => {
+                let l = self.eval_operand(a, focus)?;
+                // The operand is atomized before the other one is evaluated, for the
+                // order of errors.
+                self.operand(l)?
+            }
+        };
+        if let Some((r, steps)) = self.at_hand(b) {
+            self.env.budget.spend(steps)?;
+            return match &l {
+                Some(l) => self.calculated(op, l, r),
+                None => Ok(Sequence::empty()),
+            };
+        }
         let r = self.eval_operand(b, focus)?;
-        self.calculate(op, &l, r)
+        match (&l, self.operand(r)?) {
+            (Some(l), Some(r)) => self.calculated(op, l, &r),
+            _ => Ok(Sequence::empty()),
+        }
     }
 
     /// The step for this expression is that of `first`, so that there are as many as if the links were
@@ -399,18 +421,13 @@ impl Evaluator<'_> {
 
     /// An operand of an arithmetic operator as one atomic value, if any.
     #[inline(never)]
-    fn operand(&self, value: Sequence) -> Value {
-        let value = self.single_atomic(value, "an arithmetic operator")?;
-        Ok(value.map(Sequence::from).unwrap_or_default())
+    fn operand(&self, value: Sequence) -> Result<Option<AtomicValue>> {
+        self.single_atomic(value, "an arithmetic operator")
     }
 
     #[inline(never)]
-    fn calculate(&self, op: ArithmeticOp, l: &Sequence, r: Sequence) -> Value {
-        let r = self.single_atomic(r, "an arithmetic operator")?;
-        match (l.as_slice(), r) {
-            ([Item::Atomic(l)], Some(r)) => Ok(Sequence::from(arithmetic(op, l, &r, self.env.implicit_timezone)?)),
-            _ => Ok(Sequence::empty()),
-        }
+    fn calculated(&self, op: ArithmeticOp, l: &AtomicValue, r: &AtomicValue) -> Value {
+        Ok(Sequence::from(arithmetic(op, l, r, self.env.implicit_timezone)?))
     }
 
     #[inline(never)]

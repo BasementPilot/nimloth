@@ -111,6 +111,7 @@ impl Home {
     ) -> (Result<Sequence>, u64) {
         xpath.guard = StackGuard::new(stack);
         let rt = Runtime::new(Setup {
+            profile: false,
             program: Arc::clone(&self.program),
             main: self.main,
             xpath,

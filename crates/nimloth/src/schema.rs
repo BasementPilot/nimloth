@@ -1,11 +1,12 @@
 //! XML Schema: reading schemas and validating documents.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
 use nimloth_xdm::uri::file_uri_to_path;
 use nimloth_xdm::{Error, NimlothCode, QName, Result, SchemaComponents};
-use nimloth_xml::ParseOptions;
+use nimloth_xml::{DocumentReader, ParseOptions};
 use nimloth_xsd::{Annotation, ComponentKind, ValidationOptions, Violation};
 
 use crate::Document;
@@ -69,6 +70,47 @@ impl Schema {
     /// Only if validity cannot be decided, such as when a limit is exceeded.
     pub fn assess(&self, document: &Document, options: &ValidationOptions) -> Result<Validation> {
         self.inner.assess(document.as_xdm(), options).map(|inner| Validation { inner })
+    }
+
+    /// Validates a document while it is read, for documents that are too large for the memory. `options`
+    /// are for parsing; lines are recorded in any case.
+    ///
+    /// The result is empty if the document is valid. Otherwise it is that of [`Schema::assess`] with some differences:
+    /// paths do not say which of several elements with the same name is meant, but there is always a line; violations
+    /// are in the order in which they are found; and identity constraints are only checked until there is another
+    /// violation. After [`ValidationOptions::max_violations`] the rest of the document is not read.
+    ///
+    /// ```
+    /// use nimloth::{ParseOptions, Schema, ValidationOptions};
+    ///
+    /// let schema = Schema::parse(
+    ///     r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    ///          <xs:element name="prices">
+    ///            <xs:complexType>
+    ///              <xs:sequence><xs:element name="price" type="xs:decimal" maxOccurs="unbounded"/></xs:sequence>
+    ///            </xs:complexType>
+    ///          </xs:element>
+    ///        </xs:schema>"#,
+    /// )?;
+    /// // This could be a file or a connection.
+    /// let input: &[u8] = b"<prices>\n<price>1.5</price>\n<price>much</price>\n</prices>";
+    /// let violations = schema.assess_reader(input, &ParseOptions::default(), &ValidationOptions::default())?;
+    /// assert_eq!(violations.len(), 1);
+    /// assert_eq!(violations[0].line, Some(3));
+    /// # Ok::<(), nimloth::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The document cannot be read or is not well-formed, or a limit is exceeded.
+    pub fn assess_reader(
+        &self,
+        input: impl Read + Send + 'static,
+        options: &ParseOptions,
+        validation: &ValidationOptions,
+    ) -> Result<Vec<Violation>> {
+        let reader = DocumentReader::new(Box::new(input), &options.clone().line_numbers(true))?;
+        self.inner.assess_source(Box::new(reader), validation)
     }
 
     /// The annotations in the schema documents: first those of the schema

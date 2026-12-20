@@ -152,3 +152,10 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 - [x] Features of the crate for XSD, XSLT, XQuery and Schematron
 - [x] Stable numbers of steps within a minor version
 - [x] `wasm32-unknown-unknown` in the CI
+
+## Milestone 15 — Validation in practice
+- [x] XML Schema and Schematron in one call with one report (`Validator`, `Nimloth.validate`)
+- [x] Violations while a document is read (`Schema::assess_reader`, `validateStream`)
+- [x] Schematron: phases by condition (`when`, `#ANY`)
+- [x] Profiles of stylesheets and rules
+- [ ] Support for editors

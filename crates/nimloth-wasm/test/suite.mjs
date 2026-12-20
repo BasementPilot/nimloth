@@ -401,6 +401,54 @@ export const tests = {
     fails("NMLT0005", () => schema.validate("<a/>"));
   },
 
+  "phases that depend on the document, and profiles"({ nimloth }) {
+    const schema = nimloth.compileSchematron(
+      `<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2">
+        <phase id="a" when="a"><active pattern="p"/></phase><phase id="b" when="b"><active pattern="p"/></phase>
+        <pattern id="p"><rule context="a|b"><assert test="count(*) lt 2">x</assert></rule></pattern></schema>`,
+      { phase: "#ANY" },
+    );
+    const phase = (source) => schema.validate(source).phase;
+    equal([schema.phase, phase("<a/>"), phase("<b/>")], ["#ANY", "a", "b"]);
+    fails("NMLT0005", () => phase("<c/>"));
+    equal(schema.validate("<a/>").profile, null);
+    const { profile } = schema.validate("<a/>", { profile: true });
+    const test = profile.find(({ kind, text }) => kind === "expression" && text.includes("lt"));
+    equal([test.text, test.calls, test.line, test.module], ["count(*) lt 2", 1, 3, null]);
+    equal([test.ownTime >= 0, test.time >= test.ownTime, test.steps >= test.ownSteps], [true, true, true]);
+    const sheet = XSL(`<xsl:template match="a"><xsl:value-of select="1 + count(b)"/></xsl:template>`);
+    equal(nimloth.transform(sheet, "<a/>").profile, null);
+    const kinds = nimloth.transform(sheet, "<a/>", { profile: true }).profile.map(({ kind }) => kind);
+    equal(kinds.sort().join(), "expression,pattern,template");
+  },
+
+  "one report for a schema and rules"({ nimloth }) {
+    const schema = nimloth.compileSchema(XSD(`<xs:element name="a"><xs:complexType><xs:sequence>
+      <xs:element name="n" type="xs:int" maxOccurs="9"/></xs:sequence></xs:complexType></xs:element>`));
+    const rules = nimloth.compileSchematron(`<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2"><pattern>
+      <rule context="n"><assert id="r" test="5 > .">large</assert><report test=". = 0" role="warning">zero</report></rule>
+      </pattern></schema>`);
+    const problems = (document, options) => {
+      const report = nimloth.validate(document, { schema, rules, hints: "warning", ...options });
+      const list = report.problems.map((p) => [p.source, p.code, p.line, p.isHint, p.rules, p.finding !== null]);
+      return [report.valid, report.conforms, list, report.reports.length];
+    };
+    equal(problems("<a>\n<n>1</n></a>"), [true, true, [], 1]);
+    equal(problems("<a>\n<n>0</n></a>"), [true, true, [["rules", null, 2, true, 0, true]], 1]);
+    equal(problems("<a>\n<n>7</n></a>"), [false, true, [["rules", "r", 2, false, 0, true]], 1]);
+    const wrong = "<a>\n<n>7</n>\n<m/></a>";
+    const violation = ["schema", "cvc-complex-type.2.4", 3, false, null, false];
+    equal(problems(wrong), [false, false, [violation], 0]);
+    equal(problems(nimloth.parse(wrong), { rulesAlways: true }), [
+      false, false, [violation, ["rules", "r", 2, false, 0, true]], 1,
+    ]);
+    equal(problems(wrong, { schema: null, rules: [rules, rules] })[2].length, 2);
+    equal(nimloth.validate(wrong, {}).valid, true);
+    fails("NMLT0005", () => nimloth.validate("<a/>", { scheme: schema }));
+    fails("NMLT0005", () => nimloth.validate("<a/>", { schema: rules }));
+    fails("NMLT0003", () => nimloth.validate("<a", { schema }));
+  },
+
   "transformations"({ nimloth }) {
     const sheet = nimloth.compileStylesheet(
       XSL(`<xsl:param name="p" select="0"/><xsl:output omit-xml-declaration="yes"/>

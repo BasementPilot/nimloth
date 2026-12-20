@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use nimloth_xdm::node::construct::{Tree, XSLT};
 use nimloth_xdm::{Document, Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, chars, namespaces};
+use nimloth_xslt::Profile;
 
 use crate::SVRL_NAMESPACE;
 use crate::model::Rich;
-use crate::sheet::{CheckOutput, Labelled, NoteOutput, Output, RuleOutput};
+use crate::sheet::{CheckOutput, Labelled, NoteOutput, OWN, Output, RuleOutput};
 
 /// What the report says about the schema.
 #[derive(Debug)]
@@ -276,6 +277,7 @@ pub struct Report {
     events: Vec<Event>,
     findings: Vec<Finding>,
     fired: usize,
+    profile: Option<Profile>,
 }
 
 fn unexpected() -> Error {
@@ -306,7 +308,18 @@ impl Parts<'_> {
 
 impl Report {
     pub(crate) fn new(header: Arc<Header>) -> Self {
-        Self { header, events: Vec::new(), findings: Vec::new(), fired: 0 }
+        Self { header, events: Vec::new(), findings: Vec::new(), fired: 0, profile: None }
+    }
+
+    /// Adds where the time for a pattern went. Parts of the stylesheet that are not in the schema are left out.
+    pub(crate) fn measured(&mut self, mut profile: Profile) {
+        profile.retain(|entry| !entry.text().contains(OWN));
+        self.profile.get_or_insert_default().add(profile);
+    }
+
+    /// Where the time went, if [`Validation::profile`](crate::Validation::profile) asked for it.
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.as_ref()
     }
 
     /// Adds what the stylesheet of a pattern yielded. Anything that is not as

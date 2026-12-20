@@ -71,6 +71,8 @@ pub(crate) struct DocumentData {
     /// The names of namespace nodes: that of `xml`, and the prefixes of the
     /// declarations. Only made when somebody looks at such nodes.
     pub prefix_names: std::sync::OnceLock<Vec<Option<QName>>>,
+    /// Elements and attributes by name. Only made when somebody looks for a name in many nodes.
+    pub by_name: std::sync::OnceLock<ByName>,
     pub document_uri: Option<Arc<str>>,
     pub base_uri: Option<Arc<str>>,
     /// Elements and processing instructions at the top level of external
@@ -102,7 +104,69 @@ pub(crate) struct DocumentData {
     pub part: Option<Box<super::stream::Part>>,
 }
 
+/// The elements and the attributes with each name, in document order.
+#[derive(Debug, Default)]
+pub(crate) struct ByName {
+    places: std::collections::HashMap<QName, usize>,
+    nodes: Vec<[Vec<u32>; 2]>,
+}
+
+impl ByName {
+    fn new(data: &DocumentData) -> ByName {
+        // Names that differ only in the prefix are the same here.
+        let mut places: std::collections::HashMap<QName, usize> = std::collections::HashMap::new();
+        let mut of_name = Vec::with_capacity(data.names.len());
+        for name in &data.names {
+            let next = places.len();
+            of_name.push(*places.entry(name.clone()).or_insert(next));
+        }
+        let mut nodes: Vec<[Vec<u32>; 2]> = vec![Default::default(); places.len()];
+        for (id, node) in (0_u32..).zip(&data.nodes) {
+            let kind = match node.kind {
+                NodeKind::Element => 0,
+                NodeKind::Attribute => 1,
+                _ => continue,
+            };
+            if let Some(lists) = of_name.get(node.name as usize).and_then(|place| nodes.get_mut(*place)) {
+                lists[kind].push(id);
+            }
+        }
+        ByName { places, nodes }
+    }
+}
+
+/// A part of a list in [`ByName`].
+#[derive(Clone, Copy)]
+pub(crate) struct Listed {
+    place: usize,
+    attributes: bool,
+    next: usize,
+    end: usize,
+}
+
+impl Listed {
+    pub fn next(&mut self, data: &DocumentData) -> Option<u32> {
+        if self.next >= self.end {
+            return None;
+        }
+        let list = data.by_name.get()?.nodes.get(self.place)?;
+        let id = list[usize::from(self.attributes)].get(self.next).copied();
+        self.next += 1;
+        id
+    }
+}
+
 impl DocumentData {
+    /// The elements or attributes with a name whose numbers are in a range.
+    pub fn named(&self, name: &QName, attributes: bool, range: std::ops::Range<u32>) -> Option<Listed> {
+        let index = self.by_name.get_or_init(|| ByName::new(self));
+        let place = *index.places.get(name)?;
+        let all = &index.nodes.get(place)?[usize::from(attributes)];
+        let next = all.partition_point(|id| *id < range.start);
+        let end = all.partition_point(|id| *id < range.end);
+        Some(Listed { place, attributes, next, end })
+    }
+
     /// The name of a namespace node: 0 is that of `xml`, others are those of
     /// the declarations.
     pub fn prefix_name(&self, index: usize) -> Option<&QName> {

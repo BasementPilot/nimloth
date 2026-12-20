@@ -247,20 +247,6 @@ fn kind_priority(kind: &KindTest) -> f64 {
     }
 }
 
-/// The name of the elements that a pattern matches, if it is only one.
-pub(super) fn element_name(pattern: &Pattern) -> Option<nimloth_xdm::QName> {
-    match pattern {
-        Pattern::Step(Step { axis: Axis::Child, test, .. }) => match test {
-            NodeTest::Name(name) => Some(name.clone()),
-            NodeTest::Kind(KindTest::Element(t)) => t.name.clone(),
-            _ => None,
-        },
-        Pattern::Path(_, last) => element_name(last),
-        Pattern::Filter(base, _) => element_name(base),
-        _ => None,
-    }
-}
-
 /// In modes with `typed="strict"` or `"lax"`, the name of an element in the
 /// first step of a path stands for `schema-element(name)` (§6.6.3).
 pub(super) fn typed(pattern: &Pattern, schema: Option<&Schema>, strict: bool) -> Result<Pattern> {

@@ -138,11 +138,18 @@ pub struct Violation {
     pub message: String,
     /// The path of the element, such as `/order/item[2]`.
     pub path: String,
+    /// The line of the element, if the document was parsed with
+    /// `ParseOptions::line_numbers`.
+    pub line: Option<u32>,
 }
 
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {} (at {})", self.rule, self.message, self.path)
+        write!(f, "{}: {} (at {}", self.rule, self.message, self.path)?;
+        if let Some(line) = self.line {
+            write!(f, ", line {line}")?;
+        }
+        f.write_str(")")
     }
 }
 
@@ -184,6 +191,11 @@ impl Validation {
             (None, None) => Err(Error::nimloth(NimlothCode::InvalidDocument, "the document has no document element")),
         }
     }
+}
+
+/// The line of a node, or of the element that it is in.
+pub(crate) fn line_of(node: &Node) -> Option<u32> {
+    node.line().or_else(|| node.parent().filter(|_| node.kind() != NodeKind::Element)?.line())
 }
 
 /// The path of a node for messages.
@@ -268,6 +280,7 @@ pub(crate) trait Output {
     fn place(node: &Node) -> Self::Place;
     /// Where that is, for messages.
     fn path(place: &Self::Place) -> String;
+    fn line(place: &Self::Place) -> Option<u32>;
     fn path_of(node: &Node) -> String;
 
     fn start_element(&mut self, name: QName, namespaces: &[(Option<&str>, &str)]) -> Result<()>;
@@ -282,6 +295,9 @@ pub(crate) trait Output {
     fn annotate(&mut self, node: Self::Handle, ty: &Arc<SchemaType>, nilled: bool);
     fn mark_id(&mut self, node: Self::Handle, owner: Self::Handle, id: &str);
     fn mark_idrefs(&mut self, node: Self::Handle);
+
+    /// A violation was found in the content.
+    fn damaged(&mut self) {}
 
     /// Copies a text node of the source.
     fn copy_text(&mut self, node: &Node) {
@@ -341,6 +357,10 @@ impl Output for Tree {
         path_of(place)
     }
 
+    fn line(place: &Node) -> Option<u32> {
+        line_of(place)
+    }
+
     fn path_of(node: &Node) -> String {
         path_of(node)
     }
@@ -375,6 +395,9 @@ impl Output for Tree {
 
     fn describe(&mut self, source: &Node) {
         copy_entity_base(&mut self.builder, source);
+        if let Some(line) = source.line() {
+            self.builder.set_line(self.builder.last_element(), line);
+        }
     }
 
     fn annotate(&mut self, node: NodeHandle, ty: &Arc<SchemaType>, nilled: bool) {
@@ -496,7 +519,7 @@ pub(crate) struct Progress<O: Output> {
     ids: IdTable<O>,
     /// Elements of the document with violations, and their ancestors once
     /// the elements were closed.
-    broken: HashSet<Node>,
+    pub broken: HashSet<Node>,
     damage: Damage<O::Handle>,
 }
 
@@ -620,13 +643,15 @@ pub(crate) fn validate_within(
 impl<O: Output> Validator<'_, O> {
     fn report(&mut self, rule: &'static str, message: impl Into<String>, node: &Node) {
         self.progress.broken.insert(node.clone());
+        self.progress.out.damaged();
         self.progress.damage.unassessed |= !is_local(rule);
-        self.add(rule, message.into(), || O::path_of(node));
+        self.add(rule, message.into(), || (O::path_of(node), line_of(node)));
     }
 
-    fn add(&mut self, rule: &'static str, message: String, path: impl FnOnce() -> String) {
+    fn add(&mut self, rule: &'static str, message: String, place: impl FnOnce() -> (String, Option<u32>)) {
         if self.progress.violations.len() < self.options.max_violations.max(1) {
-            self.progress.violations.push(Violation { rule, message, path: path() });
+            let (path, line) = place();
+            self.progress.violations.push(Violation { rule, message, path, line });
         }
     }
 
@@ -1352,8 +1377,8 @@ impl<O: Output> Validator<'_, O> {
             }
         }
         let found = self.progress.out.end_element(schema, &node, content.as_deref(), self.budget)?;
-        for Violation { rule, message, path } in found {
-            self.add(rule, message, || path);
+        for Violation { rule, message, path, line } in found {
+            self.add(rule, message, || (path, line));
         }
         if self.progress.broken.contains(&node) {
             self.progress.damage.elements.push(handle);
@@ -1380,7 +1405,7 @@ impl<O: Output> Validator<'_, O> {
         }
         problems.sort();
         for (place, rule, message) in problems {
-            self.add(rule, message, || O::path(&place));
+            self.add(rule, message, || (O::path(&place), O::line(&place)));
         }
     }
 }
@@ -1488,7 +1513,7 @@ pub(crate) struct PostCheck<'a> {
 impl PostCheck<'_> {
     fn report(&mut self, rule: &'static str, message: String, node: &Node) {
         if self.violations.len() < self.options.max_violations.max(1) {
-            self.violations.push(Violation { rule, message, path: path_of(node) });
+            self.violations.push(Violation { rule, message, path: path_of(node), line: line_of(node) });
         }
     }
 

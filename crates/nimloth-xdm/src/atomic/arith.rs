@@ -86,6 +86,14 @@ fn as_decimal(v: &AtomicValue) -> Result<Decimal> {
 /// date/time values without a timezone. Other combinations raise `XPTY0004`.
 pub fn arithmetic(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue, implicit_timezone: i16) -> Result<AtomicValue> {
     let (a, b) = (a.plain(), b.plain());
+    // What most are.
+    match (a, b) {
+        (AtomicValue::Integer(a, _), AtomicValue::Integer(b, _)) => return integer_op(op, a, b),
+        (AtomicValue::Double(a), AtomicValue::Double(b)) if op != ArithmeticOp::IntegerDivide => {
+            return Ok(AtomicValue::Double(double_op(op, *a, *b)));
+        }
+        _ => {}
+    }
     let a = untyped_to_double(a)?;
     let b = untyped_to_double(b)?;
     if is_temporal(&a) || is_temporal(&b) {

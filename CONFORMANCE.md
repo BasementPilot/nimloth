@@ -360,7 +360,7 @@ Nimloth's own XSLT processor runs them, so that an error in XPath would be in bo
 
 The fuzzer compares findings with a second, simple implementation.
 
-Supported: `schema`, `library`, `include`, `extends` (rules and `href`), `phase` with `from`, `pattern`, `group`, abstract patterns with
+Supported: `schema`, `library`, `include`, `extends` (rules and `href`), `phase` with `from` and `when`, `pattern`, `group`, abstract patterns with
 defaults for parameters, `rule` with `visit-each`, `rules`, `let` on all levels, `assert`, `report`, diagnostics, properties, `subject`, `role`,
 `flag` and `severity` with fixed values or variables, `documents`, and SVRL. Declarations of XSLT (`xsl:function`, `xsl:key`,
 `xsl:import` and so on) can be in schemas and patterns.
@@ -376,9 +376,10 @@ defaults for parameters, `rule` with `visit-each`, `rules`, `let` on all levels,
 | `is_valid` | No failed assertion and no successful report; `Finding::is_marked` tells warnings apart |
 | Location | As `fn:path` gives it |
 | `path` of `name` | The value of the expression, as in the conformance tests, not the name of the node that it selects |
+| Phase `#ANY` | The first one in the schema whose `when` holds at the root of the document, with the variables of the schema; if there is none, `nmlt:NMLT0005`. There are no official tests for it |
 | A parameter that is there twice | The last value counts, with a warning, as published rules have such |
 
-Not supported (`nmlt:NMLT0002`): `param` outside of patterns, choosing a phase by its condition (`#ANY`; `when` has no effect otherwise),
+Not supported (`nmlt:NMLT0002`): `param` outside of patterns,
 instructions of XSLT in rules, schemas for Schematron 1.5, and other query languages. `suppressed-rule`, which some
 processors write, is not in the grammar of SVRL and not written. Unknown attributes are warnings.
 

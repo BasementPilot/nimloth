@@ -155,6 +155,49 @@ fn main() -> Result<(), nimloth::Error> {
 - `Schema::from_file` reads what the schema includes. `Schema::builder` chooses a phase, and `Validation` sets limits and
   where documents come from that the rules refer to.
 - `Report::to_svrl` gives the report in SVRL for other programs.
+- With the phase `#ANY`, each document chooses its phase: the first one whose condition `when` holds. `Report::phase` tells which.
+
+### Structure and rules together
+
+`Validator` applies an XML Schema and any number of schemas in Schematron, and gives one list of problems:
+
+```rust
+use nimloth::{Document, Schema, Validator, schematron};
+
+fn main() -> Result<(), nimloth::Error> {
+    let structure = Schema::parse(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="total" type="xs:decimal"/></xs:schema>"#,
+    )?;
+    let rules = schematron::Schema::parse(
+        r#"<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2"><pattern><rule context="total">
+             <assert test=". >= 0" id="T1">The total is negative.</assert></rule></pattern></schema>"#,
+    )?;
+    let validator = Validator::new().schema(structure).rules(rules);
+    let problems = |xml| Ok::<_, nimloth::Error>(validator.run(&Document::parse(xml)?)?.problems().to_vec());
+    assert_eq!(problems("<total>-5</total>")?[0].to_string(), "T1: The total is negative. (at /Q{}total[1])");
+    assert_eq!(problems("<total>five</total>")?[0].code(), Some("cvc-datatype-valid"));
+    assert!(problems("<total>5</total>")?.is_empty());
+    Ok(())
+}
+```
+
+Rules are only applied to documents that conform to the schema, since others often make them fail. `rules_always` changes that, and
+`hint` names what does not make a document invalid, such as `warning`.
+
+Documents that are too large for the memory can be checked against an XML Schema while they are read: `Schema::assess_reader` gives the
+violations with their lines.
+
+## What takes the time
+
+`Transformation::profile(true)` and `schematron::Validation::profile(true)` measure templates, patterns, functions, variables and
+expressions. `Outcome::profile` and `Report::profile` then list them with their place in the stylesheet or schema, what took most by
+itself first. The program prints the same with `--profile`:
+
+```sh
+nimloth xslt --profile books.xsl books.xml > books.html
+```
+
+The time depends on the machine and on measuring itself. The steps are the same in every run, so they suit tests.
 
 ## Functions of your own
 

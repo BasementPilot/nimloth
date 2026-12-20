@@ -11,11 +11,12 @@ use nimloth_xsd::Schema;
 
 use super::check::check;
 use super::packages::Override;
-use super::pattern::{alternatives, element_name, share, typed};
+use super::pattern::{alternatives, share, typed};
 use super::stream::Analysis;
 use super::{Compiler, Declaration, Unit, Winner, declare, winners};
 use crate::ir::*;
 use crate::loader::{Module, Top, is_limit, read_document};
+use crate::profile::ProfileKind;
 use crate::run::candidates::RuleList;
 use crate::tree::{Child, Elem, Scope, XSL, error};
 
@@ -483,6 +484,7 @@ impl Compiler<'_, '_> {
             streamable: false,
             by_name: HashMap::new(),
             general: RuleList::default(),
+            others: RuleList::default(),
             package: self.index,
             declared: false,
         });
@@ -761,6 +763,13 @@ impl Compiler<'_, '_> {
             streamability: Streamability::parse(elem.attr("streamability")),
         };
         let index = self.shared.program.functions.len();
+        let name = elem.attr("name").unwrap_or_default();
+        self.shared.program.places.add(
+            (ProfileKind::Function, index),
+            name,
+            elem.module().as_deref(),
+            elem.node.line(),
+        );
         self.shared.program.functions.push(function);
         self.bind(super::packages::FUNCTION, symbol, index);
         Ok(())
@@ -833,6 +842,13 @@ impl Compiler<'_, '_> {
                 .as_ref()
                 .is_some_and(|t| t.item.is_some() && matches!(t.occurrence, Occurrence::One | Occurrence::OneOrMore));
         let index = self.shared.program.globals.len();
+        let text = format!("${}", name.lexical());
+        self.shared.program.places.add(
+            (ProfileKind::Variable, index),
+            &text,
+            elem.module().as_deref(),
+            elem.node.line(),
+        );
         self.shared.program.globals.push(Global {
             name,
             value,
@@ -973,6 +989,13 @@ impl Compiler<'_, '_> {
         let body = if is_abstract { Vec::new() } else { self.constructor(elem, &mut unit, skip)? };
         let ty = self.sequence_type(elem)?;
         let index = self.shared.program.templates.len();
+        let text = elem.attr("match").or(elem.attr("name")).unwrap_or_default();
+        self.shared.program.places.add(
+            (ProfileKind::Template, index),
+            text,
+            elem.module().as_deref(),
+            elem.node.line(),
+        );
         self.shared.program.templates.push(Template { is_abstract, params, ty, body, slots: unit.slots, context });
         Ok(index)
     }
@@ -1041,7 +1064,11 @@ impl Compiler<'_, '_> {
         }
         // Parts of a union are like rules that follow each other.
         for (pattern, priority) in alternatives {
-            let rule = Rule { pattern: share(pattern), template, precedence, lowest, priority, order };
+            let pattern = share(pattern);
+            let key = (ProfileKind::Pattern, Arc::as_ptr(&pattern) as usize);
+            let text = elem.attr("match").unwrap_or_default();
+            self.shared.program.places.add(key, text, elem.module().as_deref(), elem.node.line());
+            let rule = Rule { pattern, template, precedence, lowest, priority, order };
             if all {
                 self.all_modes.push(rule);
                 continue;
@@ -1399,18 +1426,22 @@ pub(super) fn sort_rules(mode: &mut Mode) {
     mode.rules.sort_by(|a, b| {
         b.precedence.cmp(&a.precedence).then(b.priority.total_cmp(&a.priority)).then(b.order.cmp(&a.order))
     });
-    let mut general = Vec::new();
+    let (mut general, mut others) = (Vec::new(), Vec::new());
     let mut by_name: HashMap<QName, Vec<usize>> = HashMap::new();
     for (i, rule) in mode.rules.iter().enumerate() {
-        match element_name(&rule.pattern) {
-            Some(name) => by_name.entry(name).or_default().push(i),
+        let reach = rule.pattern.reach();
+        match reach.elements {
+            Some(names) => names.into_iter().for_each(|name| by_name.entry(name).or_default().push(i)),
             None => general.push(i),
+        }
+        if reach.others {
+            others.push(i);
         }
     }
     let list = |places| RuleList::new(places, &mode.rules);
     let by_name = by_name.into_iter().map(|(name, places)| (name, Arc::new(list(places)))).collect();
-    let general = list(general);
-    (mode.by_name, mode.general) = (by_name, general);
+    let (general, others) = (list(general), list(others));
+    (mode.by_name, mode.general, mode.others) = (by_name, general, others);
 }
 
 fn not_implemented(elem: &Elem) -> Error {

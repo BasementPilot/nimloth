@@ -9,6 +9,7 @@ nimloth xslt books.xsl books.xml
 nimloth xquery books.xq books.xml
 nimloth validate --schema books.xsd books.xml
 nimloth validate --schematron rules.sch books.xml
+nimloth xslt --profile books.xsl books.xml
 nimloth help xslt
 ```
 

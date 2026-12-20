@@ -20,6 +20,7 @@ use crate::function::TransformFunction;
 use crate::ir::{Mode, Program, Usage, Visibility};
 use crate::loader::document_element;
 use crate::output::{Destination, OutputChange, ResultOpener, ResultTree, Target};
+use crate::profile::Profile;
 use crate::run::tree::Out;
 use crate::run::{Cx, Dynamic, MessageRecord, Passed, Runtime, Setup};
 use crate::space::counterpart;
@@ -464,6 +465,7 @@ pub struct Transformation<'s> {
     evaluate_enabled: bool,
     assertions: bool,
     max_stack_bytes: usize,
+    profile: bool,
 }
 
 impl std::fmt::Debug for Transformation<'_> {
@@ -499,6 +501,7 @@ impl<'s> Transformation<'s> {
             evaluate_enabled: true,
             assertions: false,
             max_stack_bytes: PROGRAM_STACK,
+            profile: false,
         }
     }
 
@@ -791,6 +794,32 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// Measures what templates, functions, variables and expressions take, for
+    /// [`Outcome::profile`]. By default, that does not happen, as it makes the transformation slower.
+    ///
+    /// ```
+    /// use nimloth_xslt::{ProfileKind, Stylesheet, Transformation};
+    ///
+    /// let sheet = Stylesheet::parse(
+    ///     "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>
+    ///        <xsl:template name='xsl:initial-template'>
+    ///          <xsl:for-each select='1 to 3'><xsl:value-of select='sum(1 to 10000)'/></xsl:for-each>
+    ///        </xsl:template>
+    ///      </xsl:stylesheet>",
+    /// )?;
+    /// let outcome = Transformation::new(&sheet).profile(true).run();
+    /// let profile = outcome.profile().unwrap();
+    /// let sum = profile.entries().iter().find(|e| e.text() == "sum(1 to 10000)").unwrap();
+    /// assert_eq!((sum.kind(), sum.calls(), sum.line()), (ProfileKind::Expression, 3, Some(3)));
+    /// println!("{profile}");
+    /// # Ok::<(), nimloth_xdm::Error>(())
+    /// ```
+    #[must_use]
+    pub fn profile(mut self, profile: bool) -> Self {
+        self.profile = profile;
+        self
+    }
+
     /// Runs the transformation.
     pub fn run(&self) -> Outcome {
         let outcome = with_stack(self.max_stack_bytes, |stack| self.run_here(stack));
@@ -825,12 +854,14 @@ impl<'s> Transformation<'s> {
             destination: self.target().map(|target| Destination { target, size: self.part_size }),
             remembered: self.remembered,
             transformer: Arc::clone(&self.stylesheet.transformer),
+            profile: self.profile,
         });
         let result = self.execute(&rt);
         let messages = rt.messages.borrow_mut().drain(..).map(Message::from).collect();
         let warnings = rt.warnings.borrow_mut().drain(..).collect();
         let streamed = rt.streamed.get();
-        Outcome { result, messages, warnings, steps: rt.budget().spent(), streamed }
+        let profile = rt.profile.as_ref().map(|recorder| recorder.profile(&rt.program.places));
+        Outcome { result, messages, warnings, steps: rt.budget().spent(), streamed, profile }
     }
 
     /// An item of the source, without the whitespace that the stylesheet
@@ -1061,11 +1092,12 @@ pub struct Outcome {
     warnings: Vec<String>,
     steps: u64,
     streamed: usize,
+    profile: Option<Profile>,
 }
 
 impl Outcome {
     fn failed(error: Error) -> Self {
-        Self { result: Err(error), messages: Vec::new(), warnings: Vec::new(), steps: 0, streamed: 0 }
+        Self { result: Err(error), messages: Vec::new(), warnings: Vec::new(), steps: 0, streamed: 0, profile: None }
     }
 
     /// How many documents were processed while they were read, without having
@@ -1079,6 +1111,12 @@ impl Outcome {
     /// The steps that it took (see [`WorkBudget`]).
     pub fn steps(&self) -> u64 {
         self.steps
+    }
+
+    /// Where the time went, if [`Transformation::profile`] asked for it. It is also there
+    /// if the transformation failed.
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.as_ref()
     }
 
     /// The messages of `xsl:message` and of failed assertions, in order.

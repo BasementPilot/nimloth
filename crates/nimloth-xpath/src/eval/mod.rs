@@ -362,21 +362,39 @@ impl<'a> Evaluator<'a> {
     /// The atomized value of an operand that takes at most one item.
     pub(super) fn single_atomic(&self, seq: Sequence, what: &str) -> Result<Option<AtomicValue>> {
         // Fast path without allocation for the common cases.
-        let single = match seq.as_slice() {
-            [] => return Ok(None),
-            [Item::Atomic(a)] => Some(a.clone()),
-            [Item::Node(n)] if !n.document().is_typed() => Some(n.untyped_value_within(self.env.budget)?),
-            _ => None,
+        let seq = match seq.into_one() {
+            Ok(Item::Atomic(value)) => {
+                self.env.budget.spend(atomic_cost(&value))?;
+                return Ok(Some(value));
+            }
+            Ok(Item::Node(n)) if !n.document().is_typed() => {
+                let value = n.untyped_value_within(self.env.budget)?;
+                self.env.budget.spend(atomic_cost(&value))?;
+                return Ok(Some(value));
+            }
+            Ok(item) => Sequence::one(item),
+            Err(seq) if seq.is_empty() => return Ok(None),
+            Err(seq) => seq,
         };
-        if let Some(value) = single {
-            self.env.budget.spend(atomic_cost(&value))?;
-            return Ok(Some(value));
-        }
         let mut atoms = self.atomize(&seq)?;
         match atoms.len() {
             0 => Ok(None),
             1 => Ok(atoms.pop()),
             n => Err(Error::new("XPTY0004", format!("{what} requires a single item, got a sequence of {n} items"))),
+        }
+    }
+
+    /// The value of a constant or a variable that is one atomic value, without a copy, and the steps that the
+    /// evaluation takes.
+    pub(super) fn at_hand<'v>(&'v self, ir: &'v Ir) -> Option<(&'v AtomicValue, u64)> {
+        let value = match &ir.kind {
+            IrKind::Const(value) => value.as_slice(),
+            IrKind::LocalVar { slot, .. } => self.locals.get(*slot)?.as_slice(),
+            _ => return None,
+        };
+        match value {
+            [Item::Atomic(value)] if self.depth < self.env.limits.max_depth => Some((value, 1 + atomic_cost(value))),
+            _ => None,
         }
     }
 

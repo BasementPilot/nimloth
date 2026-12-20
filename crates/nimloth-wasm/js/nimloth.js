@@ -278,6 +278,37 @@ export class Schema extends Held {
     const request = { ...options, schema: Held.numberOf(this, instance), document: instance.source(document) };
     return instance.validation(instance.call({ do: "validate", ...request }));
   }
+
+  /** The same for a document that comes in pieces and does not stay in memory. */
+  validateStream(source, options = {}) {
+    const instance = Held.instanceOf(this);
+    if (source instanceof Node) return this.#inMemory(source, options);
+    const { request, streams } = this.#streamed(instance, source, options, false);
+    return streamValidation(instance.call(request, undefined, streams));
+  }
+
+  /** The same, where the source may take its time. */
+  async validateStreamAsync(source, options = {}) {
+    const instance = Held.instanceOf(this);
+    needSuspension("validateStream");
+    if (source instanceof Node) return this.#inMemory(source, options);
+    const { request, streams } = this.#streamed(instance, source, options, true);
+    return streamValidation(await instance.callLater(streams, request));
+  }
+
+  #streamed(instance, source, options, wait) {
+    const streams = new Streams(() => null, wait, wrong);
+    const pieces = source instanceof ArrayBuffer ? new Uint8Array(source) : source;
+    const given = typeof pieces === "string" || pieces instanceof Uint8Array;
+    const request = { ...options, schema: Held.numberOf(this, instance), wait };
+    request.pieces = given ? pieces : streams.add(pieces)[0];
+    return { request: { do: "validate", ...request }, streams };
+  }
+
+  #inMemory(node, options) {
+    const { valid, violations } = this.validate(node, options);
+    return { valid, violations };
+  }
 }
 
 /** A schema of ISO Schematron. */
@@ -295,9 +326,9 @@ export class Schematron extends Held {
     const instance = Held.instanceOf(this);
     const { request, report, host } = instance.run(this, options);
     request.document = instance.source(document);
-    const { ok, scope } = instance.call({ do: "check", ...request }, report, host);
+    const { ok, scope, profile = null } = instance.call({ do: "check", ...request }, report, host);
     const findings = ok.findings.map((finding) => ({ ...finding, node: instance.item(finding.node, scope) }));
-    return { ...ok, findings, svrl: instance.item(ok.svrl, scope) };
+    return { ...ok, findings, svrl: instance.item(ok.svrl, scope), profile: entriesOf(profile) };
   }
 }
 
@@ -378,6 +409,7 @@ export class Stylesheet extends Held {
       messages: response.messages,
       warnings: response.warnings,
       steps: response.steps,
+      profile: entriesOf(response.profile),
     });
   }
 
@@ -390,14 +422,7 @@ export class Stylesheet extends Held {
 
   /** The same, where sources and places for results may take their time. */
   async streamAsync(source, options = {}) {
-    if (!suspends) {
-      throw new NimlothError("[NMLT0002] this JavaScript engine cannot suspend WebAssembly, use 'stream' instead", {
-        code: "NMLT0002",
-        namespace: NIMLOTH_ERRORS,
-        category: "unsupported",
-        reason: "this JavaScript engine cannot suspend WebAssembly, use 'stream' instead",
-      });
-    }
+    needSuspension("stream");
     const instance = Held.instanceOf(this);
     const { request, report, streams } = this.#streamed(instance, source, options, true);
     return streamResult(await instance.callLater(streams, { do: "transform", ...request }, report));
@@ -437,8 +462,25 @@ export class Stylesheet extends Held {
   }
 }
 
-function streamResult({ ok, messages, warnings, steps }) {
-  return { streamedDocuments: ok, messages, warnings, steps };
+function streamValidation({ ok }) {
+  return { valid: ok.valid, violations: ok.violations.map((violation) => ({ ...violation })) };
+}
+
+/** Whether the module can wait for promises in the middle of a request. */
+function needSuspension(other) {
+  if (suspends) return;
+  const reason = `this JavaScript engine cannot suspend WebAssembly, use '${other}' instead`;
+  const details = { code: "NMLT0002", namespace: NIMLOTH_ERRORS, category: "unsupported", reason };
+  throw new NimlothError(`[NMLT0002] ${reason}`, details);
+}
+
+function streamResult({ ok, messages, warnings, steps, profile }) {
+  return { streamedDocuments: ok, messages, warnings, steps, profile: entriesOf(profile) };
+}
+
+/** What took how long, if the option `profile` asked for it. */
+function entriesOf(profile) {
+  return profile?.map((entry) => ({ ...entry })) ?? null;
 }
 
 /** A query. */
@@ -511,7 +553,7 @@ class Instance {
     }
   }
 
-  async callLater(host, request, report) {
+  async callLater(host, request, report = this.#handlers) {
     try {
       this.#begin();
       return this.#finish(await this.#sendLater(request, (message) => host.answerLater(message)), report, host);
@@ -884,6 +926,7 @@ const XSLT = {
     "outputUri",
     "buildTree",
     "assertions",
+    "profile",
     "allowEvaluate",
   ],
 };
@@ -957,6 +1000,42 @@ export class Nimloth {
     const request = { ...options, resources: instance.resources(options.resources) };
     const { ok, warnings } = instance.call({ do: "schema", ...request, documents: instance.sources(documents) });
     return new Schema(SECRET, new Handle(instance, ok), warnings);
+  }
+
+  /** Validates a document with a schema, with rules of Schematron, or with both, in one report. */
+  validate(document, options = {}) {
+    const instance = this.#instance;
+    const { schema = null, rules = [], hints = [], rulesAlways = false, ...others } = options;
+    for (const key of Object.keys(others)) {
+      if (!["schemaOptions", "rulesOptions"].includes(key)) throw wrong(`there is no option '${key}'`);
+    }
+    if (schema !== null) held(schema, Schema, "schema", instance);
+    const programs = Array.isArray(rules) ? rules : [rules];
+    for (const program of programs) held(program, Schematron, "rules", instance);
+    const marks = Array.isArray(hints) ? hints : [hints];
+    const marked = ({ role, severity, flags }) => marks.some((mark) => [role, severity, ...flags].includes(mark));
+    // All of them look at the same document.
+    const node = document instanceof Node ? document : this.parse(document);
+    const problems = [];
+    if (schema !== null) {
+      for (const violation of schema.validate(node, others.schemaOptions).violations) {
+        const { rule: code, message, path: location, line } = violation;
+        problems.push({ source: "schema", code, message, location, line, isHint: false, rules: null, finding: null });
+      }
+    }
+    const conforms = problems.length === 0;
+    let reports = [];
+    if (conforms || rulesAlways) {
+      reports = programs.map((program) => program.validate(node, others.rulesOptions));
+      for (const [number, { findings }] of reports.entries()) {
+        for (const finding of findings) {
+          const { id: code, message, location, line } = finding;
+          const place = { message, location, line };
+          problems.push({ source: "rules", code, ...place, isHint: marked(finding), rules: number, finding });
+        }
+      }
+    }
+    return { valid: problems.every(({ isHint }) => isHint), conforms, problems, reports };
   }
 
   /** Compiles a schema of ISO Schematron. */

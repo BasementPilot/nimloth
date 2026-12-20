@@ -41,6 +41,8 @@ OPTIONS:
         --allow WORD      Print what the rules find with this word as role, flag
                           or severity, such as 'warning', but take the document
                           as valid; may be repeated
+        --profile         Print to standard error where the time for the rules
+                          went: what took most in a document and a SCH
         --svrl FILE       Write the report for one document and one SCH to FILE
                           in SVRL, - for standard output instead of text
         --dtd             Check the validity constraints of XML against the
@@ -72,7 +74,7 @@ OPTIONS:
     -h, --help            Print this help
 
 Each violation is printed on its own line as
-'FILE: RULE: MESSAGE (at PATH)', where RULE is the name of the violated
+'FILE: RULE: MESSAGE (at PATH, line N)', where RULE is the name of the violated
 rule in the XSD specification, or of the validity constraint in that of XML;
 with --dtd the place is a line and a column. For rules in Schematron the line is
 'FILE: ID: MESSAGE (at PATH, line N)', with their role, flag and severity in
@@ -85,6 +87,7 @@ EXIT STATUS:
 const SPECS: &[Spec] = &[
     Spec { name: "--schema", aliases: &["-s"], takes_value: true },
     Spec { name: "--schematron", aliases: &[], takes_value: true },
+    Spec { name: "--profile", aliases: &[], takes_value: false },
     Spec { name: "--phase", aliases: &[], takes_value: true },
     Spec { name: "--allow", aliases: &[], takes_value: true },
     Spec { name: "--svrl", aliases: &[], takes_value: true },
@@ -120,6 +123,7 @@ struct Rules<'a> {
     files: Vec<&'a str>,
     phase: Option<&'a str>,
     allowed: Vec<&'a str>,
+    profile: bool,
     svrl: Option<&'a str>,
 }
 
@@ -128,6 +132,8 @@ struct Rules<'a> {
 struct Found {
     lines: Vec<String>,
     is_invalid: bool,
+    /// Why the rest is not known.
+    error: Option<Error>,
 }
 
 /// Schemas of Schematron that are ready for documents.
@@ -162,10 +168,15 @@ impl<'a> Schematron<'a> {
         Ok(Self { rules, schemas, resources, limits })
     }
 
-    fn check(&self, document: &Document, found: &mut Found, stdout: &mut dyn Write) -> Result<()> {
+    fn check(&self, document: &Document, found: &mut Found, out: [&mut dyn Write; 2]) -> Result<()> {
+        let [stdout, stderr] = out;
         for schema in &self.schemas {
             let validation = schematron::Validation::new(schema).resources(Arc::clone(&self.resources));
-            let report = validation.limits(self.limits.clone()).run(&document.root())?;
+            let validation = validation.limits(self.limits.clone()).profile(self.rules.profile);
+            let report = validation.run(&document.root())?;
+            if let Some(profile) = report.profile() {
+                crate::xslt_command::tell_profile(profile, stderr);
+            }
             if let Some(path) = self.rules.svrl {
                 let svrl = report.to_svrl()?;
                 let text =
@@ -214,7 +225,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     let mut schemas = Vec::new();
     let mut options = ValidationOptions::default();
     let mut entities = None;
-    let mut rules = Rules::default();
+    let mut rules = Rules { profile: flag("--profile"), ..Rules::default() };
     if flag("--lax") {
         options.root = RootMode::Lax;
     }
@@ -252,8 +263,10 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     let use_locations = flag("--use-locations");
     let dtd = flag("--dtd");
     let allow_undeclared = flag("--allow-undeclared");
-    if rules.files.is_empty() && (rules.phase.is_some() || rules.svrl.is_some() || !rules.allowed.is_empty()) {
-        return usage_error(stderr, "--phase, --allow and --svrl need --schematron");
+    if rules.files.is_empty()
+        && (rules.profile || rules.phase.is_some() || rules.svrl.is_some() || !rules.allowed.is_empty())
+    {
+        return usage_error(stderr, "--phase, --allow, --profile and --svrl need --schematron");
     }
     if rules.svrl.is_some() && (rules.files.len() != 1 || parsed.positionals.len() != 1) {
         return usage_error(stderr, "--svrl is for one document and one schema of Schematron");
@@ -295,7 +308,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     if let Some(schema) = &shared {
         warn_undeclared(schema, stderr);
     }
-    let parsing = parsing.line_numbers(has_rules);
+    let parsing = parsing.line_numbers(true);
     let schematron = match Schematron::load(&rules, &parsing, stderr) {
         Ok(schematron) => schematron,
         Err(e) => {
@@ -307,7 +320,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         let document = load(path, &parsing)?;
         warn_skipped(&document, stderr);
         let mut found = Found::default();
-        schematron.check(&document, &mut found, stdout)?;
+        // What is wrong with the structure is of use, also if a rule fails because of it.
+        found.error = schematron.check(&document, &mut found, [stdout, stderr]).err();
         if schemas.is_empty() && !use_locations {
             return Ok(found);
         }
@@ -327,8 +341,11 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     let mut status = Status::Success;
     for path in &parsed.positionals {
         let result = match dtd {
-            true => dtd_violations(path, &parsing, options.max_violations)
-                .map(|lines| Found { is_invalid: !lines.is_empty(), lines }),
+            true => dtd_violations(path, &parsing, options.max_violations).map(|lines| Found {
+                is_invalid: !lines.is_empty(),
+                lines,
+                error: None,
+            }),
             false => against_schema(path, stdout, stderr),
         };
         match result {
@@ -337,12 +354,16 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
                     for line in found.lines {
                         let _ = writeln!(stdout, "{path}: {line}");
                     }
-                    if !found.is_invalid {
+                    if !found.is_invalid && found.error.is_none() {
                         let _ = writeln!(stdout, "{path}: valid");
                     }
                 }
                 if found.is_invalid {
                     status = status.max(Status::ExpressionError);
+                }
+                if let Some(e) = found.error {
+                    let _ = writeln!(stderr, "error: {path}: {e}");
+                    status = Status::Input;
                 }
             }
             Err(e) => {

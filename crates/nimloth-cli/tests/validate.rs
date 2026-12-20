@@ -80,7 +80,7 @@ fn validate() {
     let (status, out, _) = run("--schema s.xsd no.xml ok.xml");
     assert_eq!(status, 1);
     assert_eq!(out.lines().count(), 3, "{out}");
-    assert!(out.contains("(at /r/n[2])") && out.ends_with("ok.xml: valid\n"), "{out}");
+    assert!(out.contains("(at /r/n[2], line 1)") && out.ends_with("ok.xml: valid\n"), "{out}");
     assert_eq!(run("-s s.xsd --max-errors 1 no.xml").1.lines().count(), 1);
     assert_eq!(run("-q -s s.xsd no.xml"), (1, String::new(), String::new()));
     assert_eq!(run("-s s.xsd other.xml").0, 1);
@@ -350,6 +350,17 @@ fn rules_in_schematron() {
     write("two.xml", "<r><n>1</n><n>2</n></r>");
     let (status, out, _) = run("--schematron r.sch --allow warning two.xml");
     assert!(status == 0 && out.contains("several") && out.ends_with("two.xml: valid\n"), "{out}");
+    let (status, _, error) = run("--schematron r.sch --profile two.xml");
+    assert!(status == 1 && error.contains("expression number(.) le") && error.contains("(rule.sch:1)"), "{error}");
+    assert_eq!(run("-s s.xsd --profile two.xml").0, 2);
+    // What is wrong with the structure is told also if a rule fails.
+    write(
+        "fails.sch",
+        "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><pattern><rule context='n'>\
+        <assert test='xs:int(.) gt 0'/></rule></pattern><ns prefix='xs' uri='http://www.w3.org/2001/XMLSchema'/></schema>",
+    );
+    let (status, out, error) = run("--schematron fails.sch -s s.xsd no.xml");
+    assert!(status == 3 && out.contains("cvc-datatype-valid") && error.contains("[FORG0001]"), "{out}{error}");
     // Both languages.
     let (status, out, _) = run("--schematron r.sch --phase few -s s.xsd no.xml two.xml");
     assert_eq!((status, out.lines().count()), (1, 5), "{out}");

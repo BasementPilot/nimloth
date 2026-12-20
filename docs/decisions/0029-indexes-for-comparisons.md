@@ -112,6 +112,12 @@ are tested in their order as before, so that priorities, `xsl:next-match` and wa
 comparisons in a rule, the one with the most different values in the mode counts. Documents with types, atomic values and other
 collations than that of codepoints have all rules tested.
 
+### Nodes by name
+
+`//a`, `descendant::a` and `//@a` went through all nodes below. A document now has a list of its elements and attributes by name
+(`ByName` in `node/document.rs` of `nimloth-xdm`), made when a path looks at a tree of 64 nodes or more. It belongs to the document, so all
+evaluations share it. The steps are still those for all nodes, so limits mean the same. Documents that are read have no list.
+
 ### Sequences that grow
 
 `($result, $item)` copied all items every time. Sequences of 64 and more items are joined without copying (`Sequence::followed_by`), and

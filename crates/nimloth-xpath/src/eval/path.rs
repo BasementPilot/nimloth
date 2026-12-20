@@ -2,8 +2,9 @@
 //! (XPath 3.1 §3.3, §3.4.2).
 
 use nimloth_xdm::atomic::{ComparisonOp, value_compare};
-use nimloth_xdm::node::Axis;
-use nimloth_xdm::{AtomicValue, Error, Item, Node, Result, Sequence};
+use nimloth_xdm::node::{Axis, AxisIter};
+use nimloth_xdm::types::KindTest;
+use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
 
 use super::{Evaluator, Focus, index};
 use crate::ast::NodeTest;
@@ -259,6 +260,36 @@ fn suitable_steps(steps: &[&Ir], mode: Visit) -> bool {
     }
 }
 
+/// The nodes of a step from a list of the document, if it has one for the step and it is worth it.
+pub(super) fn named_nodes(node: &Node, axis: Axis, test: &NodeTest) -> Option<AxisIter> {
+    match (axis, test) {
+        (Axis::Descendant | Axis::DescendantOrSelf, NodeTest::Name(name)) => node.named_descendants(axis, name),
+        _ => None,
+    }
+}
+
+/// Whether a step is `descendant-or-self::node()`.
+fn is_all_nodes(step: &Ir) -> bool {
+    match &step.kind {
+        IrKind::Step { axis: Axis::DescendantOrSelf, test, predicates, .. } => {
+            predicates.is_empty() && matches!(**test, NodeTest::Kind(KindTest::AnyNode))
+        }
+        _ => false,
+    }
+}
+
+/// The attributes of a path that ends with `//@name`, from a list of the document, and their predicates.
+fn attributes_below<'i>(first: &Ir, rest: &[&'i Ir], node: &Node) -> Option<(AxisIter, &'i [Ir])> {
+    let [last] = rest else { return None };
+    let IrKind::Step { axis: Axis::Attribute, test, predicates, .. } = &last.kind else { return None };
+    match &**test {
+        NodeTest::Name(name) if is_all_nodes(first) => {
+            Some((node.named_descendants(Axis::Attribute, name)?, predicates))
+        }
+        _ => None,
+    }
+}
+
 impl<'a> Evaluator<'a> {
     /// Whether `ir` yields at least one item, decided without building the
     /// whole sequence when `ir` is a path of axis steps whose predicates do
@@ -438,6 +469,9 @@ impl<'a> Evaluator<'a> {
         if no_nesting && self.nested_contexts {
             return Ok(Visited::Unsuitable);
         }
+        if let Some((attributes, predicates)) = attributes_below(first, rest, node) {
+            return self.visit_attributes(attributes, predicates, stop);
+        }
         let keyed = match key {
             Some(key) => self.keyed_nodes(key, node, *axis, test, predicates, mode == Visit::Any && rest.is_empty())?,
             None => None,
@@ -446,7 +480,12 @@ impl<'a> Evaluator<'a> {
         // Those of the index satisfy the first predicate.
         let predicates = predicates.get(usize::from(is_keyed)..).unwrap_or_default();
         let mut keyed = keyed.into_iter().flat_map(index::Found::nodes);
-        let mut others = if is_keyed { None } else { Some(node.axis_within(*axis, self.env.budget)?) };
+        let named = if is_keyed { None } else { named_nodes(node, *axis, test) };
+        let is_listed = is_keyed || named.is_some();
+        let mut others = match named {
+            None if !is_keyed => Some(node.axis_within(*axis, self.env.budget)?),
+            named => named,
+        };
         let mut previous: Option<Node> = None;
         let mut scanned = 0;
         loop {
@@ -461,7 +500,7 @@ impl<'a> Evaluator<'a> {
             if scanned == index::MIN_LENGTH && !is_keyed {
                 self.note_step(key.as_ref(), node, *axis, scanned);
             }
-            if !is_keyed && !matches(test, *axis, &candidate) {
+            if !is_listed && !matches(test, *axis, &candidate) {
                 continue;
             }
             if next_descends && previous.as_ref().is_some_and(|p| p.is_ancestor_of(&candidate)) {
@@ -497,6 +536,50 @@ impl<'a> Evaluator<'a> {
             Some(last) if no_nesting => self.visit_steps(rest, &last, mode, stop),
             _ => Ok(Visited::Done),
         }
+    }
+
+    /// Visits attributes that satisfy predicates.
+    #[inline(never)]
+    fn visit_attributes(
+        &mut self,
+        attributes: AxisIter,
+        predicates: &[Ir],
+        stop: &mut dyn FnMut(&mut Self, &Node) -> Result<bool>,
+    ) -> Result<Visited> {
+        for attribute in attributes {
+            self.spend(1)?;
+            if self.selected(&attribute, predicates)? && stop(self, &attribute)? {
+                return Ok(Visited::Stopped);
+            }
+        }
+        Ok(Visited::Done)
+    }
+
+    /// The nodes of `start//@name`, if the start is a single node that is found without effort.
+    #[inline(never)]
+    fn attributes_of_path(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Result<Option<Sequence>> {
+        let IrKind::Step { axis: Axis::Attribute, predicates, .. } = &rhs.kind else { return Ok(None) };
+        let (start, step) = match &lhs.kind {
+            IrKind::Path { lhs: start, rhs: step } => (Some(start), step.as_ref()),
+            _ => (None, lhs),
+        };
+        if !predicates.is_empty() || !is_all_nodes(step) {
+            return Ok(None);
+        }
+        let here = focus.and_then(|f| f.item.as_node());
+        let node = match start.map(|start| &start.kind) {
+            None | Some(IrKind::ContextItem) => here.cloned(),
+            // Without a document at the root, `/` is an error.
+            Some(IrKind::Root) => here.map(Node::root).filter(|root| root.kind() == NodeKind::Document),
+            Some(_) => None,
+        };
+        let Some((attributes, _)) = node.and_then(|node| attributes_below(step, &[rhs], &node)) else {
+            return Ok(None);
+        };
+        let found: Sequence = attributes.map(Item::Node).collect();
+        self.spend(found.len())?;
+        self.check_length(found.len())?;
+        Ok(Some(found))
     }
 
     /// Whether a predicate value selects the item at `position` (§3.2.1):
@@ -602,9 +685,15 @@ impl<'a> Evaluator<'a> {
             }
         }
         let mut scanned = 0;
-        let mut matching = node.axis_within(axis, self.env.budget)?.filter(|n| {
+        let named = named_nodes(node, axis, test);
+        let is_named = named.is_some();
+        let candidates = match named {
+            Some(nodes) => nodes,
+            None => node.axis_within(axis, self.env.budget)?,
+        };
+        let mut matching = candidates.filter(|n| {
             scanned += 1;
-            matches(test, axis, n)
+            is_named || matches(test, axis, n)
         });
         // Without other predicates the nodes are the result.
         let whole = match &first {
@@ -657,6 +746,9 @@ impl<'a> Evaluator<'a> {
     /// `E1/E2` (§3.3.1.1).
     #[inline(never)]
     pub(super) fn path(&mut self, lhs: &Ir, rhs: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
+        if let Some(attributes) = self.attributes_of_path(lhs, rhs, focus)? {
+            return Ok(attributes);
+        }
         match self.origin_of_path(lhs, rhs, focus)? {
             Some(origin) => self.path_from(origin, lhs, rhs, focus, false),
             None => self.every_step(lhs, rhs, focus, false),

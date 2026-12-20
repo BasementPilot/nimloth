@@ -289,3 +289,88 @@ fn declared_context_item_of_a_schema() {
     assert!(builder().context_item("o:missing").err().unwrap().is("XPST0051"));
     assert!(builder().context_item("schema-element(o:missing)").err().unwrap().is("XPST0008"));
 }
+
+/// Violations as rule and line.
+fn found(violations: &[nimloth::Violation]) -> Vec<(&str, Option<u32>)> {
+    violations.iter().map(|v| (v.rule, v.line)).collect()
+}
+
+#[test]
+fn violations_while_a_document_is_read() {
+    let schema = Schema::parse(
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
+           <xs:element name='l'>
+             <xs:complexType><xs:sequence><xs:element ref='e' maxOccurs='unbounded'/></xs:sequence></xs:complexType>
+             <xs:key name='k'><xs:selector xpath='e'/><xs:field xpath='@k'/></xs:key>
+             <xs:keyref name='r' refer='k'><xs:selector xpath='e'/><xs:field xpath='@r'/></xs:keyref>
+           </xs:element>
+           <xs:element name='e'><xs:complexType>
+             <xs:attribute name='k' type='xs:int'/><xs:attribute name='r' type='xs:int'/><xs:attribute name='i' type='xs:ID'/>
+             <xs:assert test='@k lt 10'/></xs:complexType></xs:element>
+         </xs:schema>",
+    )
+    .unwrap();
+    let options = ValidationOptions::default();
+    let read = |text: &str, options: &ValidationOptions| {
+        let input = std::io::Cursor::new(text.as_bytes().to_vec());
+        schema.assess_reader(input, &nimloth::ParseOptions::default(), options)
+    };
+    let both = |text: &str| {
+        let document = Document::parse_with(text, &nimloth::ParseOptions::default().line_numbers(true)).unwrap();
+        let tree = schema.assess(&document, &options).unwrap();
+        let stream = read(text, &options).unwrap();
+        (found(tree.violations()).iter().map(|(r, l)| (r.to_string(), *l)).collect::<Vec<_>>(), stream)
+    };
+    for (text, expected) in [
+        ("<l>\n<e k='1' r='2'/>\n<e k='2'/></l>", vec![]),
+        ("<l>\n<e k='1'/>\n<e k='1'/></l>", vec![("cvc-identity-constraint.4", Some(3))]),
+        ("<l>\n<e k='1'/>\n<e k='2' r='3'/></l>", vec![("cvc-identity-constraint.4.3", Some(3))]),
+        ("<l>\n<e k='1'/>\n<e k='20'/></l>", vec![("cvc-assertion", Some(3))]),
+        ("<l>\n<e k='1' i='a'/>\n<e k='2' i='a'/></l>", vec![("cvc-id.2", Some(3))]),
+        // The key that is missing, and the assertion, are consequences.
+        ("<l>\n<e k='x'/>\n<e k='2' r='1'/></l>", vec![("cvc-attribute.3", Some(2))]),
+    ] {
+        let (tree, stream) = both(text);
+        let expected_tree: Vec<_> = expected.iter().map(|(rule, line)| (rule.to_string(), *line)).collect();
+        assert_eq!(tree, expected_tree, "{text}");
+        assert_eq!(found(&stream), expected, "{text}");
+    }
+    // Everything is found, up to the limit.
+    let many = format!("<l>{}</l>", "\n<e k='x'/>".repeat(5));
+    assert_eq!(read(&many, &options).unwrap().len(), 5);
+    let few = read(&many, &ValidationOptions::default().max_violations(2)).unwrap();
+    assert_eq!(found(&few), [("cvc-attribute.3", Some(2)), ("cvc-attribute.3", Some(3))]);
+    assert_eq!(few[1].to_string().rsplit_once(" (").unwrap().1, "at /l/e, line 3)");
+    assert!(read("<l><e></l>", &options).unwrap_err().to_string().contains("[NMLT0003]"));
+    assert!(read(&many, &ValidationOptions::default().max_steps(5)).unwrap_err().is("XPDY0130"));
+}
+
+#[test]
+fn one_report_for_a_schema_and_rules() {
+    let structure = Schema::parse(
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='n' type='xs:int'/></xs:schema>",
+    )
+    .unwrap();
+    let rules = |test: &str| {
+        nimloth::schematron::Schema::parse(&format!(
+            "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><pattern><rule context='n'>\
+             <assert test='{test}' id='a' flag='f'>no</assert></rule></pattern></schema>"
+        ))
+        .unwrap()
+    };
+    let number = |text: &str| Document::parse(text).unwrap();
+    let validator = nimloth::Validator::new().schema(structure).rules(rules(". > 5")).rules(rules("9 > ."));
+    assert!(nimloth::Validator::new().run(&number("<x/>")).unwrap().is_valid());
+    assert!(validator.run(&number("<n>7</n>")).unwrap().is_valid());
+    let report = validator.run(&number("<n>9</n>")).unwrap();
+    assert!(!report.is_valid() && report.conforms_to_schema() && report.rule_reports().len() == 2);
+    let [problem] = report.problems() else { panic!("{:?}", report.problems()) };
+    assert_eq!(problem.to_string(), "a: no (at /Q{}n[1])");
+    assert!(matches!(problem.cause(), nimloth::ProblemCause::Rule { schema: 1, .. }));
+    assert!(validator.clone().hint("f").run(&number("<n>9</n>")).unwrap().is_valid());
+    // The comparison would be an error.
+    let report = validator.run(&number("<n>x</n>")).unwrap();
+    assert!(!report.conforms_to_schema() && report.problems().len() == 1 && report.rule_reports().is_empty());
+    assert_eq!(report.problems()[0].code(), Some("cvc-datatype-valid"));
+    assert!(validator.rules_always(true).run(&number("<n>x</n>")).unwrap_err().is("FORG0001"));
+}

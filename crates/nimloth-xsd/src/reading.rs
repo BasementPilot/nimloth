@@ -44,6 +44,8 @@ struct Setup {
     strict: bool,
     /// Whether types are not wanted at all.
     untyped: bool,
+    /// Whether violations are collected instead of being an error.
+    collects: bool,
     outline: Outline,
     /// The limit of the steps, and how to cancel.
     steps: u64,
@@ -91,19 +93,62 @@ impl Schema {
             codes: *codes,
             strict,
             untyped: how.is_untyped(),
+            collects: false,
             outline,
             steps: budget.remaining(),
             cancellation: budget.cancellation().cloned(),
         };
-        let checker = (!setup.components.constraints.is_empty()).then(|| Checker::new(&setup.components, false));
-        let parts = Parts { checker: checker.map(Box::new), ..Parts::default() };
-        let progress = Progress::new(parts);
-        let state = State { progress, root, open: Vec::new(), peeked: None, entities: None, ended: false };
-        Ok(Validating { source, budget: setup.budget(), setup: Arc::new(setup), state })
+        Ok(Validating::new(source, setup, root))
+    }
+
+    /// Validates the document of `source` while it is read, and returns what is wrong with it. Only what is
+    /// needed for IDs, identity constraints and assertions stays in memory.
+    ///
+    /// The result is that of [`Schema::assess`] with these differences: paths do not say which of several elements
+    /// with the same name is meant, so that the reader should record line numbers; violations are in the order in
+    /// which they are found; and identity constraints are only checked until there is another violation. After
+    /// [`ValidationOptions::max_violations`] the rest of the document is not read.
+    ///
+    /// # Errors
+    ///
+    /// Those of `source`, such as that the document is not well-formed, and exceeded limits.
+    pub fn assess_source(&self, source: Box<dyn NodeSource>, options: &ValidationOptions) -> Result<Vec<Violation>> {
+        let outline = Outline::new(None, None);
+        let root = outline.document()?;
+        let setup = Setup {
+            components: Arc::clone(&self.components),
+            options: options.clone(),
+            codes: ValidationCodes { invalid: "", undeclared: "", typed_root: true, document: "", ids: "" },
+            strict: false,
+            untyped: false,
+            collects: true,
+            outline,
+            steps: options.max_steps,
+            cancellation: options.cancellation.clone(),
+        };
+        let mut validating = Validating::new(source, setup, root);
+        while !validating.state.ended && !validating.is_full() {
+            validating.advance()?;
+            // Nobody takes the typed copy.
+            validating.state.progress.out.checked.clear();
+        }
+        Ok(validating.state.progress.violations)
     }
 }
 
 impl Validating {
+    fn new(source: Box<dyn NodeSource>, setup: Setup, root: Node) -> Self {
+        let checker = (!setup.components.constraints.is_empty()).then(|| Checker::new(&setup.components, false));
+        let parts = Parts { checker: checker.map(Box::new), ..Parts::default() };
+        let progress = Progress::new(parts);
+        let state = State { progress, root, open: Vec::new(), peeked: None, entities: None, ended: false };
+        Validating { source, budget: setup.budget(), setup: Arc::new(setup), state }
+    }
+
+    fn is_full(&self) -> bool {
+        self.state.progress.violations.len() >= self.setup.options.max_violations.max(1)
+    }
+
     /// Reads and validates the next part.
     fn advance(&mut self) -> Result<()> {
         let event = match self.state.peeked.take() {
@@ -173,8 +218,15 @@ impl Validating {
         self.budget.spend(1)?;
         setup.check(&self.state.progress.violations)?;
         self.state.progress.out.flush();
-        let violations = self.state.progress.out.assert(&setup, &self.budget)?;
-        setup.check(&violations)
+        let Progress { out, broken, .. } = &mut self.state.progress;
+        let violations = out.assert(&setup, broken, &self.budget)?;
+        setup.check(&violations)?;
+        for violation in violations {
+            if !self.is_full() {
+                self.state.progress.violations.push(violation);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -197,7 +249,7 @@ impl Setup {
     }
 
     fn check(&self, violations: &[Violation]) -> Result<()> {
-        let Some(violation) = violations.first() else { return Ok(()) };
+        let Some(violation) = violations.first().filter(|_| !self.collects) else { return Ok(()) };
         Err(Error::new(self.codes.of(violation), violation.to_string()))
     }
 
@@ -328,8 +380,8 @@ impl Parts {
     }
 
     /// Checks the assertions of elements that ended, and lets others take what
-    /// was passed on.
-    fn assert(&mut self, setup: &Setup, budget: &WorkBudget) -> Result<Vec<Violation>> {
+    /// was passed on. Elements that are broken are left out.
+    fn assert(&mut self, setup: &Setup, broken: &HashSet<Node>, budget: &WorkBudget) -> Result<Vec<Violation>> {
         let mut violations = Vec::new();
         for (event, asserted) in std::mem::take(&mut self.settled) {
             let starts = matches!(event, NodeEvent::Start(_));
@@ -368,7 +420,9 @@ impl Parts {
                         budget,
                         damaged: HashSet::new(),
                     };
-                    post.assertions(&tree.elements)?;
+                    let mut elements = tree.elements;
+                    elements.retain(|(_, _, source)| !broken.contains(source));
+                    post.assertions(&elements)?;
                 }
             }
             self.checked.push_back(event);
@@ -399,12 +453,17 @@ impl Output for Parts {
         node.line()
     }
 
+    /// Without the line, nothing is known any more.
     fn path(place: &Option<u32>) -> String {
-        place.map_or_else(|| "some element".to_owned(), |line| format!("line {line}"))
+        (if place.is_some() { "an element" } else { "some element" }).to_owned()
+    }
+
+    fn line(place: &Option<u32>) -> Option<u32> {
+        *place
     }
 
     fn path_of(node: &Node) -> String {
-        in_line(path_of(node), node.line())
+        path_of(node)
     }
 
     fn start_element(&mut self, name: QName, namespaces: &[(Option<&str>, &str)]) -> Result<()> {
@@ -485,6 +544,11 @@ impl Output for Parts {
         self.mark(node, false);
     }
 
+    /// Keys may be missing from now on.
+    fn damaged(&mut self) {
+        self.checker = None;
+    }
+
     fn attribute_values(&mut self, values: Vec<AtomicValue>) {
         if self.checker.is_none() {
             return;
@@ -536,8 +600,8 @@ impl Output for Parts {
         let Some(checker) = &mut self.checker else { return Ok(Vec::new()) };
         let problems = checker.end(schema, &mut || Ok(values_key(values.unwrap_or_default())), budget)?;
         let violation = |Problem { rule, message, place }| {
-            let path = in_line(path_of(source), place);
-            Violation { rule, message, path }
+            let path = path_of(source);
+            Violation { rule, message, path, line: place }
         };
         Ok(problems.into_iter().map(violation).collect())
     }
@@ -555,12 +619,5 @@ impl Parts {
             }
             None => start.typed.get_or_insert_with(Box::<Typing>::default).content = ty,
         }
-    }
-}
-
-fn in_line(path: String, line: Option<u32>) -> String {
-    match line {
-        Some(line) => format!("{path}, line {line}"),
-        None => path,
     }
 }

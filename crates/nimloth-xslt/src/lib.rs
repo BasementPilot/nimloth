@@ -30,14 +30,21 @@ mod home;
 mod ir;
 mod loader;
 mod output;
+mod profile;
 mod run;
 mod space;
 mod syntax;
 mod transform;
 mod tree;
 
+/// The namespace of an attribute `module` with which programs that write stylesheets say from which document an
+/// element of XSLT comes. The line of the element is one in that document.
+#[doc(hidden)]
+pub const ORIGIN: &str = "urn:nimloth:origin";
+
 pub use function::TransformFunction;
 pub use output::{ResultOpener, ResultTree};
+pub use profile::{Profile, ProfileEntry, ProfileKind};
 pub use transform::{Message, Outcome, Results, Stylesheet, StylesheetBuilder, Transformation};
 
 /// The examples in README.md are tests.

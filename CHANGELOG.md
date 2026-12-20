@@ -4,6 +4,34 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `Violation` has a new field `line`, and its text ends with `(at /a/b, line 7)` where the line is known.
+
+### Added
+
+- `Validator` checks a document against an XML Schema and rules of Schematron in one call. Its `ValidationReport` has one list of
+  problems with code, message, place and line. JavaScript has the same as `Nimloth.validate`.
+- `Schema::assess_reader` finds the violations in a document while it reads it, without having it in memory. In JavaScript:
+  `Schema.validateStream` and `validateStreamAsync`, for pieces, files and web streams.
+- Schematron: phases with a condition (`when`). With the phase `#ANY`, each document chooses its phase.
+- Profiles: `Transformation::profile` and `schematron::Validation::profile` tell how often templates, patterns, functions, variables
+  and expressions ran, and how many steps and how much time they took. On the command line and in JavaScript it is the option `profile`.
+- Violations of XML Schema have the line also in JavaScript, and on the command line always.
+- JavaScript: the report of `Schematron.validate` has the `phase`, the one that a document has chosen.
+
+### Changed
+
+- Documents keep a list of their nodes by name once many are looked for. Rules for electronic invoices (EN 16931) take 36 to 74% less
+  time on large invoices and 20 to 37% less on small ones.
+- Arithmetic and comparisons of single values no longer copy them: calculations over many numbers take up to 45% less time,
+  predicates such as `[@price > 50]` up to 33%.
+
+### Fixed
+
+- `nimloth validate` with a schema and rules prints the violations of the schema even if a rule raises an error because of them.
+- Errors in documents that a schema of Schematron includes have the right line.
+
 ## [0.3.0] - 2026-12-20
 
 Functions of the host program in stylesheets, queries, Schematron and JavaScript, and much more speed: stylesheets are 1.3 to 2.7 times as

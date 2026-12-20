@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use nimloth::xslt::Outcome;
+use nimloth::xslt::{Outcome, Profile, ProfileEntry};
 use nimloth::{Node, QName, Result, Sequence};
 
 use crate::convert::Exporter;
@@ -18,6 +18,7 @@ pub(crate) struct Report {
     messages: Vec<(Node, Option<QName>, bool)>,
     pub warnings: Vec<String>,
     pub steps: Option<u64>,
+    pub profile: Option<Profile>,
 }
 
 impl Report {
@@ -35,6 +36,7 @@ impl Report {
         self.messages = messages.map(|m| (m.content().clone(), m.code().cloned(), m.is_terminating())).collect();
         self.warnings = outcome.warnings().to_vec();
         self.steps = Some(outcome.steps());
+        self.profile = outcome.profile().cloned();
     }
 
     /// The parts of the response that are not empty. They are there only once.
@@ -68,6 +70,25 @@ impl Report {
             #[allow(clippy::cast_precision_loss, reason = "nobody counts that far")]
             entries.push(("steps".to_owned(), Value::Number(steps as f64)));
         }
+        if let Some(profile) = &self.profile {
+            let profile = profile.entries().iter().map(|entry| profile_entry(entry, exporter));
+            entries.push(("profile".to_owned(), Value::List(profile.collect::<Result<_>>()?)));
+        }
         Ok(entries)
     }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "nobody counts that far")]
+fn profile_entry(entry: &ProfileEntry, exporter: &mut Exporter) -> Result<Value> {
+    Ok(Value::map([
+        ("kind", Value::Text(entry.kind().to_string())),
+        ("text", exporter.text(entry.text().to_owned())?),
+        ("module", entry.module().map_or(Value::Null, Value::text)),
+        ("line", entry.line().map_or(Value::Null, |line| Value::Number(f64::from(line)))),
+        ("calls", Value::Number(entry.calls() as f64)),
+        ("steps", Value::Number(entry.steps() as f64)),
+        ("ownSteps", Value::Number(entry.own_steps() as f64)),
+        ("time", Value::Number(entry.time().as_secs_f64() * 1e3)),
+        ("ownTime", Value::Number(entry.own_time().as_secs_f64() * 1e3)),
+    ]))
 }

@@ -1,8 +1,8 @@
 //! General, value and node comparisons (XPath 3.1 §3.7).
 
 use nimloth_xdm::atomic::{ComparisonOp, cast_from_str, value_compare};
-use nimloth_xdm::budget::atomic_cost;
-use nimloth_xdm::{AtomicType, AtomicValue, Atoms, Error, Item, Node, Result, Sequence, WorkBudget};
+use nimloth_xdm::budget::{atomic_cost, text_cost};
+use nimloth_xdm::{AtomicType, AtomicValue, Atoms, Error, Item, Node, NodeKind, Result, Sequence, WorkBudget};
 
 use crate::compile::ir::NodeComparison;
 
@@ -149,6 +149,9 @@ pub(super) fn general(
     limits: Limits<'_>,
     resolve: Prefixes<'_>,
 ) -> Result<bool> {
+    if let Some(holds) = single_pair(op, l, r, collation, limits)? {
+        return Ok(holds);
+    }
     let left = limits.atomize(l)?;
     if left.is_empty() {
         return Ok(false);
@@ -164,6 +167,40 @@ pub(super) fn general(
         }
     }
     Ok(false)
+}
+
+/// Comparisons of one number or node with one number or string, with the same steps but without copies
+/// of the values.
+fn single_pair(
+    op: ComparisonOp,
+    l: &Sequence,
+    r: &Sequence,
+    collation: Option<&nimloth_functions::Collation>,
+    limits: Limits<'_>,
+) -> Result<Option<bool>> {
+    let (node, value, op) = match (l.as_slice(), r.as_slice()) {
+        _ if limits.max_sequence_length == 0 => return Ok(None),
+        ([Item::Atomic(a)], [Item::Atomic(b)]) if a.is_numeric() && b.is_numeric() => {
+            let (x, y) = (atomic_cost(a), atomic_cost(b));
+            limits.budget.spend(3 + x + y + x.max(y))?;
+            return value_compare(a, b, op, 0).map(Some);
+        }
+        ([Item::Node(node)], [Item::Atomic(value)]) => (node, value.plain(), op),
+        ([Item::Atomic(value)], [Item::Node(node)]) => (node, value.plain(), op.swapped()),
+        _ => return Ok(None),
+    };
+    let is_text = matches!(value, AtomicValue::String(..)) && collation.is_none();
+    let is_untyped = matches!(node.kind(), NodeKind::Element | NodeKind::Attribute | NodeKind::Text);
+    if !is_untyped || node.document().is_typed() || !(is_text || value.is_numeric()) {
+        return Ok(None);
+    }
+    let text = node.string_value_cow_within(limits.budget)?;
+    let (x, y) = (text_cost(text.len()), atomic_cost(value));
+    limits.budget.spend(3 + x + y + x.max(y))?;
+    match value.as_str() {
+        Some(value) => Ok(Some(op.holds(Some((*text).cmp(value))))),
+        None => value_compare(&cast_from_str(&text, AtomicType::Double)?, value, op, 0).map(Some),
+    }
 }
 
 fn single_node(seq: &Sequence) -> Result<Option<Node>> {

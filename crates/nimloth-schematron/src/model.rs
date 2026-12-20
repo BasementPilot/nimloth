@@ -161,6 +161,8 @@ pub(crate) struct RuleSet {
 pub(crate) struct Phase {
     pub id: String,
     pub from: Option<Expression>,
+    /// The condition for choosing it.
+    pub when: Option<Expression>,
     pub lets: Vec<Let>,
     pub active: Vec<(String, Node)>,
 }
@@ -431,8 +433,9 @@ impl Reader {
     }
 
     fn phase(&mut self, elem: &Elem) -> Result<Phase> {
-        let from = elem.expression("from").map(|text| Expression { text, node: elem.node.clone() });
-        let mut phase = Phase { id: elem.required("id")?, from, lets: Vec::new(), active: Vec::new() };
+        let expression = |name| elem.expression(name).map(|text| Expression { text, node: elem.node.clone() });
+        let (from, when) = (expression("from"), expression("when"));
+        let mut phase = Phase { id: elem.required("id")?, from, when, lets: Vec::new(), active: Vec::new() };
         for child in self.children(elem)? {
             match child.name() {
                 Some("active") => phase.active.push((child.required("pattern")?.trim().to_owned(), child.node)),

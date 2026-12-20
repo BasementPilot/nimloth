@@ -121,6 +121,34 @@ After that, best times in ms of three rounds in alternation, on one core:
 
 All of them take the same steps as before. What is left is spread over many small places.
 
+### Single values and nodes by name (after 0.3.0)
+
+Best times in ms of three rounds in alternation, while other programs were running:
+
+| Expression | 0.3.0 | Now |
+|---|---|---|
+| `sum(for $i in 1 to 100000 return $i * $i mod 7)` | 45.9 | 25.4 |
+| `count((1 to 1000000)[. mod 7 = 0])` | 316 | 197 |
+| `//book[@price > 50]/title` | 4.15 | 2.78 |
+| `empty(//book[title = 'none'])` | 3.31 | 1.69 |
+
+Constants and variables with one value are used where they are, and comparisons of a node with a number or a string do not copy its text. Compiling
+expressions to closures would not have gained anything (ADR 0036). The stylesheets above gain little: `functions` about 10%, the
+others nothing that the measurement could tell from its variation.
+
+The rules for electronic invoices of EN 16931 (`nimloth-bench rules`), one validation in ms. Lists of nodes by name (ADR 0029) and patterns tried
+in an order that leaves more of them out made the difference:
+
+| Invoice | 0.3.0 | Now |
+|---|---|---|
+| UBL, example | 10.8 | 6.8 |
+| CII, example | 6.6 | 5.3 |
+| UBL, with many lines | 441 | 284 |
+| CII, with many lines | 1,153 | 300 |
+
+Loading the rules takes 75 (UBL) and 62 ms (CII) in the program, and about 120 and 90 ms in Node.js, where a validation of the examples
+takes 12 and 9 ms. Saving compiled rules would therefore gain little for programs that keep them.
+
 ### Work that grew with the square of the input
 
 All kinds of expressions were measured with 1,000, 4,000 and 16,000 rows. Where four times the rows took sixteen times as long, every row

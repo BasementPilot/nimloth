@@ -5,7 +5,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use nimloth::xslt::{Outcome, Results, Stylesheet, TransformFunction, Transformation};
+use nimloth::xslt::{Outcome, Profile, Results, Stylesheet, TransformFunction, Transformation};
 use nimloth::{AtomicValue, Error, EvaluationLimits, Item, NimlothCode, QName, Result, Sequence, XmlVersion, uri};
 
 use crate::Status;
@@ -66,6 +66,9 @@ OPTIONS:
                                  stylesheet declares to be (XTSE3430). Without
                                  this option, documents are read into memory then
         --assertions             Check xsl:assert, which is ignored otherwise
+        --profile                Print where the time went to standard error:
+                                 the templates, functions, variables and
+                                 expressions that took most
         --max-steps N            Give up if reading a document, compiling or
                                  transforming takes more than N steps (by
                                  default there is no limit)
@@ -102,6 +105,7 @@ const SPECS: &[Spec] = &[
     Spec { name: "--stream", aliases: &[], takes_value: false },
     Spec { name: "--check-streamability", aliases: &[], takes_value: false },
     Spec { name: "--assertions", aliases: &[], takes_value: false },
+    Spec { name: "--profile", aliases: &[], takes_value: false },
     Spec { name: "--help", aliases: &["-h"], takes_value: false },
 ];
 
@@ -315,7 +319,8 @@ fn transform(
         .limits(limits)
         .resources(resources)
         .trace(trace)
-        .assertions(given.has("--assertions"));
+        .assertions(given.has("--assertions"))
+        .profile(given.has("--profile"));
     for (name, value) in parameters {
         run = run.parameter(name, value);
     }
@@ -366,8 +371,23 @@ fn transform(
     Ok(())
 }
 
-/// Prints messages and warnings.
+/// Prints what took most.
+pub(crate) fn tell_profile(profile: &Profile, stderr: &mut dyn Write) {
+    const SHOWN: usize = 30;
+    for line in profile.to_string().lines().take(SHOWN + 1) {
+        let _ = writeln!(stderr, "{line}");
+    }
+    let others = profile.entries().len().saturating_sub(SHOWN);
+    if others > 0 {
+        let _ = writeln!(stderr, "and {others} more");
+    }
+}
+
+/// Prints the profile, messages and warnings.
 fn tell(outcome: &Outcome, stderr: &mut dyn Write) {
+    if let Some(profile) = outcome.profile() {
+        tell_profile(profile, stderr);
+    }
     for message in outcome.messages() {
         let _ = writeln!(stderr, "message: {}", nimloth::serialize_node(message.content()));
     }

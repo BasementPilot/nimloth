@@ -99,6 +99,10 @@ impl RuleList {
         RuleList { all, index }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
     /// The rules that can match a node, in their order. `found` has room for them.
     pub fn candidates<'l>(
         &'l self,

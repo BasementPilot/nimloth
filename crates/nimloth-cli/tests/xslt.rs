@@ -118,6 +118,9 @@ fn messages_and_errors() {
     assert!(error.contains("message: hel<b/>lo\n") && error.contains("trace: l: (1)\n"), "{error}");
     assert!(error.contains("error: [XTMM9001]"), "{error}");
     assert_eq!(files.run("xslt says.xsl in.xml").0, 0);
+    let (status, output, error) = files.run("xslt --profile main.xsl in.xml");
+    assert!(status == 0 && output.starts_with("<o>"), "{output}");
+    assert!(error.contains("template lib (lib.xsl:") && error.contains("expression doc("), "{error}");
     let (status, _, error) = files.run("xslt bad.xsl in.xml");
     assert!(status == 1 && error.contains("[XTSE0010]") && error.contains("line 2 of file:"), "{error}");
     let (status, _, error) = files.run("xslt --max-steps 10000 loop.xsl in.xml");

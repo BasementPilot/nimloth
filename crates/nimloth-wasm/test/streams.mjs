@@ -266,6 +266,49 @@ export const streamTests = ({ equal, fails }) => {
       equal(nimloth.xpath("1 + 1"), [2]);
     },
 
+    async "validation of streams"({ nimloth, module }) {
+      const XSD = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="a"><xs:complexType><xs:sequence>
+        <xs:element name="n" type="xs:int" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>`;
+      const schema = nimloth.compileSchema(XSD);
+      const bad = encode("<a>\n<n>1</n>\n<n>x</n>\n<m/></a>");
+      const codes = ({ valid, violations }) => [valid, violations.map(({ rule, line }) => [rule, line])];
+      const expected = [false, [["cvc-datatype-valid", 3], ["cvc-complex-type.2.4", 4]]];
+      equal(codes(schema.validate(bad)), expected);
+      for (const way of [bad, "<a>\n<n>1</n>\n<n>x</n>\n<m/></a>", [bad], pieces(bad, 3), () => pieces(bad, 7), nimloth.parse(bad)]) {
+        equal(codes(schema.validateStream(way)), expected);
+      }
+      equal(codes(schema.validateStream([bad], { maxViolations: 1 })), [false, [["cvc-datatype-valid", 3]]]);
+      equal(schema.validateStream([encode("<a><n>1</n></a>")]), { valid: true, violations: [] });
+      fails("NMLT0003", () => schema.validateStream([encode("<a><n>1</n>")]));
+      fails("NMLT0005", () => schema.validateStream(7));
+      fails("NMLT0005", () => schema.validateStream([bad], { other: 1 }));
+      fails("XPDY0130", () => schema.validateStream([bad], { maxSteps: 2 }));
+      const boom = new Error("boom");
+      const thrown = fails("FODC0002", () => schema.validateStream({ [Symbol.iterator]: () => ({ next: () => { throw boom; } }) }));
+      equal(thrown.cause === boom, true);
+      if (api.canStreamAsync) {
+        equal(codes(await schema.validateStreamAsync(new Blob([bad]))), expected);
+        await failsLater("NMLT0003", schema.validateStreamAsync(new Blob(["<a>"])));
+      } else {
+        await failsLater("NMLT0002", schema.validateStreamAsync(new Blob([bad])));
+      }
+      // A large document does not stay in memory.
+      const program = await Program.start(module);
+      const other = new api.Nimloth(module, {}, program).compileSchema(XSD);
+      const piece = encode("<n>12345</n>\n".repeat(5000));
+      const run = (count) => {
+        const source = (function* () {
+          yield encode("<a>");
+          for (let i = 0; i < count; i += 1) yield piece;
+          yield encode("</a>");
+        })();
+        equal(other.validateStream(source).valid, true);
+        return program.view().byteLength;
+      };
+      const small = run(5);
+      equal(run(80) - small < 2 ** 20, true);
+    },
+
     async "streams do not stay in memory"({ module }) {
       const program = await Program.start(module);
       const sheet = new api.Nimloth(module, {}, program).compileStylesheet(COPY);

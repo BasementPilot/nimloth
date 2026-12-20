@@ -211,7 +211,7 @@ impl Session {
             "validate" => self.validate(options, exporter),
             "validate-dtd" => self.validate_dtd(options, exporter),
             "schematron" => self.schematron(options, report),
-            "check" => self.check(options, exporter),
+            "check" => self.check(options, exporter, report),
             "expression" => self.expression(options),
             "evaluate" => self.evaluate(options, exporter, report),
             "stylesheet" => self.stylesheet(options, report),
@@ -428,7 +428,7 @@ impl Session {
     fn validate(&mut self, options: Options<'_>, exporter: &mut Exporter) -> Result<Value> {
         let schema = self.known_schema(&options)?.ok_or_else(|| wrong("there is no schema"))?;
         let document = options.value("document").unwrap_or(&Value::Null);
-        let document = self.document(document, "document", &ParseOptions::default())?;
+        let pieces = options.value("pieces").cloned();
         let defaults = ValidationOptions::default();
         let settings = defaults
             .clone()
@@ -438,19 +438,33 @@ impl Session {
             .xml_ids(options.flag("xmlIds")?.unwrap_or(defaults.xml_ids))
             .max_violations(max_violations(&options)?.unwrap_or(defaults.max_violations))
             .max_steps(options.count("maxSteps")?.unwrap_or(defaults.max_steps));
+        let mut host = self.host.clone();
+        host.waits = options.flag("wait")?.unwrap_or(false);
         options.finish()?;
-        let validation = schema.assess(&document, &settings)?;
-        let violations = validation.violations().iter().map(|violation| {
+        let (violations, document) = if let Some(source) = pieces {
+            let input: Box<dyn Read + Send> = match source {
+                Value::Text(text) => Box::new(std::io::Cursor::new(utf8(&text))),
+                Value::Bytes(bytes) => Box::new(std::io::Cursor::new(bytes)),
+                source => Box::new(Later { host, source, input: None }),
+            };
+            (schema.assess_reader(input, &ParseOptions::default(), &settings)?, None)
+        } else {
+            let document = self.document(document, "document", &ParseOptions::default().line_numbers(true))?;
+            let validation = schema.assess(&document, &settings)?;
+            (validation.violations().to_vec(), validation.into_document().ok())
+        };
+        let valid = Value::Bool(violations.is_empty());
+        let violations = violations.iter().map(|violation| {
             Ok(Value::map([
                 ("rule", Value::text(violation.rule)),
                 ("message", exporter.text(violation.message.clone())?),
                 ("path", exporter.text(violation.path.clone())?),
+                ("line", violation.line.map_or(Value::Null, |line| Value::Number(f64::from(line)))),
             ]))
         });
         let violations = Value::List(violations.collect::<Result<_>>()?);
-        let valid = validation.is_valid();
-        let document = if valid { exporter.node(&validation.into_document()?.root())? } else { Value::Null };
-        Ok(Value::map([("valid", Value::Bool(valid)), ("violations", violations), ("document", document)]))
+        let document = document.map(|document| exporter.node(&document.root())).transpose()?.unwrap_or(Value::Null);
+        Ok(Value::map([("valid", valid), ("violations", violations), ("document", document)]))
     }
 
     fn schematron(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
@@ -483,7 +497,7 @@ impl Session {
     }
 
     /// Validates a document with a schema of Schematron.
-    fn check(&mut self, options: Options<'_>, exporter: &mut Exporter) -> Result<Value> {
+    fn check(&mut self, options: Options<'_>, exporter: &mut Exporter, said: &mut Report) -> Result<Value> {
         let program = options.value("program").unwrap_or(&Value::Null);
         let Object::Schematron(schema, declared) = self.object(program)? else {
             return Err(wrong("this is no schema"));
@@ -493,6 +507,7 @@ impl Session {
         let mut validation = schematron::Validation::new(schema)
             .limits(self.limits(&options)?)
             .max_stack_bytes(self.stack)
+            .profile(options.flag("profile")?.unwrap_or(false))
             .resources(self.given_resources(&options)?);
         if let Some(caller) = self.caller(&options, declared)? {
             validation = validation.functions(Arc::new(caller));
@@ -500,12 +515,19 @@ impl Session {
         let with_svrl = options.flag("svrl")?.unwrap_or(false);
         options.finish()?;
         let report = validation.run(&document)?;
+        said.profile = report.profile().cloned();
         let findings = report.findings().iter().map(|finding| finding_value(finding, exporter));
         let findings = Value::List(findings.collect::<Result<_>>()?);
         let svrl = if with_svrl { exporter.node(&report.to_svrl()?.root())? } else { Value::Null };
         let fired = number(report.fired_rules());
         let valid = Value::Bool(report.is_valid());
-        Ok(Value::map([("valid", valid), ("findings", findings), ("firedRules", fired), ("svrl", svrl)]))
+        Ok(Value::map([
+            ("valid", valid),
+            ("findings", findings),
+            ("firedRules", fired),
+            ("svrl", svrl),
+            ("phase", Value::text(report.phase())),
+        ]))
     }
 
     fn validate_dtd(&mut self, options: Options<'_>, exporter: &mut Exporter) -> Result<Value> {
@@ -675,6 +697,9 @@ impl Session {
         }
         if let Some(build) = options.flag("buildTree")? {
             run = run.build_tree(build);
+        }
+        if let Some(profile) = options.flag("profile")? {
+            run = run.profile(profile);
         }
         if let Some(assertions) = options.flag("assertions")? {
             run = run.assertions(assertions);

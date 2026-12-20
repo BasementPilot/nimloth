@@ -2,6 +2,7 @@
 //! comments, whitespace and the parts that `use-when` excludes, and with the
 //! values of shadow attributes.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -144,6 +145,14 @@ pub(crate) enum Child {
 }
 
 impl Elem {
+    /// The URI of the document with the element.
+    pub fn module(&self) -> Option<Cow<'_, str>> {
+        match self.node.attribute(Some(crate::ORIGIN), "module") {
+            Some(module) => Some(Cow::Owned(module.string_value())),
+            None => self.node.document().document_uri().map(Cow::Borrowed),
+        }
+    }
+
     /// The local name, if this is an element of XSLT.
     pub fn xsl(&self) -> Option<&str> {
         (self.name.namespace() == Some(XSL)).then(|| self.name.local_name())
@@ -189,7 +198,7 @@ impl Elem {
 
     /// Where the element is, for messages.
     pub fn origin(&self) -> Origin {
-        Origin { module: self.node.root().document_uri().map(Arc::from), line: self.node.line() }
+        Origin { module: self.module().map(Arc::from), line: self.node.line() }
     }
 
     /// Expands the name in an attribute.

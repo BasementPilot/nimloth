@@ -16,7 +16,7 @@ use crate::model::{
 };
 
 /// The namespace of the names that schemas cannot see.
-const OWN: &str = "urn:nimloth:schematron";
+pub(crate) const OWN: &str = "urn:nimloth:schematron";
 /// How deeply elements of other languages can be nested in a schema.
 const MAX_FOREIGN_DEPTH: usize = 128;
 
@@ -90,19 +90,31 @@ pub(crate) enum Output {
 
 /// Makes the stylesheet for a pattern in a phase.
 pub(crate) fn make(model: &Model, phase: Option<&Phase>, set: &RuleSet) -> Result<(Document, Vec<Output>)> {
-    let mut builder = DocumentBuilder::new();
-    let module = model.node.root().document_uri().map(str::to_owned);
-    let base = model.node.base_uri();
-    if let Some(uri) = &module {
-        builder.set_document_uri(uri);
-    }
-    if let Some(uri) = &base {
-        builder.set_base_uri(uri);
-    }
-    let version = model.binding.version();
-    let mut sheet = Sheet { builder, module, base, version, outputs: vec![Output::Active], next: 0 };
+    let mut sheet = Sheet::new(model)?;
     sheet.stylesheet(model, phase, set)?;
     Ok((sheet.builder.finish()?, sheet.outputs))
+}
+
+/// Makes the stylesheet that yields the number of the first phase whose condition holds, and nothing
+/// if there is none.
+pub(crate) fn choose<'m>(model: &Model, phases: impl Iterator<Item = (usize, &'m Expression)>) -> Result<Document> {
+    let mut sheet = Sheet::new(model)?;
+    sheet.root(model)?;
+    for declaration in &model.foreign {
+        sheet.copy(declaration, &declaration.node, 0)?;
+    }
+    sheet.globals([&model.lets, &[], &[]])?;
+    sheet.open("template", &[("match", "."), ("mode", &own("start"))], None)?;
+    sheet.open("choose", &[], None)?;
+    for (number, when) in phases {
+        sheet.open_with("when", "test", when)?;
+        sheet.empty("sequence", &[("select", &number.to_string())])?;
+        sheet.close()?;
+    }
+    for _ in 0..3 {
+        sheet.close()?;
+    }
+    sheet.builder.finish()
 }
 
 struct Sheet {
@@ -116,12 +128,37 @@ struct Sheet {
 }
 
 impl Sheet {
+    fn new(model: &Model) -> Result<Self> {
+        let mut builder = DocumentBuilder::new();
+        let module = model.node.root().document_uri().map(str::to_owned);
+        let base = model.node.base_uri();
+        if let Some(uri) = &module {
+            builder.set_document_uri(uri);
+        }
+        if let Some(uri) = &base {
+            builder.set_base_uri(uri);
+        }
+        let version = model.binding.version();
+        Ok(Self { builder, module, base, version, outputs: vec![Output::Active], next: 0 })
+    }
+
+    /// Starts the stylesheet.
+    fn root(&mut self, model: &Model) -> Result<()> {
+        let namespaces: Vec<(Option<&str>, &str)> =
+            model.namespaces.iter().map(|(prefix, uri)| (Some(prefix.as_str()), uri.as_str())).collect();
+        self.builder.start_element(QName::new(Some(XSL), "stylesheet"), &namespaces)?;
+        self.builder.attribute(QName::local("version"), "3.0")?;
+        self.builder.attribute(QName::local("exclude-result-prefixes"), "#all")
+    }
+}
+
+impl Sheet {
     /// Starts an instruction or declaration. Errors in it are at the place of
     /// the node.
     fn open(&mut self, name: &str, attributes: &[(&str, &str)], place: Option<&Node>) -> Result<()> {
         self.builder.start_element(QName::new(Some(XSL), name), &[])?;
         if let Some(place) = place {
-            self.place(place);
+            self.place(place)?;
         }
         for (name, value) in attributes {
             self.builder.attribute(QName::local(name), value)?;
@@ -129,13 +166,19 @@ impl Sheet {
         Ok(())
     }
 
-    fn place(&mut self, node: &Node) {
+    /// Says where the element comes from that was started last.
+    fn place(&mut self, node: &Node) -> Result<()> {
         let element = self.builder.last_element();
-        if let Some(line) = node.line().filter(|_| node.root().document_uri() == self.module.as_deref()) {
+        if let Some(line) = node.line() {
             self.builder.set_line(element, line);
         }
         if let Some(base) = node.base_uri().filter(|base| Some(base) != self.base.as_ref()) {
             self.builder.set_node_base_uri(element, &base);
+        }
+        // Something that was included.
+        match node.root().document_uri().filter(|uri| Some(*uri) != self.module.as_deref()) {
+            Some(uri) => self.builder.attribute(QName::new(Some(nimloth_xslt::ORIGIN), "module"), uri),
+            None => Ok(()),
         }
     }
 
@@ -162,11 +205,7 @@ impl Sheet {
     }
 
     fn stylesheet(&mut self, model: &Model, phase: Option<&Phase>, set: &RuleSet) -> Result<()> {
-        let namespaces: Vec<(Option<&str>, &str)> =
-            model.namespaces.iter().map(|(prefix, uri)| (Some(prefix.as_str()), uri.as_str())).collect();
-        self.builder.start_element(QName::new(Some(XSL), "stylesheet"), &namespaces)?;
-        self.builder.attribute(QName::local("version"), "3.0")?;
-        self.builder.attribute(QName::local("exclude-result-prefixes"), "#all")?;
+        self.root(model)?;
         for declaration in model.foreign.iter().chain(&set.foreign) {
             self.copy(declaration, &declaration.node, 0)?;
         }
@@ -441,8 +480,10 @@ impl Sheet {
         };
         namespaces.retain(|(prefix, uri)| !uri.is_empty() && prefix.is_some_and(|p| p != "xml"));
         self.builder.start_element(name.clone(), &namespaces)?;
-        self.place(node);
         let is_xslt = name.namespace() == Some(XSL);
+        if is_xslt {
+            self.place(node)?;
+        }
         if depth == 0 && is_xslt && node.attribute(None, "version").is_none() {
             self.builder.attribute(QName::local("version"), self.version)?;
         }

@@ -34,6 +34,9 @@ const { valid, violations, document } = schema.validate(xml);
 const rules = nimloth.compileSchematron(sch, { phase: "#ALL" });
 rules.validate(xml).findings;     // [ { id: "BR-01", message: "…", location: "/Q{}invoice[1]", line: 1, … } ]
 
+// Both in one call, with one list of problems:
+nimloth.validate(xml, { schema, rules, hints: "warning" }).problems;
+
 const sheet = nimloth.compileStylesheet(xsl, { uri: "https://example.org/main.xsl" });
 const result = sheet.transform(xml, { parameters: { title: "Books" } });
 result.text;                      // the principal result
@@ -45,6 +48,9 @@ query.execute(null, { variables: { n: 3 } }).text;
 
 `nimloth.transform(…)` and `nimloth.query(…)` do both at once. `nimloth.d.ts` describes
 every option; unknown ones are errors.
+
+`schema.validateStream(pieces)` and, for web streams and files, `await schema.validateStreamAsync(file.stream())` validate documents
+that do not fit the memory. With the option `profile`, transformations and rules also tell which part of the program took how long.
 
 ### Your own functions
 

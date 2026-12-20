@@ -666,6 +666,7 @@ impl DocumentBuilder {
             values: self.values,
             namespaces: self.namespaces,
             prefix_names: std::sync::OnceLock::new(),
+            by_name: std::sync::OnceLock::new(),
             document_uri: self.document_uri,
             base_uri,
             entity_bases: self.entity_bases,

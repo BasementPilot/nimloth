@@ -175,7 +175,7 @@ impl WorkBudget {
 }
 
 /// The steps for processing `bytes` bytes of text.
-fn text_cost(bytes: usize) -> u64 {
+pub fn text_cost(bytes: usize) -> u64 {
     (bytes / 32) as u64
 }
 

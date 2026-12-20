@@ -34,6 +34,7 @@ use crate::home::HomeCell;
 use crate::ir::*;
 use crate::loader::is_limit;
 use crate::output::{Destination, OutputChange, ResultTree};
+use crate::profile::{Key, ProfileKind, Recorder};
 use exec::Flow;
 use tree::Out;
 
@@ -268,6 +269,8 @@ pub(crate) struct Runtime {
     pub streamed: Cell<usize>,
     /// For functions that leave the transformation.
     pub home: HomeCell,
+    /// What measures the transformation, if it is asked for.
+    pub profile: Option<Recorder>,
 }
 
 impl Host for Runtime {
@@ -342,6 +345,7 @@ pub(crate) struct Setup {
     pub destination: Option<Destination>,
     pub output_change: Option<OutputChange>,
     pub transformer: Arc<crate::function::TransformFunction>,
+    pub profile: bool,
 }
 
 impl Runtime {
@@ -385,6 +389,7 @@ impl Runtime {
             branch: RefCell::default(),
             attempts: Cell::default(),
             home: HomeCell::new(),
+            profile: setup.profile.then(Recorder::default),
         })
     }
 
@@ -402,6 +407,16 @@ impl Runtime {
         Ok(())
     }
 
+    /// Does something that profiles list.
+    #[inline(never)]
+    fn measured<T>(&self, key: Key, work: impl FnOnce() -> T) -> T {
+        let Some(recorder) = &self.profile else { return work() };
+        recorder.enter(key, self.budget().spent());
+        let result = work();
+        recorder.leave(self.budget().spent());
+        result
+    }
+
     /// Evaluates an expression.
     pub fn eval(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame) -> Result<Sequence> {
         self.eval_for(xp, cx, frame, cx.item())
@@ -409,6 +424,14 @@ impl Runtime {
 
     /// Evaluates an expression where `fn:current` is `initial`.
     pub fn eval_for(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
+        if let (Some(_), Xp::Expression(expression, ..)) = (&self.profile, xp) {
+            let key = (ProfileKind::Expression, Arc::as_ptr(expression) as usize);
+            return self.measured(key, || self.eval_now(xp, cx, frame, initial));
+        }
+        self.eval_now(xp, cx, frame, initial)
+    }
+
+    fn eval_now(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
         if self.xpath.documents.is_streaming() {
             return self.eval_streaming(xp, cx, frame, initial);
         }
@@ -563,7 +586,7 @@ impl Runtime {
             }
         }
         self.set_global(index, GlobalState::Busy);
-        let value = self.compute_global(index);
+        let value = self.measured((ProfileKind::Variable, index), || self.compute_global(index));
         if let Err(error) = &value {
             self.failed_global.replace(Some(error.clone()));
         }
@@ -674,7 +697,12 @@ impl Runtime {
         }
         let mut frame = self.arguments(function, args)?;
         let cx = Cx::of_function(None);
-        let mut value = self.body(&function.body, &cx, &mut Frame::of(&mut frame))?;
+        let mut value = match &self.profile {
+            None => self.body(&function.body, &cx, &mut Frame::of(&mut frame))?,
+            Some(_) => self.measured((ProfileKind::Function, index), || {
+                self.body(&function.body, &cx, &mut Frame::of(&mut frame))
+            })?,
+        };
         if let Some(ty) = &function.ty {
             value = self.convert(value, ty, "XTTE0780")?;
         }
@@ -694,7 +722,7 @@ impl Runtime {
         mut join: Joining<'_>,
         out: &mut Out,
     ) -> Result<()> {
-        let mut call = self.execute_template(index, passed, cx, join.lend(), out)?;
+        let mut call = self.next_template(index, passed, cx, join.lend(), out)?;
         let mut count = 0;
         while let Flow::Call(next) = call {
             count += 1;
@@ -704,9 +732,25 @@ impl Runtime {
                     "templates call each other without end",
                 ));
             }
-            call = self.execute_template(next.template, next.passed, &next.cx, join.lend(), out)?;
+            call = self.next_template(next.template, next.passed, &next.cx, join.lend(), out)?;
         }
         Ok(())
+    }
+
+    fn next_template(
+        self: &Rc<Self>,
+        index: usize,
+        passed: Passed,
+        cx: &Cx,
+        join: Joining<'_>,
+        out: &mut Out,
+    ) -> Result<Flow> {
+        match &self.profile {
+            None => self.execute_template(index, passed, cx, join, out),
+            Some(_) => {
+                self.measured((ProfileKind::Template, index), || self.execute_template(index, passed, cx, join, out))
+            }
+        }
     }
 
     /// Places for variables, in memory that was used before if there is any.

@@ -32,6 +32,6 @@
 //! [`Validation`] if you do not trust it.
 
 pub use nimloth_schematron::{
-    ALL_PHASES, DEFAULT_PHASE, Finding, FindingKind, NAMESPACE, Note, Report, Rule, SVRL_NAMESPACE, Schema,
+    ALL_PHASES, ANY_PHASE, DEFAULT_PHASE, Finding, FindingKind, NAMESPACE, Note, Report, Rule, SVRL_NAMESPACE, Schema,
     SchemaBuilder, Validation,
 };

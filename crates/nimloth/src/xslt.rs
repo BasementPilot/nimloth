@@ -46,6 +46,6 @@
 //! ```
 
 pub use nimloth_xslt::{
-    Message, Outcome, ResultOpener, ResultTree, Results, Stylesheet, StylesheetBuilder, TransformFunction,
-    Transformation,
+    Message, Outcome, Profile, ProfileEntry, ProfileKind, ResultOpener, ResultTree, Results, Stylesheet,
+    StylesheetBuilder, TransformFunction, Transformation,
 };

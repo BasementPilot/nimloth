@@ -25,7 +25,11 @@ patterns, contexts with everything that patterns of XSLT can have, and variables
   document: `Finding::node` is the node itself. SVRL is made from that on request.
 - **Names of our own are in a namespace of our own**, so that schemas cannot see or hide them. Expressions know only
   the prefixes of `ns`, as the standard says, and not those of the document with the schema.
-- **Errors are at the place in the schema.** The elements of the stylesheets have the line and the base URI of what they stand for.
+- **Errors are at the place in the schema.** The elements of the stylesheets have the line and the base URI of what they stand for, and an
+  attribute with the document if that was included.
+- **Conditions of phases are one more stylesheet.** It has the variables of the schema and yields the first phase, in the order of the schema, whose
+  `when` holds for the document node. No such phase is an error, since a report without rules would look like a valid document.
+  The text of the standard was not at hand for this. It follows what the implementation XQS describes.
 - **Variables of the schema, the phase and the pattern are global.** An inner one can hide an outer one. Declarations in a stylesheet
   cannot, so in that case all are computed in one variable, and the visible ones are taken from there.
 - **The binding decides the version of XPath** through the attribute `version`: without a binding, or with `xslt`, expressions
