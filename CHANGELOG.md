@@ -4,6 +4,11 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
+Validation in practice: XML Schema and Schematron in one call with one report, violations while a document is read, profiles that show what takes
+time, and a language server that shows errors in the editor. Rules for electronic invoices take 20 to 74% less time.
+
 ### Breaking changes
 
 - `Violation` has a new field `line`, and its text ends with `(at /a/b, line 7)` where the line is known.
@@ -156,7 +161,8 @@ The first release. It has no dependencies and no `unsafe` code, and needs Rust 1
 [CONFORMANCE.md](CONFORMANCE.md) lists the known limitations. How Nimloth got here is in the
 [development log](docs/development-log.md).
 
-[Unreleased]: https://github.com/BasementPilot/nimloth/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/BasementPilot/nimloth/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/BasementPilot/nimloth/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/BasementPilot/nimloth/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BasementPilot/nimloth/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/BasementPilot/nimloth/releases/tag/v0.1.0

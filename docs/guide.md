@@ -8,7 +8,7 @@ How to use the crate `nimloth` in a program. The complete reference is the docum
 
 ```toml
 [dependencies]
-nimloth = "0.3"
+nimloth = "0.4"
 ```
 
 It needs Rust 1.85 or newer, and nothing else: there are no dependencies and no build scripts. XML Schema, XSLT, XQuery and
@@ -302,7 +302,7 @@ XML Schema, XSLT, XQuery and Schematron are features of the crate. All are on by
 
 ```toml
 [dependencies]
-nimloth = { version = "0.3", default-features = false }      # or with features = ["xsd"], "xslt", "xquery", "schematron"
+nimloth = { version = "0.4", default-features = false }      # or with features = ["xsd"], "xslt", "xquery", "schematron"
 ```
 
 ## WebAssembly in Rust programs
@@ -330,7 +330,7 @@ XPath and XQuery on their own need the whole document in memory.
 
 ## Stability
 
-Versions follow [SemVer](https://semver.org) as Cargo uses it. Before 1.0, a new minor version (0.3, 0.4) can change
+Versions follow [SemVer](https://semver.org) as Cargo uses it. Before 1.0, a new minor version (0.4, 0.5) can change
 interfaces, and a patch version does not. The changelog lists what breaks programs under *Breaking changes*, with what to do.
 
 - The promise is for `nimloth`, the program `nimloth`, and the JavaScript API.
@@ -339,8 +339,8 @@ interfaces, and a patch version does not. The changelog lists what breaks progra
 - Options and error codes can grow: `ParseOptions`, `OutputParams`, `EvaluationLimits` and `ValidationOptions` are made
   with `default()` and their methods, and a `match` on `ErrorCategory`, `LimitKind` or `NimlothCode` needs a `_` arm.
 - Codes of the W3C are stable, the text of messages is not.
-- The number of steps that an XPath expression takes does not change within a minor version, so that a limit which was enough for 0.3.0 is
-  enough for 0.3.5. The numbers do not depend on the machine or on earlier evaluations. They can change in a patch version only to close a
+- The number of steps that an XPath expression takes does not change within a minor version, so that a limit which was enough for 0.4.0 is
+  enough for 0.4.5. The numbers do not depend on the machine or on earlier evaluations. They can change in a patch version only to close a
   security hole, which the changelog then says, and change with a new minor version. A [test](../tests/integration/tests/step_counts.rs)
   has the numbers for typical expressions. This is not promised for stylesheets, queries and schemas.
 - Features of the crate are not removed without a new minor version. What is new in the default features is not a breaking change.

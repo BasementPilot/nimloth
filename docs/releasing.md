@@ -6,7 +6,7 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
 ## Prepare
 
 1. In `Cargo.toml`, set the version of the workspace and of all internal dependencies; also in
-   `crates/nimloth-wasm/package.json`. Run `cargo check` so that `Cargo.lock` follows.
+   `crates/nimloth-wasm/package.json` and `editors/vscode/package.json`. Run `cargo check` so that `Cargo.lock` follows.
 2. In `CHANGELOG.md`, move what is under "Unreleased" to a section with the version and the date, and update the links.
    That section becomes the text of the release on GitHub.
 3. Run everything that [AGENTS.md](../AGENTS.md) lists under "Workflow", commit, push, and wait until CI is green.
@@ -29,7 +29,7 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
    cargo publish --workspace
    ```
 
-   crates.io limits how many **new** names one account can publish in a short time. Nimloth has ten crates; in 0.3.0
+   crates.io limits how many **new** names one account can publish in a short time. Nimloth has ten crates; in 0.4.0
    none of them is new. If it stops with "429 Too Many Requests", wait as long as the message says, then publish the missing ones one by one
    in this order, leaving out those that are there:
 
@@ -49,8 +49,8 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
 3. Tag the published commit:
 
    ```
-   git tag -a v0.3.0 -m "Nimloth 0.3.0"
-   git push origin v0.3.0
+   git tag -a v0.4.0 -m "Nimloth 0.4.0"
+   git push origin v0.4.0
    ```
 
    The workflow "Release" builds the programs and the package for JavaScript and makes a **draft** on GitHub. Look at it and

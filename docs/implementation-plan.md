@@ -4,7 +4,7 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-Milestones 0 to 14 are done. Release 0.3.0 is published ([releasing.md](releasing.md)). Groups A to L are done, except for
+Milestones 0 to 15 are done. Version 0.4.0 is prepared; 0.3.0 is published ([releasing.md](releasing.md)). Groups A to L are done, except for
 sending the reports of J3.
 
 Version 0.2.0 has streaming in JavaScript (ADR 0032), faster parsing and streaming with a comparison of the speed
@@ -17,7 +17,7 @@ as fast ([performance.md](performance.md)), with results that are written withou
 for small expressions and patterns. Seven kinds of expressions, and many rules for the same name, no longer take time with the square of the
 input (ADR 0029). Rows of operators have any length, and errors tell which limit was exceeded (`Error::limit_kind`).
 
-Since then: validation against XML Schema and Schematron in one call (`Validator`), violations while a document is read
+In version 0.4.0: validation against XML Schema and Schematron in one call (`Validator`), violations while a document is read
 (`Schema::assess_reader`, `validateStream`), phases by condition, profiles, and lists of nodes by name (ADR 0029). A
 prototype showed that compiling expressions to closures gains nothing, but handling single values without sequences does (ADR 0036). `nimloth lsp` brings all errors at once to editors (ADR 0037).
 

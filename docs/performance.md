@@ -121,11 +121,11 @@ After that, best times in ms of three rounds in alternation, on one core:
 
 All of them take the same steps as before. What is left is spread over many small places.
 
-### Single values and nodes by name (after 0.3.0)
+### Single values and nodes by name (0.4.0)
 
 Best times in ms of three rounds in alternation, while other programs were running:
 
-| Expression | 0.3.0 | Now |
+| Expression | 0.3.0 | 0.4.0 |
 |---|---|---|
 | `sum(for $i in 1 to 100000 return $i * $i mod 7)` | 45.9 | 25.4 |
 | `count((1 to 1000000)[. mod 7 = 0])` | 316 | 197 |
@@ -139,7 +139,7 @@ others nothing that the measurement could tell from its variation.
 The rules for electronic invoices of EN 16931 (`nimloth-bench rules`), one validation in ms. Lists of nodes by name (ADR 0029) and patterns tried
 in an order that leaves more of them out made the difference:
 
-| Invoice | 0.3.0 | Now |
+| Invoice | 0.3.0 | 0.4.0 |
 |---|---|---|
 | UBL, example | 10.8 | 6.8 |
 | CII, example | 6.6 | 5.3 |
