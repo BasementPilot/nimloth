@@ -242,6 +242,14 @@ pub enum ExprKind {
         /// Right operand.
         rhs: Box<Expr>,
     },
+    /// A long calculation from left to right, such as `a + b - c + d`. Short ones are nested
+    /// [`ExprKind::Binary`] expressions.
+    Calculation {
+        /// The first operand.
+        first: Box<Expr>,
+        /// What follows: each operator is applied to the result so far.
+        rest: Vec<(ArithmeticOp, Expr)>,
+    },
     /// Unary `-` (`negate = true`) or `+`.
     Unary {
         /// Whether this is a minus.

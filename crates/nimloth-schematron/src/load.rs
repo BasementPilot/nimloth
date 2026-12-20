@@ -98,7 +98,10 @@ impl Elem {
         }
         let depth = self.trail.as_ref().map_or(0, |t| t.depth) + 1;
         if depth > MAX_DEPTH {
-            return Err(Error::limit(format!("more than {MAX_DEPTH} inclusions in each other")));
+            return Err(Error::limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                format!("more than {MAX_DEPTH} inclusions in each other"),
+            ));
         }
         let trail = Some(Rc::new(Trail { key, depth, above: self.trail.clone() }));
         Ok(Elem { node: target, trail, parameters: Rc::clone(&self.parameters) })

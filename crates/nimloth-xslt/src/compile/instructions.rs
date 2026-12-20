@@ -21,7 +21,7 @@ impl Compiler<'_, '_> {
     /// Compiles the content of `elem` after the first `skip` elements.
     pub(super) fn constructor(&mut self, elem: &Elem, unit: &mut Unit, skip: usize) -> Result<Body> {
         if self.shared.guard.exhausted() {
-            return Err(Error::limit("the stylesheet is nested too deeply"));
+            return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the stylesheet is nested too deeply"));
         }
         let locals = unit.locals.len();
         let tail = std::mem::take(&mut unit.tail);

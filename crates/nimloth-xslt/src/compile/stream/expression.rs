@@ -58,6 +58,9 @@ pub(super) fn operands(expr: &Expr) -> Vec<(&Expr, Part)> {
             vec![(lhs, Part::Plain), (rhs, Part::Focused)]
         }
         ExprKind::Binary { lhs, rhs, .. } => plain(vec![lhs, rhs]),
+        ExprKind::Calculation { first, rest } => {
+            plain(std::iter::once(&**first).chain(rest.iter().map(|(_, operand)| operand)).collect())
+        }
         ExprKind::If { condition, then_branch, else_branch } => plain(vec![condition, then_branch, else_branch]),
         ExprKind::For { input: a, body: b, .. }
         | ExprKind::Let { value: a, body: b, .. }
@@ -169,6 +172,13 @@ impl Analysis<'_, '_, '_> {
             ExprKind::FunctionCall { name, args } => self.function_call(expr, name, args, env),
             ExprKind::If { condition, then_branch, else_branch } => {
                 self.conditional(expr, condition, [then_branch, else_branch], env)
+            }
+            ExprKind::Calculation { .. } => {
+                let mut general = General::default();
+                for (operand, _) in operands(expr) {
+                    general.push(&self.expr(operand, env)?, Usage::Absorption);
+                }
+                Ok(self.general(expr, &general, Kinds::ATOMIC))
             }
             _ => self.other_expr(expr, env),
         }

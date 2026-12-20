@@ -21,7 +21,7 @@ use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::{KindTest, Occurrence, SequenceType};
 use nimloth_xdm::{AtomicType, Error, NodeKind, Result, WorkBudget, namespaces};
 
-use super::ir::{Compatibility, Ir, IrKind, StepKey};
+use super::ir::{Compatibility, InlineFunctionDef, Ir, IrKind, StepKey};
 use super::query::QueryIr;
 use super::types::{ItemKind, Max, StaticType, concrete_atomic, sample, sample_sequence};
 use crate::ast::{CastTarget, NodeTest};
@@ -130,7 +130,11 @@ pub(crate) fn position_independent(predicate: &Ir) -> bool {
 impl Inference<'_> {
     pub(super) fn visit(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<()> {
         if self.guard.exhausted() {
-            return Err(Error::limit("expression too deeply nested for static analysis").with_span(ir.span));
+            return Err(Error::limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                "expression too deeply nested for static analysis",
+            )
+            .with_span(ir.span));
         }
         self.budget.spend(1)?;
         ir.ty = match self.infer(ir, focus) {
@@ -148,30 +152,7 @@ impl Inference<'_> {
         Ok(match &mut ir.kind {
             IrKind::Query(query) => self.query(query, focus)?,
             IrKind::FocusFunctionRef { .. } => StaticType::one(ItemKind::Function),
-            IrKind::InlineFunction { def, captures } => {
-                for (capture, _) in captures.iter_mut() {
-                    self.visit(capture, focus)?;
-                }
-                // The body runs in its own frame with an absent focus.
-                if let Some(def) = std::sync::Arc::get_mut(def) {
-                    let mut frame = vec![StaticType::any(); def.slots];
-                    for (i, p) in def.params.iter().enumerate() {
-                        if let Some(cell) = frame.get_mut(i) {
-                            *cell = StaticType::of_sequence_type(p);
-                        }
-                    }
-                    for (capture, slot) in captures.iter() {
-                        if let Some(cell) = frame.get_mut(*slot) {
-                            *cell = capture.ty.clone();
-                        }
-                    }
-                    let saved = std::mem::replace(&mut self.variables, frame);
-                    let result = self.visit(&mut def.body, None);
-                    self.variables = saved;
-                    result?;
-                }
-                StaticType::one(ItemKind::Function)
-            }
+            IrKind::InlineFunction { def, captures } => self.inline_function(def, captures, focus)?,
             IrKind::DynamicCall { function, args } => {
                 self.visit(function, focus)?;
                 for arg in args.iter_mut().flatten() {
@@ -247,21 +228,7 @@ impl Inference<'_> {
                 }
                 self.step(*axis, test, predicates, key)?
             }
-            IrKind::Path { lhs, rhs } => {
-                let fixed = super::keys::has_fixed_start(lhs, rhs);
-                self.visit(lhs, focus)?;
-                if certainly_atomic(&lhs.ty) {
-                    return Err(
-                        Error::new("XPTY0019", "the left-hand side of '/' never contains nodes").with_span(lhs.span)
-                    );
-                }
-                let item = lhs.ty.item.clone();
-                self.visit(rhs, Some(&item))?;
-                let ty = lhs.ty.repeat(&rhs.ty);
-                rewrite_descendant(lhs, rhs);
-                super::keys::mark_whole(rhs, fixed);
-                ty
-            }
+            IrKind::Path { lhs, rhs } => self.path(lhs, rhs, focus)?,
             IrKind::SimpleMap { lhs, rhs } => {
                 self.visit(lhs, focus)?;
                 let item = lhs.ty.item.clone();
@@ -343,6 +310,7 @@ impl Inference<'_> {
                 self.visit(b, focus)?;
                 arithmetic_type(op, a, b, &span_ir)?
             }
+            IrKind::Calculation { first, slot, links } => self.calculation(first, *slot, links, focus)?,
             IrKind::Set(_, a, b) => {
                 self.visit(a, focus)?;
                 self.visit(b, focus)?;
@@ -353,38 +321,7 @@ impl Inference<'_> {
                 }
                 StaticType::many(super::types::join(&a.ty.item, &b.ty.item))
             }
-            IrKind::Unary { negate: minus, operand } => {
-                let minus = *minus;
-                self.visit(operand, focus)?;
-                let atomized = operand.ty.atomized();
-                let item = match concrete_atomic(&atomized).and_then(sample) {
-                    Some(v) => {
-                        let result = if minus {
-                            negate(&v)
-                        } else if v.is_numeric() {
-                            Ok(v)
-                        } else {
-                            Err(Error::new("XPTY0004", "unary plus requires a numeric operand"))
-                        };
-                        match result {
-                            Ok(r) => ItemKind::Atomic(r.atomic_type()),
-                            Err(e) if e.is("XPTY0004") => {
-                                return Err(type_error(
-                                    format!(
-                                        "unary {} is not defined for {atomized}",
-                                        if minus { "minus" } else { "plus" }
-                                    ),
-                                    operand,
-                                )
-                                .with_cause(e));
-                            }
-                            Err(_) => ItemKind::Numeric,
-                        }
-                    }
-                    None => ItemKind::Numeric,
-                };
-                StaticType { item, min_one: atomized.min_one, max: Max::One }
-            }
+            IrKind::Unary { negate, operand } => self.unary(*negate, operand, focus)?,
             IrKind::If { condition, then_branch, else_branch } => {
                 self.visit(condition, focus)?;
                 self.visit(then_branch, focus)?;
@@ -464,6 +401,98 @@ impl Inference<'_> {
     }
 
     // These are functions of their own to keep the frame of `infer` small.
+    #[inline(never)]
+    fn calculation(
+        &mut self,
+        first: &mut Ir,
+        slot: usize,
+        links: &mut [Ir],
+        focus: Option<&ItemKind>,
+    ) -> Result<StaticType> {
+        self.visit(first, focus)?;
+        let mut ty = first.ty.clone();
+        for link in links {
+            self.set_variable(slot, ty);
+            self.visit(link, focus)?;
+            ty = link.ty.clone();
+        }
+        Ok(ty)
+    }
+
+    #[inline(never)]
+    fn path(&mut self, lhs: &mut Box<Ir>, rhs: &mut Box<Ir>, focus: Option<&ItemKind>) -> Result<StaticType> {
+        let fixed = super::keys::has_fixed_start(lhs, rhs);
+        self.visit(lhs, focus)?;
+        if certainly_atomic(&lhs.ty) {
+            return Err(Error::new("XPTY0019", "the left-hand side of '/' never contains nodes").with_span(lhs.span));
+        }
+        let item = lhs.ty.item.clone();
+        self.visit(rhs, Some(&item))?;
+        let ty = lhs.ty.repeat(&rhs.ty);
+        rewrite_descendant(lhs, rhs);
+        super::keys::mark_whole(rhs, fixed);
+        Ok(ty)
+    }
+
+    #[inline(never)]
+    fn inline_function(
+        &mut self,
+        def: &mut std::sync::Arc<InlineFunctionDef>,
+        captures: &mut [(Ir, usize)],
+        focus: Option<&ItemKind>,
+    ) -> Result<StaticType> {
+        for (capture, _) in captures.iter_mut() {
+            self.visit(capture, focus)?;
+        }
+        // The body runs in its own frame with an absent focus.
+        if let Some(def) = std::sync::Arc::get_mut(def) {
+            let mut frame = vec![StaticType::any(); def.slots];
+            for (i, p) in def.params.iter().enumerate() {
+                if let Some(cell) = frame.get_mut(i) {
+                    *cell = StaticType::of_sequence_type(p);
+                }
+            }
+            for (capture, slot) in captures.iter() {
+                if let Some(cell) = frame.get_mut(*slot) {
+                    *cell = capture.ty.clone();
+                }
+            }
+            let saved = std::mem::replace(&mut self.variables, frame);
+            let result = self.visit(&mut def.body, None);
+            self.variables = saved;
+            result?;
+        }
+        Ok(StaticType::one(ItemKind::Function))
+    }
+
+    #[inline(never)]
+    fn unary(&mut self, minus: bool, operand: &mut Ir, focus: Option<&ItemKind>) -> Result<StaticType> {
+        self.visit(operand, focus)?;
+        let atomized = operand.ty.atomized();
+        let item = match concrete_atomic(&atomized).and_then(sample) {
+            Some(v) => {
+                let result = if minus {
+                    negate(&v)
+                } else if v.is_numeric() {
+                    Ok(v)
+                } else {
+                    Err(Error::new("XPTY0004", "unary plus requires a numeric operand"))
+                };
+                match result {
+                    Ok(r) => ItemKind::Atomic(r.atomic_type()),
+                    Err(e) if e.is("XPTY0004") => {
+                        let sign = if minus { "minus" } else { "plus" };
+                        let message = format!("unary {sign} is not defined for {atomized}");
+                        return Err(type_error(message, operand).with_cause(e));
+                    }
+                    Err(_) => ItemKind::Numeric,
+                }
+            }
+            None => ItemKind::Numeric,
+        };
+        Ok(StaticType { item, min_one: atomized.min_one, max: Max::One })
+    }
+
     /// `base[predicate]`, which becomes a step with the predicate where that has an index.
     #[inline(never)]
     fn filter_expression(&mut self, ir: &mut Ir, focus: Option<&ItemKind>) -> Result<StaticType> {

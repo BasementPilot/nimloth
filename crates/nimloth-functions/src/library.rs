@@ -55,12 +55,18 @@ impl FunctionDefinition {
     /// Creates the definition of a function that is only declared: the
     /// [`FunctionHost`](crate::FunctionHost) of an evaluation answers the calls.
     pub fn declaration(signature: FunctionSignature) -> Self {
+        Self::indexed_declaration(signature, 0)
+    }
+
+    /// The same for one of several functions, with its
+    /// [index](crate::FunctionCall::index).
+    fn indexed_declaration(signature: FunctionSignature, index: usize) -> Self {
         let name = signature.name.clone();
         Self::checked(signature, move |context, arguments| {
             let Some(host) = context.function_host() else {
                 return Err(Error::new("XPDY0002", format!("nothing answers the calls of the function {name}")));
             };
-            host.call(&crate::FunctionCall::new(&name, arguments, context.budget()))
+            host.call(&crate::FunctionCall::new(&name, arguments, context.budget()).with_index(index))
         })
     }
 
@@ -232,6 +238,8 @@ pub struct FunctionLibrary {
     functions: HashMap<QName, Vec<Arc<FunctionDefinition>>>,
     /// Names whose functions were taken away.
     blocked: HashSet<QName>,
+    /// How many functions were declared for hosts.
+    declared: usize,
 }
 
 impl std::fmt::Debug for FunctionLibrary {
@@ -274,6 +282,18 @@ impl FunctionLibrary {
             ));
         }
         entry.push(Arc::new(definition));
+        Ok(())
+    }
+
+    /// Registers a [declaration](FunctionDefinition::declaration). Its
+    /// [index](crate::FunctionCall::index) is the number of those before.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`register`](Self::register). The function then does not count.
+    pub fn declare(&mut self, signature: FunctionSignature) -> Result<()> {
+        self.register(FunctionDefinition::indexed_declaration(signature, self.declared))?;
+        self.declared += 1;
         Ok(())
     }
 
@@ -397,7 +417,7 @@ struct Export<'a> {
 impl Export<'_> {
     fn sequence(&self, value: &Sequence) -> Result<Option<Sequence>> {
         if self.guard.exhausted() {
-            return Err(Error::dynamic_limit("a value is nested too deeply"));
+            return Err(Error::dynamic_limit_of(nimloth_xdm::LimitKind::Depth, "a value is nested too deeply"));
         }
         self.budget.spend(value.len() as u64)?;
         let mut out: Option<Vec<Item>> = None;

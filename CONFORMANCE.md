@@ -547,9 +547,11 @@ Dynamic errors (such as division by zero) are never raised statically.
   also exists for parsing, compiling, loading schemas and validation.
 - Compilation limits raise `nmlt:NMLT0001`: stack budget 512 KiB (configurable
   with `XPathBuilder::stack_budget`), nesting 200 (parser) / 400 (compiler).
+  Rows of `+`, `-`, `*`, `div`, `idiv` and `mod`, of `and`, `or`, `||` and `|` do not nest and can have any length.
+  Rows of `/`, `!`, `=>`, `intersect` and `except` count as nested.
   With the default budget, release builds accept about 120 levels of nested
-  parentheses or function calls and operator chains of 200+ terms; debug builds
-  about 30 and 80. The CLI uses a 64 MiB budget.
+  parentheses or function calls and paths of 200 steps; debug builds
+  about 30 and 60. The CLI uses a 64 MiB budget.
 - A document that declares version 1.1 follows the rules of XML 1.1 and
   Namespaces in XML 1.1; any other version counts as 1.0. An XML 1.0 document
   cannot refer to an entity that declares version 1.1 (`nmlt:NMLT0003`).

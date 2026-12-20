@@ -11,12 +11,25 @@ pub struct FunctionCall<'a> {
     name: &'a QName,
     arguments: &'a [Sequence],
     budget: &'a WorkBudget,
+    index: usize,
 }
 
 impl<'a> FunctionCall<'a> {
     /// A call.
     pub fn new(name: &'a QName, arguments: &'a [Sequence], budget: &'a WorkBudget) -> Self {
-        Self { name, arguments, budget }
+        Self { name, arguments, budget, index: 0 }
+    }
+
+    /// The same call with the [index](Self::index) of the function.
+    #[must_use]
+    pub fn with_index(self, index: usize) -> Self {
+        Self { index, ..self }
+    }
+
+    /// Which of the declared functions is called: 0 for the one that was declared first, 1 for the next
+    /// and so on. This way a host finds it in a list, without comparing names.
+    pub fn index(&self) -> usize {
+        self.index
     }
 
     /// The expanded name of the function. Functions with the same name differ in

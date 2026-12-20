@@ -192,7 +192,7 @@ impl<'a> Reader<'a> {
 }
 
 pub(crate) fn too_deep() -> Error {
-    Error::limit(format!("values are nested deeper than {MAX_DEPTH} levels"))
+    Error::limit_of(nimloth_xdm::LimitKind::Depth, format!("values are nested deeper than {MAX_DEPTH} levels"))
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::hint::black_box;
 
-use crate::{Error, NimlothCode, Result};
+use crate::{Error, LimitKind, NimlothCode, Result};
 
 /// The default stack budget for one recursive operation (512 KiB). The
 /// smallest common thread stack is 1 MiB (the Windows main thread), so the
@@ -102,7 +102,7 @@ pub fn with_stack<T: Send>(limit: usize, work: impl FnOnce(usize) -> T + Send) -
     let depth = PROGRAMS.get() + 1;
     if depth > MAX_PROGRAMS {
         let message = "too many programs start each other with fn:transform or fn:load-xquery-module";
-        return Err(Error::nimloth(NimlothCode::LimitExceeded, message));
+        return Err(Error::limit_of(LimitKind::Depth, message));
     }
     let work = move |stack| {
         let before = PROGRAMS.replace(depth);

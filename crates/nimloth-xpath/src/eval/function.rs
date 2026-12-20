@@ -254,7 +254,7 @@ impl Evaluator<'_> {
         // are bounded by the same depth and stack limits.
         self.depth += 1;
         let result = if self.depth > self.env.limits.max_depth || self.guard.exhausted() {
-            Err(Error::dynamic_limit("function calls are nested too deeply"))
+            Err(Error::dynamic_limit_of(nimloth_xdm::LimitKind::Depth, "function calls are nested too deeply"))
         } else {
             self.env.budget.spend(1).and_then(|()| self.call_item_inner(function, args))
         };

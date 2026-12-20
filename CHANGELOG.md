@@ -14,8 +14,14 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 - JavaScript: `compileSchematron` has the option `namespaces`, for the names of functions.
 - XSLT: `Transformation::text_results` keeps results only as text. They are serialized while they are made, without a tree. The
   program `nimloth` uses it.
+- `Error::limit_kind` tells which limit was exceeded: the steps of the budget, the depth or another one.
+- `Expression::external_variables`: the external variables that an expression reads.
+- `FunctionCall::index`: which of the declared functions is called, without comparing names.
 
 ### Changed
+
+- Rows of `+`, `-`, `*`, `div`, `idiv` and `mod`, of `and`, `or`, `||` and `|` can have any length. More than 200 operators were
+  the error `nmlt:NMLT0001`, in debug builds sometimes 60. The steps for such rows with more than 32 operators can be fewer.
 
 - Stylesheets are 1.3 to 2.7 times as fast, depending on what they do: copies, tables and rules most, groups least. The results are
   the same ([performance.md](docs/performance.md)).
@@ -23,6 +29,7 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 ### Fixed
 
 - XSLT: the pattern `document-node()` in parentheses, such as `(document-node())`, matched nothing.
+- The guide said that the crate has no features.
 
 ## [0.2.0] - 2026-12-19
 

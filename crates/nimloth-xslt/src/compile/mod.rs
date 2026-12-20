@@ -223,7 +223,7 @@ impl Unit {
 /// its index.
 pub(crate) fn compile(shared: &mut Shared<'_>, element: &Node) -> Result<usize> {
     if shared.guard.exhausted() {
-        return Err(Error::limit("packages are nested too deeply"));
+        return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "packages are nested too deeply"));
     }
     let module = {
         let mut library = crate::functions::static_library(shared.streaming)?;

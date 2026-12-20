@@ -117,7 +117,7 @@ impl Runtime {
 
     fn check_stack(&self) -> Result<()> {
         if self.xpath.guard.exhausted() {
-            return Err(Error::dynamic_limit("functions call each other too deeply"));
+            return Err(Error::dynamic_limit_of(nimloth_xdm::LimitKind::Depth, "functions call each other too deeply"));
         }
         Ok(())
     }
@@ -229,7 +229,7 @@ impl Runtime {
                 Evaluated::Call(next, values) => (index, args) = (next, values),
             }
         }
-        Err(Error::dynamic_limit("functions call each other without end"))
+        Err(Error::dynamic_limit_of(nimloth_xdm::LimitKind::Depth, "functions call each other without end"))
     }
 
     /// The value of a global variable. If it has none, the query fails for

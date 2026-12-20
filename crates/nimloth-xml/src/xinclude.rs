@@ -271,7 +271,10 @@ impl Includer<'_> {
         }
         job.depth += 1;
         if job.depth > self.options.max_depth {
-            return Err(Error::limit(format!("element nesting exceeds {} levels", self.options.max_depth)));
+            return Err(Error::limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                format!("element nesting exceeds {} levels", self.options.max_depth),
+            ));
         }
         let name = node.name().cloned().unwrap_or_else(|| QName::local(""));
         let mut attributes = Vec::new();
@@ -441,7 +444,10 @@ impl Includer<'_> {
         }
         let limit = self.options.max_entity_nesting;
         if self.depth >= limit || self.guard.exhausted() {
-            return Err(Error::limit(format!("inclusions are nested deeper than {} levels", limit.min(self.depth))));
+            return Err(Error::limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                format!("inclusions are nested deeper than {} levels", limit.min(self.depth)),
+            ));
         }
         self.depth += 1;
         self.active.push(location.to_owned());

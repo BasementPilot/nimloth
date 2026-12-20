@@ -170,7 +170,7 @@ impl StylesheetBuilder {
     ///
     /// Those of [`function`](Self::function).
     pub fn declare_function(mut self, name: QName, parameters: &[&str], result: &str) -> Result<Self> {
-        self.functions.register(FunctionDefinition::declaration(extension(name, parameters, result)?))?;
+        self.functions.declare(extension(name, parameters, result)?)?;
         Ok(self)
     }
 

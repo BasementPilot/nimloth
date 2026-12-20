@@ -87,6 +87,7 @@ fn label(ir: &Ir) -> String {
         Concat(..) => "string-concatenation ||".into(),
         Range(..) => "range to".into(),
         Arithmetic(op, ..) => format!("arithmetic {}", op.symbol()),
+        Calculation { slot, links, .. } => format!("calculation of {} operators (slot {slot})", links.len()),
         Set(op, ..) => match op {
             SetOp::Union => "union".into(),
             SetOp::Intersect => "intersect".into(),

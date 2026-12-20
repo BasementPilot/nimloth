@@ -22,6 +22,7 @@ use crate::ast::{BinaryOp, Expr, ExprKind};
 use crate::eval::StaticPart;
 use crate::static_context::StaticContext;
 pub(crate) use explain::explain;
+use nimloth_xdm::atomic::ArithmeticOp;
 
 /// The constructor-function target for `xs:T` (shared with the evaluator).
 pub(crate) fn constructor_target(name: &QName) -> Option<crate::ast::CastTarget> {
@@ -165,7 +166,11 @@ impl Compiler<'_> {
     fn compile(&mut self, expr: &Expr) -> Result<Ir> {
         self.depth += 1;
         if self.depth > MAX_DEPTH || self.guard.exhausted() {
-            return Err(Error::limit(format!("expression tree deeper than {MAX_DEPTH} levels")).with_span(expr.span));
+            return Err(Error::limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                format!("expression tree deeper than {MAX_DEPTH} levels"),
+            )
+            .with_span(expr.span));
         }
         self.budget.spend(1)?;
         let ir = self.compile_inner(expr).map_err(|e| e.with_span(expr.span));
@@ -234,6 +239,7 @@ impl Compiler<'_> {
     fn compile_inner(&mut self, expr: &Expr) -> Result<Ir> {
         let kind = match &expr.kind {
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs)?,
+            ExprKind::Calculation { first, rest } => self.calculation(first, rest)?,
             ExprKind::For { .. } | ExprKind::Let { .. } | ExprKind::Quantified { .. } => self.binding(expr)?,
             ExprKind::InstanceOf { .. }
             | ExprKind::TreatAs { .. }
@@ -307,7 +313,40 @@ impl Compiler<'_> {
     fn binary(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Result<IrKind> {
         let a = boxed(self.compile(lhs)?);
         let b = boxed(self.compile(rhs)?);
-        Ok(match op {
+        Ok(self.operate(op, a, b))
+    }
+
+    /// The operands get a common slot for the value so far instead of a level of nesting for each.
+    /// This takes the same steps as nested expressions.
+    #[inline(never)]
+    fn calculation(&mut self, first: &Expr, rest: &[(ArithmeticOp, Expr)]) -> Result<IrKind> {
+        let frame = self.frame();
+        let slot = frame.next_slot;
+        frame.next_slot += 1;
+        let mut first = self.compile(first)?;
+        let mut links = Vec::new();
+        for (op, operand) in rest {
+            self.budget.spend(1)?;
+            let b = boxed(self.compile(operand)?);
+            let span = first.span.to(operand.span);
+            let is_constant = links.is_empty() && first.as_const().is_some();
+            let a = if is_constant {
+                std::mem::replace(&mut first, Ir::new(IrKind::ContextItem, span))
+            } else {
+                Ir::new(IrKind::LocalVar { slot, name: QName::local("calculation") }, span)
+            };
+            let link = Ir::new(self.operate(BinaryOp::Arithmetic(*op), boxed(a), b), span);
+            if is_constant {
+                first = fold::fold(link, &self.stat, self.budget)?;
+            } else {
+                links.push(link);
+            }
+        }
+        Ok(if links.is_empty() { first.kind } else { IrKind::Calculation { first: boxed(first), slot, links } })
+    }
+
+    fn operate(&self, op: BinaryOp, a: Box<Ir>, b: Box<Ir>) -> IrKind {
+        match op {
             BinaryOp::Or => IrKind::Or(a, b),
             BinaryOp::And => IrKind::And(a, b),
             BinaryOp::General(op) if self.context.is_compatible() => IrKind::CompatibleCompare(op, a, b),
@@ -330,7 +369,7 @@ impl Compiler<'_> {
             BinaryOp::Union => IrKind::Set(SetOp::Union, a, b),
             BinaryOp::Intersect => IrKind::Set(SetOp::Intersect, a, b),
             BinaryOp::Except => IrKind::Set(SetOp::Except, a, b),
-        })
+        }
     }
 
     fn binding(&mut self, expr: &Expr) -> Result<IrKind> {

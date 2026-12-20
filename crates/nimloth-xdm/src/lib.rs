@@ -38,7 +38,7 @@ pub use array::{Members, MembersIter, XdmArray};
 pub use atomic::{AtomicType, AtomicValue, Decimal, Integer};
 pub use budget::{CancellationToken, WorkBudget};
 pub use chars::XmlVersion;
-pub use error::{Error, ErrorCategory, Location, NimlothCode, Origin, Result, Span};
+pub use error::{Error, ErrorCategory, LimitKind, Location, NimlothCode, Origin, Result, Span};
 pub use function::{FunctionItem, drop_items, same_key};
 pub use item::Item;
 pub use map::XdmMap;

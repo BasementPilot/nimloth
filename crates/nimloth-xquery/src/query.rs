@@ -200,7 +200,9 @@ impl QueryBuilder {
     /// Those of [`function`](Self::function).
     pub fn declare_function(mut self, name: QName, parameters: &[&str], result: &str) -> Result<Self> {
         let signature = PreparedContext::new(self.context.clone()).signature(name, parameters, result)?;
-        self.register(FunctionDefinition::declaration(signature))?;
+        let mut library = FunctionLibrary::clone(self.context.functions());
+        library.declare(signature)?;
+        self.context.set_functions(Arc::new(library));
         Ok(self)
     }
 

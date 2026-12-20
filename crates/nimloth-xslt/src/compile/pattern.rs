@@ -57,7 +57,7 @@ impl Compiler<'_, '_> {
     /// `UnionExprP` and `IntersectExceptExprP`
     fn union(&mut self, source: &Source<'_>, expr: &Expr) -> Result<Pattern> {
         if self.shared.guard.exhausted() {
-            return Err(Error::limit("the pattern is nested too deeply"));
+            return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the pattern is nested too deeply"));
         }
         let ExprKind::Binary { op, lhs, rhs } = &expr.kind else { return self.path(source, expr, true) };
         let (a, b) = (self.union(source, lhs)?, self.union(source, rhs)?);
@@ -82,7 +82,7 @@ impl Compiler<'_, '_> {
     /// `PathExprP`; rooted paths can only be at the start.
     fn path(&mut self, source: &Source<'_>, expr: &Expr, first: bool) -> Result<Pattern> {
         if self.shared.guard.exhausted() {
-            return Err(Error::limit("the pattern is nested too deeply"));
+            return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the pattern is nested too deeply"));
         }
         match &expr.kind {
             ExprKind::Root if first => Ok(Pattern::Root),

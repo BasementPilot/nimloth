@@ -479,7 +479,11 @@ impl<'a> Builder<'a> {
     }
 
     fn check_stack(&self) -> Result<()> {
-        if self.guard.exhausted() { Err(Error::limit("schema definitions are nested too deeply")) } else { Ok(()) }
+        if self.guard.exhausted() {
+            Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "schema definitions are nested too deeply"))
+        } else {
+            Ok(())
+        }
     }
 
     /// Builds the type `id` unless that was done before.

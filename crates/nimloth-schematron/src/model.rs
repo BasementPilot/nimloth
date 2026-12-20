@@ -473,7 +473,10 @@ impl Reader {
 
     fn message(&mut self, elem: &Elem, depth: usize) -> Result<Vec<Part>> {
         if depth > MAX_INLINE_DEPTH {
-            return Err(Error::limit(format!("a message has more than {MAX_INLINE_DEPTH} elements in each other")));
+            return Err(Error::limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                format!("a message has more than {MAX_INLINE_DEPTH} elements in each other"),
+            ));
         }
         let mut parts = Vec::new();
         for node in elem.node.children() {

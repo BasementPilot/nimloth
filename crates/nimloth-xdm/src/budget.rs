@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::atomic::AtomicValue;
-use crate::error::{Error, ErrorCategory, NimlothCode, Result};
+use crate::error::{Error, ErrorCategory, LimitKind, NimlothCode, Result};
 use crate::item::Item;
 use crate::sequence::Sequence;
 
@@ -162,7 +162,10 @@ impl WorkBudget {
         let Some(rest) = (self.ready.get() + self.reserve.get()).checked_sub(steps) else {
             self.ready.set(0);
             self.reserve.set(0);
-            return Err(Error::dynamic_limit(format!("more than {} steps are needed", self.limit)));
+            return Err(Error::dynamic_limit_of(
+                LimitKind::Steps,
+                format!("more than {} steps are needed", self.limit),
+            ));
         };
         let ready = rest.min(CHECK_INTERVAL);
         self.ready.set(ready);

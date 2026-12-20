@@ -13,7 +13,8 @@ report of a user it also has functions that each evaluation answers itself, a cl
 expressions, features for the languages, stable numbers of steps, and tests on `wasm32-unknown-unknown` (ADR 0034).
 
 For 0.3.0, stylesheets, queries, Schematron and JavaScript have functions of the host (ADR 0035), and stylesheets are 1.3 to 2.7 times as fast ([performance.md](performance.md)),
-with results that are written without a tree (`Transformation::text_results`) and short ways for small expressions and patterns.
+with results that are written without a tree (`Transformation::text_results`) and short ways for small expressions and patterns. Rows of operators have any length,
+and errors tell which limit was exceeded (`Error::limit_kind`).
 
 Possible later, none of it decided: stylesheets that run as fast as those of compiling processors, `Schema.validate` in
 JavaScript for documents in pieces, and phases that are chosen by their condition (`when`).

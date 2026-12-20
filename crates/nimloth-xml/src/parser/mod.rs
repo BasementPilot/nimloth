@@ -534,7 +534,7 @@ impl Parser<'_> {
             return Err(self.error(c, format!("recursive reference to entity '{name}'")));
         }
         if self.s.entity_stack.len() >= self.options.max_entity_nesting {
-            return Err(Error::limit("entity references are nested too deeply"));
+            return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "entity references are nested too deeply"));
         }
         self.budget.spend(1)?;
         self.budget.spend_text(expansion.text.len())?;

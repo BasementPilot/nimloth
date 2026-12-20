@@ -180,7 +180,8 @@ Parsing, compiling and evaluating nested expressions is recursive. Each
 phase creates a `nimloth_xdm::stack::StackGuard` that measures stack growth by
 comparing addresses of locals (safe Rust) and fails cleanly when the budget
 (default 512 KiB) is exceeded; fixed nesting caps bound the AST depth so that
-dropping trees stays safe. The parser uses precedence climbing so a nesting
+dropping trees stays safe. Rows of operators do not nest from 33 on: the parser groups those of `and`, `or`, `||`
+and `|` as a balanced tree and makes a list of calculations (`Run` in `parser/expr.rs`, `Calculation`). The parser uses precedence climbing so a nesting
 level costs few frames. Walks over documents (serialization, `deep-equal`,
 `base-uri`, string values, axes), JSON parsing and conversion, regex
 matching and nested values are iterative and unbounded by stack; regex

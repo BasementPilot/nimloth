@@ -320,7 +320,7 @@ impl<'a> Evaluator<'a> {
                 true => "the evaluation is nested too deeply for its stack".to_owned(),
                 false => format!("evaluation depth exceeds {}", self.env.limits.max_depth),
             };
-            return Err(Error::dynamic_limit(message).with_span(ir.span));
+            return Err(Error::dynamic_limit_of(nimloth_xdm::LimitKind::Depth, message).with_span(ir.span));
         }
         self.depth += 1;
         Ok(())
@@ -428,6 +428,7 @@ impl<'a> Evaluator<'a> {
             Unary { negate, operand } => self.unary(*negate, operand, focus),
             If { condition, then_branch, else_branch } => self.conditional(condition, then_branch, else_branch, focus),
             For { slot, input, body, lookup } => self.for_expression(*slot, input, body, lookup.as_deref(), focus),
+            Calculation { first, slot, links } => self.calculation(first, *slot, links, focus),
             Let { slot, value, body } => self.let_expression(*slot, value, body, focus),
             Quantified { every, slot, input, body, lookup } => {
                 self.quantified(*every, *slot, (input, lookup.as_deref()), body, focus)

@@ -129,8 +129,8 @@ pub use nimloth_xdm::node::Axis;
 pub use nimloth_xdm::types::{ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};
 pub use nimloth_xdm::uri;
 pub use nimloth_xdm::{
-    AtomicType, AtomicValue, Decimal, Error, ErrorCategory, Integer, Item, Location, NimlothCode, Node, NodeKind,
-    QName, Result, Sequence, Span,
+    AtomicType, AtomicValue, Decimal, Error, ErrorCategory, Integer, Item, LimitKind, Location, NimlothCode, Node,
+    NodeKind, QName, Result, Sequence, Span,
 };
 pub use nimloth_xdm::{CancellationToken, WorkBudget, XmlVersion};
 pub use nimloth_xdm::{FunctionItem, XdmArray, XdmMap};

@@ -8,7 +8,7 @@ use std::io::{Cursor, Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use common::{BASE, compile, document, gives};
+use common::{BASE, compile, compile_with, document, gives};
 use nimloth_functions::Resources;
 use nimloth_xdm::{Error, ErrorCategory};
 use nimloth_xpath::EvaluationLimits;
@@ -1319,4 +1319,24 @@ fn the_feature() {
         let source = document("in.xml", "<a/>");
         assert_eq!(principal(Transformation::new(&sheet).source(source.root()).run()).unwrap(), expected);
     }
+}
+
+#[test]
+fn long_rows_of_operators() {
+    let names: Vec<_> = (0..50).map(|i| format!("e{i}")).collect();
+    let content: String = (0..50).rev().map(|i| format!("<e{i}/><x/>")).collect();
+    let source = format!("<a n='2'>{content}</a>");
+    let expected: String = (0..50).rev().map(|i| format!("<e{i}/>")).collect();
+    let union = names.join(" | ");
+    streams(&format!("<xsl:template match='a'><xsl:copy-of select='{union}'/></xsl:template>"), &source, &expected);
+    let rules = "<xsl:template match='a'><xsl:apply-templates select='*'/></xsl:template><xsl:template match='x'/>";
+    streams(&format!("{rules}<xsl:template match='{union}'><xsl:copy/></xsl:template>"), &source, &expected);
+
+    let sum = vec!["@n"; 40].join(" + ");
+    streams(&format!("<xsl:template match='a'>{{{sum}}}</xsl:template>"), &source, "80");
+    streams(&format!("<xsl:template match='a'>{{count(x) + {sum}}}</xsl:template>"), &source, "130");
+    // Nobody can read the content twice.
+    let twice = format!("{MODE}<xsl:template match='a'>{{count(x) + {sum} + count(x)}}</xsl:template>");
+    assert!(compile_with(Stylesheet::builder().check_streamability(true), &twice).unwrap_err().is("XTSE3430"));
+    gives(&twice, &source, "180");
 }

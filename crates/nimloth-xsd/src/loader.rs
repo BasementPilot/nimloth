@@ -377,7 +377,10 @@ impl<'a> Loader<'a> {
         }
         self.depth += 1;
         if self.depth > MAX_NESTING {
-            return Err(Error::limit(format!("schema documents are nested more than {MAX_NESTING} levels deep")));
+            return Err(Error::limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                format!("schema documents are nested more than {MAX_NESTING} levels deep"),
+            ));
         }
         // Several passes look at every node.
         self.budget.spend_items(document.node_count().saturating_mul(4))?;

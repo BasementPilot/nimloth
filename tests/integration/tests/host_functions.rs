@@ -361,3 +361,22 @@ fn clocks_of_queries_and_stylesheets() {
     assert!(xslt::Transformation::new(&sheet).without_clock().run().into_result().unwrap_err().is("XPDY0002"));
     assert!(xslt::Transformation::new(&sheet).run().into_result().is_ok());
 }
+
+#[test]
+fn hosts_know_which_declaration_is_called() {
+    let declared = builder()
+        .declare_function("my:a", &["xs:integer"], "xs:integer")
+        .unwrap()
+        // This one is not left to the host, and does not count.
+        .function("my:double", &["xs:integer*"], "xs:integer*", double)
+        .unwrap()
+        .declare_function("my:a", &[], "xs:integer")
+        .unwrap()
+        .declare_function("my:b", &[], "xs:integer")
+        .unwrap();
+    assert!(declared.clone().declare_function("my:b", &[], "xs:integer").is_err());
+    let expression =
+        declared.compile("my:b(), my:a(), my:double(my:a(5)), my:a#0(), function-lookup(xs:QName('my:b'), 0)()");
+    let host = |call: &FunctionCall<'_>| Ok(AtomicValue::from(call.index() as i64).into());
+    assert_eq!(text(&expression.unwrap().context().functions(&host).evaluate().unwrap()), "2 1 0 1 2");
+}

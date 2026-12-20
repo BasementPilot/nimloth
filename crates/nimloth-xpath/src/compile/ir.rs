@@ -199,6 +199,13 @@ pub(crate) enum IrKind {
     Concat(Box<Ir>, Box<Ir>),
     Range(Box<Ir>, Box<Ir>),
     Arithmetic(ArithmeticOp, Box<Ir>, Box<Ir>),
+    /// A long calculation from left to right: each of `links` is applied to the value before it, which
+    /// it finds in the slot.
+    Calculation {
+        first: Box<Ir>,
+        slot: usize,
+        links: Vec<Ir>,
+    },
     Set(SetOp, Box<Ir>, Box<Ir>),
     Unary {
         negate: bool,
@@ -288,6 +295,7 @@ impl Ir {
             | Range(a, b)
             | Arithmetic(_, a, b)
             | Set(_, a, b) => vec![a, b],
+            Calculation { first, links, .. } => std::iter::once(&**first).chain(links).collect(),
             Unary { operand, .. } | Compatible(_, operand) | Hint(operand) => vec![operand],
             If { condition, then_branch, else_branch } => vec![condition, then_branch, else_branch],
             For { input, body, .. } | Quantified { input, body, .. } => vec![input, body],

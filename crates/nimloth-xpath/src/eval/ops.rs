@@ -351,6 +351,18 @@ impl Evaluator<'_> {
         self.calculate(op, &l, r)
     }
 
+    /// The step for this expression is that of `first`, so that there are as many as if the links were
+    /// nested.
+    #[inline(never)]
+    pub(super) fn calculation(&mut self, first: &Ir, slot: usize, links: &[Ir], focus: Option<&Focus>) -> Value {
+        let mut value = self.eval_inner(first, focus).map_err(|e| e.with_span(first.span))?;
+        for link in links {
+            self.set_local(slot, value);
+            value = self.eval_inner(link, focus).map_err(|e| e.with_span(link.span))?;
+        }
+        Ok(value)
+    }
+
     /// An operand of an arithmetic operator as one atomic value, if any.
     #[inline(never)]
     fn operand(&self, value: Sequence) -> Value {

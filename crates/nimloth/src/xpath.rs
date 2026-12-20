@@ -222,7 +222,9 @@ impl XPathBuilder {
     /// ```
     pub fn declare_function(mut self, name: &str, parameters: &[&str], result: &str) -> Result<Self> {
         let signature = self.signature(name, parameters, result)?;
-        self.register(FunctionDefinition::declaration(signature))?;
+        let mut library = FunctionLibrary::clone(self.context.functions());
+        library.declare(signature)?;
+        self.context.set_functions(Arc::new(library));
         Ok(self)
     }
 
@@ -412,6 +414,22 @@ impl Expression {
     /// `err:XPDY0002`.
     pub fn evaluate_without_context(&self) -> Result<Sequence> {
         self.context().evaluate()
+    }
+
+    /// The external variables that the expression reads, each of them once. Others may be declared
+    /// without being used; they need no value.
+    ///
+    /// ```
+    /// use nimloth::XPath;
+    ///
+    /// let builder = XPath::builder().variable("price")?.variable("tax")?.variable("name")?;
+    /// let expression = builder.compile("$price * (1 + $tax) > $price")?;
+    /// let names: Vec<&str> = expression.external_variables().iter().map(|name| name.local_name()).collect();
+    /// assert_eq!(names, ["price", "tax"]);
+    /// # Ok::<(), nimloth::Error>(())
+    /// ```
+    pub fn external_variables(&self) -> &[QName] {
+        self.compiled.external_variables()
     }
 
     /// Starts configuring a dynamic context for evaluation.

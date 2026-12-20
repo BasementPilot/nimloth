@@ -2,7 +2,9 @@
 //! default test thread (2 MiB stack), so they also catch stack overflows.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use nimloth::{Document, ErrorCategory, ParseOptions, XPath, serialize_node};
+use nimloth::{
+    CancellationToken, Document, ErrorCategory, EvaluationLimits, LimitKind, ParseOptions, XPath, serialize_node,
+};
 
 fn error_of(source: &str) -> nimloth::Error {
     match XPath::compile(source).and_then(|e| e.evaluate_without_context()) {
@@ -21,7 +23,8 @@ fn deep_parentheses_are_rejected_cleanly() {
 
 #[test]
 fn long_operator_chains_are_rejected_cleanly() {
-    for op in ["+", "*", "|", "!", "/", "||", " and ", " or ", "=>count()"] {
+    // Others do not nest: see chains.rs.
+    for op in ["!", "/", " intersect ", " except ", "=>count()"] {
         let chain = if op.starts_with("=>") { format!("1{}", op.repeat(100_000)) } else { vec!["1"; 100_000].join(op) };
         let e = error_of(&chain);
         assert!(e.category() == ErrorCategory::Limit, "{op}: {e}");
@@ -260,4 +263,29 @@ fn diagnostics_name_and_locate() {
     assert!(message("nope(1)").contains("unknown function fn:nope"));
     assert!(message("parse-json('[1 2]')").contains("JSON character 4"));
     assert!(message("parse-xml('<a><b></a>')").contains("XML line 1, column"));
+}
+
+#[test]
+fn errors_say_which_limit_it_was() {
+    let kind = |source: &str, limits: EvaluationLimits| {
+        let error = XPath::compile(source).and_then(|e| e.context().limits(limits).evaluate()).unwrap_err();
+        assert_eq!(error.category(), ErrorCategory::Limit, "{error}");
+        (error.code().local_name().to_owned(), error.limit_kind().unwrap())
+    };
+    let default = EvaluationLimits::default;
+    let endless = "let $f := function($f, $n) { 1 + $f($f, $n + 1) } return $f($f, 1)";
+    assert_eq!(kind(endless, default()), ("XPDY0130".into(), LimitKind::Depth));
+    assert_eq!(kind(endless, default().max_steps(50)), ("XPDY0130".into(), LimitKind::Steps));
+    assert_eq!(kind("sum((1 to 1000000) ! 1)", default().max_steps(500)), ("XPDY0130".into(), LimitKind::Steps));
+    assert_eq!(kind("(1 to 100) ! 1", default().max_sequence_length(10)), ("XPDY0130".into(), LimitKind::Other));
+    let deep = format!("{}1{}", "(".repeat(1000), ")".repeat(1000));
+    assert_eq!(kind(&deep, default()), ("NMLT0001".into(), LimitKind::Depth));
+
+    let token = CancellationToken::new();
+    token.cancel();
+    let error = XPath::compile("1 to 10").unwrap().context().cancellation(token).evaluate().unwrap_err();
+    assert_eq!(error.limit_kind(), Some(LimitKind::Cancelled));
+    let error = Document::parse_with(&"<a>".repeat(100_000), &ParseOptions::default()).unwrap_err();
+    assert_eq!(error.limit_kind(), Some(LimitKind::Depth));
+    assert_eq!(error_of("1 div 0").limit_kind(), None);
 }

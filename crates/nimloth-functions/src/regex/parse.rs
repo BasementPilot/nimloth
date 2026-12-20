@@ -130,7 +130,10 @@ impl Parser {
 
     fn alternation(&mut self, depth: usize) -> Result<Node> {
         if depth > MAX_NESTING {
-            return Err(Error::dynamic_limit("regular expression nesting is too deep"));
+            return Err(Error::dynamic_limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                "regular expression nesting is too deep",
+            ));
         }
         let mut branches = vec![self.branch(depth)?];
         while self.peek() == Some('|') {
@@ -374,7 +377,7 @@ impl Parser {
     /// A character class expression after `[`, up to and including `]`.
     fn class_expr(&mut self, depth: usize) -> Result<CharSet> {
         if depth > MAX_NESTING {
-            return Err(Error::dynamic_limit("character class nesting is too deep"));
+            return Err(Error::dynamic_limit_of(nimloth_xdm::LimitKind::Depth, "character class nesting is too deep"));
         }
         let negated = if self.peek() == Some('^') {
             self.pos += 1;

@@ -370,7 +370,7 @@ impl<'x, 'a, 's> Analysis<'x, 'a, 's> {
 
     fn enter(&self) -> Result<()> {
         if self.compiler.shared.guard.exhausted() {
-            return Err(Error::limit("the stylesheet is nested too deeply"));
+            return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the stylesheet is nested too deeply"));
         }
         self.compiler.shared.budget.spend(1)
     }

@@ -46,6 +46,83 @@ fn binary(op: BinaryOp, lhs: Expr, rhs: Expr) -> Expr {
     Expr::new(ExprKind::Binary { op, lhs: boxed(lhs), rhs: boxed(rhs) }, span)
 }
 
+/// So many operators of the same kind in a row are nested expressions. More of them do not nest deeper.
+const NESTED_OPERATORS: usize = 32;
+
+/// Operators in a row that belong together: those of one kind that can be grouped in any way, or
+/// additions and subtractions, or multiplications and divisions.
+#[derive(Default)]
+struct Run {
+    kind: Option<(BinaryOp, u8)>,
+    length: usize,
+    /// The operators after the first [`NESTED_OPERATORS`].
+    rest: Vec<(BinaryOp, Expr)>,
+}
+
+impl Run {
+    /// The kind of run that an operator belongs to, if it can be a long one.
+    fn kind_of(op: BinaryOp, precedence: u8) -> Option<(BinaryOp, u8)> {
+        match op {
+            BinaryOp::Or | BinaryOp::And | BinaryOp::Concat | BinaryOp::Union => Some((op, precedence)),
+            BinaryOp::Arithmetic(_) => Some((BinaryOp::Arithmetic(ArithmeticOp::Add), precedence)),
+            _ => None,
+        }
+    }
+
+    /// Goes on with an operator. The result is `lhs`, with the run before if that has ended.
+    fn next(&mut self, op: BinaryOp, precedence: u8, lhs: Expr) -> Expr {
+        let kind = Self::kind_of(op, precedence);
+        if kind.is_some() && kind == self.kind {
+            self.length += 1;
+            return lhs;
+        }
+        let before = std::mem::replace(self, Self { kind, length: 1, rest: Vec::new() });
+        before.end(lhs)
+    }
+
+    /// Whether the last operator does not nest any more.
+    fn is_long(&self) -> bool {
+        self.length > NESTED_OPERATORS
+    }
+
+    /// The expression for `lhs` and the rest of the run.
+    fn end(self, lhs: Expr) -> Expr {
+        let Some((last_op, last)) = self.rest.last() else { return lhs };
+        let span = lhs.span.to(last.span);
+        if !matches!(last_op, BinaryOp::Arithmetic(_)) {
+            let op = *last_op;
+            let operands = self.rest.into_iter().map(|(_, operand)| operand).collect();
+            return match balanced(op, operands) {
+                Some(rhs) => binary(op, lhs, rhs),
+                None => lhs,
+            };
+        }
+        let with_operator = |(op, operand)| match op {
+            BinaryOp::Arithmetic(op) => Some((op, operand)),
+            _ => None,
+        };
+        let rest = self.rest.into_iter().filter_map(with_operator).collect();
+        Expr::new(ExprKind::Calculation { first: boxed(lhs), rest }, span)
+    }
+}
+
+/// Combines the operands, whose grouping does not matter, as a tree that is as flat as possible. They are
+/// still evaluated from left to right.
+fn balanced(op: BinaryOp, mut operands: Vec<Expr>) -> Option<Expr> {
+    while operands.len() > 1 {
+        let mut pairs = Vec::with_capacity(operands.len().div_ceil(2));
+        let mut left = operands.into_iter();
+        while let Some(a) = left.next() {
+            pairs.push(match left.next() {
+                Some(b) => binary(op, a, b),
+                None => a,
+            });
+        }
+        operands = pairs;
+    }
+    operands.pop()
+}
+
 impl Parser<'_> {
     /// `Expr ::= ExprSingle ("," ExprSingle)*`
     pub(super) fn expr(&mut self) -> Result<Expr> {
@@ -222,12 +299,19 @@ impl Parser<'_> {
     pub(super) fn operator_expr(&mut self, min_precedence: u8) -> Result<Expr> {
         let mut lhs = self.typed_operand()?;
         let mut grown = 0;
+        let mut run = Run::default();
         while let Some((op, precedence)) = self.binary_operator() {
             if precedence < min_precedence {
                 break;
             }
             self.advance();
             let rhs = self.operator_expr(precedence + 1)?;
+            lhs = run.next(op, precedence, lhs);
+            if run.is_long() {
+                self.budget.spend(1)?;
+                run.rest.push((op, rhs));
+                continue;
+            }
             lhs = binary(op, lhs, rhs);
             self.enter()?;
             grown += 1;
@@ -237,7 +321,7 @@ impl Parser<'_> {
             }
         }
         self.depth -= grown;
-        Ok(lhs)
+        Ok(run.end(lhs))
     }
 
     fn keyword_pair(&self, first: &str, second: &str) -> bool {

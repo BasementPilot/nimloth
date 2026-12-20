@@ -82,6 +82,22 @@ pub enum ErrorCategory {
     Unsupported,
 }
 
+/// Which limit an error of the category [`ErrorCategory::Limit`] is about.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LimitKind {
+    /// The budget has no steps left ([`WorkBudget`](crate::WorkBudget)). With a larger one the same
+    /// operation could succeed.
+    Steps,
+    /// Something is nested too deeply, such as calls of functions or the expression itself, or calls do not
+    /// end. More steps do not help.
+    Depth,
+    /// The operation was [cancelled](crate::CancellationToken).
+    Cancelled,
+    /// Another limit, such as that for the length of a value or the size of a document.
+    Other,
+}
+
 /// Nimloth-specific error conditions in the `urn:nimloth:errors` namespace.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +180,7 @@ struct Inner {
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
     value: Option<crate::Sequence>,
     origin: Option<Arc<Origin>>,
+    limit: Option<LimitKind>,
 }
 
 impl Error {
@@ -205,6 +222,39 @@ impl Error {
         error
     }
 
+    /// Like [`Error::dynamic_limit`], for a limit of which the kind is known.
+    pub fn dynamic_limit_of(kind: LimitKind, message: impl Into<String>) -> Self {
+        let mut error = Self::dynamic_limit(message);
+        error.inner.limit = Some(kind);
+        error
+    }
+
+    /// Like [`Error::limit`], for a limit of which the kind is known.
+    pub fn limit_of(kind: LimitKind, message: impl Into<String>) -> Self {
+        let mut error = Self::limit(message);
+        error.inner.limit = Some(kind);
+        error
+    }
+
+    /// Which limit was exceeded; `None` unless the category is [`ErrorCategory::Limit`].
+    ///
+    /// The codes do not tell that: `err:XPDY0130` stands for all limits of an evaluation.
+    ///
+    /// ```
+    /// use nimloth_xdm::{LimitKind, WorkBudget};
+    ///
+    /// let error = WorkBudget::new(10).spend(11).unwrap_err();
+    /// assert!(error.is("XPDY0130"));
+    /// assert_eq!(error.limit_kind(), Some(LimitKind::Steps));
+    /// ```
+    pub fn limit_kind(&self) -> Option<LimitKind> {
+        if self.category() != ErrorCategory::Limit {
+            return None;
+        }
+        let is_cancelled = self.code().is(Some(namespaces::NIMLOTH_ERR), NimlothCode::Cancelled.local_name());
+        Some(self.inner.limit.unwrap_or(if is_cancelled { LimitKind::Cancelled } else { LimitKind::Other }))
+    }
+
     /// An error with an arbitrary code, as raised by `fn:error`.
     pub fn custom(code: QName, message: impl Into<String>) -> Self {
         let category = if code.namespace() == Some(namespaces::ERR) {
@@ -227,6 +277,7 @@ impl Error {
                 source: None,
                 value: None,
                 origin: None,
+                limit: None,
             }),
         }
     }

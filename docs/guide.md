@@ -11,7 +11,8 @@ How to use the crate `nimloth` in a program. The complete reference is the docum
 nimloth = "0.2"
 ```
 
-It needs Rust 1.85 or newer, and nothing else: there are no dependencies, no build scripts and no features to choose.
+It needs Rust 1.85 or newer, and nothing else: there are no dependencies and no build scripts. XML Schema, XSLT, XQuery and
+Schematron are [features](#only-a-part-of-nimloth) that can be left out.
 
 ## Which type for which task
 
@@ -84,6 +85,9 @@ assert_eq!(error.location().map(|l| l.line), Some(1));
 
 - `category()` is what most programs need to decide what to do: `Input` for a bad document, `Static` and `Type` for a
   bad expression, `Dynamic` while it runs, `Limit` if it was too much work, `Unsupported` for what Nimloth does not have.
+- `limit_kind()` tells for a `Limit` which one it was: `Steps` if the budget is used up, so that more steps can help, `Depth` if
+  something is nested too deeply or calls do not end, `Cancelled`, or `Other` such as the length of a value. The code is
+  `err:XPDY0130` for most of them.
 - `code()` is the code of the specification, such as `err:FOAR0001`, or one of Nimloth in the namespace
   `urn:nimloth:errors`, such as `nmlt:NMLT0003` for a document that is not well-formed. `is()` compares codes of the W3C;
   for those of Nimloth, compare `code().local_name()`.
@@ -194,6 +198,8 @@ fn main() -> Result<(), Error> {
 }
 ```
 
+With many functions, `call.index()` is quicker than comparing names: 0 is the function that was declared first, 1 the next.
+
 Within one evaluation, the same arguments must give the same result: calls can be left out, repeated and reordered.
 
 Stylesheets, queries and Schematron have the same two methods, with a `QName` for the name. They run on a stack of their own, so
@@ -238,6 +244,8 @@ fn main() -> Result<(), Error> {
   `fn:function-lookup` does not find it.
 - `Expression::function_uses` lists the functions that an expression names, with the literals among their arguments.
 - `Expression::static_type` is the type of the result as a `SequenceType`, as far as it is known.
+
+`Expression::external_variables` has the external variables that an expression reads, so that the others need no value.
 
 ## The time
 
@@ -286,7 +294,7 @@ interfaces, and a patch version does not. The changelog lists what breaks progra
 - The crates `nimloth-xdm`, `nimloth-xml`, `nimloth-functions`, `nimloth-xpath`, `nimloth-xsd`, `nimloth-xslt` and
   `nimloth-xquery` are parts of it. Types that `nimloth` exports from them are in the promise; the rest is not.
 - Options and error codes can grow: `ParseOptions`, `OutputParams`, `EvaluationLimits` and `ValidationOptions` are made
-  with `default()` and their methods, and a `match` on `ErrorCategory` or `NimlothCode` needs a `_` arm.
+  with `default()` and their methods, and a `match` on `ErrorCategory`, `LimitKind` or `NimlothCode` needs a `_` arm.
 - Codes of the W3C are stable, the text of messages is not.
 - The number of steps that an XPath expression takes does not change within a minor version, so that a limit which was enough for 0.2.0 is
   enough for 0.2.5. The numbers do not depend on the machine or on earlier evaluations. They can change in a patch version only to close a

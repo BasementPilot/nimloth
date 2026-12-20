@@ -64,7 +64,7 @@ impl Search {
 
     fn visit(&mut self, expr: &Expr) -> Result<()> {
         if self.guard.exhausted() {
-            return Err(Error::limit("the expression is nested too deeply"));
+            return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the expression is nested too deeply"));
         }
         match &expr.kind {
             ExprKind::FunctionCall { name, args } => {
@@ -109,6 +109,10 @@ impl Search {
             | ExprKind::Quantified { input: a, body: b, .. } => {
                 self.visit(a)?;
                 self.visit(b)
+            }
+            ExprKind::Calculation { first, rest } => {
+                self.visit(first)?;
+                self.all(rest.iter().map(|(_, operand)| operand))
             }
             ExprKind::If { condition, then_branch, else_branch } => {
                 self.visit(condition)?;

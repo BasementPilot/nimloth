@@ -401,7 +401,7 @@ impl<'a> Evaluator<'a> {
             return Ok(if stop(self, node)? { Visited::Stopped } else { Visited::Done });
         };
         if self.guard.exhausted() {
-            return Err(Error::dynamic_limit("path expression is nested too deeply"));
+            return Err(Error::dynamic_limit_of(nimloth_xdm::LimitKind::Depth, "path expression is nested too deeply"));
         }
         let IrKind::Step { axis, test, predicates, key } = &first.kind else {
             return Ok(Visited::Unsuitable);

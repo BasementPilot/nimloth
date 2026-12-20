@@ -261,7 +261,10 @@ impl Parser<'_> {
         self.validate_attributes(c, &name, &raw, specified, &given)?;
         c.pos = end;
         if self.s.open.len() >= self.options.max_depth {
-            return Err(Error::limit(format!("element nesting exceeds {} levels", self.options.max_depth)));
+            return Err(Error::limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                format!("element nesting exceeds {} levels", self.options.max_depth),
+            ));
         }
         self.namespaces_and_emit(c, start, &name, raw)?;
         if empty {

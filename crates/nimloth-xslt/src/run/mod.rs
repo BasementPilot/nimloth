@@ -393,7 +393,10 @@ impl Runtime {
 
     pub fn check_stack(&self) -> Result<()> {
         if self.xpath.guard.exhausted() {
-            return Err(Error::dynamic_limit("templates or functions call each other too deeply"));
+            return Err(Error::dynamic_limit_of(
+                nimloth_xdm::LimitKind::Depth,
+                "templates or functions call each other too deeply",
+            ));
         }
         Ok(())
     }
@@ -695,7 +698,10 @@ impl Runtime {
         while let Flow::Call(next) = call {
             count += 1;
             if count > MAX_TAIL_CALLS {
-                return Err(Error::dynamic_limit("templates call each other without end"));
+                return Err(Error::dynamic_limit_of(
+                    nimloth_xdm::LimitKind::Depth,
+                    "templates call each other without end",
+                ));
             }
             call = self.execute_template(next.template, next.passed, &next.cx, join.lend(), out)?;
         }

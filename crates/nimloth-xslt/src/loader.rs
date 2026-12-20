@@ -294,7 +294,7 @@ impl<'a> Loader<'a> {
     /// Reads an element with all that is in it.
     fn element(&mut self, node: &Node, parent: &Rc<Scope>, preserve: bool) -> Result<Option<Elem>> {
         if self.guard.exhausted() {
-            return Err(Error::limit("the stylesheet is nested too deeply"));
+            return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the stylesheet is nested too deeply"));
         }
         self.budget.spend(1)?;
         let Some((mut elem, preserve)) = self.shell(node, parent, preserve)? else { return Ok(None) };
