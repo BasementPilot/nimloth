@@ -185,31 +185,53 @@ with gzip. Together with the rest, for 3.8 MB in Node.js 26:
 
 ### Other processors
 
-The same tasks of XPath 1.0 and XSLT 1.0 for 60,000 orders (6 MB), best times in ms on the same machine: libxml2 2.11.9 and
-libxslt through lxml 6.2.1, and the processors in Java 21 (Xerces, Xalan) after warming up.
+Measured on 2026-12-20, after 0.2.0: Nimloth with `lto = "fat"` and `codegen-units = 1`, libxml2 and libxslt 1.1.45 through lxml 6.2.1, and the
+processors in Java 21 (Xerces, Xalan) after warming up. Best times in ms of two or three rounds, one processor after the other. Other programs
+were running, and single values varied by up to a factor of two, so only large differences mean something. Processors for XSLT 3.0 were not measured.
+
+XPath 1.0 on 60,000 orders (6 MB) that are parsed before:
+
+| Task | Nimloth | libxml2 | Java |
+|---|---|---|---|
+| parse | 49 | 108 | 46 |
+| `count(//order)` | 5 | 11 | 47 |
+| `count(//order[@day > 300])` | 18 | 78 | 58 |
+| `sum(//order/@day)` | 24 | 45 | 108 |
+| `count(//order[customer = 'Customer 7'])` | 21 | 90 | 49 |
+| `count(//item/ancestor::*)` | 21 | 2,887 | 16,477 |
+| `count(//order[position() mod 2 = 0]/item)` | 75 | 75 | 96 |
+| `string(//order[@id='o59000']/customer)` | 24 | 160 | 91 |
+| `count(//order/following-sibling::order[1])` | 16 | 3,233 | 86 |
+| `count(//*[contains(., '12.5')])` | 68 | 272 | 104 |
+
+Stylesheets of XSLT 1.0, with parsing and serialization. The first three are for the 6 MB, the others, which are those of "Stylesheets" above, for
+2 MB:
+
+| Stylesheet | Nimloth | libxslt | Java |
+|---|---|---|---|
+| copy without `item` | 186 | 373 | 94 |
+| groups with keys | 271 | 1,185 | 106 |
+| sorted HTML table | 470 | 528 | 250 |
+| `identity` | 59 | 84 | 24 |
+| `table` | 117 | 126 | 59 |
+| `rules` | 89 | 138 | 25 |
+| `keys` | 70 | 161 | 25 |
+| `recursion` | 55 | 50 | 18 |
+
+Work that has an index now (ADR 0029), with 4,000 rows; stylesheets with parsing:
 
 | Task | Nimloth | libxml2, libxslt | Java |
 |---|---|---|---|
-| parse | 99 | 107 | 37 |
-| `count(//order)` | 4 | 8 | 33 |
-| `count(//order[@day > 300])` | 25 | 68 | 45 |
-| `sum(//order/@day)` | 29 | 30 | 85 |
-| `count(//order[customer = 'Customer 7'])` | 24 | 75 | 43 |
-| `count(//item/ancestor::*)` | 21 | 2,063 | 10,967 |
-| `count(//order[position() mod 2 = 0]/item)` | 70 | 45 | 66 |
-| `string(//order[@id='o59000']/customer)` | 27 | 70 | 70 |
-| `count(//order/following-sibling::order[1])` | 17 | 1,910 | 75 |
-| `count(//*[contains(., '12.5')])` | 163 | 153 | 67 |
-| stylesheet: copy without `item` | 360 | 264 | |
-| stylesheet: groups with keys | 285 | 1,159 | |
-| stylesheet: sorted HTML table | 768 | 438 | |
-| copy with parsing | 437 | | 76 |
-| groups with parsing | 423 | | 88 |
-| table with parsing | 814 | | 197 |
+| `count(/r/o[not(@g = preceding-sibling::o/@g)])` | 2.9 | 384 | 16 |
+| `count(/r/o[@g = following-sibling::o/@g])` | 5.6 | 344 | 33 |
+| `count(preceding::c)` for every row | 4.3 | 284 | 55 |
+| `count(following-sibling::o)` for every row | 4.6 | 64 | 27 |
+| `/r/o[$i]` for every `$i` | 8.2 | 1,595 | 51 |
+| 400 rules such as `o[@v = 17]` | 7.4 | 289 | 59 |
+| 400 rules such as `o[@z17]` | 6.8 | 168 | 43 |
 
-Expressions are at least as fast, with two exceptions. Stylesheets are not: Java compiles them to machine code and is 4 to 6
-times as fast, libxslt is up to 1.8 times as fast for copies and tables. Processors for XSLT 3.0 were not measured. These numbers
-are those of version 0.2.0; for stylesheets see "Stylesheets" above.
+Nimloth is the fastest with expressions, or as fast, and with work that has an index. Java compiles stylesheets to machine code and needs a third to
+half of the time for ordinary ones, in 0.2.0 it was a fourth to a sixth. Its first run in a process takes about 260 ms for `identity` and `table`.
 
 ## Early exit and positional windows (milestone 8)
 
