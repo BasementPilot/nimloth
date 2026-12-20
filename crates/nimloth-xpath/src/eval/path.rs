@@ -110,6 +110,36 @@ pub(super) fn selected_position(value: &Sequence) -> Option<Option<usize>> {
     Some(position.map(|f| f as usize))
 }
 
+/// The variable of a predicate such as `[$i]` or `[position() = $i]`. Both select a position if its
+/// value is a number.
+pub(super) fn position_variable(predicate: &Ir) -> Option<&Ir> {
+    let is_variable = |ir: &Ir| matches!(ir.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. });
+    match &predicate.kind {
+        IrKind::GeneralCompare(ComparisonOp::Eq, a, b)
+        | IrKind::ValueCompare(ComparisonOp::Eq, a, b)
+        | IrKind::CompatibleCompare(ComparisonOp::Eq, a, b) => {
+            if is_position(a) && is_variable(b) {
+                Some(b)
+            } else {
+                (is_position(b) && is_variable(a)).then_some(a)
+            }
+        }
+        _ => is_variable(predicate).then_some(predicate),
+    }
+}
+
+/// Whether the expression is `position()`.
+fn is_position(ir: &Ir) -> bool {
+    match &ir.kind {
+        IrKind::Call { function, args } => {
+            args.is_empty()
+                && function.name().namespace() == Some(nimloth_xdm::namespaces::FN)
+                && function.name().local_name() == "position"
+        }
+        _ => false,
+    }
+}
+
 /// [`selected_position`] of a constant predicate.
 pub(super) fn constant_position(predicate: &Ir) -> Option<Option<usize>> {
     selected_position(predicate.as_const()?)
@@ -123,14 +153,6 @@ pub(super) fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> 
     let (op, lhs, rhs) = match &predicate.kind {
         K::GeneralCompare(op, l, r) | K::ValueCompare(op, l, r) => (*op, l.as_ref(), r.as_ref()),
         _ => return None,
-    };
-    let is_position = |ir: &Ir| match &ir.kind {
-        K::Call { function, args } => {
-            args.is_empty()
-                && function.name().namespace() == Some(nimloth_xdm::namespaces::FN)
-                && function.name().local_name() == "position"
-        }
-        _ => false,
     };
     let constant = |ir: &Ir| -> Option<f64> {
         match ir.as_const()?.as_slice() {
@@ -417,7 +439,7 @@ impl<'a> Evaluator<'a> {
             return Ok(Visited::Unsuitable);
         }
         let keyed = match key {
-            Some(key) => self.keyed_nodes(key, node, *axis, test, predicates)?,
+            Some(key) => self.keyed_nodes(key, node, *axis, test, predicates, mode == Visit::Any && rest.is_empty())?,
             None => None,
         };
         let is_keyed = keyed.is_some();
@@ -437,7 +459,7 @@ impl<'a> Evaluator<'a> {
             self.spend(1)?;
             scanned += 1;
             if scanned == index::MIN_LENGTH && !is_keyed {
-                self.note_step(key.as_ref(), node, scanned);
+                self.note_step(key.as_ref(), node, *axis, scanned);
             }
             if !is_keyed && !matches(test, *axis, &candidate) {
                 continue;
@@ -489,6 +511,17 @@ impl<'a> Evaluator<'a> {
         value.effective_boolean_value()
     }
 
+    /// The position that the value of a variable selects. Errors are for the predicate to raise, which
+    /// is not evaluated without items.
+    #[inline(never)]
+    pub(super) fn position_in(&mut self, variable: &Ir) -> Result<Option<Option<usize>>> {
+        match self.eval(variable, None) {
+            Err(e) if e.category() == nimloth_xdm::ErrorCategory::Limit => Err(e),
+            Err(_) => Ok(None),
+            Ok(value) => Ok(selected_position(&value)),
+        }
+    }
+
     /// Applies one predicate to `items`, whose order defines the positions.
     pub(super) fn apply_predicate(&mut self, items: Vec<Item>, predicate: &Ir) -> Result<Vec<Item>> {
         if matches!(predicate.kind, IrKind::Hint(_)) {
@@ -527,11 +560,19 @@ impl<'a> Evaluator<'a> {
             .as_node()
             .ok_or_else(|| Error::new("XPTY0020", "the context item for an axis step is not a node"))?;
         if let Some(key) = key {
-            if let Some(nodes) = self.keyed_nodes(key, node, axis, test, predicates)? {
+            if let Some(nodes) = self.keyed_nodes(key, node, axis, test, predicates, false)? {
                 self.spend(nodes.most())?;
-                let mut items = nodes.collect();
+                let mut items: Vec<Item> = nodes.collect();
+                // Positions count in the direction of the axis.
+                let turned = axis.is_reverse() && predicates.len() > 1;
+                if turned {
+                    items.reverse();
+                }
                 for predicate in predicates.iter().skip(1) {
                     items = self.apply_predicate(items, predicate)?;
+                }
+                if turned {
+                    items.reverse();
                 }
                 return Ok(Sequence::from_vec(items));
             }
@@ -542,14 +583,24 @@ impl<'a> Evaluator<'a> {
         // number, selects one node without materializing the whole axis.
         let first = match predicates.split_first() {
             Some((p, rest)) => {
-                let position = match p.kind {
-                    IrKind::LocalVar { .. } => selected_position(&self.eval(p, None)?),
-                    _ => constant_position(p),
+                let position = match position_variable(p) {
+                    Some(variable) => self.position_in(variable)?,
+                    None => constant_position(p),
                 };
                 position.map(|position| (position, rest))
             }
             None => None,
         };
+        if let Some((Some(position), rest)) = first {
+            if let Some(found) = self.nth_listed(node, axis, test, position)? {
+                self.spend(1)?;
+                let mut items: Vec<Item> = found.map(Item::Node).into_iter().collect();
+                for predicate in rest {
+                    items = self.apply_predicate(items, predicate)?;
+                }
+                return Ok(Sequence::from_vec(items));
+            }
+        }
         let mut scanned = 0;
         let mut matching = node.axis_within(axis, self.env.budget)?.filter(|n| {
             scanned += 1;
@@ -565,7 +616,10 @@ impl<'a> Evaluator<'a> {
         };
         if let Some(whole) = whole {
             self.spend(scanned)?;
-            self.note_step(key, node, scanned);
+            self.note_step(key, node, axis, scanned);
+            if let Some((Some(position), _)) = first {
+                self.note_nth(node, axis, test, position, scanned);
+            }
             self.check_length(whole.len())?;
             return Ok(whole);
         }
@@ -588,7 +642,7 @@ impl<'a> Evaluator<'a> {
             (None, None) => (matching.map(Item::Node).collect(), predicates),
         };
         self.spend(scanned)?;
-        self.note_step(key, node, scanned);
+        self.note_step(key, node, axis, scanned);
         self.check_length(items.len())?;
         for predicate in remaining {
             items = self.apply_predicate(items, predicate)?;

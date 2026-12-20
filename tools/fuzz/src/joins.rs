@@ -8,6 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use nimloth::xquery::{Execution, Query};
+use nimloth::xslt::{Stylesheet, Transformation};
 use nimloth::{Document, Error, ErrorCategory, EvaluationLimits, Node};
 
 use crate::{CURRENT, Rng, start_watch};
@@ -241,6 +242,253 @@ const SHAPES: &[&str] = &[
     "for $x in I return local:find(J, $x)",
 ];
 
+/// Nodes beside others, and how they are counted and compared: `I` are the nodes, `S` is the axis,
+/// `T` the test, `A` and `B` are keys of the context item. The second form has no index; nor have
+/// conditions behind an `if`.
+const BESIDE: &[(&str, &str)] = &[
+    ("I ! (A = S::T/B)", "I ! (let $k := A return some $s in S::T satisfies H($k = $s/B))"),
+    ("I ! (S::T/B = A)", "I ! (let $k := A return some $s in S::T satisfies H($s/B = $k))"),
+    ("I[A = S::T/B] ! local:id(.)", "I[let $k := A return some $s in S::T satisfies H($s/B = $k)] ! local:id(.)"),
+    (
+        "I[not(A = S::T/B)] ! local:id(.)",
+        "I[not(let $k := A return some $s in S::T satisfies H($s/B = $k))] ! local:id(.)",
+    ),
+    ("for $x in I return $x/A = $x/S::T/B", "for $x in I return (some $s in $x/S::T satisfies H($s/B = $x/A))"),
+    (
+        "I/(let $k := A return <l>{S::T[B = $k] ! local:id(.)}</l>)",
+        "I/(let $k := A return <l>{S::T[H(B = $k)] ! local:id(.)}</l>)",
+    ),
+    (
+        "I/(let $k := A return <l>{S::T[B = $k][2] ! local:id(.)}</l>)",
+        "I/(let $k := A return <l>{S::T[H(B = $k)][2] ! local:id(.)}</l>)",
+    ),
+    (
+        "I/(let $k := A return <l>{S::T[B = $k][last()] ! local:id(.)}</l>)",
+        "I/(let $k := A return <l>{S::T[H(B = $k)][last()] ! local:id(.)}</l>)",
+    ),
+    (
+        "I/(let $k := A return <l>{S::T[B = $k][position() < 3] ! local:id(.)}</l>)",
+        "I/(let $k := A return <l>{S::T[H(B = $k)][position() < 3] ! local:id(.)}</l>)",
+    ),
+    ("I/(let $k := A return exists(S::T[B = $k]))", "I/(let $k := A return exists(S::T[H(B = $k)]))"),
+    ("I/(let $k := A return count(S::T[B = $k]))", "I/(let $k := A return count(S::T[H(B = $k)]))"),
+    (
+        "I/(let $k := A return (S::T[B = $k])[1] ! local:id(.))",
+        "I/(let $k := A return (S::T[H(B = $k)])[1] ! local:id(.))",
+    ),
+    ("I/(let $k := A return S::T[B = $k]/@j/string())", "I/(let $k := A return S::T[H(B = $k)]/@j/string())"),
+    ("I/(let $k := A return S::T[B < $k] ! local:id(.))", "I/(let $k := A return S::T[H(B < $k)] ! local:id(.))"),
+    ("I ! count(S::T)", "I ! sum(for $s in S::T return 1)"),
+    ("I ! count(./S::T)", "I ! sum(for $s in S::T return 1)"),
+    ("I ! (count(S::T) + count(S::*))", "I ! (sum(for $s in S::T return 1) + sum(for $s in S::* return 1))"),
+    (
+        "for $i in (30, 1 to 45, 20, 0) return <l>{(I)[$i] ! local:id(.)}</l>",
+        "for $i in (30, 1 to 45, 20, 0) return <l>{(I)[H(position() = $i)] ! local:id(.)}</l>",
+    ),
+    (
+        "for $i in (30, 1 to 45, 20, 0) return <l>{I[$i] ! local:id(.)}</l>",
+        "for $i in (30, 1 to 45, 20, 0) return <l>{I[H(position() = $i)] ! local:id(.)}</l>",
+    ),
+    (
+        "for $i in (17 to 45, 18.0, 18.5) return <l>{$d/r/T[$i] ! local:id(.)}</l>",
+        "for $i in (17 to 45, 18.0, 18.5) return <l>{$d/r/T[H(position() = $i)] ! local:id(.)}</l>",
+    ),
+    (
+        "for $i in (17 to 45, 18e0) return <l>{$d/r/T[position() = $i][@n] ! local:id(.)}</l>",
+        "for $i in (17 to 45, 18e0) return <l>{$d/r/T[H(position() = $i)][@n] ! local:id(.)}</l>",
+    ),
+    (
+        "for $i in 17 to 45 return <l>{$d/descendant::T[$i] ! local:id(.)}</l>",
+        "for $i in 17 to 45 return <l>{$d/descendant::T[H(position() = $i)] ! local:id(.)}</l>",
+    ),
+    ("I ! path()", "I ! local:path(.)"),
+    ("I//text() ! path()", "I//text() ! local:path(.)"),
+    (
+        "let $s := I/B ! string() return I ! <l>{index-of($s, string(A[1]))}</l>",
+        "let $s := I/B ! string() return I ! (let $k := string(A[1]) return <l>{for $v at $p in $s return if (H(exists(index-of($v, $k)))) then $p else ()}</l>)",
+    ),
+    (
+        "let $s := I/B return I ! <l>{A ! index-of($s, .)}</l>",
+        "let $s := I/B return I ! <l>{A ! (let $k := . return for $v at $p in $s return if (H(exists(index-of($v, $k)))) then $p else ())}</l>",
+    ),
+    (
+        "let $s := N return (0 to 30, 5e0, '5', 1.5, true(), xs:float('0.1')) ! <l>{index-of($s, .)}</l>",
+        "let $s := N return (0 to 30, 5e0, '5', 1.5, true(), xs:float('0.1')) ! <l>{let $k := . return for $v at $p in $s return if (exists(index-of($v, $k))) then $p else ()}</l>",
+    ),
+    ("fold-left(I, (), function($a, $o) { ($a, string($o/@j)) })", "I ! string(@j)[$yes and 1]"),
+    (
+        "let $s := fold-left(I, (), function($a, $o) { ($o, $a, $o) }) return (count($s), $s[7] ! local:id(.), tail($s) ! local:id(.))",
+        "let $s := (reverse(I), I) return (count($s), $s[7] ! local:id(.), tail($s) ! local:id(.))",
+    ),
+];
+const AXES: &[&str] = &["preceding-sibling", "following-sibling", "preceding", "following"];
+const TESTS: &[&str] = &["a", "b", "*", "node()", "c", "element(a)", "text()"];
+const ROWS: &[&str] =
+    &["$d//a", "$d/r/a", "$d/r/b", "$d//*", "$d//c", "$as", "$d//text()", "$shuffled", "$d//@i", "($d, $bs)"];
+const BESIDE_KEYS: &[&str] = &[
+    "@i",
+    "@n",
+    "c",
+    ".",
+    "@n/xs:integer(.)",
+    "(@i, @n)",
+    "@zz",
+    "c/text()",
+    "string(@n)",
+    "@i/data()",
+    "c[1]",
+    "name()",
+];
+
+/// A query with nodes beside others, and the same without indexes.
+fn beside(rng: &mut Rng) -> (String, String) {
+    let (with, without) = BESIDE[rng.below(BESIDE.len())];
+    let parts = [
+        ('I', rng.pick(ROWS)),
+        ('S', rng.pick(AXES)),
+        ('T', rng.pick(TESTS)),
+        ('A', rng.pick(BESIDE_KEYS)),
+        ('B', rng.pick(BESIDE_KEYS)),
+        ('N', rng.pick(ATOMS)),
+        ('H', "local:hidden"),
+    ];
+    let query = |form: &str| {
+        let mut text = format!(
+            "{PROLOG}declare function local:hidden($c) {{ boolean($c) }}; \
+             declare function local:path($n as node()) as xs:string {{ if (empty($n/..)) then '/' else \
+             replace(local:path($n/..), '^/$', '') || '/' || (typeswitch ($n) \
+             case element() return 'Q{{}}' || name($n) || '[' || \
+               1 + sum(for $s in $n/preceding-sibling::* return number(name($s) = name($n))) || ']' \
+             case attribute() return '@' || name($n) \
+             default return 'text()[' || 1 + sum(for $s in $n/preceding-sibling::text() return 1) || ']') }}; "
+        );
+        for c in form.chars() {
+            match parts.iter().find(|(name, _)| *name == c) {
+                Some((_, value)) => text.push_str(value),
+                None => text.push(c),
+            }
+        }
+        text
+    };
+    (query(with), query(without))
+}
+
+/// What template rules compare in their conditions.
+const RULE_KEYS: &[&str] =
+    &["@i", "@n", "c", ".", "@i/string()", "name()", "local-name()", "self::a/@i", "a/@n", "string(@n)"];
+const RULE_VALUES: &[&str] = &[
+    "'x'",
+    "'X'",
+    "'5'",
+    "5",
+    "5.0",
+    "0",
+    "-0e0",
+    "'a'",
+    "'b'",
+    "'c'",
+    "13",
+    "'01'",
+    "1e400",
+    "''",
+    "9007199254740993",
+    "('1', '2')",
+    "(3, 'x')",
+    "true()",
+    "xs:float(0.1)",
+    "/r/@n",
+];
+const RULE_PATTERNS: &[&str] = &[
+    "a[C]",
+    "a[C]",
+    "*[C]",
+    "b[C]",
+    "@*[C]",
+    "text()[C]",
+    "c[C]",
+    "r/a[C]",
+    "a[C][1]",
+    "a[2][C]",
+    "a[C]/c[C]",
+    "a[c][C]",
+    ".[C]",
+    "(a|b)[C]",
+    "a[C] | b[C]",
+    "node()[C]",
+];
+
+/// A condition of a template rule.
+fn rule_condition(rng: &mut Rng, depth: usize) -> String {
+    if depth > 0 && rng.below(3) == 0 {
+        let (a, b) = (rule_condition(rng, depth - 1), rule_condition(rng, depth - 1));
+        return format!("({a} {} {b})", rng.pick(&["and", "or"]));
+    }
+    let inner = match rng.below(8) {
+        0 => rng.pick(&["@i", "c", "@zz", "a", "@n", "@j"]).to_owned(),
+        1 => format!("{}[{}]", rng.pick(&["@i", "c"]), rng.pick(&["1", ". = '5'", "2"])),
+        // With the rules of XPath 1.0 as well, as these are not in queries.
+        2 => {
+            let (a, b) = (rng.pick(BESIDE_KEYS), rng.pick(BESIDE_KEYS));
+            format!("{a} = {}::{}/{b}", rng.pick(AXES), rng.pick(TESTS))
+        }
+        _ => {
+            let (key, value) = (rng.pick(RULE_KEYS), rng.pick(RULE_VALUES));
+            let op = rng.pick(&["=", "=", "=", "eq", "!=", "&lt;"]);
+            if rng.below(3) == 0 { format!("{value} {op} {key}") } else { format!("{key} {op} {value}") }
+        }
+    };
+    match rng.below(10) {
+        0 => format!("exists({inner})"),
+        1 => format!("boolean({inner})"),
+        2 => format!("exists(boolean({inner}))"),
+        3 => format!("not({inner})"),
+        _ => inner,
+    }
+}
+
+/// A stylesheet with many rules, and the same with conditions that say nothing about the node.
+fn rules(rng: &mut Rng) -> (String, String) {
+    let version = rng.pick(&["3.0", "3.0", "1.0"]);
+    let collation = if rng.below(5) == 0 {
+        "default-collation='http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive'"
+    } else {
+        ""
+    };
+    let mut forms = [String::new(), String::new()];
+    for form in &mut forms {
+        let _ = write!(
+            form,
+            "<xsl:stylesheet version='{version}' {collation} xmlns:xsl='http://www.w3.org/1999/XSL/Transform' \
+             xmlns:xs='http://www.w3.org/2001/XMLSchema'><xsl:template match='/'><o><xsl:apply-templates \
+             select='//node() | //@*'/></o></xsl:template>"
+        );
+    }
+    for number in 0..6 + rng.below(30) {
+        let (mut plain, pattern) = (String::new(), rng.pick(RULE_PATTERNS));
+        let mut fast = String::new();
+        for c in pattern.chars() {
+            if c == 'C' {
+                let condition = rule_condition(rng, 1);
+                let _ = write!(plain, "not(not({condition}))");
+                fast.push_str(&condition);
+            } else {
+                plain.push(c);
+                fast.push(c);
+            }
+        }
+        let priority = if rng.below(3) == 0 { format!("priority='{}'", rng.below(4)) } else { String::new() };
+        for (form, pattern) in forms.iter_mut().zip([&fast, &plain]) {
+            let _ = write!(
+                form,
+                "<xsl:template {priority} match=\"{pattern}\">{number}<xsl:text> </xsl:text>{}</xsl:template>",
+                if number % 3 == 0 { "<xsl:next-match/>" } else { "" }
+            );
+        }
+    }
+    let [fast, plain] = forms.map(|form| form + "</xsl:stylesheet>");
+    (fast, plain)
+}
+
 /// What ends before all items were looked at.
 const EARLY: &[&str] = &["some ", "every ", "exists(", "empty(", "boolean(", ")[1]", "subsequence("];
 
@@ -360,6 +608,41 @@ impl Setting {
         Ok((text, outcome.steps()))
     }
 
+    /// The message for a stylesheet without the rules that a problem does not need.
+    fn reduced(&self, (with, without): (&str, &str), document: usize) -> Option<String> {
+        const RULE: &str = "<xsl:template ";
+        let (mut a, mut b): (Vec<&str>, Vec<&str>) = (with.split(RULE).collect(), without.split(RULE).collect());
+        let check = |a: &[&str], b: &[&str]| self.check_rules((&a.join(RULE), &b.join(RULE)), document).err();
+        // The last one has the end of the stylesheet.
+        for i in (2..a.len().min(b.len()).saturating_sub(1)).rev() {
+            let (rule, plain) = (a.remove(i), b.remove(i));
+            if check(&a, &b).is_none() {
+                a.insert(i, rule);
+                b.insert(i, plain);
+            }
+        }
+        check(&a, &b).map(|message| format!("{message}: {}", a.join(RULE)))
+    }
+
+    /// Whether a stylesheet has the same result with and without an index for its rules.
+    fn check_rules(&self, (with, without): (&str, &str), document: usize) -> Result<(bool, bool), String> {
+        let run = |text: &str| {
+            let sheet = Stylesheet::builder().compile(&Document::parse(text)?.root())?;
+            let limits = EvaluationLimits::default().max_steps(MAX_STEPS);
+            let run = Transformation::new(&sheet).source(self.documents[document].clone()).limits(limits).run();
+            let steps = run.steps();
+            Ok((run.into_result()?.principal().serialize()?, steps))
+        };
+        match (run(with), run(without)) {
+            (Ok((a, fast)), Ok((b, slow))) if a == b => Ok((true, fast < slow)),
+            (Ok((a, _)), Ok((b, _))) => Err(format!("{a} instead of {b}")),
+            (Err(a), Err(b)) if Error::code(&a) == Error::code(&b) => Ok((false, false)),
+            (Err(e), _) | (_, Err(e)) if e.category() == ErrorCategory::Limit => Ok((false, false)),
+            (Err(a), b) => Err(format!("{a} instead of {b:?}")),
+            (Ok(_), Err(e)) => Err(format!("a result instead of {e}")),
+        }
+    }
+
     /// The result of the query with and without indexes; whether it had one and an index helped.
     /// Where the evaluation `ends_early`, which errors it finds depends on the order.
     fn check(&self, (with, without): (&str, &str), ends_early: bool, document: usize) -> Result<(bool, bool), String> {
@@ -421,19 +704,33 @@ pub fn run(iterations: usize, seed: u64) -> usize {
             }
             text
         };
-        let (fast, slow) = (query(&with, &predicate), query(&hidden(&with), &hidden(&predicate)));
+        let (mut fast, mut slow) = (query(&with, &predicate), query(&hidden(&with), &hidden(&predicate)));
+        let mut ends_early = ends_early;
+        let are_rules = rng.below(16) == 0;
+        if are_rules {
+            (fast, slow) = rules(&mut rng);
+        } else if rng.below(4) == 0 {
+            ((fast, slow), ends_early) = (beside(&mut rng), true);
+        }
         let document = rng.below(setting.documents.len());
         let start = Instant::now();
         if let Ok(mut current) = CURRENT.lock() {
             *current = Some((start, fast.clone()));
         }
-        let outcome = catch_unwind(AssertUnwindSafe(|| setting.check((&fast, &slow), ends_early, document)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            if are_rules {
+                setting.check_rules((&fast, &slow), document)
+            } else {
+                setting.check((&fast, &slow), ends_early, document)
+            }
+        }));
         let text = fast.trim_start_matches(PROLOG);
         match outcome {
             Ok(Err(message)) => {
                 problems += 1;
+                let reduced = if are_rules { setting.reduced((&fast, &slow), document) } else { None };
                 let message: String = message.chars().take(600).collect();
-                println!("JOIN {message} [document {document}]: {text}");
+                println!("JOIN {message} [document {document}]: {}", reduced.as_deref().unwrap_or(text));
             }
             Ok(Ok(_)) if start.elapsed() > Duration::from_secs(10) => {
                 problems += 1;

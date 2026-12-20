@@ -104,3 +104,132 @@ fn work_grows_with_the_input() {
         assert_eq!(transform(&rules, &source, 2_000_000).unwrap_or_else(|e| panic!("{rules}: {e}")), end, "{rules}");
     }
 }
+
+/// The conditions of rules, which have an index, and the same behind `not(not())`, which have none.
+fn same_rules(version: &str, pattern: &str, conditions: &[&str], source: &str) -> String {
+    let rules = |hidden: bool| {
+        let rules: String = conditions
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let condition = if hidden { format!("not(not({c}))") } else { (*c).to_owned() };
+                let pattern = pattern.replace('C', &condition);
+                format!("<xsl:template match=\"{pattern}\" priority='{}'>{i} <xsl:next-match/></xsl:template>", i % 3)
+            })
+            .collect();
+        format!(
+            "<xsl:template match='/' version='{version}'><xsl:apply-templates select='//* | //@* | //text()'/></xsl:template>
+             <xsl:template match='node() | @*' priority='-5'>,</xsl:template>{}",
+            rules.replace("<xsl:template ", &format!("<xsl:template version='{version}' expand-text='yes' "))
+        )
+    };
+    let found = transform(&rules(false), source, u64::MAX).unwrap_or_else(|e| e.code().local_name().to_owned());
+    let plain = transform(&rules(true), source, u64::MAX).unwrap_or_else(|e| e.code().local_name().to_owned());
+    assert_eq!(found, plain, "{version} {pattern}");
+    found
+}
+
+#[test]
+fn rules_by_their_conditions() {
+    let source = "<r n='5'><a i='5' n='1'><c>x</c></a><a i='5.0' n='2'/><a i='x'><c>5</c><c>7</c></a><b i='X'/><a i=' 5 '/>\
+        <a i='-0' n='NaN'/><b i='0'><a i=''/></b><c>x</c><a/><a i='9007199254740992'/></r>";
+    let conditions = [
+        "@i = '5'",
+        "@i = 5",
+        "5 = @i",
+        "@i eq '5'",
+        "@i = 5.0",
+        "@i = 0",
+        "@i = -0e0",
+        "@i = ''",
+        "@i = 'x'",
+        "@i = 'X'",
+        "@i = ('x', 5)",
+        "@i = '5' or @i = 'x'",
+        "@i = 'x' and @n",
+        "@i = '5' and @n = 1",
+        "@i = 9007199254740993",
+        "@n",
+        "@i",
+        "c",
+        "@zz",
+        "exists(@n)",
+        "boolean(c)",
+        "exists(boolean(@zz))",
+        "exists(@i = 'no')",
+        "not(@n)",
+        "@n = 1",
+        "@n = 2",
+        "@n = 3",
+        "@n = number('NaN')",
+        "@n != 1",
+        "c = 'x'",
+        "c = 5",
+        "c = 7",
+        "c = '7'",
+        "c/text() = 'x'",
+        "name() = 'a'",
+        "name() = 'b'",
+        "local-name() = 'c'",
+        "local-name(.) = 'i'",
+        "name(..) = 'r'",
+        ". = 'x'",
+        ". = '5'",
+        "self::a/@i = 'x'",
+        "@i = ../@n",
+        "@i = true()",
+        "@i &lt; 5",
+        "@i = ()",
+        "1 = 1",
+        "@i = 'x' or 1 = 1",
+    ];
+    for version in ["3.0", "1.0"] {
+        for pattern in [
+            "a[C]",
+            "*[C]",
+            "@*[C]",
+            "text()[C]",
+            "r/a[C]",
+            "a[C][1]",
+            "a[2][C]",
+            "a[C]/c",
+            "(a|b)[C]",
+            "a[C] | b[C]",
+            ".[C]",
+            "node()[C]",
+        ] {
+            same_rules(version, pattern, &conditions, source);
+        }
+    }
+    let named = ["@i = '5'", "@i = 5", "@i = 'x'", "@i = 7", "@i = '7'"];
+    assert_eq!(
+        same_rules("3.0", "a[C]", &named, "<r><a i='5'/><a i='5.0'/><a i='7'/><a/><a i='x'/></r>"),
+        ",1 0 ,,1 ,,4 3 ,,,2 ,,"
+    );
+}
+
+#[test]
+fn rules_with_another_collation() {
+    let rules: String = ["x", "y", "z", "w", "v"].iter().map(|v| format!("<xsl:template match=\"a[@i = '{v}']\" default-collation='http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive'>{v}</xsl:template>")).collect();
+    assert_eq!(transform(&rules, "<r><a i='X'/><a i='y'/><a i='q'/></r>", u64::MAX).unwrap(), "xy");
+}
+
+#[test]
+fn work_does_not_grow_with_the_rules() {
+    let source =
+        format!("<r>{}</r>", (0..2_000).map(|i| format!("<a i='{}' n{}='1'/>", i % 300, i % 300)).collect::<String>());
+    for pattern in
+        ["a[@i = N]", "a[@i = 'N']", "a[@nN]", "*[@nN]", "a[name() = 'a' and @i = 'N']", "a[@i = 'N' or @i = 'xN']"]
+    {
+        let rules: String = (0..300)
+            .map(|i| {
+                format!(
+                    "<xsl:template match=\"{}\"><xsl:if test=\"@i = 7\">{i} </xsl:if></xsl:template>",
+                    pattern.replace('N', &i.to_string())
+                )
+            })
+            .collect();
+        let found = transform(&rules, &source, 100_000).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        assert_eq!(found, "7 ".repeat(7), "{pattern}");
+    }
+}

@@ -1,7 +1,7 @@
 //! XDM sequences.
 
 use std::fmt;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use crate::atomic::{AtomicValue, Decimal};
 use crate::budget::{WorkBudget, atomic_cost};
@@ -31,6 +31,75 @@ enum Repr {
         start: u32,
         end: u32,
     },
+    /// Two sequences, of which the items are only put together when they are needed.
+    Joined(Arc<Joined>),
+}
+
+/// From how many items on sequences are joined without copying them.
+const LONG: usize = 64;
+
+/// How many items are put together at once where a joined sequence grows by a few.
+const CHUNK: usize = 32;
+
+/// One sequence after another. Programs build long sequences by adding to them again and again, as in
+/// `fold-left($all, (), function($done, $x) { $done, f($x) })`, and only look at the last one.
+struct Joined {
+    len: usize,
+    /// Taken when the items are put together.
+    parts: Mutex<Option<(Sequence, Sequence)>>,
+    items: OnceLock<Arc<[Item]>>,
+}
+
+impl Joined {
+    fn parts(&self) -> MutexGuard<'_, Option<(Sequence, Sequence)>> {
+        self.parts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The items in one place. Parts can have parts themselves, to any depth.
+    fn items(&self) -> &Arc<[Item]> {
+        self.items.get_or_init(|| {
+            let mut out = Vec::with_capacity(self.len);
+            let mut pending = Vec::new();
+            let parts = self.parts().take();
+            if let Some((first, second)) = parts {
+                pending.extend([second, first]);
+            }
+            while let Some(part) = pending.pop() {
+                if let Repr::Joined(joined) = &part.repr {
+                    if joined.items.get().is_none() {
+                        let parts = joined.parts().clone();
+                        // Without any, another thread is putting them together.
+                        if let Some((first, second)) = parts {
+                            pending.extend([second, first]);
+                            continue;
+                        }
+                    }
+                }
+                out.extend_from_slice(part.as_slice());
+            }
+            Arc::from(out)
+        })
+    }
+}
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        let parts = self.parts.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        let Some((first, second)) = parts else { return };
+        if !matches!((&first.repr, &second.repr), (Repr::Joined(_), _) | (_, Repr::Joined(_))) {
+            return;
+        }
+        // One after the other, as they can be nested deeply.
+        let mut pending = vec![first, second];
+        while let Some(mut part) = pending.pop() {
+            if let Repr::Joined(joined) = &mut part.repr {
+                if let Some(joined) = Arc::get_mut(joined) {
+                    let parts = joined.parts.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+                    pending.extend(parts.into_iter().flat_map(|(first, second)| [first, second]));
+                }
+            }
+        }
+    }
 }
 
 /// Tells the items of one sequence of two or more from those of every other sequence, also
@@ -52,6 +121,7 @@ impl Sequence {
     pub fn identity(&self) -> Option<SequenceIdentity> {
         match &self.repr {
             Repr::Many(items) => Some(SequenceIdentity(Arc::downgrade(items))),
+            Repr::Joined(joined) => Some(SequenceIdentity(Arc::downgrade(joined.items()))),
             _ => None,
         }
     }
@@ -85,6 +155,7 @@ impl Sequence {
             Repr::One(item) => std::slice::from_ref(item),
             Repr::Many(items) => items,
             Repr::Part { items, start, end } => items.get(*start as usize..*end as usize).unwrap_or_default(),
+            Repr::Joined(joined) => joined.items(),
         }
     }
 
@@ -95,7 +166,56 @@ impl Sequence {
 
     /// The number of items.
     pub fn len(&self) -> usize {
-        self.as_slice().len()
+        match &self.repr {
+            Repr::Joined(joined) => joined.len,
+            _ => self.as_slice().len(),
+        }
+    }
+
+    /// The items of this sequence and then those of `other`. Long sequences are not copied before the
+    /// items are needed, so that adding to one again and again takes time in proportion to the
+    /// length of the last one and not to its square.
+    #[must_use]
+    pub fn followed_by(self, other: Sequence) -> Sequence {
+        let len = self.len().saturating_add(other.len());
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        if len < LONG {
+            return self.iter().chain(other.iter()).cloned().collect();
+        }
+        let (first, second) = Self::gathered(self, other);
+        let parts = Mutex::new(Some((first, second)));
+        Self { repr: Repr::Joined(Arc::new(Joined { len, parts, items: OnceLock::new() })) }
+    }
+
+    /// Parts with the same items, where a few next to each other are in one of them.
+    fn gathered(first: Sequence, second: Sequence) -> (Sequence, Sequence) {
+        let together = |a: &Sequence, b: &Sequence| -> Option<Sequence> {
+            (a.len() + b.len() <= CHUNK).then(|| a.iter().chain(b.iter()).cloned().collect())
+        };
+        let parts = |s: &Sequence| match &s.repr {
+            Repr::Joined(joined) if joined.items.get().is_none() => joined.parts().clone(),
+            _ => None,
+        };
+        if second.len() < CHUNK {
+            if let Some((start, end)) = parts(&first) {
+                if let Some(end) = together(&end, &second) {
+                    return (start, end);
+                }
+            }
+        }
+        if first.len() < CHUNK {
+            if let Some((start, end)) = parts(&second) {
+                if let Some(start) = together(&first, &start) {
+                    return (start, end);
+                }
+            }
+        }
+        (first, second)
     }
 
     /// Whether the sequence is empty.
@@ -113,6 +233,7 @@ impl Sequence {
     /// is left alone because other owners keep it alive.
     pub fn take_items(&mut self) -> Vec<Item> {
         match std::mem::take(&mut self.repr) {
+            Repr::Joined(joined) => Self::take_joined(joined),
             Repr::Empty => Vec::new(),
             Repr::One(item) => vec![item],
             Repr::Many(mut items) | Repr::Part { mut items, .. } => match Arc::get_mut(&mut items) {
@@ -123,6 +244,22 @@ impl Sequence {
                 None => Vec::new(),
             },
         }
+    }
+
+    fn take_joined(joined: Arc<Joined>) -> Vec<Item> {
+        let mut out = Vec::new();
+        let mut pending = vec![Self { repr: Repr::Joined(joined) }];
+        while let Some(mut part) = pending.pop() {
+            let Repr::Joined(joined) = &mut part.repr else {
+                out.append(&mut part.take_items());
+                continue;
+            };
+            let Some(joined) = Arc::get_mut(joined) else { continue };
+            let parts = joined.parts.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+            pending.extend(parts.into_iter().flat_map(|(first, second)| [first, second]));
+            pending.extend(joined.items.take().map(|items| Self { repr: Repr::Many(items) }));
+        }
+        out
     }
 
     /// The items from index `start` up to `end` (not included), without those that do not
@@ -139,6 +276,7 @@ impl Sequence {
         let (items, offset) = match &self.repr {
             Repr::Many(items) => (items, 0),
             Repr::Part { items, start, .. } => (items, *start as usize),
+            Repr::Joined(joined) => (joined.items(), 0),
             _ => return Self::empty(),
         };
         if end - start >= 2 && end - start >= items.len() / 2 {
@@ -384,6 +522,47 @@ mod tests {
         assert_eq!(Sequence::from(1).len(), 1);
         let s: Sequence = (1..=3).map(|i: i64| Item::from(AtomicValue::from(i))).collect();
         assert_eq!(s.len(), 3);
+    }
+
+    #[test]
+    fn joined() {
+        let one = |i: usize| Sequence::from(i);
+        let values = |s: &Sequence| s.iter().map(|i| i.string_value().unwrap()).collect::<Vec<_>>();
+        let expected: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
+        let grown = (0..1000).fold(Sequence::empty(), |s, i| s.followed_by(one(i)));
+        assert_eq!(grown.len(), 1000);
+        let copy = grown.clone();
+        assert_eq!(values(&grown.slice(0, usize::MAX)), expected);
+        assert_eq!(values(&copy), expected);
+        assert!(grown.identity() == copy.identity() && grown.identity().is_some());
+        assert_eq!(values(&grown.slice(990, 2000)), expected[990..]);
+        let in_front = (0..1000).rev().fold(Sequence::empty(), |s, i| one(i).followed_by(s));
+        assert_eq!(values(&in_front), expected);
+        // Earlier ones stay as they are, also if they were looked at.
+        let mut all = vec![Sequence::empty()];
+        for i in 0..300 {
+            let last = all.last().unwrap().clone();
+            if i % 7 == 0 {
+                assert_eq!(last.iter().count(), i);
+            }
+            all.push(last.followed_by(one(i)));
+        }
+        for (i, s) in all.iter().enumerate() {
+            assert_eq!(values(s), expected[..i]);
+        }
+        let twice = grown.clone().followed_by(in_front.clone());
+        assert_eq!(values(&twice), [&expected[..], &expected[..]].concat());
+        assert_eq!(grown.clone().followed_by(Sequence::empty()).len(), 1000);
+    }
+
+    #[test]
+    fn joined_to_any_depth() {
+        let long: Sequence = (0..100).map(|i: i64| Item::from(AtomicValue::from(i))).collect();
+        let nested = || (0..200_000).fold(Sequence::empty(), |s, _| s.followed_by(long.slice(0, 40)));
+        drop(nested());
+        let mut taken = nested();
+        assert_eq!(taken.take_items().len(), 200_000 * 40);
+        assert_eq!(nested().iter().count(), 200_000 * 40);
     }
 
     #[test]

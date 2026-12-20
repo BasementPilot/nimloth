@@ -21,7 +21,9 @@ pub fn convert_argument(
     budget: &WorkBudget,
 ) -> Result<Sequence> {
     // Most arguments have the type already. These are the steps of the general way.
-    if let (Some(ItemType::Atomic(target)), [Item::Atomic(a)]) = (&expected.item, value.as_slice()) {
+    // Other long sequences are not looked at: they may not be in one place yet.
+    let first = if value.len() == 1 { value.first() } else { None };
+    if let (Some(ItemType::Atomic(target)), Some(Item::Atomic(a))) = (&expected.item, first) {
         let same = !matches!(a, AtomicValue::Annotated(_)) && a.atomic_type() == *target;
         if same && limits.max_sequence_length > 0 && expected.occurrence.allows(1) {
             budget.spend(2 + atomic_cost(a))?;

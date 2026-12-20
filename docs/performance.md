@@ -121,9 +121,38 @@ After that, best times in ms of three rounds in alternation, on one core:
 
 All of them take the same steps as before. What is left is spread over many small places.
 
+### Work that grew with the square of the input
+
+All kinds of expressions were measured with 1,000, 4,000 and 16,000 rows. Where four times the rows took sixteen times as long, every row
+looked at all others again. Now that takes about four times as long (ADR 0029). Times in ms:
+
+| | 4,000 rows before | now | 16,000 rows before | now |
+|---|---|---|---|---|
+| `/r/o[not(@g = preceding-sibling::o/@g)]` | 1,837 | 3.2 | 29,976 | 13 |
+| `count(preceding::c)` for every row | 740 | 1.7 | 13,362 | 6.6 |
+| `count(following-sibling::o)` for every row | 137 | 1.5 | 2,402 | 6.1 |
+| `/r/o[$i]` for every `$i` | 130 | 2.8 | 2,304 | 12 |
+| `path()` of every node | 165 | 4.5 | 2,559 | 16 |
+| `index-of(/r/o/@id, @ref)` for every row | 3,837 | 5.0 | 66,502 | 19 |
+| `fold-left` that appends to a sequence | 71 | 3.6 | 2,605 | 14 |
+
+Template rules for the same name that differ in a condition were tried one after the other. Times in ms for 4,000 elements:
+
+| Rules | 1 | 400 before | 400 now |
+|---|---|---|---|
+| `o[@g = 17]` | 4.5 | 574 | 4.7 |
+| `o[z17]` | 3.5 | 251 | 3.5 |
+| `*[@z17]` | 4.5 | 1,099 | 3.6 |
+
+Of 110 kinds of expressions, two still grow faster than the input, both with strings: `substring($s, $i, 1)` for every `$i` (6 ms for 4,000
+rows, 59 ms for 16,000), and a string that gets longer piece by piece with `concat` (4 and 28 ms).
+
+A program of a release is built with `--profile dist`, which optimizes over the borders of all crates. The stylesheets above
+take 3 to 10% less time with it than with `--release`.
+
 ### Steps
 
-The number of steps (ADR 0014) has not changed for results that are trees. XPath gains less from this: most expressions on documents are up to 30% faster,
+The expressions of the last section take fewer steps than in 0.2.0, except `fold-left`. Otherwise the number of steps (ADR 0014) has not changed for results that are trees. XPath gains less from this: most expressions on documents are up to 30% faster,
 `sum(for $i in 1 to 100000 ...)` is about 5% slower.
 
 ## Parsing, transformations and WebAssembly (2026-12-19)

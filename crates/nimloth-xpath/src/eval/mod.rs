@@ -4,6 +4,7 @@
 //! parameter, local variables live in a slot vector owned by the
 //! [`Evaluator`], and there is no global mutable state.
 
+mod beside;
 mod call;
 mod compare;
 mod construct;
@@ -141,6 +142,8 @@ pub struct Documents {
     steps: index::Steps,
     kept: index::KeptValues,
     counted: index::Counted,
+    lists: beside::Lists,
+    places: index::PlacesOfValues,
     reading: reading::Reading,
 }
 

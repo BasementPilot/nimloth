@@ -16,6 +16,8 @@ use nimloth_xpath::ast::NodeTest;
 use nimloth_xpath::{CompiledExpression, PreparedContext};
 use nimloth_xsd::Schema;
 
+use crate::run::candidates::RuleList;
+
 /// Where the value of a variable is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VarRef {
@@ -611,8 +613,8 @@ pub(crate) struct Mode {
     pub accumulators: Vec<usize>,
     pub streamable: bool,
     /// Rules that match elements of one name only, and the others, by index.
-    pub by_name: HashMap<QName, Arc<[usize]>>,
-    pub general: Vec<usize>,
+    pub by_name: HashMap<QName, Arc<RuleList>>,
+    pub general: RuleList,
     pub package: usize,
     /// Whether there is an `xsl:mode`, or `xsl:expose` names the mode.
     pub declared: bool,

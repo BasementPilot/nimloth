@@ -59,6 +59,14 @@ dbg_macro = "deny"
 [profile.release]
 debug = 1
 
+# For the programs of a release: optimized over the borders of all crates, which takes much longer to build.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = 0
+strip = "symbols"
+
 # For crates/nimloth-wasm, which browsers download.
 [profile.wasm]
 inherits = "release"

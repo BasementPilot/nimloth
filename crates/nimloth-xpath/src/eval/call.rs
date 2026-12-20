@@ -91,6 +91,10 @@ impl FunctionContext for CallContext<'_, '_> {
         self.eval.env.documents.by_uri.borrow_mut().insert(uri.to_owned(), document);
     }
 
+    fn sibling_position(&self, node: &nimloth_xdm::Node) -> Result<usize> {
+        self.eval.env.documents.sibling_position(node, self.eval.env.budget)
+    }
+
     fn trace(&mut self, value: &Sequence, label: Option<&str>) {
         if let Some(handler) = self.eval.env.trace {
             handler(value, label);
@@ -244,6 +248,12 @@ impl Evaluator<'_> {
         if let [arg] = args {
             return self.call_with_one(function, arg, focus);
         }
+        if let [all, wanted] = args {
+            let name = function.name();
+            if name.local_name() == "index-of" && name.namespace() == Some(nimloth_xdm::namespaces::FN) {
+                return self.index_of(function, (all, wanted), focus);
+            }
+        }
         if (2..=FEW_ARGUMENTS).contains(&args.len()) {
             return self.call_with_few(function, args, focus);
         }
@@ -256,6 +266,27 @@ impl Evaluator<'_> {
         let value = self.argument(function, 0, arg, focus)?;
         let mut values = [value];
         self.convert_each(function, &mut values, |_| Some(arg.span))?;
+        self.invoke_builtin(function, &values, focus)
+    }
+
+    /// `fn:index-of`, with an index if the same sequence was searched before.
+    #[inline(never)]
+    fn index_of(
+        &mut self,
+        function: &FunctionDefinition,
+        (all, wanted): (&Ir, &Ir),
+        focus: Option<&Focus>,
+    ) -> Result<Sequence> {
+        let mut values = [self.argument(function, 0, all, focus)?, self.argument(function, 1, wanted, focus)?];
+        if self.stat.collation.is_none() && !self.may_read() {
+            let [items, value] = &values;
+            if let [value] = value.as_slice() {
+                if let Some(found) = self.env.documents.places.find(items, value, self.env.budget)? {
+                    return Ok(found);
+                }
+            }
+        }
+        self.convert_each(function, &mut values, |i| Some(if i == 0 { all.span } else { wanted.span }))?;
         self.invoke_builtin(function, &values, focus)
     }
 

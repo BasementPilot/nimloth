@@ -11,7 +11,7 @@ use nimloth_xdm::{QName, namespaces};
 
 use super::infer::position_independent;
 use super::ir::{Bound, Ir, IrKind, Lookup, LookupKey, SetOp, Sides, StepKey};
-use super::query::{ClauseIr, QueryIr};
+use super::query::{BesideIr, ClauseIr, QueryIr};
 use crate::ast::NodeTest;
 
 /// Whether the function is one of the standard ones that cannot see the focus.
@@ -217,7 +217,7 @@ fn is_key(ir: &Ir) -> bool {
 pub(super) fn of_step(axis: Axis, predicates: &[Ir]) -> Option<StepKey> {
     // Positions in later predicates are those of the nodes that the index finds.
     let first = predicates.first().filter(|first| has_index(axis) && position_independent(first))?;
-    of_predicate(first)
+    of_predicate(first).filter(|key| suits(axis, &key.first, key.second.as_ref()))
 }
 
 /// The same for `$nodes[predicate]`. Others than variables have new items every time.
@@ -228,7 +228,17 @@ pub(super) fn of_filter(base: &Ir, predicate: &Ir) -> Option<StepKey> {
 
 /// Whether there are indexes for steps along the axis.
 fn has_index(axis: Axis) -> bool {
-    matches!(axis, Axis::Child | Axis::Descendant | Axis::DescendantOrSelf | Axis::Attribute)
+    matches!(axis, Axis::Child | Axis::Descendant | Axis::DescendantOrSelf | Axis::Attribute) || goes_beside(axis)
+}
+
+/// Whether an axis goes to nodes that have a place before or after the context node. The index is for
+/// all nodes around it, and only finds equal keys.
+pub(crate) fn goes_beside(axis: Axis) -> bool {
+    matches!(axis, Axis::PrecedingSibling | Axis::FollowingSibling | Axis::Preceding | Axis::Following)
+}
+
+fn suits(axis: Axis, first: &Bound, second: Option<&Bound>) -> bool {
+    !goes_beside(axis) || (first.op == ComparisonOp::Eq && second.is_none())
 }
 
 fn next_id() -> u64 {
@@ -242,18 +252,20 @@ fn new_key(first: Bound, second: Option<Bound>) -> StepKey {
 
 /// The comparison of a key, if `fits` accepts one operand as the key and the other as its value.
 fn bound(condition: &Ir, fits: &dyn Fn(&Ir, &Ir) -> bool) -> Option<Bound> {
-    let (op, a, b, single) = match &condition.kind {
-        IrKind::GeneralCompare(op, a, b) => (*op, a, b, false),
-        IrKind::ValueCompare(op, a, b) => (*op, a, b, true),
+    let (op, a, b, single, compatible) = match &condition.kind {
+        IrKind::GeneralCompare(op, a, b) => (*op, a, b, false, false),
+        IrKind::ValueCompare(op, a, b) => (*op, a, b, true, false),
+        // Others than `=` compare strings as numbers.
+        IrKind::CompatibleCompare(op @ ComparisonOp::Eq, a, b) => (*op, a, b, false, true),
         _ => return None,
     };
     if op == ComparisonOp::Ne {
         return None;
     }
     if fits(a, b) {
-        return Some(Bound { op, swapped: false, single });
+        return Some(Bound { op, swapped: false, single, compatible });
     }
-    fits(b, a).then(|| Bound { op: op.swapped(), swapped: true, single })
+    fits(b, a).then(|| Bound { op: op.swapped(), swapped: true, single, compatible })
 }
 
 fn is_below(op: ComparisonOp) -> bool {
@@ -394,7 +406,9 @@ fn from_context(ir: &mut Ir, slot: usize) {
 /// The same for the keys of a condition from [`hint_of`].
 fn keys_from_context(condition: &mut Ir, slot: usize, chosen: &Chosen<'_>) {
     let change = |condition: &mut Ir, bound: &Bound| {
-        if let IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) = &mut condition.kind {
+        if let IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) | IrKind::CompatibleCompare(_, a, b) =
+            &mut condition.kind
+        {
             from_context(if bound.swapped { b } else { a }, slot);
         }
     };
@@ -525,6 +539,10 @@ fn copy_with(ir: &Ir, left: &mut usize, values: &Values<'_>) -> Option<Ir> {
         IrKind::ValueCompare(op, a, b) => {
             let (a, b) = pair(a, b)?;
             IrKind::ValueCompare(*op, a, b)
+        }
+        IrKind::CompatibleCompare(op, a, b) => {
+            let (a, b) = pair(a, b)?;
+            IrKind::CompatibleCompare(*op, a, b)
         }
         IrKind::Unary { negate, operand } => IrKind::Unary { negate: *negate, operand: Box::new(copy(operand)?) },
         IrKind::Cast { expr, target, optional } => {
@@ -724,6 +742,8 @@ fn is_pure(predicate: &Ir) -> bool {
             | IrKind::And(..)
             | IrKind::GeneralCompare(..)
             | IrKind::ValueCompare(..)
+            | IrKind::CompatibleCompare(..)
+            | IrKind::Compatible(..)
             | IrKind::Arithmetic(..)
             | IrKind::Concat(..)
             | IrKind::Cast { .. }
@@ -792,10 +812,7 @@ pub(super) fn keep_operands(a: &mut Ir, b: &mut Ir) {
     let mut pending = vec![a, b];
     while let Some(ir) = pending.pop() {
         if let Some(start) = start_to_keep(ir) {
-            let (span, ty) = (ir.span, ir.ty.clone());
-            let expr = std::mem::replace(ir, Ir::new(IrKind::ContextItem, span));
-            let kept = QueryIr::Kept { id: next_id(), start, expr };
-            *ir = Ir { kind: IrKind::Query(Box::new(kept)), span, ty };
+            keep(ir, start);
             continue;
         }
         match &mut ir.kind {
@@ -805,6 +822,69 @@ pub(super) fn keep_operands(a: &mut Ir, b: &mut Ir) {
             IrKind::Call { function, args } if is_context_free(function, args.len()) => pending.extend(args),
             _ => {}
         }
+    }
+}
+
+fn keep(ir: &mut Ir, start: Ir) {
+    let (span, ty) = (ir.span, ir.ty.clone());
+    let expr = std::mem::replace(ir, Ir::new(IrKind::ContextItem, span));
+    *ir = Ir { kind: IrKind::Query(Box::new(QueryIr::Kept { id: next_id(), start, expr })), span, ty };
+}
+
+/// The same for the sequence that `fn:index-of` searches.
+#[inline(never)]
+pub(super) fn keep_searched(function: &QName, args: &mut [Ir]) {
+    if let ([all, _], "index-of", Some(namespaces::FN)) = (args, function.local_name(), function.namespace()) {
+        if let Some(start) = start_to_keep(all) {
+            keep(all, start);
+        }
+    }
+}
+
+/// Prepares an index for a comparison such as `@id = preceding-sibling::a/@id`.
+#[inline(never)]
+pub(super) fn look_beside(ir: &mut Ir) {
+    let Some((key, axis, test, sides)) = beside(ir) else { return };
+    let mut plain = std::mem::replace(ir, Ir::new(IrKind::ContextItem, ir.span));
+    plain.ty = super::types::StaticType::boolean();
+    ir.kind = IrKind::Query(Box::new(QueryIr::Beside(Box::new(BesideIr { key, axis, test, sides, plain }))));
+}
+
+/// The step to the nodes beside the context node that a path starts with.
+fn step_beside(ir: &Ir) -> Option<(Axis, NodeTest)> {
+    let mut head = ir;
+    while let IrKind::Path { lhs, .. } = &head.kind {
+        head = lhs;
+    }
+    match &head.kind {
+        IrKind::Step { axis, test, predicates, .. } if goes_beside(*axis) && predicates.is_empty() => {
+            Some((*axis, NodeTest::clone(test)))
+        }
+        _ => None,
+    }
+}
+
+fn beside(ir: &Ir) -> Option<(StepKey, Axis, NodeTest, Sides)> {
+    let fits = |own: &Ir, other: &Ir| step_beside(own).is_some() && (is_key(other) || is_independent_of_item(other));
+    let first = equality(ir, &fits).filter(|bound| !bound.single)?;
+    let (IrKind::GeneralCompare(_, a, b) | IrKind::CompatibleCompare(_, a, b)) = &ir.kind else { return None };
+    let (own, other) = if first.swapped { (b, a) } else { (a, b) };
+    let (axis, test) = step_beside(own)?;
+    let left = &mut MAX_COPIED.clone();
+    let (mut own, other) = (copy(own, left)?, copy(other, left)?);
+    without_start(&mut own);
+    is_key(&own).then(|| (new_key(first, None), axis, test, Sides { own, other }))
+}
+
+/// Makes `b/c` of `a/b/c`, and the context item of a single step.
+fn without_start(ir: &mut Ir) {
+    match &mut ir.kind {
+        IrKind::Path { lhs, .. } if matches!(lhs.kind, IrKind::Path { .. }) => without_start(lhs),
+        IrKind::Path { rhs, .. } => {
+            let rest = std::mem::replace(&mut **rhs, Ir::new(IrKind::ContextItem, ir.span));
+            *ir = rest;
+        }
+        _ => ir.kind = IrKind::ContextItem,
     }
 }
 
@@ -891,7 +971,11 @@ fn lookup(slot: usize, input: &Ir, conditions: &[&Ir], later: &Later<'_>) -> Opt
     let (first, second) = choose(conditions, &fits, |other| !matches!(other.kind, IrKind::Const(_)))?;
     let left = &mut MAX_COPIED.clone();
     let mut sides = |(condition, bound): (&Ir, Bound)| {
-        let (IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b)) = &condition.kind else { return None };
+        let (IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) | IrKind::CompatibleCompare(_, a, b)) =
+            &condition.kind
+        else {
+            return None;
+        };
         let (own, other) = if bound.swapped { (b, a) } else { (a, b) };
         let (mut own, other) = (copy(own, left)?, copy(other, left)?);
         from_context(&mut own, slot);
@@ -995,6 +1079,9 @@ pub(super) fn arrange(axis: Axis, predicates: &mut Vec<Ir>) {
     let hint = {
         let conditions: Vec<&Ir> = predicates.iter().flat_map(conjuncts).collect();
         let Some(chosen) = choose(&conditions, &fits_among(&conditions), varies) else { return };
+        if !suits(axis, &chosen.0.1, chosen.1.as_ref().map(|(_, bound)| bound)) {
+            return;
+        }
         let first = predicates.iter().find(|p| !is_hint(p)).and_then(of_predicate);
         let known = first.map_or(0, |key| worth(&key.first, key.second.as_ref()));
         if worth(&chosen.0.1, chosen.1.as_ref().map(|(_, b)| b)) > known { hint_of(&chosen) } else { None }
@@ -1024,7 +1111,7 @@ pub(super) fn move_into_step(base: &mut Ir, predicate: &mut Ir) -> bool {
     let Some(fixed) = fixed else { return false };
     let step = if let IrKind::Path { rhs, .. } = &mut base.kind { rhs } else { base };
     let IrKind::Step { axis, predicates, key, .. } = &mut step.kind else { return false };
-    if !has_index(*axis) {
+    if !has_index(*axis) || goes_beside(*axis) {
         return false;
     }
     predicates.push(std::mem::replace(predicate, Ir::new(IrKind::ContextItem, span)));

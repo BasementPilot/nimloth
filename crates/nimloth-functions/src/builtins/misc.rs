@@ -302,22 +302,6 @@ fn eqname(q: &QName) -> String {
 
 /// The position of `node` among its preceding siblings of the same kind
 /// (and name, for elements and processing instructions).
-fn sibling_position(ctx: &dyn FunctionContext, node: &Node) -> Result<usize> {
-    let mut n = 1;
-    if let Some(parent) = node.parent() {
-        for sibling in parent.children() {
-            ctx.budget().spend(1)?;
-            if sibling == *node {
-                break;
-            }
-            if sibling.kind() == node.kind() && sibling.name() == node.name() {
-                n += 1;
-            }
-        }
-    }
-    Ok(n)
-}
-
 fn path(ctx: &dyn FunctionContext, node: Option<&Node>) -> Result<Sequence> {
     let Some(node) = node else {
         return Ok(Sequence::empty());
@@ -329,19 +313,19 @@ fn path(ctx: &dyn FunctionContext, node: Option<&Node>) -> Result<Sequence> {
         let segment = match n.kind() {
             NodeKind::Document => None,
             NodeKind::Element if n.parent().is_some() => {
-                Some(format!("{}[{}]", n.name().map(eqname).unwrap_or_default(), sibling_position(ctx, &n)?))
+                Some(format!("{}[{}]", n.name().map(eqname).unwrap_or_default(), ctx.sibling_position(&n)?))
             }
             NodeKind::Attribute => Some(match n.name() {
                 Some(q) if q.namespace().is_some() => format!("@{}", eqname(q)),
                 Some(q) => format!("@{}", q.local_name()),
                 None => "@*".to_owned(),
             }),
-            NodeKind::Text if n.parent().is_some() => Some(format!("text()[{}]", sibling_position(ctx, &n)?)),
-            NodeKind::Comment if n.parent().is_some() => Some(format!("comment()[{}]", sibling_position(ctx, &n)?)),
+            NodeKind::Text if n.parent().is_some() => Some(format!("text()[{}]", ctx.sibling_position(&n)?)),
+            NodeKind::Comment if n.parent().is_some() => Some(format!("comment()[{}]", ctx.sibling_position(&n)?)),
             NodeKind::ProcessingInstruction if n.parent().is_some() => Some(format!(
                 "processing-instruction({})[{}]",
                 n.name().map(|q| q.local_name()).unwrap_or(""),
-                sibling_position(ctx, &n)?
+                ctx.sibling_position(&n)?
             )),
             NodeKind::Namespace => Some(match n.name() {
                 Some(q) if !q.local_name().is_empty() => format!("namespace::{}", q.local_name()),

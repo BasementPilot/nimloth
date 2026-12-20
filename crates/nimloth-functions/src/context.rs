@@ -124,6 +124,24 @@ pub trait FunctionContext {
     fn xml_version(&self) -> nimloth_xdm::XmlVersion {
         nimloth_xdm::XmlVersion::V1_0
     }
+    /// The place of a node among the siblings of its kind and name, counted from 1.
+    ///
+    /// # Errors
+    ///
+    /// Exceeded limits.
+    fn sibling_position(&self, node: &nimloth_xdm::Node) -> Result<usize> {
+        let mut place = 1;
+        if let Some(parent) = node.parent() {
+            for sibling in parent.children() {
+                self.budget().spend(1)?;
+                if sibling == *node {
+                    break;
+                }
+                place += usize::from(sibling.kind() == node.kind() && sibling.name() == node.name());
+            }
+        }
+        Ok(place)
+    }
     /// The implicit timezone, in minutes east of UTC.
     fn implicit_timezone(&self) -> i16;
     /// The current date and time, which stand still during one evaluation.

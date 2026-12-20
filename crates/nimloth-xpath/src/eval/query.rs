@@ -52,6 +52,7 @@ impl<'a> Evaluator<'a> {
         match query {
             QueryIr::Raise(error) => Err((**error).clone()),
             QueryIr::Flwor { clauses, body } => self.flwor(clauses, body, focus),
+            QueryIr::Beside(beside) => self.compare_beside(beside, focus),
             QueryIr::Kept { id, start, expr } => self.kept(*id, start, expr, focus),
             QueryIr::Checked { expr, ty, each } => self.checked(expr, ty, *each, focus),
             QueryIr::Switch { operand, cases, default } => self.switch(operand, cases, default, focus),

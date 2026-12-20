@@ -217,6 +217,7 @@ impl Inference<'_> {
                         check_argument(arg, param, &signature.name, i)?;
                     }
                 }
+                super::keys::keep_searched(function.name(), args);
                 StaticType::of_sequence_type(&signature.return_type)
             }
             IrKind::Filter { .. } => self.filter_expression(ir, focus)?,
@@ -246,11 +247,14 @@ impl Inference<'_> {
                 self.visit(b, focus)?;
                 check_comparison(op, a, b, &span_ir)?;
                 super::keys::keep_operands(a, b);
+                super::keys::look_beside(ir);
                 StaticType::boolean()
             }
             IrKind::CompatibleCompare(_, a, b) => {
                 self.visit(a, focus)?;
                 self.visit(b, focus)?;
+                super::keys::keep_operands(a, b);
+                super::keys::look_beside(ir);
                 StaticType::boolean()
             }
             IrKind::Compatible(rule, operand) => {

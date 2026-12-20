@@ -11,8 +11,6 @@ permissions:
 
 env:
   RUSTUP_TOOLCHAIN: stable
-  CARGO_PROFILE_RELEASE_DEBUG: "0"
-  CARGO_PROFILE_RELEASE_STRIP: "symbols"
 
 jobs:
   version:
@@ -57,11 +55,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --no-self-update
-      - run: cargo build --release --locked -p nimloth-cli --target ${{ matrix.target }}
+      - run: cargo build --profile dist --locked -p nimloth-cli --target ${{ matrix.target }}
       - name: It runs
         # The Intel program cannot be relied on to run on the ARM machine that builds it.
         if: matrix.target != 'x86_64-apple-darwin'
-        run: test "$(target/${{ matrix.target }}/release/nimloth xpath 'sum(1 to 4)')" = 10
+        run: test "$(target/${{ matrix.target }}/dist/nimloth xpath 'sum(1 to 4)')" = 10
       - name: Archive
         run: |
           mkdir -p "dist/$NAME"
@@ -69,10 +67,10 @@ jobs:
           cp -r LICENSES "dist/$NAME/"
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then
-            cp "../target/${{ matrix.target }}/release/nimloth.exe" "$NAME/"
+            cp "../target/${{ matrix.target }}/dist/nimloth.exe" "$NAME/"
             7z a -bso0 "$NAME.zip" "$NAME"
           else
-            cp "../target/${{ matrix.target }}/release/nimloth" "$NAME/"
+            cp "../target/${{ matrix.target }}/dist/nimloth" "$NAME/"
             tar czf "$NAME.tar.gz" "$NAME"
           fi
       - uses: actions/upload-artifact@v7

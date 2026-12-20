@@ -23,6 +23,7 @@ mod eval;
 mod expression;
 pub mod lexer;
 pub mod parser;
+mod requirement;
 pub mod static_context;
 mod uses;
 
@@ -35,6 +36,7 @@ pub use expression::{
     compile_within, function_uses,
 };
 pub use nimloth_functions::EvaluationLimits;
+pub use requirement::{Requirement, Subject};
 pub use static_context::StaticContext;
 pub use uses::{FunctionUse, FunctionUseKind};
 

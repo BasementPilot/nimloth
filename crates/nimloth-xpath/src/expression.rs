@@ -348,6 +348,14 @@ pub enum Evaluated {
 }
 
 impl CompiledExpression {
+    pub(crate) fn ir(&self) -> &Ir {
+        &self.ir
+    }
+
+    pub(crate) fn has_collation(&self) -> bool {
+        self.stat.collation.is_some()
+    }
+
     /// The source text.
     pub fn source(&self) -> &str {
         &self.source

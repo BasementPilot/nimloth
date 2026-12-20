@@ -2,6 +2,7 @@
 //! templates. Instructions are in `exec.rs`.
 
 pub(crate) mod accumulate;
+pub(crate) mod candidates;
 mod evaluate;
 pub(crate) mod exec;
 pub(crate) mod fork;

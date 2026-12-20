@@ -8,6 +8,7 @@ use nimloth_xdm::node::Axis;
 use nimloth_xdm::{Error, Item, Node, NodeKind, QName, Result, Sequence};
 use nimloth_xpath::{Focus, Joining};
 
+use super::candidates::RuleList;
 use super::tree::Out;
 use super::{CurrentRule, Cx, Dynamic, Frame, Passed, Runtime, Tunnel};
 use crate::ir::*;
@@ -32,10 +33,10 @@ const NAMES: usize = 64;
 pub(super) struct NamedRules(Vec<Option<NamedRule>>);
 
 /// A mode and a name with the places of its rules.
-type NamedRule = (usize, QName, Arc<[usize]>);
+type NamedRule = (usize, QName, Arc<RuleList>);
 
 impl NamedRules {
-    fn get(&mut self, mode: usize, name: &QName, find: impl FnOnce() -> Arc<[usize]>) -> Arc<[usize]> {
+    fn get(&mut self, mode: usize, name: &QName, find: impl FnOnce() -> Arc<RuleList>) -> Arc<RuleList> {
         if self.0.is_empty() {
             self.0.resize(NAMES, None);
         }
@@ -253,8 +254,14 @@ impl Runtime {
             }),
             _ => None,
         };
-        let named = named.as_deref().unwrap_or_default();
-        let (mut a, mut b) = (named.iter().copied().peekable(), mode.general.iter().copied().peekable());
+        let node = if let Item::Node(node) = item { Some(node) } else { None };
+        let (mut room, mut more) = (Vec::new(), Vec::new());
+        let named = match &named {
+            Some(named) => named.candidates(node, &mut room, self.budget())?,
+            None => &[],
+        };
+        let general = mode.general.candidates(node, &mut more, self.budget())?;
+        let (mut a, mut b) = (named.iter().copied().peekable(), general.iter().copied().peekable());
         let bounds = match range {
             Range::Imported(index) => mode.rules.get(index).map(|r| (r.lowest, r.precedence)),
             _ => None,

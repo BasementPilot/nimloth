@@ -16,6 +16,7 @@ use super::stream::Analysis;
 use super::{Compiler, Declaration, Unit, Winner, declare, winners};
 use crate::ir::*;
 use crate::loader::{Module, Top, is_limit, read_document};
+use crate::run::candidates::RuleList;
 use crate::tree::{Child, Elem, Scope, XSL, error};
 
 /// The declarations that stay after the names are resolved.
@@ -481,7 +482,7 @@ impl Compiler<'_, '_> {
             accumulators: Vec::new(),
             streamable: false,
             by_name: HashMap::new(),
-            general: Vec::new(),
+            general: RuleList::default(),
             package: self.index,
             declared: false,
         });
@@ -1398,16 +1399,18 @@ pub(super) fn sort_rules(mode: &mut Mode) {
     mode.rules.sort_by(|a, b| {
         b.precedence.cmp(&a.precedence).then(b.priority.total_cmp(&a.priority)).then(b.order.cmp(&a.order))
     });
-    mode.by_name.clear();
-    mode.general.clear();
+    let mut general = Vec::new();
     let mut by_name: HashMap<QName, Vec<usize>> = HashMap::new();
     for (i, rule) in mode.rules.iter().enumerate() {
         match element_name(&rule.pattern) {
             Some(name) => by_name.entry(name).or_default().push(i),
-            None => mode.general.push(i),
+            None => general.push(i),
         }
     }
-    mode.by_name = by_name.into_iter().map(|(name, rules)| (name, rules.into())).collect();
+    let list = |places| RuleList::new(places, &mode.rules);
+    let by_name = by_name.into_iter().map(|(name, places)| (name, Arc::new(list(places)))).collect();
+    let general = list(general);
+    (mode.by_name, mode.general) = (by_name, general);
 }
 
 fn not_implemented(elem: &Elem) -> Error {

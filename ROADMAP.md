@@ -147,6 +147,7 @@ Legend: [x] done and tested · [~] partially done · [ ] not started
 ## Milestone 14 — Embedding
 - [x] Functions answered by each evaluation, errors of hosts, absent clock, blocked functions (ADR 0034)
 - [x] The same for stylesheets, queries, Schematron and JavaScript (ADR 0035)
+- [x] Indexes for nodes beside others, positions, `fn:index-of`, `fn:path` and the conditions of template rules (ADR 0029)
 - [x] Analysis of expressions: functions with literal arguments, static type
 - [x] Features of the crate for XSD, XSLT, XQuery and Schematron
 - [x] Stable numbers of steps within a minor version

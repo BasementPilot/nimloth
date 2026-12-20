@@ -70,6 +70,8 @@ pub(crate) struct Bound {
     pub swapped: bool,
     /// The comparison is an error for more than one value.
     pub single: bool,
+    /// The rules of XPath 1.0 apply, which differ for booleans.
+    pub compatible: bool,
 }
 
 /// A step whose first predicate compares a key, or two with `and` or `or`.

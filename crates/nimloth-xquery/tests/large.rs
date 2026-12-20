@@ -879,3 +879,123 @@ fn guards_of_indexes() {
     let limits = EvaluationLimits::default().max_steps(1_000_000);
     Execution::new(&query).limits(limits).run().unwrap();
 }
+
+#[test]
+fn nodes_beside_others() {
+    for axis in ["preceding-sibling", "following-sibling", "preceding", "following"] {
+        for test in ["a", "b", "*", "node()", "c"] {
+            for nodes in ["$d//a", "$d/r/b", "$d//c", "$d//text()", "$d//@i", "($d, $d//a)"] {
+                let beside = format!("{axis}::{test}");
+                same(&format!("local:all({nodes}[@i = {beside}/@i])"));
+                same(&format!("local:all({nodes}[{beside}/(@i, c) = (@i, c)])"));
+                same(&format!("local:all({nodes}[not(string(@i) = {beside}/@i/string())])"));
+                same(&format!("{nodes} ! (let $i := string(@i) return local:all({beside}[@i = $i]))"));
+                same(&format!("{nodes} ! (let $i := @i return local:all({beside}[@i = $i][2]))"));
+                same(&format!("{nodes} ! (let $i := @i return local:all({beside}[@i = $i][last()]))"));
+                same(&format!("{nodes} ! (let $i := @i return exists({beside}[@i = $i]))"));
+                let plain = format!("{nodes} ! sum(for $n in {beside} return 1)");
+                assert_eq!(same(&format!("{nodes} ! count({beside})")), same(&plain), "{nodes} {beside}");
+            }
+        }
+    }
+    assert_eq!(same("count($d/r/a[@i = preceding-sibling::a/@i])"), "23");
+    // Ancestors are not on the axis `preceding`.
+    assert_eq!(same("count($d//a/a[@j = preceding::a/@j])"), "0");
+    // Without other nodes there is nothing to compare with, and errors stay errors.
+    assert_eq!(same("$d/r[@i = preceding-sibling::*/@i]"), "");
+    assert_eq!(same("$d//a[xs:date(@i) = preceding-sibling::a/@i]"), "FORG0001");
+    assert_eq!(same("(1 to 20)[. = preceding-sibling::a]"), "XPTY0020");
+}
+
+#[test]
+fn positions_places_and_paths() {
+    for nodes in ["$d/r/a", "$d//a", "$d/descendant::c", "($d//a)", "$d/r/*"] {
+        for position in ["$i", "position() = $i", "$i = position()", "position() eq $i", "xs:double($i)"] {
+            same(&format!("for $i in (0 to 90, 30) return local:all({nodes}[{position}])"));
+        }
+        same(&format!("for $i in (20, 20.0, 20.5, 2e1, xs:double('NaN'), -1) return local:all({nodes}[$i])"));
+        same(&format!("for $i in 1 to 60 return local:all({nodes}[$i][c = '2'])"));
+    }
+    // Other values of the variable are conditions.
+    assert_eq!(same("for $i in ('x', '', true(), false(), ()) return count($d/r/a[$i])"), "40 0 40 0");
+    assert_eq!(same("for $i in (1 to 20) return count($d/r/a[position() = ($i, $i + 1)])").len(), 39);
+
+    let data = "let $s := ($d//@i, 5, 7.0, 'x', true(), xs:date('2000-01-01'))";
+    for wanted in ["5", "7", "7e0", "'5'", "xs:untypedAtomic('7')", "'x'", "true()", "xs:anyURI('x')", "2.5", "'no'"] {
+        let plain = format!(
+            "{data} for $n in 1 to 4, $v at $p in $s return if (exists(index-of($v, {wanted}))) then $p else ()"
+        );
+        assert_eq!(same(&format!("{data} for $n in 1 to 4 return index-of($s, {wanted})")), same(&plain), "{wanted}");
+    }
+    assert_eq!(
+        same("let $s := (1 to 20, xs:double('NaN')) return (1 to 4) ! count(index-of($s, xs:double('NaN')))"),
+        "0 0 0 0"
+    );
+    assert_eq!(same("let $s := 1 to 20 return (1, 2, 3) ! index-of($s, ())"), "XPTY0004");
+
+    let paths = same("$d//node() ! path()");
+    assert!(
+        paths.starts_with("/Q{}r[1] /Q{}r[1]/Q{}a[1] /Q{}r[1]/Q{}a[1]/Q{}c[1] /Q{}r[1]/Q{}a[1]/Q{}c[1]/text()[1]"),
+        "{paths}"
+    );
+    assert!(paths.ends_with("/Q{}r[1]/Q{}b[40]"), "{paths}");
+    let mixed = "let $e := <e>{(1 to 30) ! (comment { . }, processing-instruction p { . }, processing-instruction q { . }, 't', <x/>)}</e>";
+    assert_eq!(
+        same(&format!("{mixed} return ($e/node() ! path())[position() > 145]")),
+        "Q{http://www.w3.org/2005/xpath-functions}root()/comment()[30] Q{http://www.w3.org/2005/xpath-functions}root()/processing-instruction(p)[30] Q{http://www.w3.org/2005/xpath-functions}root()/processing-instruction(q)[30] Q{http://www.w3.org/2005/xpath-functions}root()/text()[30] Q{http://www.w3.org/2005/xpath-functions}root()/Q{}x[30]"
+    );
+}
+
+#[test]
+fn growing_sequences() {
+    assert_eq!(
+        same(
+            "let $s := fold-left(1 to 500, (), function($a, $i) { ($a, $i) }) return (count($s), sum($s), $s[77], deep-equal($s, 1 to 500))"
+        ),
+        "500 125250 77 true"
+    );
+    assert_eq!(
+        same(
+            "let $s := fold-left(1 to 500, (), function($a, $i) { ($i, $a) }) return (count($s), $s[1], $s[500], head(tail($s)))"
+        ),
+        "500 500 1 499"
+    );
+    // Parts that are used again do not change.
+    let shared = "fold-left(1 to 300, [()], function($a, $i) { array:append($a, ($a(array:size($a)), $i)) })";
+    assert_eq!(
+        same(&format!("let $a := {shared} return ($a(100)[last()], count($a(300)), sum($a(200)), $a(301)[150])")),
+        "99 299 19900 150"
+    );
+    assert_eq!(
+        same("declare function local:f($n) { if ($n = 0) then () else (local:f($n - 1), $n) }; sum(local:f(120))"),
+        "7260"
+    );
+    assert_eq!(
+        same(
+            "declare function local:f($a as xs:integer*, $n) as xs:integer* { if ($n = 0) then $a else local:f(($a, $n), $n - 1) }; count(local:f((), 400))"
+        ),
+        "400"
+    );
+}
+
+#[test]
+fn work_beside_others_grows_with_the_input() {
+    let data = "declare variable $r := document { <r>{ for $i in 1 to 4000 return <o id='{$i}' g='{$i mod 50}'><c/></o> }</r> };";
+    for (query, expected) in [
+        ("count($r/r/o[not(@g = preceding-sibling::o/@g)])", "50"),
+        ("count($r/r/o[following-sibling::o/@g = @g])", "3950"),
+        ("sum($r/r/o/count(preceding::c))", "7998000"),
+        ("sum($r/r/o/count(following::c))", "7998000"),
+        ("sum($r/r/o/count(following-sibling::o))", "7998000"),
+        ("sum(for $i in 1 to 4000 return xs:integer($r/r/o[$i]/@id))", "8002000"),
+        ("sum(for $i in 1 to 4000 return xs:integer($r/r/o[position() = $i]/@id))", "8002000"),
+        ("sum($r/r/o ! index-of($r/r/o/@id, @g))", "98000"),
+        ("count($r//c ! path())", "4000"),
+    ] {
+        let limits = EvaluationLimits::default().max_steps(1_000_000);
+        let compiled = Query::builder().compile(&format!("{data} {query}")).unwrap();
+        let outcome = Execution::new(&compiled).limits(limits).run().unwrap_or_else(|e| panic!("{query}: {e}"));
+        let value = outcome.value().iter().map(|i| i.string_value().unwrap().to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(value, expected, "{query}");
+    }
+}

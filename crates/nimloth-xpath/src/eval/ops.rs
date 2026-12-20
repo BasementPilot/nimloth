@@ -11,6 +11,9 @@ use crate::compile::ir::{Compatibility, Ir, IrKind, Lookup, NodeComparison, SetO
 
 type Value = Result<Sequence>;
 
+/// Operands of `,` with so many items are not copied.
+const LONG: usize = 64;
+
 /// `fn:number`
 pub(super) fn number(value: &AtomicValue) -> AtomicValue {
     cast(value.plain(), AtomicType::Double).unwrap_or(AtomicValue::Double(f64::NAN))
@@ -32,12 +35,20 @@ impl Evaluator<'_> {
 
     #[inline(never)]
     pub(super) fn sequence(&mut self, items: &[Ir], focus: Option<&Focus>) -> Value {
+        let mut long = Sequence::empty();
         let mut out = Vec::new();
         for item in items {
             let value = self.eval(item, focus)?;
-            self.append(&mut out, &value)?;
+            if value.len() < LONG {
+                self.append(&mut out, &value)?;
+                self.check_length(long.len() + out.len())?;
+                continue;
+            }
+            self.spend(value.len())?;
+            long = long.followed_by(Sequence::from_vec(std::mem::take(&mut out))).followed_by(value);
+            self.check_length(long.len())?;
         }
-        Ok(Sequence::from_vec(out))
+        Ok(long.followed_by(Sequence::from_vec(out)))
     }
 
     #[inline(never)]
@@ -133,6 +144,10 @@ impl Evaluator<'_> {
         if let Some(count) = self.count_preceding(ir, focus)? {
             return Ok(Some(count));
         }
+        if let Some(count) = self.count_beside(ir, focus)? {
+            return Ok(Some(count));
+        }
+        let before = self.env.budget.spent();
         let mut count = 0;
         let visited = self.visit_path(ir, focus, path::Visit::Distinct, &mut |_, _| {
             count += 1;
@@ -147,6 +162,7 @@ impl Evaluator<'_> {
                 Ok(false)
             })?;
         }
+        self.note_count(ir, focus, self.env.budget.spent() - before);
         self.check_length(count)?;
         Ok(Some(count))
     }
@@ -155,9 +171,9 @@ impl Evaluator<'_> {
     #[inline(never)]
     fn part(&mut self, items: &Sequence, predicate: &Ir) -> Result<Option<Sequence>> {
         // `$items[$i]`: the value does not depend on the item.
-        let position = match predicate.kind {
-            IrKind::LocalVar { .. } => path::selected_position(&self.eval(predicate, None)?),
-            _ => path::constant_position(predicate),
+        let position = match path::position_variable(predicate) {
+            Some(variable) => self.position_in(variable)?,
+            None => path::constant_position(predicate),
         };
         if let Some(position) = position {
             let item = position.and_then(|p| items.as_slice().get(p - 1));
@@ -268,6 +284,11 @@ impl Evaluator<'_> {
             let truth = |s: &Sequence| s.effective_boolean_value().map(|b| AtomicValue::Double(f64::from(u8::from(b))));
             let (l, r) = (truth(&l)?, truth(&r)?);
             return value_compare(&l, &r, op, 0).map(Sequence::from);
+        }
+        if op == ComparisonOp::Eq && self.stat.collation.is_none() && !self.may_read() {
+            if let Some(result) = self.look_up(&l, &r)? {
+                return Ok(Sequence::from(result));
+            }
         }
         let equality = matches!(op, ComparisonOp::Eq | ComparisonOp::Ne);
         let (left, right) = (self.atomize(&l)?, self.atomize(&r)?);

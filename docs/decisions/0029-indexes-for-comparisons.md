@@ -89,6 +89,34 @@ second one of every part, and so leads to the nodes within both. Each of the bou
 `=` goes before bounds if a condition has both, and two bounds in opposite directions before others.
 If many nodes are within a bound, they are found one after the other, as often only the first one is needed.
 
+### Nodes beside others
+
+`a[not(@g = preceding-sibling::a/@g)]` and `count(preceding::a)` look at the same siblings again for every node (`eval/beside.rs`).
+
+- Steps on `preceding-sibling`, `following-sibling`, `preceding` and `following` with a key use the index for all children of the
+  parent, or all descendants of the root. The places in it are in document order, so that a binary search finds those on the axis;
+  ancestors are left out for `preceding`. Only `=` has such an index.
+- A comparison with the values of such a step is a `QueryIr::Beside`: it asks whether the index has one of the values on the axis, and
+  has the comparison itself for all cases that the index cannot answer. This is also done for the rules of XPath 1.0, except with booleans.
+- `count(following::a)` and the like, `E/a[$i]` and `fn:path` use lists of the nodes that a test selects (`Lists`).
+- `fn:index-of` has an index of strings and integers for a sequence that it is called with again (`PlacesOfValues`).
+
+Like the others, they are only built after some repetitions, and not while documents are read.
+
+### Template rules
+
+Rules are found by the name of an element. Where many have the same name, or none, `RuleList` (`run/candidates.rs` in `nimloth-xslt`)
+finds those that can match by what their conditions require: that `@type`, `name()` or the like has one of some constant values, or that
+there is an attribute or a child with a name (`CompiledExpression::requirements`). This only leaves rules out that cannot match. The others
+are tested in their order as before, so that priorities, `xsl:next-match` and warnings about several rules do not change. Of several
+comparisons in a rule, the one with the most different values in the mode counts. Documents with types, atomic values and other
+collations than that of codepoints have all rules tested.
+
+### Sequences that grow
+
+`($result, $item)` copied all items every time. Sequences of 64 and more items are joined without copying (`Sequence::followed_by`), and
+put in one place when somebody looks at the items. The steps are the same as before.
+
 ## Consequences
 
 - Building an index takes steps of the budget for every value, like one pass without it.
@@ -98,5 +126,4 @@ If many nodes are within a bound, they are found one after the other, as often o
   (`$a/@n - $b/@n = 0`), for keys of types without an order
   (`xs:QName`, `xs:gYear`), for numbers with hundreds of digits, with other collations than that of codepoints, for paths with variables in the predicates before the last step (then each step has
   its own), and for inputs that a function constructs.
-- Still proportional to the sequence for every call: `fn:index-of`, `fn:path` (it counts
-  siblings), and `E/a[$i]` in a loop over `$i`.
+- None for keys of nodes beside others (below) with other operators than `=`.

@@ -34,6 +34,8 @@ pub(crate) enum QueryIr {
         start: Ir,
         expr: Ir,
     },
+    /// A comparison with nodes beside the context node.
+    Beside(Box<BesideIr>),
     Checked {
         expr: Ir,
         ty: SequenceType,
@@ -73,6 +75,18 @@ pub(crate) enum QueryIr {
         uri: Ir,
     },
     String(Vec<PartIr>),
+}
+
+/// `@id = preceding-sibling::a/@id`, where an index of the siblings can tell.
+#[derive(Debug)]
+pub(crate) struct BesideIr {
+    pub key: super::ir::StepKey,
+    pub axis: nimloth_xdm::node::Axis,
+    pub test: NodeTest,
+    /// What is compared of the other nodes, and with what.
+    pub sides: super::ir::Sides,
+    /// The comparison itself, of which the rest is a part.
+    pub plain: Ir,
 }
 
 #[derive(Debug)]
@@ -209,6 +223,7 @@ impl QueryIr {
             QueryIr::Raise(_) => Vec::new(),
             QueryIr::Flwor { clauses, body } => clauses.iter().flat_map(ClauseIr::children).chain([body]).collect(),
             QueryIr::Checked { expr, .. } | QueryIr::Validate { expr, .. } | QueryIr::Kept { expr, .. } => vec![expr],
+            QueryIr::Beside(beside) => vec![&beside.plain],
             QueryIr::Switch { operand, cases, default } => std::iter::once(operand)
                 .chain(cases.iter().flat_map(|(operands, body)| operands.iter().chain([body])))
                 .chain([default])
@@ -239,6 +254,7 @@ impl QueryIr {
                 format!("flwor ({})", names.join(", "))
             }
             QueryIr::Kept { .. } => "kept".into(),
+            QueryIr::Beside(_) => "beside".into(),
             QueryIr::Checked { ty, each, .. } => format!("{}type {ty}", if *each { "item " } else { "" }),
             QueryIr::Switch { cases, .. } => format!("switch ({} cases)", cases.len()),
             QueryIr::Typeswitch { cases, .. } => format!("typeswitch ({} cases)", cases.len()),
@@ -572,6 +588,8 @@ impl Inference<'_> {
                 self.visit(body, focus)?;
                 StaticType::many(body.ty.item.clone())
             }
+            // Made here, when the types in it were known.
+            QueryIr::Beside(_) => StaticType::boolean(),
             QueryIr::Kept { start, expr, .. } => {
                 self.visit(start, focus)?;
                 self.visit(expr, focus)?;

@@ -10,7 +10,7 @@ mod fold;
 mod functions;
 pub(crate) mod infer;
 pub(crate) mod ir;
-mod keys;
+pub(crate) mod keys;
 pub(crate) mod query;
 pub(crate) mod types;
 

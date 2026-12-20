@@ -34,6 +34,13 @@ None for the crate `nimloth`, the program and the JavaScript API. In the inner c
   `fn:format-number` with the same picture again.
 - Stylesheets are 1.3 to 2.7 times as fast, depending on what they do: copies, tables and rules most, groups least. The results are
   the same ([performance.md](docs/performance.md)).
+- The time for these no longer grows with the square of the input: comparisons with `preceding-sibling::a/@b` and the other axes beside a
+  node, `count(preceding::a)`, `a[$i]` in a loop, `fn:index-of` with the same sequence, `fn:path`, and sequences that get one more item again and
+  again. With 4,000 rows that is 20 to 1,000 times as fast ([performance.md](docs/performance.md)). Except for growing sequences, the
+  steps are fewer as well.
+- Stylesheets with many template rules for the same elements that differ in a condition, such as `field[@type = 'date']`, find the
+  right one without trying all of them.
+- The programs of releases are optimized over the borders of crates.
 
 ### Fixed
 
