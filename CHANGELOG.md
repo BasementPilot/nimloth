@@ -22,7 +22,8 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 - Rows of `+`, `-`, `*`, `div`, `idiv` and `mod`, of `and`, `or`, `||` and `|` can have any length. More than 200 operators were
   the error `nmlt:NMLT0001`, in debug builds sometimes 60. The steps for such rows with more than 32 operators can be fewer.
-
+- Parsing to a tree takes 45% less time, and the tree of a document a third less memory
+  ([performance.md](docs/performance.md)).
 - Stylesheets are 1.3 to 2.7 times as fast, depending on what they do: copies, tables and rules most, groups least. The results are
   the same ([performance.md](docs/performance.md)).
 

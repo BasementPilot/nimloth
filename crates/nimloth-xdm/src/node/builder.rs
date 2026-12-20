@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::NodeKind;
 use super::document::{Document, DocumentData, NONE, NodeData, next_document_id};
+use super::texts::Texts;
 use crate::error::{Error, NimlothCode, Result};
 use crate::qname::QName;
 use crate::schema::SchemaType;
@@ -26,11 +27,11 @@ pub struct DocumentBuilder {
     name_index: HashMap<QName, u32>,
     /// The same names with other prefixes.
     prefixed_index: HashMap<(QName, Box<str>), u32>,
-    values: Vec<Box<str>>,
+    /// The last one is the text node that is being written.
+    values: Texts,
     namespaces: Vec<(Option<Arc<str>>, Arc<str>)>,
     stack: Vec<u32>,
-    pending_text: String,
-    /// The parts of it that are not escaped.
+    /// The parts of the text that is being written that are not escaped.
     pending_unescaped: Vec<std::ops::Range<usize>>,
     accepting_attributes: bool,
     document_uri: Option<Arc<str>>,
@@ -122,10 +123,9 @@ impl DocumentBuilder {
             names: Vec::new(),
             name_index: HashMap::new(),
             prefixed_index: HashMap::new(),
-            values: Vec::new(),
+            values: Texts::default(),
             namespaces: Vec::new(),
             stack: Vec::new(),
-            pending_text: String::new(),
             pending_unescaped: Vec::new(),
             accepting_attributes: false,
             document_uri: None,
@@ -217,10 +217,10 @@ impl DocumentBuilder {
         i
     }
 
-    fn store_value(&mut self, value: impl Into<Box<str>>) -> u32 {
-        let i = self.values.len() as u32;
-        self.values.push(value.into());
-        i
+    /// Adds a value, where no text is being written.
+    fn store_value(&mut self, value: &str) -> u32 {
+        self.values.extend(value);
+        self.values.complete()
     }
 
     fn next_id(&self) -> Result<u32> {
@@ -236,20 +236,11 @@ impl DocumentBuilder {
     }
 
     fn flush_text(&mut self) -> Result<()> {
-        if self.pending_text.is_empty() {
+        if self.values.open_len() == 0 {
             return Ok(());
         }
         let id = self.next_id()?;
-        let spare = self.pending_text.capacity() - self.pending_text.len();
-        // The memory for collecting text is used again, unless it fits or is large.
-        let value = if spare == 0 || self.pending_text.capacity() > 1024 {
-            let text = std::mem::take(&mut self.pending_text);
-            self.store_value(text)
-        } else {
-            let text: Box<str> = Box::from(self.pending_text.as_str());
-            self.pending_text.clear();
-            self.store_value(text)
-        };
+        let value = self.values.complete();
         let parent = self.current_parent();
         self.nodes.push(leaf(NodeKind::Text, parent, id, NONE, value));
         if !self.pending_unescaped.is_empty() {
@@ -294,11 +285,6 @@ impl DocumentBuilder {
 
     /// Adds an attribute of a known type (see [`AttributeType`]).
     pub fn typed_attribute(&mut self, name: QName, value: &str, ty: AttributeType) -> Result<()> {
-        self.owned_attribute(name, Box::from(value), ty)
-    }
-
-    /// The same for a value that nobody else needs.
-    pub(crate) fn owned_attribute(&mut self, name: QName, value: Box<str>, ty: AttributeType) -> Result<()> {
         let is_xml_id = name.namespace() == Some(crate::namespaces::XML) && name.local_name() == "id";
         let ty = if is_xml_id { AttributeType::Id } else { ty };
         if !self.accepting_attributes {
@@ -308,15 +294,18 @@ impl DocumentBuilder {
         let id = self.next_id()?;
         let name = self.intern(name);
         // xml:id values are normalized like ID attributes (xml:id §4).
-        let value = if is_xml_id { crate::chars::collapse_whitespace(&value).into() } else { value };
-        let value = self.store_value(value);
+        let value = if is_xml_id {
+            self.store_value(&crate::chars::collapse_whitespace(value))
+        } else {
+            self.store_value(value)
+        };
         self.nodes.push(leaf(NodeKind::Attribute, owner, id, name, value));
         if let Some(element) = self.nodes.get_mut(owner as usize) {
             element.attr_count += 1;
         }
         match ty {
             AttributeType::Id => {
-                let key = self.values.get(value as usize).map(|v| crate::chars::collapse_whitespace(v));
+                let key = self.values.get(value).map(crate::chars::collapse_whitespace);
                 if let Some(key) = key {
                     self.ids.entry(Arc::from(key.as_str())).or_insert(owner);
                 }
@@ -346,30 +335,26 @@ impl DocumentBuilder {
     /// Appends character data.
     pub fn text(&mut self, text: &str) {
         self.accepting_attributes = false;
-        self.pending_text.push_str(text);
+        self.values.extend(text);
     }
 
     /// The same for text that nobody else needs.
     pub(crate) fn owned_text(&mut self, text: String) {
-        if self.pending_text.is_empty() {
-            self.accepting_attributes = false;
-            self.pending_text = text;
-        } else {
-            self.text(&text);
-        }
+        self.accepting_attributes = false;
+        self.values.extend_owned(text);
     }
 
     /// Like [`DocumentBuilder::text`], for text whose special characters
     /// serializers write as they are (XSLT 3.0 §26.2).
     pub fn unescaped_text(&mut self, text: &str) {
-        let start = self.pending_text.len();
+        let start = self.values.open_len();
         self.text(text);
         self.mark_unescaped(start..start + text.len());
     }
 
     /// Copies the text of a text node, with what is unescaped in it.
     pub fn copy_text(&mut self, node: &super::Node) {
-        let start = self.pending_text.len();
+        let start = self.values.open_len();
         self.text(&node.string_value_cow());
         for part in node.unescaped_parts() {
             self.mark_unescaped(start + part.start..start + part.end);
@@ -581,7 +566,7 @@ impl DocumentBuilder {
 
     /// The bytes of the text node that is being written.
     pub(crate) fn text_len(&self) -> usize {
-        self.pending_text.len()
+        self.values.open_len()
     }
 
     /// The first element in the document, and whether there is nothing but
@@ -592,7 +577,7 @@ impl DocumentBuilder {
             match node.kind {
                 NodeKind::Element => return Some((self.names.get(node.name as usize)?, blank)),
                 NodeKind::Text => {
-                    let text = self.values.get(node.value as usize);
+                    let text = self.values.get(node.value);
                     blank &= text.is_none_or(|t| t.chars().all(crate::chars::is_xml_whitespace));
                 }
                 _ => {}
@@ -628,7 +613,7 @@ impl DocumentBuilder {
             let attributes = element.attr_count as usize;
             for attribute in self.nodes.iter().skip(id + 1).take(attributes) {
                 let name = self.names.get(attribute.name as usize).cloned();
-                let value = self.values.get(attribute.value as usize);
+                let value = self.values.get(attribute.value);
                 if let (Some(name), Some(value)) = (name, value) {
                     rest.attribute(name, value)?;
                 }
@@ -662,6 +647,8 @@ impl DocumentBuilder {
 
     pub(crate) fn into_data(mut self) -> DocumentData {
         let end = self.nodes.len() as u32;
+        super::texts::shrink(&mut self.nodes);
+        self.values.shrink();
         // Elements are recognized as ID references when they end.
         self.idrefs.sort_unstable();
         self.entity_bases.sort_by_key(|(node, _)| *node);

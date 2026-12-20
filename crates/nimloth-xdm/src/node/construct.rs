@@ -812,7 +812,7 @@ impl Tree {
         }
         for NewAttribute { name, value, ty, id, idrefs } in attributes.drain(..) {
             let own = (id && !name.is(Some(namespaces::XML), "id")).then(|| value.clone());
-            self.builder.owned_attribute(name, value, super::AttributeType::Untyped)?;
+            self.builder.typed_attribute(name, &value, super::AttributeType::Untyped)?;
             let node = self.builder.last_node();
             if let Some(ty) = ty {
                 self.builder.annotate(node, &ty, false);

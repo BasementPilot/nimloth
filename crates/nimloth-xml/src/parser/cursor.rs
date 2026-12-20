@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nimloth_xdm::chars::{is_name_char, is_name_start_char, is_xml_whitespace};
+use nimloth_xdm::chars::{is_name_char, is_name_start_char};
 
 /// Where the text of a cursor comes from, for error messages.
 #[derive(Clone)]
@@ -69,18 +69,20 @@ impl<'s> Cursor<'s> {
     /// Skips XML whitespace; returns whether any was skipped.
     pub fn skip_ws(&mut self) -> bool {
         let start = self.pos;
-        while self.peek().is_some_and(is_xml_whitespace) {
-            self.pos += 1;
-        }
+        let is_space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+        self.pos += self.rest().bytes().take_while(is_space).count();
         self.pos > start
     }
 
     /// Consumes an XML `Name`, if one starts here.
     pub fn name(&mut self) -> Option<&'s str> {
         let start = self.pos;
-        match self.peek() {
-            Some(c) if is_name_start_char(c) => self.pos += c.len_utf8(),
-            _ => return None,
+        match self.rest().as_bytes().first() {
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b':') => self.pos += 1,
+            _ => match self.peek() {
+                Some(c) if is_name_start_char(c) => self.pos += c.len_utf8(),
+                _ => return None,
+            },
         }
         let ascii = |b: u8| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b':');
         let rest = self.rest();

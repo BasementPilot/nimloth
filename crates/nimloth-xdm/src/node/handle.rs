@@ -118,7 +118,7 @@ impl Node {
             ns => return self.doc.data.namespaces.get(ns as usize - 2).map_or("", |(_, uri)| uri),
         }
         let v = self.data().value;
-        if v == NONE { "" } else { self.doc.data.values.get(v as usize).map_or("", |b| b) }
+        if v == NONE { "" } else { self.doc.data.values.get(v).unwrap_or_default() }
     }
 
     /// The string value (`dm:string-value`).
@@ -135,10 +135,8 @@ impl Node {
             NodeKind::Document | NodeKind::Element => {
                 let data = &self.doc.data;
                 let inside = data.nodes.get(self.id as usize + 1..self.data().end as usize).unwrap_or_default();
-                let mut texts = inside
-                    .iter()
-                    .filter(|n| n.kind == NodeKind::Text)
-                    .filter_map(|n| data.values.get(n.value as usize));
+                let mut texts =
+                    inside.iter().filter(|n| n.kind == NodeKind::Text).filter_map(|n| data.values.get(n.value));
                 let Some(first) = texts.next() else { return Cow::Borrowed("") };
                 let Some(second) = texts.next() else { return Cow::Borrowed(first) };
                 let mut out = String::with_capacity(first.len() + second.len());

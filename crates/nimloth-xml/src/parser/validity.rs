@@ -8,6 +8,7 @@ use std::sync::Arc;
 use nimloth_xdm::chars::{is_name, is_nmtoken, is_xml_whitespace};
 use nimloth_xdm::{Location, Result, Span};
 
+use super::content::RawAttribute;
 use super::content_model::{Content, Position};
 use super::cursor::{Cursor, Origin};
 use super::{AttributeDeclaration, AttributeKind, EntityContent, Parser, Presence};
@@ -428,9 +429,9 @@ impl Parser<'_> {
         &mut self,
         c: &Cursor<'_>,
         element: &str,
-        attributes: &[(String, String)],
+        attributes: &[RawAttribute<'_>],
         specified: usize,
-        given: &[(String, String)],
+        given: &[RawAttribute<'_>],
     ) -> Result<()> {
         if !self.validates() {
             return Ok(());
@@ -443,7 +444,7 @@ impl Parser<'_> {
         let mut ids: Vec<String> = Vec::new();
         let mut references: Vec<String> = Vec::new();
         for (i, (name, value)) in attributes.iter().enumerate() {
-            let Some(declaration) = by_name.get(name.as_str()) else {
+            let Some(declaration) = by_name.get(&**name) else {
                 // There is nothing to say if the element type is not
                 // declared either.
                 if is_known {
@@ -463,7 +464,7 @@ impl Parser<'_> {
                     found.push(("Namespace Validity", message));
                 }
                 match declaration.kind {
-                    AttributeKind::Id => ids.push(value.clone()),
+                    AttributeKind::Id => ids.push(value.to_string()),
                     AttributeKind::Idref | AttributeKind::Idrefs => {
                         references.extend(value.split(' ').map(str::to_owned));
                     }
@@ -493,7 +494,7 @@ impl Parser<'_> {
                 found.push(("Standalone Document Declaration", message));
             }
         }
-        let present: HashSet<&str> = attributes.iter().map(|(n, _)| n.as_str()).collect();
+        let present: HashSet<&str> = attributes.iter().map(|(n, _)| &**n).collect();
         for declaration in declared.iter().filter(|d| matches!(d.presence, Presence::Required)) {
             if !present.contains(declaration.name.as_str()) {
                 let message = format!("<{element}> has no attribute '{}'", declaration.name);

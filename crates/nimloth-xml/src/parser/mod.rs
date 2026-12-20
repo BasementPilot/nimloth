@@ -151,6 +151,39 @@ pub(crate) struct Parser<'a> {
     s: &'a mut State,
 }
 
+/// The raw names of the open elements, in one piece of memory.
+#[derive(Clone, Default)]
+pub(crate) struct OpenNames {
+    text: String,
+    /// Where each name starts.
+    starts: Vec<usize>,
+}
+
+impl OpenNames {
+    fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.starts.is_empty()
+    }
+
+    fn last(&self) -> Option<&str> {
+        self.text.get(*self.starts.last()?..)
+    }
+
+    fn push(&mut self, name: &str) {
+        self.starts.push(self.text.len());
+        self.text.push_str(name);
+    }
+
+    fn pop(&mut self) {
+        if let Some(start) = self.starts.pop() {
+            self.text.truncate(start);
+        }
+    }
+}
+
 /// What the parser knows between two items of the text.
 #[derive(Clone)]
 pub(crate) struct State {
@@ -184,7 +217,7 @@ pub(crate) struct State {
     /// unread parameter entity could precede it (§5.1).
     ignoring: bool,
     /// Raw names of the open elements.
-    open: Vec<String>,
+    open: OpenNames,
     /// Elements below this depth may not be closed (inside an entity).
     floor: usize,
     entity_stack: Vec<String>,
@@ -252,7 +285,7 @@ impl State {
             external_declarations: false,
             unread: false,
             ignoring: false,
-            open: Vec::new(),
+            open: OpenNames::default(),
             floor: 0,
             entity_stack: Vec::new(),
             expansions: 0,

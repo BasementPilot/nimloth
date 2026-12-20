@@ -517,9 +517,9 @@ impl Parser<'_> {
                 Presence::Implied
             } else if c.eat("#FIXED") {
                 self.require_ws(c)?;
-                Presence::Fixed(self.attribute_value(c)?)
+                Presence::Fixed(self.attribute_value(c)?.into_owned())
             } else {
-                Presence::Default(self.attribute_value(c)?)
+                Presence::Default(self.attribute_value(c)?.into_owned())
             };
             // The first declaration of an attribute is binding (XML §3.3).
             if !self.s.ignoring && self.s.declared_attributes.insert((element.clone(), name.clone())) {

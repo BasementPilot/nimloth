@@ -66,7 +66,7 @@ pub(crate) struct DocumentData {
     pub id: u64,
     pub nodes: Vec<NodeData>,
     pub names: Vec<QName>,
-    pub values: Vec<Box<str>>,
+    pub values: super::texts::Texts,
     pub namespaces: Vec<NamespaceDecl>,
     /// The names of namespace nodes: that of `xml`, and the prefixes of the
     /// declarations. Only made when somebody looks at such nodes.
@@ -265,7 +265,7 @@ impl Document {
 
     /// The number of stored nodes, and one more for every 64 bytes of text.
     pub fn weight(&self) -> usize {
-        self.data.nodes.len() + self.data.values.iter().map(|v| v.len()).sum::<usize>() / 64
+        self.data.nodes.len() + self.data.values.total_len() / 64
     }
 
     /// Whether two handles refer to the same tree.

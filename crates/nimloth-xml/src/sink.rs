@@ -1,5 +1,7 @@
 //! Parse event consumers.
 
+use std::borrow::Cow;
+
 use nimloth_xdm::{AttributeType, Document, DocumentBuilder, QName, Result, UnparsedEntity};
 
 use crate::options::ParseOptions;
@@ -15,6 +17,15 @@ pub struct Attribute {
     pub ty: AttributeType,
 }
 
+/// The same with a value that can be a part of the text.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct AttributeRef<'a> {
+    pub name: QName,
+    pub value: Cow<'a, str>,
+    pub ty: AttributeType,
+}
+
 /// Receives parse events in document order.
 pub trait Sink {
     /// An element start tag. `namespaces` are the declarations made on this
@@ -25,6 +36,17 @@ pub trait Sink {
         namespaces: &[(Option<&str>, &str)],
         attributes: Vec<Attribute>,
     ) -> Result<()>;
+    /// What the parser calls instead of [`Sink::start_element`], for sinks that copy the values anyway.
+    #[doc(hidden)]
+    fn start_borrowed(
+        &mut self,
+        name: QName,
+        namespaces: &[(Option<&str>, &str)],
+        attributes: Vec<AttributeRef<'_>>,
+    ) -> Result<()> {
+        let owned = |a: AttributeRef<'_>| Attribute { name: a.name, value: a.value.into_owned(), ty: a.ty };
+        self.start_element(name, namespaces, attributes.into_iter().map(owned).collect())
+    }
     /// The matching end tag.
     fn end_element(&mut self) -> Result<()>;
     /// Character data (possibly split into several events).
@@ -97,6 +119,16 @@ impl Sink for TreeSink {
         name: QName,
         namespaces: &[(Option<&str>, &str)],
         attributes: Vec<Attribute>,
+    ) -> Result<()> {
+        let borrowed = |a: Attribute| AttributeRef { name: a.name, value: Cow::Owned(a.value), ty: a.ty };
+        self.start_borrowed(name, namespaces, attributes.into_iter().map(borrowed).collect())
+    }
+
+    fn start_borrowed(
+        &mut self,
+        name: QName,
+        namespaces: &[(Option<&str>, &str)],
+        attributes: Vec<AttributeRef<'_>>,
     ) -> Result<()> {
         self.builder.start_element(name, namespaces)?;
         self.apply_entity_base();

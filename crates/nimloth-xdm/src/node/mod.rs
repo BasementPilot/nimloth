@@ -20,6 +20,7 @@ mod document;
 mod handle;
 mod stream;
 mod tape;
+mod texts;
 
 pub use axes::{Axis, AxisIter};
 pub use builder::{AttributeType, DocumentBuilder, LoneNode, NodeHandle, UnparsedEntity};

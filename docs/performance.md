@@ -82,6 +82,23 @@ were running, so only compare them with each other:
 The others are the same within the variation of the measurement (4%): they spend their time in functions, sorting and calls. Both ways take the
 same steps from the budget, which `crates/nimloth-xslt/tests/short_expressions.rs` checks together with values and errors.
 
+### Parser and tree
+
+The same document of 2 MB, `parse_str` only, best times of three rounds in alternation:
+
+| | Before | After |
+|---|---|---|
+| Parsing | 28.7 ms | 15.7 ms |
+| Dropping the tree | 1.35 ms | 0.14 ms |
+| Memory of the tree | 10.8 MB | 7.2 MB |
+| Most memory while parsing | 16.7 MB | 17.8 MB |
+| Requests for memory | 420,000 | 80,000 |
+
+Requests for memory were about 39% of the time before. Now all values of a tree are in one string (`Texts`), raw names and values of attributes are
+borrowed from the text of the document unless references or line ends change them (`RawAttribute`), and the names of open elements are in
+one buffer. Long stretches of ASCII are skipped at once when characters are checked. Large trees give back the memory that they reserved but do not
+need; for that moment, some of it exists twice.
+
 ### Steps
 
 The number of steps (ADR 0014) has not changed for results that are trees. XPath gains less from this: most expressions on documents are up to 30% faster,

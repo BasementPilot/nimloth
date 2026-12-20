@@ -243,3 +243,52 @@ fn undeclared_prefixes_of_xml_1_1() {
     assert_malformed("<?xml version='1.1'?><a xmlns:p='urn:p'><b xmlns:p='' p:c=''/></a>");
     assert_malformed("<?xml version='1.1'?><a xmlns:xml=''/>");
 }
+
+/// Values that are like in the text and values that are not take different ways.
+#[test]
+fn values_of_attributes_from_the_text_and_from_entities() {
+    let text = "<!DOCTYPE a [<!ENTITY e 'x &#38;#38; y'><!ATTLIST a n NMTOKENS #IMPLIED d CDATA 'given'>]>\
+                <a p='plain' q=\"it's\" e='' r='1&amp;2' s='a\tb\nc' t='&e;' u='ä ö' n='  one   two '>]] &gt; ]<b/></a>";
+    let document = nimloth_xml::parse_str(text, &nimloth_xml::ParseOptions::default()).unwrap();
+    let root = document.root().children().next().unwrap();
+    let values: Vec<(String, String)> =
+        root.attributes().map(|a| (a.name().unwrap().local_name().to_owned(), a.string_value())).collect();
+    let expected = [
+        ("p", "plain"),
+        ("q", "it's"),
+        ("e", ""),
+        ("r", "1&2"),
+        ("s", "a b c"),
+        ("t", "x & y"),
+        ("u", "ä ö"),
+        ("n", "one two"),
+        ("d", "given"),
+    ];
+    assert_eq!(values, expected.map(|(n, v)| (n.to_owned(), v.to_owned())));
+    assert_eq!(root.string_value(), "]] > ]");
+}
+
+#[test]
+fn names_that_look_like_declarations() {
+    let parse = |text: &str| nimloth_xml::parse_str(text, &nimloth_xml::ParseOptions::default());
+    let document = parse("<a xmlnsx='1' xmlns='urn:a' xmlns:p='urn:p' p:b='2' b='3'><p:c/></a>").unwrap();
+    let root = document.root().children().next().unwrap();
+    let names: Vec<String> = root.attributes().map(|a| a.name().unwrap().eqname()).collect();
+    assert_eq!(names, ["Q{}xmlnsx", "Q{urn:p}b", "Q{}b"]);
+    for (text, message) in [
+        ("<a b='1' b='2'/>", "duplicate attribute 'b'"),
+        ("<a xmlns:p='u' xmlns:q='u' p:b='1' q:b='2'/>", "duplicate attribute Q{u}b"),
+        ("<a xmlns='u' xmlns='v'/>", "duplicate attribute 'xmlns'"),
+        ("<a xmlns:p=''/>", "cannot be undeclared"),
+        ("<a b='<'/>", "'<' is not allowed"),
+        ("<a b='c/>", "unterminated attribute value"),
+        ("<a b=c/>", "expected a quoted attribute value"),
+        ("<a>]]></a>", "]]>"),
+        ("<a><bc></b></a>", "bc"),
+        ("<a>\u{1}</a>", "U+0001"),
+        ("<a>ä\n é\u{1}</a>", "line 2, column 3"),
+    ] {
+        let error = parse(text).unwrap_err().to_string();
+        assert!(error.contains(message), "{text}: {error}");
+    }
+}

@@ -45,7 +45,8 @@ Consequences:
 - identity = (document pointer, index); document order = (document id, index);
 - `a` is an ancestor of `b` iff `a < b < a.end`;
 - child/sibling traversal jumps via `end`; `preceding` needs no extra state;
-- names are interned per document; text is stored once per node;
+- names are interned per document; the values of all nodes are in one string, one after the other
+  (`Texts` in `node/texts.rs`), into which text is collected directly;
 - namespace nodes are not materialized; in-scope namespaces are computed from
   declarations on ancestors (a namespace node is its element and the number of the declaration).
 
