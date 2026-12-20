@@ -29,8 +29,8 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
    cargo publish --workspace
    ```
 
-   crates.io limits how many **new** names one account can publish in a short time. Nimloth has ten crates; in 0.2.0
-   only `nimloth-schematron` is new. If it stops with "429 Too Many Requests", wait as long as the message says, then publish the missing ones one by one
+   crates.io limits how many **new** names one account can publish in a short time. Nimloth has ten crates; in 0.3.0
+   none of them is new. If it stops with "429 Too Many Requests", wait as long as the message says, then publish the missing ones one by one
    in this order, leaving out those that are there:
 
    ```
@@ -49,8 +49,8 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
 3. Tag the published commit:
 
    ```
-   git tag -a v0.2.0 -m "Nimloth 0.2.0"
-   git push origin v0.2.0
+   git tag -a v0.3.0 -m "Nimloth 0.3.0"
+   git push origin v0.3.0
    ```
 
    The workflow "Release" builds the programs and the package for JavaScript and makes a **draft** on GitHub. Look at it and

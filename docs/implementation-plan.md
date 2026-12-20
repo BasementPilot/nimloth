@@ -4,7 +4,7 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-Milestones 0 to 14 are done. Release 0.2.0 is published ([releasing.md](releasing.md)). Groups A to L are done, except for
+Milestones 0 to 14 are done. Release 0.2.0 is published, 0.3.0 is prepared ([releasing.md](releasing.md)). Groups A to L are done, except for
 sending the reports of J3.
 
 Version 0.2.0 has streaming in JavaScript (ADR 0032), faster parsing and streaming with a comparison of the speed
@@ -12,9 +12,10 @@ Version 0.2.0 has streaming in JavaScript (ADR 0032), faster parsing and streami
 report of a user it also has functions that each evaluation answers itself, a clock that can be absent, blocked functions, an analysis of
 expressions, features for the languages, stable numbers of steps, and tests on `wasm32-unknown-unknown` (ADR 0034).
 
-For 0.3.0, stylesheets, queries, Schematron and JavaScript have functions of the host (ADR 0035), and stylesheets are 1.3 to 2.7 times as fast ([performance.md](performance.md)), and seven kinds of expressions and many rules for the same name no longer take time with the square of the input (ADR 0029),
-with results that are written without a tree (`Transformation::text_results`) and short ways for small expressions and patterns. Rows of operators have any length,
-and errors tell which limit was exceeded (`Error::limit_kind`).
+In version 0.3.0, stylesheets, queries, Schematron and JavaScript have functions of the host (ADR 0035). Stylesheets are 1.3 to 2.7 times
+as fast ([performance.md](performance.md)), with results that are written without a tree (`Transformation::text_results`) and short ways
+for small expressions and patterns. Seven kinds of expressions, and many rules for the same name, no longer take time with the square of the
+input (ADR 0029). Rows of operators have any length, and errors tell which limit was exceeded (`Error::limit_kind`).
 
 Possible later, none of it decided: stylesheets that run as fast as those of compiling processors, `Schema.validate` in
 JavaScript for documents in pieces, and phases that are chosen by their condition (`when`).

@@ -30,7 +30,7 @@ The `//` rewrite is responsible for most of the gain; `[1]` after a path
 step (`//book[author = 'Author 7'][1]`) still uses the child-axis expansion
 because the positional predicate makes the rewrite invalid.
 
-## Stylesheets (after 0.2.0, 2026-12-19)
+## Stylesheets (0.3.0, 2026-12-19)
 
 `cargo run --release -p nimloth-bench -- xslt` runs eight stylesheets on 20,000 orders (2 MB) that are parsed before, with
 serialization; `-- write <folder>` writes them and the document for other processors. Best times in ms of two rounds in alternation,
@@ -185,7 +185,7 @@ with gzip. Together with the rest, for 3.8 MB in Node.js 26:
 
 ### Other processors
 
-Measured on 2026-12-20, after 0.2.0: Nimloth with `lto = "fat"` and `codegen-units = 1`, libxml2 and libxslt 1.1.45 through lxml 6.2.1, and the
+Measured on 2026-12-20, with the code of 0.3.0: Nimloth with `lto = "fat"` and `codegen-units = 1`, libxml2 and libxslt 1.1.45 through lxml 6.2.1, and the
 processors in Java 21 (Xerces, Xalan) after warming up. Best times in ms of two or three rounds, one processor after the other. Other programs
 were running, and single values varied by up to a factor of two, so only large differences mean something. Processors for XSLT 3.0 were not measured.
 

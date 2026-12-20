@@ -15,7 +15,7 @@ Nimloth has an XPath 3.1 engine, validators for XML Schema 1.1 and ISO Schematro
 an XSLT 3.0 processor and an XQuery 3.1 processor, for Rust, the command line, and as
 WebAssembly for JavaScript.
 
-> **Status:** version 0.2.0. The languages are implemented and tested with the official W3C test suites:
+> **Status:** version 0.3.0. The languages are implemented and tested with the official W3C test suites:
 >
 > | Language | Applicable tests passed |
 > |---|---|

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "nimloth"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-functions",
  "nimloth-schematron",
@@ -18,21 +18,21 @@ dependencies = [
 
 [[package]]
 name = "nimloth-bench"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
 ]
 
 [[package]]
 name = "nimloth-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
 ]
 
 [[package]]
 name = "nimloth-functions"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-xdm",
  "nimloth-xml",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "nimloth-fuzz"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
  "nimloth-xdm",
@@ -49,14 +49,14 @@ dependencies = [
 
 [[package]]
 name = "nimloth-integration-tests"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
 ]
 
 [[package]]
 name = "nimloth-schematron"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-functions",
  "nimloth-xdm",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "nimloth-unicode-gen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-xdm",
  "nimloth-xml",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "nimloth-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
  "nimloth-xdm",
@@ -82,18 +82,18 @@ dependencies = [
 
 [[package]]
 name = "nimloth-xdm"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "nimloth-xml"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-xdm",
 ]
 
 [[package]]
 name = "nimloth-xpath"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-functions",
  "nimloth-xdm",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "nimloth-xquery"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-functions",
  "nimloth-xdm",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "nimloth-xsd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-functions",
  "nimloth-xdm",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "nimloth-xslt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth-functions",
  "nimloth-xdm",
@@ -133,28 +133,28 @@ dependencies = [
 
 [[package]]
 name = "qt3-runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
 ]
 
 [[package]]
 name = "schematron-runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
 ]
 
 [[package]]
 name = "xml-runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
 ]
 
 [[package]]
 name = "xsd-runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
  "nimloth-xdm",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "xslt-runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nimloth",
 ]

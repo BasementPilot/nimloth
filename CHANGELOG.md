@@ -4,11 +4,17 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
+Functions of the host program in stylesheets, queries, Schematron and JavaScript, and much more speed: stylesheets are 1.3 to 2.7 times as
+fast, parsing takes 45% less time, and several kinds of expressions no longer take time with the square of the input.
+
 ### Breaking changes
 
 None for the crate `nimloth`, the program and the JavaScript API. In the inner crates, whose interfaces are not promised:
 
 - `nimloth-functions`: `FunctionContext::decimal_format` returns a reference.
+- `nimloth-xml`: `PartWriter` collects its output. Instead of `write` and `finish` it has `part`, `end`, `take_text` and `take_bytes`.
 
 ### Added
 
@@ -115,6 +121,7 @@ The first release. It has no dependencies and no `unsafe` code, and needs Rust 1
 [CONFORMANCE.md](CONFORMANCE.md) lists the known limitations. How Nimloth got here is in the
 [development log](docs/development-log.md).
 
-[Unreleased]: https://github.com/BasementPilot/nimloth/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/BasementPilot/nimloth/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/BasementPilot/nimloth/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BasementPilot/nimloth/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/BasementPilot/nimloth/releases/tag/v0.1.0

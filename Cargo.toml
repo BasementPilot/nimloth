@@ -24,7 +24,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 repository = "https://github.com/BasementPilot/nimloth"
@@ -35,15 +35,15 @@ publish = false
 # Nimloth has a strict zero third-party dependency policy.
 # Only internal workspace crates may appear here.
 [workspace.dependencies]
-nimloth = { path = "crates/nimloth", version = "0.2.0" }
-nimloth-xdm = { path = "crates/nimloth-xdm", version = "0.2.0" }
-nimloth-xml = { path = "crates/nimloth-xml", version = "0.2.0" }
-nimloth-xpath = { path = "crates/nimloth-xpath", version = "0.2.0" }
-nimloth-xsd = { path = "crates/nimloth-xsd", version = "0.2.0" }
-nimloth-xslt = { path = "crates/nimloth-xslt", version = "0.2.0" }
-nimloth-xquery = { path = "crates/nimloth-xquery", version = "0.2.0" }
-nimloth-schematron = { path = "crates/nimloth-schematron", version = "0.2.0" }
-nimloth-functions = { path = "crates/nimloth-functions", version = "0.2.0" }
+nimloth = { path = "crates/nimloth", version = "0.3.0" }
+nimloth-xdm = { path = "crates/nimloth-xdm", version = "0.3.0" }
+nimloth-xml = { path = "crates/nimloth-xml", version = "0.3.0" }
+nimloth-xpath = { path = "crates/nimloth-xpath", version = "0.3.0" }
+nimloth-xsd = { path = "crates/nimloth-xsd", version = "0.3.0" }
+nimloth-xslt = { path = "crates/nimloth-xslt", version = "0.3.0" }
+nimloth-xquery = { path = "crates/nimloth-xquery", version = "0.3.0" }
+nimloth-schematron = { path = "crates/nimloth-schematron", version = "0.3.0" }
+nimloth-functions = { path = "crates/nimloth-functions", version = "0.3.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
