@@ -4,7 +4,7 @@ Actionable next steps, in order. Update as work lands.
 
 ## Next task (start here)
 
-Milestones 0 to 14 are done. Release 0.2.0 is published, 0.3.0 is prepared ([releasing.md](releasing.md)). Groups A to L are done, except for
+Milestones 0 to 14 are done. Release 0.3.0 is published ([releasing.md](releasing.md)). Groups A to L are done, except for
 sending the reports of J3.
 
 Version 0.2.0 has streaming in JavaScript (ADR 0032), faster parsing and streaming with a comparison of the speed
