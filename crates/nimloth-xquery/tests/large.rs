@@ -1020,3 +1020,50 @@ fn many_declarations() {
     }
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
+
+/// Of a predicate that asks for nodes, the first one is enough, whatever axes lead there.
+#[test]
+fn predicates_that_ask_for_nodes() {
+    let data = |n: u64| {
+        format!(
+            "declare variable $d := document {{ <a>{{ (1 to {n}) ! <b i='{{.}}'><c/></b> }}</a> }}; declare variable $b := $d/a/b;"
+        )
+    };
+    for (predicate, all) in [
+        ("following-sibling::b", "1999"),
+        ("preceding-sibling::b", "1999"),
+        ("preceding::b", "1999"),
+        ("following::c", "1999"),
+        ("../b", "2000"),
+        ("ancestor::a/b", "2000"),
+        ("following-sibling::b/c", "1999"),
+        ("./following-sibling::b/c", "1999"),
+        ("../../a/b", "2000"),
+        ("following-sibling::b[c]/@i", "1999"),
+    ] {
+        for path in ["$d/a/b[P]", "$b[P]", "$d//b[P]", "for $x in $b[P] return $x", "$b[@i][P]"] {
+            let path = path.replace('P', predicate);
+            let query = |n| format!("{} string(count(({path})/@i))", data(n));
+            assert_eq!(steps(&query(2_000), 2_000, 400_000).unwrap(), all, "{path}");
+        }
+    }
+    // The values are those of the whole evaluation.
+    let small = "declare variable $d := <a><b/><c><b/><b><c/></b>t</c><b x='1'><c><c/></c></b></a>;";
+    let axes =
+        ["", "../", "../../", "self::b/", "following-sibling::*/", "ancestor::*/", "preceding::*/", "descendant::*/"];
+    for first in axes {
+        for next in ["b", "c", "c//c", "*/c", "@x", "following-sibling::c", "ancestor::c", "b/..", "c[1]", "*[2]"] {
+            let predicate = format!("{first}{next}");
+            let found = |p: &str| {
+                run(&format!("{small} string-join($d/descendant-or-self::node()[{p}]/count(preceding::node()), ' ')"))
+            };
+            assert_eq!(found(&predicate).unwrap(), found(&format!("count({predicate}) > 0")).unwrap(), "{predicate}");
+        }
+    }
+    // Numbers are still positions, and what is no node an error or a value.
+    assert_eq!(
+        run(&format!("{small} count($d//b[1]), count($d//b[count(c)]), count(($d//b)[last()])")).unwrap(),
+        "2 0 1"
+    );
+    assert_eq!(run(&format!("{small} count($d//b[c/2]), count($d//b[c/string()])")).unwrap(), "2 0");
+}

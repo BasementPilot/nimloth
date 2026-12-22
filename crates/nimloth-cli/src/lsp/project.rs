@@ -92,10 +92,20 @@ fn as_on_disk(path: String) -> String {
         return path;
     }
     let Ok(real) = std::fs::canonicalize(&path) else { return path };
-    let real = real.display().to_string().replace('\\', "/");
-    let real = real.strip_prefix("//?/").unwrap_or(&real);
-    // Links lead to other names.
-    if real.to_lowercase() == path.replace('\\', "/").to_lowercase() { real.to_owned() } else { path }
+    with_letters_of(&path.replace('\\', "/"), &real.display().to_string().replace('\\', "/"))
+}
+
+/// The path with the capital letters of the real one, from the end up to the first name that is another one: links and
+/// short names such as `RUNNER~1` lead to other names.
+fn with_letters_of(path: &str, real: &str) -> String {
+    let mut names: Vec<&str> = path.split('/').collect();
+    for (name, real) in names.iter_mut().rev().zip(real.rsplit('/')) {
+        if name.to_lowercase() != real.to_lowercase() {
+            break;
+        }
+        *name = real;
+    }
+    names.join("/")
 }
 
 /// The normalized URI that a reference in a document means, without its fragment.
@@ -423,6 +433,10 @@ mod tests {
         }
         assert_eq!(normalized("file:///a/b/../c.xsl"), "file:///a/c.xsl");
         assert_eq!(normalized("untitled:1"), "untitled:1");
+        // Folders with a short name, or that are links.
+        assert_eq!(with_letters_of("C:/USERS~1/t/case.xsl", "//?/C:/Users X/T/Case.xsl"), "C:/USERS~1/T/Case.xsl");
+        assert_eq!(with_letters_of("c:/a/b.xsl", "//?/C:/A/b.xsl"), "C:/A/b.xsl");
+        assert_eq!(with_letters_of("C:/a/link.xsl", "//?/C:/a/Other.xsl"), "C:/a/link.xsl");
     }
 
     #[test]

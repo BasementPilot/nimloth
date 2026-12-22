@@ -182,7 +182,7 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   crates: `nimloth::editor`, not promised. Extension for VS Code: `editors/vscode/` (its README.md has the test; run it after changes of either)
 - What hosts give to evaluations (ADR 0034, for other programs than expressions 0035): `crates/nimloth-functions/src/clock.rs` (time) and `src/host.rs` (functions that are only
   declared); analysis of expressions: `crates/nimloth-xpath/src/uses.rs`. The facade has features for XSD, XSLT, XQuery and Schematron: what
-  needs them there has a `cfg`. `tests/integration/tests/step_counts.rs` is a promise: do not change its numbers in a patch version
+  needs them there has a `cfg`. `tests/integration/tests/step_counts.rs` is a promise: do not change its numbers in a patch version, and list every change in CHANGELOG.md (example, before, now, reason)
 - Security review and limits: `docs/security.md`
 - Next tasks: `docs/implementation-plan.md`
 - Releases: `docs/releasing.md`, `.github/workflows/release.yml`; changes before 0.1.0: `docs/development-log.md`

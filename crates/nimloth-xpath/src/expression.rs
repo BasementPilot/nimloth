@@ -537,6 +537,41 @@ impl CompiledExpression {
         short.eval(&self.ir).map_err(|e| self.locate(e))
     }
 
+    /// Whether [`evaluate_condition`](CompiledExpression::evaluate_condition) can take less time than
+    /// the evaluation, because the first node is enough.
+    #[must_use]
+    pub fn asks_for_nodes(&self) -> bool {
+        !self.is_short
+            && matches!(self.ir.kind, crate::compile::ir::IrKind::Step { .. } | crate::compile::ir::IrKind::Path { .. })
+    }
+
+    /// Like [`evaluate_joined`](CompiledExpression::evaluate_joined) for conditions: the value is one that
+    /// has the same effective boolean value.
+    ///
+    /// # Errors
+    ///
+    /// Type errors and dynamic errors.
+    pub fn evaluate_condition(
+        &self,
+        program: &ProgramContext,
+        host: &Rc<dyn Host>,
+        focus: Option<&Focus>,
+        initial: Option<&Item>,
+        variables: &dyn Fn(usize) -> Result<Sequence>,
+        mut join: Joining<'_>,
+    ) -> Result<Sequence> {
+        let env = program.environment(host, variables);
+        let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, program.guard);
+        evaluator.join = join.lend();
+        evaluator.initial = initial.cloned();
+        let result = match evaluator.nonempty_path(&self.ir, focus) {
+            Ok(Some(nonempty)) => Ok(Sequence::from(nonempty)),
+            Ok(None) => evaluator.eval(&self.ir, focus),
+            Err(error) => Err(error),
+        };
+        result.map_err(|e| self.locate(e))
+    }
+
     /// Like [`evaluate_hosted`](CompiledExpression::evaluate_hosted). With
     /// `leave_call`, a call of a [numbered](nimloth_functions::FunctionDefinition::numbered)
     /// function whose result would be that of the expression is left to the

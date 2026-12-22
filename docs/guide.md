@@ -94,6 +94,31 @@ assert_eq!(error.location().map(|l| l.line), Some(1));
 - `location()` is the place in the expression or document, if it is known.
 - The display form has all of that. The wording of messages is not stable: do not compare it.
 
+### Where a budget ended
+
+With a `WorkBudget` of your own, you can ask which part of the expression needed more steps than there were, and how many were used:
+
+```rust
+use nimloth::{LimitKind, WorkBudget, XPath};
+
+let source = "1 + sum((1 to 1000) ! (. * 2))";
+let expression = XPath::compile(source).unwrap();
+let budget = WorkBudget::new(500);
+let error = expression.context().evaluate_within(&budget).unwrap_err();
+assert_eq!(error.limit_kind(), Some(LimitKind::Steps));
+assert_eq!(budget.spent(), 500);
+let place = error.span().unwrap();
+let part = &source[place.start..place.end];
+assert!("(1 to 1000) ! (. * 2)".contains(part));
+```
+
+- `span()` is the innermost part whose evaluation needed the step, in bytes of the expression as it was written. That also holds if parts of it
+  were calculated in advance or an index is used. `location()` is the line and column where it starts. In long rows of operators it can be
+  the row up to the operator.
+- `spent()` is the limit then: the step that was missing is not counted. After a success it is what the evaluation took, and exactly so many
+  are enough the next time.
+- The part is where the budget ended, which need not be the one that takes the most work.
+
 ## Files, the network and the environment
 
 Nothing is read unless you allow it. `fn:doc`, `fn:unparsed-text`, `xsl:include`, external entities and environment

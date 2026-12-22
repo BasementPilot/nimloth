@@ -469,8 +469,12 @@ fn output_that_cannot_be_written() {
     for arguments in
         ["xpath 1", "xpath 1+1 ok.xml", "xquery -q 1", "xslt a.xsl ok.xml", "validate -s s.xsd ok.xml", "--version"]
     {
-        // This cannot be written to.
+        // These cannot be written to: a file that is only open for reading, which the standard library of Rust ignores
+        // on Unix, and a socket without a receiver.
+        #[cfg(not(unix))]
         let closed = std::fs::File::open(files.0.join("ok.xml")).unwrap();
+        #[cfg(unix)]
+        let closed = std::os::fd::OwnedFd::from(std::os::unix::net::UnixDatagram::unbound().unwrap());
         let mut program = Command::new(env!("CARGO_BIN_EXE_nimloth"));
         let output = program.args(arguments.split(' ')).current_dir(&files.0).stdout(closed).output().unwrap();
         let error = String::from_utf8(output.stderr).unwrap();

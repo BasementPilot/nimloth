@@ -192,7 +192,7 @@ impl Matcher<'_, '_> {
     /// Whether a predicate holds for an item at a position.
     fn holds(&self, predicate: &Predicate, item: &Item, position: usize, size: usize) -> Result<bool> {
         let cx = Cx { focus: Some(Focus { item: item.clone(), position, size }), dynamic: Rc::clone(&self.dynamic) };
-        let value = self.runtime.eval_for(&predicate.expression, &cx, self.frame, Some(self.item))?;
+        let value = self.runtime.condition(&predicate.expression, &cx, self.frame, Some(self.item))?;
         if let [Item::Atomic(value)] = value.as_slice() {
             if value.is_numeric() {
                 return Ok(value.to_f64() == Some(position as f64));

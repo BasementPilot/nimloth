@@ -706,7 +706,7 @@ impl<'a> Evaluator<'a> {
             });
             let focus = Focus { item: Item::Node(node.clone()), position, size: position };
             let holds = self.without_reading(|ev| match step.positional {
-                true => Self::predicate_truth(&ev.eval(predicate, Some(&focus))?, position),
+                true => ev.holds(predicate, &focus),
                 false => ev.ebv(predicate, Some(&focus)),
             })?;
             if !holds {

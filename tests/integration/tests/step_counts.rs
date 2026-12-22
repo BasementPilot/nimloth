@@ -69,6 +69,12 @@ const STEPS: &[(&str, u64, u64)] = &[
     ("(//item)[position() < 3]", 35, 23),
     ("sort((3,1,2))", 46, 1),
     ("max((1 to 50))", 21, 205),
+    ("//item[name]", 20, 20),
+    ("//item[following-sibling::item]", 22, 20),
+    ("//item[preceding::item]/@id", 30, 36),
+    ("//item[../wanted]", 27, 35),
+    ("//item[ancestor::order/note]", 29, 23),
+    ("(//item)[following-sibling::wanted]", 28, 27),
 ];
 
 const ORDER: &str = "<order><note>please handle with care</note><item id='a' price='10' count='2'><name>pen</name></item>\

@@ -193,10 +193,11 @@ Template rules for the same name that differ in a condition were tried one after
 Of 110 kinds of expressions, two still grow faster than the input, both with strings: `substring($s, $i, 1)` for every `$i` (6 ms for 4,000
 rows, 59 ms for 16,000), and a string that gets longer piece by piece with `concat` (4 and 28 ms).
 
-One kind that was not among them grows as well: predicates that only ask for nodes beside others, such as `/a/b[following-sibling::b]` with
-many `b`. All these nodes are looked at, although the first one is enough. `[exists(following-sibling::b)]` stops there. Stopping always would
-change the number of steps, which stays the same within a minor version. The same holds for accumulators whose value is a sequence that gets longer
-with each node: the value is kept for every node, so that each step copies it. A parameter of `xsl:iterate` or a map does not have this problem.
+Predicates and conditions that ask for nodes, such as `/a/b[following-sibling::b]`, `xsl:if test="following-sibling::b"` and patterns with
+such predicates, need their first node only since 0.4.0. With 40,000 `b` they take 0.2 s, and took more than 50 s before.
+
+Accumulators whose value is a sequence that gets longer with each node still take time with the square of the input: the value is kept for every
+node, so that each step copies it. A parameter of `xsl:iterate` or a map does not have this problem.
 
 A program of a release is built with `--profile dist`, which optimizes over the borders of all crates. The stylesheets above
 take 3 to 10% less time with it than with `--release`.

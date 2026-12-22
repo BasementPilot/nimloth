@@ -443,3 +443,23 @@ fn work_does_not_grow_with_the_rules() {
         assert_eq!(found, "7 ".repeat(7), "{pattern}");
     }
 }
+
+/// Of a condition that asks for nodes, the first one is enough.
+#[test]
+fn conditions_that_ask_for_nodes() {
+    let source = format!("<a>{}</a>", "<b/>".repeat(3_000));
+    let each = |inner: &str| {
+        format!("<xsl:template match='/'><xsl:for-each select='a/b'>{inner}</xsl:for-each></xsl:template>")
+    };
+    let rules = [
+        each("<xsl:if test='following-sibling::b'>.</xsl:if>"),
+        each("<xsl:choose><xsl:when test='following-sibling::b'>.</xsl:when><xsl:otherwise/></xsl:choose>"),
+        each("<xsl:if test='../b[. >> current()]'>.</xsl:if>"),
+        "<xsl:template match='/'><xsl:apply-templates select='a/b'/></xsl:template><xsl:template match='b'/>
+         <xsl:template match='b[following-sibling::b]' priority='2'>.</xsl:template>"
+            .to_owned(),
+    ];
+    for (rules, steps) in rules.iter().zip([200_000, 200_000, u64::MAX, 200_000]) {
+        assert_eq!(transform(rules, &source, steps).unwrap(), ".".repeat(2_999), "{rules}");
+    }
+}

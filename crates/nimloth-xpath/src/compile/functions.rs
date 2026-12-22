@@ -121,6 +121,7 @@ impl Compiler<'_> {
         for param in params {
             self.declare(&param.name);
         }
+        let span = body.span;
         let body = self.compile(body);
         let frame = self.pop_frame();
         let body = body?;
@@ -131,7 +132,8 @@ impl Compiler<'_> {
             body,
             slots: frame.next_slot,
         };
-        let captures = frame.captures.into_iter().map(|(_, outer, slot)| (outer, slot)).collect();
+        // The body is where the variables are needed: errors name that place.
+        let captures = frame.captures.into_iter().map(|(_, outer, slot)| (Ir { span, ..outer }, slot)).collect();
         Ok(IrKind::InlineFunction { def: Arc::new(def), captures })
     }
 

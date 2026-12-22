@@ -492,6 +492,21 @@ impl Runtime {
         self.eval_now(xp, cx, frame, initial)
     }
 
+    /// The same for a condition: a value with the same effective boolean value, which is a number only if that of
+    /// the expression is one. Of nodes, the first one is enough.
+    pub fn condition(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
+        match xp {
+            Xp::Expression(expression, ..) if expression.asks_for_nodes() && !self.xpath.documents.is_streaming() => {
+                if self.profile.is_some() {
+                    let key = (ProfileKind::Expression, Arc::as_ptr(expression) as usize);
+                    return self.measured(key, || self.eval_hosted(xp, cx, frame, initial, true));
+                }
+                self.eval_hosted(xp, cx, frame, initial, true)
+            }
+            _ => self.eval_for(xp, cx, frame, initial),
+        }
+    }
+
     fn eval_now(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
         if self.xpath.documents.is_streaming() {
             return self.eval_streaming(xp, cx, frame, initial);
@@ -502,20 +517,27 @@ impl Runtime {
                 return Ok(value);
             }
         }
-        self.eval_hosted(xp, cx, frame, initial)
+        self.eval_hosted(xp, cx, frame, initial, false)
     }
 
     /// The same while a document is read, whose errors count more.
     #[inline(never)]
     fn eval_streaming(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
-        let result = self.eval_hosted(xp, cx, frame, initial);
+        let result = self.eval_hosted(xp, cx, frame, initial, false);
         self.settle()?;
         result
     }
 
     /// The frame of this function is a part of every nested call.
     #[inline(never)]
-    fn eval_hosted(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame, initial: Option<&Item>) -> Result<Sequence> {
+    fn eval_hosted(
+        self: &Rc<Self>,
+        xp: &Xp,
+        cx: &Cx,
+        frame: &Frame,
+        initial: Option<&Item>,
+        is_condition: bool,
+    ) -> Result<Sequence> {
         let (expression, variables, package) = match xp {
             Xp::Failure(error) => return Err(error.clone()),
             Xp::Expression(expression, variables, package) => (expression, variables, *package),
@@ -528,7 +550,11 @@ impl Runtime {
         let package = self.package.replace(package);
         let result = frame.lend(|join| {
             let variable = |index| self.variable(variables, index, frame);
-            expression.evaluate_joined(&self.xpath, &host, cx.focus.as_ref(), initial, &variable, join)
+            let focus = cx.focus.as_ref();
+            if is_condition {
+                return expression.evaluate_condition(&self.xpath, &host, focus, initial, &variable, join);
+            }
+            expression.evaluate_joined(&self.xpath, &host, focus, initial, &variable, join)
         });
         self.current.replace(previous);
         self.package.set(package);
@@ -547,7 +573,7 @@ impl Runtime {
 
     /// The effective boolean value of an expression.
     pub fn test(self: &Rc<Self>, xp: &Xp, cx: &Cx, frame: &Frame) -> Result<bool> {
-        self.eval(xp, cx, frame)?.effective_boolean_value()
+        self.condition(xp, cx, frame, cx.item())?.effective_boolean_value()
     }
 
     pub fn atomize(&self, value: &Sequence) -> Result<Atoms> {

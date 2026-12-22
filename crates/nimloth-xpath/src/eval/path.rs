@@ -251,9 +251,22 @@ fn descends(ir: &Ir) -> bool {
     matches!(step_axis(ir), Some(Axis::Descendant | Axis::DescendantOrSelf))
 }
 
+/// The steps after those at the start that lead from one node to others of which each is there once, whatever the
+/// axis: `..` any number of times, then one more.
+fn after_single_node<'s, 'i>(mut steps: &'s [&'i Ir]) -> &'s [&'i Ir] {
+    while let Some((first, rest)) = steps.split_first() {
+        steps = rest;
+        if !matches!(step_axis(first), Some(Axis::SelfAxis | Axis::Parent)) {
+            break;
+        }
+    }
+    steps
+}
+
 /// Whether `visit_steps` can keep the guarantees of `mode` for these steps
 /// without repeating work: predicates must not depend on positions, and
-/// every step but the last must go down the tree.
+/// every step but the last must go down the tree. The first ones need not if
+/// only the existence of a node matters.
 fn suitable_steps(steps: &[&Ir], mode: Visit) -> bool {
     let position_independent = |s: &&Ir| match &s.kind {
         IrKind::Step { predicates, .. } => predicates.iter().all(crate::compile::infer::position_independent),
@@ -262,7 +275,9 @@ fn suitable_steps(steps: &[&Ir], mode: Visit) -> bool {
     let Some((last, init)) = steps.split_last() else {
         return false;
     };
-    if !steps.iter().all(position_independent) || !init.iter().all(|s| descends(s) || step_axis(s) == Some(Axis::Child))
+    let below = if mode == Visit::Any { after_single_node(init) } else { init };
+    if !steps.iter().all(position_independent)
+        || !below.iter().all(|s| descends(s) || step_axis(s) == Some(Axis::Child))
     {
         return false;
     }
@@ -314,7 +329,7 @@ impl<'a> Evaluator<'a> {
     /// not depend on positions: the first match ends the search. `None`
     /// when the shortcut does not apply (the caller evaluates normally, so
     /// errors are reported as usual).
-    pub(super) fn nonempty_path(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<bool>> {
+    pub(crate) fn nonempty_path(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<bool>> {
         self.visit_path(ir, focus, Visit::Any, &mut |_, _| Ok(true))
     }
 
@@ -612,6 +627,17 @@ impl<'a> Evaluator<'a> {
         value.effective_boolean_value()
     }
 
+    /// Whether a predicate selects the item of the focus. Of a path, the first node is enough.
+    pub(super) fn holds(&mut self, predicate: &Ir, focus: &Focus) -> Result<bool> {
+        if matches!(predicate.kind, IrKind::Step { .. } | IrKind::Path { .. }) {
+            if let Some(nonempty) = self.nonempty_path(predicate, Some(focus))? {
+                return Ok(nonempty);
+            }
+        }
+        let value = self.eval(predicate, Some(focus))?;
+        Self::predicate_truth(&value, focus.position)
+    }
+
     /// The position that the value of a variable selects. Errors are for the predicate to raise, which
     /// is not evaluated without items.
     #[inline(never)]
@@ -638,8 +664,7 @@ impl<'a> Evaluator<'a> {
         let mut out = Vec::new();
         for (i, item) in items.into_iter().enumerate() {
             let focus = Focus { item, position: i + 1, size };
-            let value = self.eval(predicate, Some(&focus))?;
-            if Self::predicate_truth(&value, i + 1)? {
+            if self.holds(predicate, &focus)? {
                 out.push(focus.item);
             }
         }

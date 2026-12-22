@@ -8,6 +8,8 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
 1. In `Cargo.toml`, set the version of the workspace and of all internal dependencies; also in
    `crates/nimloth-wasm/package.json` and `editors/vscode/package.json`. Run `cargo check` so that `Cargo.lock` follows.
 2. In `CHANGELOG.md`, move what is under "Unreleased" to a section with the version and the date, and update the links.
+   If XPath expressions take another number of steps than in the last published version, the section has a table of it: for each kind
+   of expression a small example, the steps before and now, and the reason. Hosts set their limits by these numbers.
    That section becomes the text of the release on GitHub.
 3. Run everything that [AGENTS.md](../AGENTS.md) lists under "Workflow", commit, push, and wait until CI is green.
 4. Run the workflow "Release" by hand on GitHub (Actions, Release, Run workflow). Without a tag it only builds the

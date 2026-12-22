@@ -220,8 +220,7 @@ impl<'a> Evaluator<'a> {
         stop: Stop<'_, 'a>,
     ) -> Result<bool> {
         self.visit_focused(base, focus, self.needs_size(predicate), &mut |ev, f| {
-            let value = ev.eval(predicate, Some(&f))?;
-            Ok(Self::predicate_truth(&value, f.position)? && stop(ev, f.item)?)
+            Ok(ev.holds(predicate, &f)? && stop(ev, f.item)?)
         })
     }
 
