@@ -4,19 +4,67 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
+Validation in practice: XML Schema and Schematron in one call with one report, violations while a document is read, profiles that show what takes
+time, and a language server that shows errors in the editor. Rules for electronic invoices take 20 to 74% less time.
+
+Threads that share a document no longer slow each other down, and a search for bugs in all parts corrected many results; they are listed below.
+
+### Breaking changes
+
+- `Violation` has a new field `line`, and its text ends with `(at /a/b, line 7)` where the line is known.
+- Errors in schemas have their document and line in `Error::origin`, and no longer the URI in the message.
+- In the inner crate `nimloth-xdm`, `Origin` has the new field `expression`: the text of the expression and the place in it.
+
+### Added
+
+- `nimloth lsp`, a language server: editors show errors in stylesheets, rules, schemas, queries and documents while one writes them,
+  propose names, go to definitions and show signatures and an outline. See [docs/editors.md](docs/editors.md). An extension for VS Code is
+  in `editors/vscode`.
+- `StylesheetBuilder::check` and `SchemaBuilder::check` of Schematron give all errors at once, with the place in the expression.
+- `Validator` checks a document against an XML Schema and rules of Schematron in one call. Its `ValidationReport` has one list of
+  problems with code, message, place and line. JavaScript has the same as `Nimloth.validate`.
+- `Schema::assess_reader` finds the violations in a document while it reads it, without having it in memory. In JavaScript:
+  `Schema.validateStream` and `validateStreamAsync`, for pieces, files and web streams.
+- Schematron: phases with a condition (`when`). With the phase `#ANY`, each document chooses its phase.
+- Profiles: `Transformation::profile` and `schematron::Validation::profile` tell how often templates, patterns, functions, variables
+  and expressions ran, and how many steps and how much time they took. On the command line and in JavaScript it is the option `profile`.
+- Violations of XML Schema have the line also in JavaScript, and on the command line always.
+- JavaScript: the report of `Schematron.validate` has the `phase`, the one that a document has chosen.
+- `Resources::add_string`: a file whose text is already decoded, so that no encoding matters. `Resources::remove` forgets a document, text or reader.
+
 ### Changed
 
 - Threads that use the same document no longer wait for each other. With 16 threads, expressions on a shared document run 2 to 13 times
   as often in a second as before, and validation against XML Schema twice as often.
+- Predicates and conditions that ask for nodes stop at the first one: `b[following-sibling::b]`, `[../b]`, `xsl:if test="preceding::b"`, and
+  patterns with them. With many nodes the time no longer grows with the square of the input, and expressions with such predicates take fewer steps.
+- Documents keep a list of their nodes by name once many are looked for. Rules for electronic invoices (EN 16931) take 36 to 74% less
+  time on large invoices and 20 to 37% less on small ones.
+- Arithmetic and comparisons of single values no longer copy them: calculations over many numbers take up to 45% less time,
+  predicates such as `[@price > 50]` up to 33%.
+- The number of steps of these XPath expressions is smaller than in 0.3.0, so limits that were enough for them still are. The others that we
+  compared take the same: 29,957 expressions of the test suites, and 370 more, most with values of five sizes. Long rows such as
+  `$u + $u + …` with n operators still take 2n + 1 steps. For the document of `tests/integration/tests/step_counts.rs` with three `item`,
+  and for one with 100 elements `e` that have a child `f`:
 
-### Added
-
-- `Resources::add_string`: a file whose text is already decoded, so that no encoding matters. `Resources::remove` forgets a document, text or reader.
+  | Expression | 0.3.0 | 0.4.0 | Reason |
+  |---|---:|---:|---|
+  | `//item[@id]` | 29 | 20 | a predicate that asks for nodes stops at the first one |
+  | `//item[following-sibling::item]` | 26 | 20 | the same; with 100 elements `e` it is 5,254 and 202 |
+  | `//item[../wanted]` | 44 | 35 | the same, now also for paths that go up or aside first |
+  | `exists(../order)` | 3 | 1 | the same for conditions, `exists`, `empty`, `some` and `every` |
+  | `//e` with 100 `e` | 204 | 103 | elements and attributes are found by their name in documents that are not small |
+  | `//zz` in the same document | 204 | 3 | the same |
+  | `distinct-values((1 to 100) ! (1 + . div 1000000000000000000))` | 5,954 | 1,004 | numbers that are almost equal are no longer compared with each other |
+  | `distinct-values((1.2, 1.2000000000000001))`, compiling it | 32 | 31 | the same |
 
 ### Fixed
 
-A search for bugs in all parts. The results of these were wrong:
-
+- `nimloth validate` with a schema and rules prints the violations of the schema even if a rule raises an error because of them.
+- Errors in documents that a schema of Schematron includes have the right line.
+- JavaScript: an error in an expression of a stylesheet has the line in the stylesheet, not that in the expression.
 - XQuery: the declared type of a result counts also if a function without one ends with the call (`local:f` calls `local:g` as
   its last step). Before, the value came out unconverted and unchecked.
 - References such as `compare#2` and calls with `?` keep the default collation, base URI and namespaces of the place where they are written,
@@ -42,7 +90,6 @@ A search for bugs in all parts. The results of these were wrong:
 - Positions beyond 2^53 and, in WebAssembly, beyond 2^32: `(1 to 5000000000)[5000000000]`.
 - XML Schema: identity constraints with `xsi:nil`, fixed and default values of empty elements, an empty `xsi:schemaLocation`. Restrictions of
   `xs:all` groups with more than about 12 elements are no longer "too complex". Schemas with `vc:` attributes keep lines and base URIs.
-  Violations in a document that is validated while it is read have the path of the element for references, too.
   Documents from a resolver that have no URI can include each other in a circle, come twice, and have `xml:base`.
 - Schematron: variables that hide others. Which one a name means is decided where it is written.
 - XML: `fn:parse-xml-fragment` checks the text declaration. Collections of a directory have valid URIs, and
@@ -57,56 +104,15 @@ A search for bugs in all parts. The results of these were wrong:
 - The program `nimloth`: files that cannot be read are the exit code 3 everywhere. On Windows, a copy of the input with the same
   times is not taken for the input.
 - XSLT: `start-at="+5"` is an error.
-- Language server: packages that an included module uses are found. `DOCTYPE` with quotes and comments, lone carriage returns, requests that are not valid. Changed schemas and packages
-  count for the stylesheets and queries that use them, documents can be closed together or renamed, files of more than 4 MiB say so,
-  definitions of variables stay in their function, and undefined names in schemas are marked once and in the right place.
+- When a budget ends at a variable that an inline function uses from outside, the error names the body of the function. Its place was empty.
 - JavaScript: the option `htmlVersion` of `transform`, dates beyond the year 9999, files given as strings that name another encoding, views of
   any type as one piece of a stream. Results are freed if a handler such as `onMessage` throws.
 
 These took time with the square of the input, or steps that nobody counted: names of attributes, `fn:remove` and `array:remove` at the ends,
 `map:merge` with `combine`, groups of near numbers, long pictures, `xsl:number` with many names, constructors with many namespaces, string
 constructors with many parts, queries with many functions or variables (whose memory grew in the same way), many static variables, packages
-that are used again and again, patterns with several `//`, and values with a type that grow by one item at a time.
-
-## [0.4.0] - 2026-12-20
-
-Validation in practice: XML Schema and Schematron in one call with one report, violations while a document is read, profiles that show what takes
-time, and a language server that shows errors in the editor. Rules for electronic invoices take 20 to 74% less time.
-
-### Breaking changes
-
-- `Violation` has a new field `line`, and its text ends with `(at /a/b, line 7)` where the line is known.
-- Errors in schemas have their document and line in `Error::origin`, and no longer the URI in the message.
-- In the inner crate `nimloth-xdm`, `Origin` has the new field `expression`: the text of the expression and the place in it.
-
-### Added
-
-- `nimloth lsp`, a language server: editors show errors in stylesheets, rules, schemas, queries and documents while one writes them,
-  propose names, go to definitions and show signatures and an outline. See [docs/editors.md](docs/editors.md). An extension for VS Code is
-  in `editors/vscode`.
-- `StylesheetBuilder::check` and `SchemaBuilder::check` of Schematron give all errors at once, with the place in the expression.
-- `Validator` checks a document against an XML Schema and rules of Schematron in one call. Its `ValidationReport` has one list of
-  problems with code, message, place and line. JavaScript has the same as `Nimloth.validate`.
-- `Schema::assess_reader` finds the violations in a document while it reads it, without having it in memory. In JavaScript:
-  `Schema.validateStream` and `validateStreamAsync`, for pieces, files and web streams.
-- Schematron: phases with a condition (`when`). With the phase `#ANY`, each document chooses its phase.
-- Profiles: `Transformation::profile` and `schematron::Validation::profile` tell how often templates, patterns, functions, variables
-  and expressions ran, and how many steps and how much time they took. On the command line and in JavaScript it is the option `profile`.
-- Violations of XML Schema have the line also in JavaScript, and on the command line always.
-- JavaScript: the report of `Schematron.validate` has the `phase`, the one that a document has chosen.
-
-### Changed
-
-- Documents keep a list of their nodes by name once many are looked for. Rules for electronic invoices (EN 16931) take 36 to 74% less
-  time on large invoices and 20 to 37% less on small ones.
-- Arithmetic and comparisons of single values no longer copy them: calculations over many numbers take up to 45% less time,
-  predicates such as `[@price > 50]` up to 33%.
-
-### Fixed
-
-- `nimloth validate` with a schema and rules prints the violations of the schema even if a rule raises an error because of them.
-- Errors in documents that a schema of Schematron includes have the right line.
-- JavaScript: an error in an expression of a stylesheet has the line in the stylesheet, not that in the expression.
+that are used again and again, patterns with several `//`, and values with a type that grow by one item at a time. Steps that were not
+counted before count now, so that very large input of these kinds can reach a limit earlier.
 
 ## [0.3.0] - 2026-12-20
 

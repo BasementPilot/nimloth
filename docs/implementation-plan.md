@@ -19,13 +19,9 @@ input (ADR 0029). Rows of operators have any length, and errors tell which limit
 
 In version 0.4.0: validation against XML Schema and Schematron in one call (`Validator`), violations while a document is read
 (`Schema::assess_reader`, `validateStream`), phases by condition, profiles, and lists of nodes by name (ADR 0029). A
-prototype showed that compiling expressions to closures gains nothing, but handling single values without sequences does (ADR 0036). `nimloth lsp` brings all errors at once to editors (ADR 0037).
+prototype showed that compiling expressions to closures gains nothing, but handling single values without sequences does (ADR 0036). `nimloth lsp` brings all errors at once to editors (ADR 0037). Threads share documents without waiting for each other (ADR 0038), and predicates that ask for nodes stop at the first one.
 
-For version 0.5.0, because it changes numbers of steps: predicates that can only be nodes, such as `b[following-sibling::b]`, need their first
-node only (`apply_predicate` in `eval/path.rs` and `visit_filtered` in `eval/stream.rs` of nimloth-xpath; `ebv` does this for conditions), and
-for this question `suitable_steps` could permit steps in all directions, as in `[../b]`.
-
-Also open: accumulators whose value is a growing sequence copy it for each node, as the values before and after nodes are kept
+Open: accumulators whose value is a growing sequence copy it for each node, as the values before and after nodes are kept
 (`run/accumulate.rs`, `run/stream.rs` of nimloth-xslt).
 
 Possible later, none of it decided: more expressions with single values, rules of the form `*[ends-with(name(), ...)]` without trying
