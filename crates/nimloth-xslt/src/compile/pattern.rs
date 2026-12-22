@@ -11,7 +11,7 @@ use nimloth_xpath::ast::{BinaryOp, Expr, ExprKind, NodeTest};
 use nimloth_xsd::Schema;
 
 use super::{Compiler, Unit, locate_in};
-use crate::ir::{Pattern, Predicate, Step, Xp};
+use crate::ir::{Pattern, Predicate, Step, VarRef, Xp};
 use crate::tree::Elem;
 
 /// Functions that have no value in patterns, with the error for them.
@@ -21,6 +21,27 @@ const ABSENT: [(&str, &str); 4] = [
     ("current-merge-group", "XTSE3470"),
     ("current-merge-key", "XTSE3500"),
 ];
+
+/// The rest of an expression after white space and comments.
+fn after_space(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some(mut inner) = rest.strip_prefix("(:") {
+        let mut depth = 1_usize;
+        while depth > 0 {
+            let Some((at, is_start)) = [("(:", true), (":)", false)]
+                .iter()
+                .filter_map(|(mark, is_start)| inner.find(mark).map(|at| (at, *is_start)))
+                .min()
+            else {
+                return "";
+            };
+            depth = if is_start { depth + 1 } else { depth - 1 };
+            inner = inner.get(at + 2..).unwrap_or_default();
+        }
+        rest = inner.trim_start();
+    }
+    rest
+}
 
 /// What the parts of one pattern have in common.
 struct Source<'a> {
@@ -45,8 +66,7 @@ impl Compiler<'_, '_> {
         let ast = prepared.parse(source, self.shared.budget).map_err(invalid)?;
         let source = Source { elem, unit, text: source, prepared: &prepared };
         if let Some(predicates) = item_predicates(&ast) {
-            let text = source.text.trim_start();
-            if text.starts_with('(') && !text.starts_with("(:") {
+            if after_space(source.text).starts_with('(') {
                 return Err(Self::wrong(&source));
             }
             return Ok(Pattern::Item(self.predicates(&source, &predicates)?));
@@ -83,15 +103,17 @@ impl Compiler<'_, '_> {
         })
     }
 
-    /// `PathExprP`; rooted paths can only be at the start.
+    /// `PathExprP`; rooted paths can only be at the start, also at that of an expression in parentheses.
     fn path(&mut self, source: &Source<'_>, expr: &Expr, first: bool) -> Result<Pattern> {
         if self.shared.guard.exhausted() {
             return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the pattern is nested too deeply"));
         }
+        // They have no node of their own, but belong to the range of what is in them.
+        let in_parentheses = |e: &Expr| source.text.get(e.span.start..).is_some_and(|text| text.starts_with('('));
         match &expr.kind {
             ExprKind::Root if first => Ok(Pattern::Root),
             ExprKind::Path { lhs, rhs } => {
-                let (a, b) = (self.path(source, lhs, first)?, self.path(source, rhs, false)?);
+                let (a, b) = (self.path(source, lhs, first)?, self.path(source, rhs, in_parentheses(rhs))?);
                 Ok(Pattern::Path(Box::new(a), Box::new(b)))
             }
             ExprKind::Step { axis, test, predicates } => {
@@ -110,7 +132,11 @@ impl Compiler<'_, '_> {
                 // §5.5.3: without an axis, the test is for the node itself.
                 let is_document = matches!(test.as_ref(), NodeTest::Kind(KindTest::Document(_)));
                 let text = source.text.get(expr.span.start..).unwrap_or_default();
-                let given = !text.trim_start_matches(['(', ' ', '\t', '\r', '\n']).starts_with("document-node");
+                let mut text = after_space(text);
+                while let Some(inner) = text.strip_prefix('(') {
+                    text = after_space(inner);
+                }
+                let given = !text.starts_with("document-node");
                 let axis = if first && is_document && !given { &Axis::SelfAxis } else { axis };
                 let predicates: Vec<&Expr> = predicates.iter().collect();
                 let predicates = self.predicates(source, &predicates)?;
@@ -166,7 +192,15 @@ impl Compiler<'_, '_> {
                     Xp::Expression(e, ..) => !e.ignores_position(),
                     Xp::Failure(_) => false,
                 };
-                Ok(Predicate { expression, positional })
+                // The whole pattern is searched, which can only find too much.
+                let is_fixed = !["current", "function-lookup"].iter().any(|name| source.text.contains(name));
+                let shared = match &expression {
+                    Xp::Expression(_, variables, _) => {
+                        is_fixed && !variables.iter().any(|v| matches!(v, VarRef::Local(_)))
+                    }
+                    Xp::Failure(_) => false,
+                };
+                Ok(Predicate { expression, positional, shared })
             })
             .collect()
     }
@@ -174,8 +208,9 @@ impl Compiler<'_, '_> {
     /// Compiles an expression in a pattern.
     fn part(&mut self, source: &Source<'_>, expr: &Expr) -> Result<Xp> {
         let Source { elem, unit, text, prepared } = source;
-        let compiled =
-            prepared.compile_ast(expr, text, self.shared.budget, &|name| self.variable(unit, name).is_some());
+        let compiled = prepared.compile_ast(expr, text, self.shared.budget, &|name| {
+            self.variable(Some(&elem.scope), unit, name).is_some()
+        });
         if let Ok(compiled) = &compiled {
             for (name, code) in ABSENT {
                 if compiled.calls(Some(namespaces::FN), name) {

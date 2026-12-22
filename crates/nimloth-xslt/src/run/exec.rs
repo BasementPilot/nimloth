@@ -123,6 +123,10 @@ impl Runtime {
                     Flow::Normal => {}
                     other => return Ok(other),
                 },
+                Instr::Conditional(parts) => match self.conditional(parts, cx, frame, out)? {
+                    Flow::Normal => {}
+                    other => return Ok(other),
+                },
                 Instr::Failure(error) => return Err(error.clone()),
                 Instr::CallTemplate(i) if leave_call => return self.last_call(i.0, &i.1, i.2, cx, frame),
                 other => self.instruction(other, cx, frame, out)?,
@@ -207,7 +211,6 @@ impl Runtime {
             Instr::Map(body) => self.map(body, cx, frame, out),
             Instr::MapEntry(i) => self.map_entry(&i.0, &i.1, cx, frame, out),
             Instr::WherePopulated(body) => self.where_populated(body, cx, frame, out),
-            Instr::Conditional(parts) => self.conditional(parts, cx, frame, out),
             _ => Ok(()),
         }
     }
@@ -580,6 +583,11 @@ impl Runtime {
 
     /// Writes the attributes of attribute sets (§10.2).
     fn attribute_sets(self: &Rc<Self>, sets: &[usize], cx: &Cx, out: &mut Out) -> Result<()> {
+        // §15.6: they have no merge group, like everything else that is called.
+        if !sets.is_empty() && cx.dynamic.merge_key.is_some() {
+            let cx = cx.with(|d| (d.merge_group, d.merge_key) = (None, None));
+            return self.sets_within(sets, &mut Vec::new(), &cx, out);
+        }
         self.sets_within(sets, &mut Vec::new(), cx, out)
     }
 
@@ -600,6 +608,10 @@ impl Runtime {
             users.push(*symbol);
             for (used, body) in &set.parts {
                 self.sets_within(used, users, cx, out)?;
+                if body.is_empty() {
+                    // Sets that use each other can be visited very often.
+                    self.budget().spend(1)?;
+                }
                 let mut slots = vec![Sequence::empty(); set.slots];
                 self.exec(body, cx, &mut Frame::of(&mut slots), out)?;
             }
@@ -611,7 +623,8 @@ impl Runtime {
     #[inline(never)]
     fn attribute(self: &Rc<Self>, i: &Attribute, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         let name = self.computed_name(&i.name, ["XTDE0850", "XTDE0860", "XTDE0865"], false, cx, frame)?;
-        if name.is(None, "xmlns") && i.name.namespace.is_none() {
+        // With `namespace=""` as well: written down, it would be a declaration.
+        if name.is(None, "xmlns") {
             return Err(Error::new("XTDE0855", "the name of an attribute cannot be xmlns"));
         }
         let separator = self.optional_avt(&i.separator, cx, frame)?;
@@ -745,7 +758,7 @@ impl Runtime {
                 let base = if matches!(out, Out::Tree(_)) && !validates(&i.validate) { None } else { node.base_uri() };
                 self.construct(name, i.inherit, &i.validate, base.as_deref(), out, &mut |out| {
                     if let (true, Out::Tree(tree)) = (i.namespaces, &mut *out) {
-                        tree.scope_of(node)?;
+                        tree.scope_of(node, self.budget())?;
                     } else if i.namespaces {
                         for (prefix, uri) in node.in_scope_namespaces() {
                             out.namespace(prefix.as_deref(), &uri)?;
@@ -1069,12 +1082,7 @@ impl Runtime {
         frame: &mut Frame,
     ) -> Result<&'b Catch> {
         // Errors in global variables belong to the stylesheet as a whole.
-        if self
-            .failed_global
-            .borrow()
-            .as_ref()
-            .is_some_and(|e| e.code() == error.code() && e.message() == error.message())
-        {
+        if error.is_global() {
             return Err(error);
         }
         let Some(catch) = i.catches.iter().find(|c| catches(c, error.code())) else { return Err(error) };
@@ -1201,13 +1209,15 @@ impl Runtime {
     /// A sequence constructor with `xsl:on-empty` or `xsl:on-non-empty`
     /// (§8.4).
     #[inline(never)]
-    fn conditional(self: &Rc<Self>, parts: &[Conditional], cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
+    fn conditional(self: &Rc<Self>, parts: &[Conditional], cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<Flow> {
         let mut values = Vec::with_capacity(parts.len());
+        let mut flow = Flow::Normal;
         for part in parts {
             values.push(match part {
-                Conditional::Always(instruction) => {
+                // Nothing is executed after xsl:break or xsl:next-iteration, but what was before is written.
+                Conditional::Always(instruction) if matches!(flow, Flow::Normal) => {
                     let mut own = Out::items();
-                    self.exec(std::slice::from_ref(instruction), cx, frame, &mut own)?;
+                    flow = self.exec(instruction, cx, frame, &mut own)?;
                     own.finish()?
                 }
                 _ => Sequence::empty(),
@@ -1234,7 +1244,7 @@ impl Runtime {
                 _ => {}
             }
         }
-        Ok(())
+        Ok(flow)
     }
 
     #[inline(never)]

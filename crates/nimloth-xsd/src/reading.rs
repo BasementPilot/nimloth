@@ -9,10 +9,11 @@
 //! all other elements nothing stays but IDs, references to them that had no
 //! target yet, and the key sequences of identity constraints.
 
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-use nimloth_xdm::node::Outline;
+use nimloth_xdm::node::{NodeKind, Outline};
 use nimloth_xdm::{
     AtomicValue, AttributeType, CancellationToken, DocumentBuilder, Error, Node, NodeEvent, NodeHandle, NodeSource,
     QName, Result, Resume, SchemaType, StartEvent, Typing, UnparsedEntity, WorkBudget, namespaces,
@@ -339,8 +340,43 @@ struct Parts {
     /// The values of the attributes of the element that starts, without those
     /// that were not validated.
     values: Vec<(QName, Vec<AtomicValue>)>,
-    checker: Option<Box<Checker<Option<u32>>>>,
+    checker: Option<Box<Checker<Spot>>>,
+    /// The path of the last element that a constraint selected. Those in a row mostly have the same.
+    path: Arc<str>,
     asserted: Option<Box<Asserted>>,
+}
+
+/// Where an element is, to report it when it has been passed.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Spot {
+    line: Option<u32>,
+    path: Arc<str>,
+}
+
+/// The longest path that is kept for each reference and key.
+const LONG_PATH: usize = 400;
+
+/// The names of the elements around `node` and its own.
+fn short_path(node: &Node) -> String {
+    let mut names = Vec::new();
+    let mut length = 0;
+    let mut current = Some(node.clone());
+    while let Some(n) = current {
+        if let (NodeKind::Element, Some(name)) = (n.kind(), n.name()) {
+            let name = name.lexical();
+            length += name.len() + 1;
+            if length > LONG_PATH {
+                // The last names say more than the first ones.
+                names.push("...".to_owned());
+                break;
+            }
+            names.push(name);
+        }
+        current = n.parent();
+    }
+    names.reverse();
+    let start = if length > LONG_PATH { "" } else { "/" };
+    format!("{start}{}", names.join("/"))
 }
 
 /// The outermost open element with assertions.
@@ -446,20 +482,18 @@ fn with_scope(event: NodeEvent, source: &Node, budget: &WorkBudget) -> Result<No
 
 impl Output for Parts {
     type Handle = Handle;
-    /// The line.
-    type Place = Option<u32>;
+    type Place = Spot;
 
-    fn place(node: &Node) -> Option<u32> {
-        node.line()
+    fn place(node: &Node) -> Spot {
+        Spot { line: node.line(), path: Arc::from(short_path(node)) }
     }
 
-    /// Without the line, nothing is known any more.
-    fn path(place: &Option<u32>) -> String {
-        (if place.is_some() { "an element" } else { "some element" }).to_owned()
+    fn path(place: &Spot) -> String {
+        place.path.to_string()
     }
 
-    fn line(place: &Option<u32>) -> Option<u32> {
-        *place
+    fn line(place: &Spot) -> Option<u32> {
+        place.line
     }
 
     fn path_of(node: &Node) -> String {
@@ -572,10 +606,17 @@ impl Output for Parts {
         let declaration = element.declaration.map(|id| (id, schema.element(id)));
         let ty = element.ty.map(|ty| &schema.type_def(ty).xdm);
         let values = &self.values;
+        let recent = RefCell::new(&mut self.path);
         let start = checker::Start {
             declaration: declaration.filter(|(_, d)| !d.constraints.is_empty()).map(|(id, _)| id),
             name,
-            place: &|| element.source.line(),
+            place: &|| {
+                let (path, mut recent) = (short_path(element.source), recent.borrow_mut());
+                if ***recent != *path {
+                    **recent = Arc::from(path);
+                }
+                Spot { line: element.source.line(), path: Arc::clone(&recent) }
+            },
             skipped: ty.is_none_or(|t| t.name.as_ref().is_some_and(|n| n.is(Some(namespaces::XS), "untyped"))),
             simple: ty.is_some_and(|t| t.text_type().is_some()),
             nilled: element.nilled,
@@ -599,9 +640,11 @@ impl Output for Parts {
         self.push(NodeEvent::End);
         let Some(checker) = &mut self.checker else { return Ok(Vec::new()) };
         let problems = checker.end(schema, &mut || Ok(values_key(values.unwrap_or_default())), budget)?;
-        let violation = |Problem { rule, message, place }| {
-            let path = path_of(source);
-            Violation { rule, message, path, line: place }
+        let violation = |Problem { rule, message, place }: Problem<Spot>| {
+            // Of an element that is still open, more is known.
+            let here = place.line == source.line() && *place.path == *short_path(source);
+            let path = if here { path_of(source) } else { place.path.to_string() };
+            Violation { rule, message, path, line: place.line }
         };
         Ok(problems.into_iter().map(violation).collect())
     }

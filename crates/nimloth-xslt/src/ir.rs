@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use nimloth_functions::{DecimalFormat, FunctionLibrary};
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::node::Axis;
 use nimloth_xdm::types::{KindTest, SequenceType};
 use nimloth_xdm::{Error, Origin, QName, SchemaType, Sequence};
@@ -191,7 +192,8 @@ pub(crate) struct CopyOf {
 #[derive(Clone, Debug)]
 pub(crate) enum ModeRef {
     Named(usize),
-    Current,
+    /// Without a current mode, the unnamed one of this package.
+    Current(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -264,6 +266,7 @@ pub(crate) struct MergeSource {
     pub accumulators: Vec<usize>,
     pub keys: Vec<SortKey>,
     pub base: Option<Arc<str>>,
+    pub package: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -459,7 +462,8 @@ pub(crate) enum Instr {
 /// A part of a sequence constructor with conditional parts (§8.4).
 #[derive(Clone, Debug)]
 pub(crate) enum Conditional {
-    Always(Instr),
+    /// An instruction, with its place before it.
+    Always(Body),
     OnEmpty(Content),
     OnNonEmpty(Content),
 }
@@ -577,6 +581,8 @@ pub(crate) struct Predicate {
     pub expression: Xp,
     /// Whether its value depends on the position.
     pub positional: bool,
+    /// Whether it is the same for all nodes that are tested: it uses neither local variables nor `fn:current`.
+    pub shared: bool,
 }
 
 /// A template, as a named one or the body of a rule.
@@ -694,7 +700,7 @@ pub(crate) enum Visibility {
 
 impl Visibility {
     pub fn parse(value: &str) -> Option<Self> {
-        Some(match value.trim() {
+        Some(match value.trim_matches(is_xml_whitespace) {
             "public" => Visibility::Public,
             "private" => Visibility::Private,
             "final" => Visibility::Final,
@@ -740,7 +746,7 @@ impl Streamability {
     /// Reads the attribute `streamability`. Categories in a namespace that
     /// are not known are the same as none.
     pub fn parse(name: Option<&str>) -> Self {
-        match name.unwrap_or_default().trim() {
+        match name.unwrap_or_default().trim_matches(is_xml_whitespace) {
             "absorbing" => Self::Absorbing,
             "inspection" => Self::Inspection,
             "filter" => Self::Filter,

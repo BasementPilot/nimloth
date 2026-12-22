@@ -16,6 +16,7 @@ mod layout;
 pub use items::ItemWriter;
 
 use layout::{Element, Layout, NODE, Space, new_line};
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::chars::{is_public_id_char, is_xml_char, is_xml11_restricted_char};
 use nimloth_xdm::node::construct::{Markup, StartTag, TreePart};
 use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, WorkBudget, namespaces};
@@ -409,13 +410,13 @@ impl OutputParams {
     fn is_html5(&self) -> bool {
         let version = self.version.as_deref().filter(|_| self.method == Method::Html);
         let requested = self.html_version.as_deref().or(version).or(self.default_html_version.as_deref());
-        requested.is_none_or(|v| v.trim().parse::<f64>().is_ok_and(|v| v >= 5.0))
+        requested.is_none_or(|v| v.trim_matches(is_xml_whitespace).parse::<f64>().is_ok_and(|v| v >= 5.0))
     }
 
     /// Checks the combinations of parameters of the markup methods
     /// (Serialization 3.1 §5.1.1, §5.1.6, §5.1.8, §7.4.1).
     fn check_markup(&self) -> Result<()> {
-        let version = self.version.as_deref().unwrap_or("1.0").trim();
+        let version = self.version.as_deref().unwrap_or("1.0").trim_matches(is_xml_whitespace);
         match self.method {
             Method::Xml | Method::Xhtml => {
                 if !matches!(version, "1.0" | "1.1") {
@@ -432,7 +433,8 @@ impl OutputParams {
             }
             Method::Html => {
                 let requested = self.html_version.as_deref().or(self.version.as_deref());
-                let requested = requested.or(self.default_html_version.as_deref()).unwrap_or("5").trim();
+                let requested =
+                    requested.or(self.default_html_version.as_deref()).unwrap_or("5").trim_matches(is_xml_whitespace);
                 if !requested.parse::<f64>().is_ok_and(|v| (1.0..=5.0).contains(&v)) {
                     return Err(Error::new("SESU0013", format!("unsupported HTML version {requested}")));
                 }
@@ -615,8 +617,13 @@ fn write_markup(items: &[Item], writer: Writer<'_>, budget: &WorkBudget) -> Resu
     let params = writer.params.clone();
     let mut out = String::new();
     params.check_markup()?;
-    if is_entity_wanted(&params) && !is_document_entity(&flattened(items, &params, budget)?) {
-        return Err(not_an_entity());
+    if is_entity_wanted(&params) {
+        let items = flattened(items, &params, budget)?;
+        // A separator is a text node of the document (§2).
+        let is_separated = items.len() > 1 && params.item_separator.as_ref().is_some_and(|s| !s.is_empty());
+        if is_separated || !is_document_entity(&items) {
+            return Err(not_an_entity());
+        }
     }
     declaration(&params, &mut out);
     let mut markup = ItemMarkup::new(writer);
@@ -673,7 +680,11 @@ impl<'a> ItemMarkup<'a> {
         check_length(out, &writer.params)?;
         let separator = writer.params.item_separator.clone();
         if std::mem::replace(&mut self.any, true) {
-            if let Some(separator) = &separator {
+            if let Some(separator) = separator.as_ref().filter(|s| !s.is_empty()) {
+                // It is a text node of the document (§2).
+                if writer.top.elements.is_some() {
+                    return Err(not_an_entity());
+                }
                 writer.text(separator, out)?;
             }
         }
@@ -898,15 +909,14 @@ pub(crate) fn node_markup(node: &Node, params: &OutputParams, budget: &WorkBudge
     let params = adaptive_node_params(params);
     let writer = Writer { lenient: true, ..Writer::new(&params) };
     match node.kind() {
-        NodeKind::Attribute => {
+        NodeKind::Attribute | NodeKind::Namespace => {
             let mut out = String::new();
-            writer.name(&node.name().map(|n| n.lexical()).unwrap_or_default(), &mut out)?;
+            writer.name(&crate::serialize::written_name(node), &mut out)?;
             out.push_str("=\"");
             writer.attribute_value(&node.string_value_cow(), &mut out)?;
             out.push('"');
             Ok(out)
         }
-        NodeKind::Namespace => Ok(crate::serialize_node(node)),
         _ => write_markup(&[Item::Node(node.clone())], writer, budget),
     }
 }
@@ -1019,6 +1029,11 @@ fn escape_uri(s: &str) -> String {
         }
     }
     out
+}
+
+/// Whether a text has only white space of XML; no-break spaces and others are text.
+fn is_space(text: &str) -> bool {
+    text.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
 /// Whether a character must be written as a character reference in markup:
@@ -1154,7 +1169,7 @@ impl Tag for Node {
 
     fn follows_text(&self) -> bool {
         self.axis(nimloth_xdm::node::Axis::PrecedingSibling)
-            .any(|n| n.kind() == NodeKind::Text && !n.string_value_cow().trim().is_empty())
+            .any(|n| n.kind() == NodeKind::Text && !is_space(&n.string_value_cow()))
     }
 }
 
@@ -1193,7 +1208,8 @@ impl Tag for StartTag<'_> {
 fn is_content_type_meta(tag: &impl Tag) -> bool {
     tag.name().is_some_and(|n| n.local_name().eq_ignore_ascii_case("meta"))
         && tag.any_attribute(&mut |name, value| {
-            name.local_name().eq_ignore_ascii_case("http-equiv") && value.trim().eq_ignore_ascii_case("content-type")
+            name.local_name().eq_ignore_ascii_case("http-equiv")
+                && value.trim_matches(is_xml_whitespace).eq_ignore_ascii_case("content-type")
         })
 }
 
@@ -1365,7 +1381,7 @@ impl<'a> Writer<'a> {
     /// Checks a character that would be written as a reference, or as it is if
     /// it is `literal` (§5, §7.3).
     fn check_allowed(&self, c: char, literal: bool) -> Result<()> {
-        let version_1_0 = self.params.version.as_deref().is_none_or(|v| v.trim() == "1.0");
+        let version_1_0 = self.params.version.as_deref().is_none_or(|v| v.trim_matches(is_xml_whitespace) == "1.0");
         let (code, allowed) = if self.is_xml() {
             let allowed = if version_1_0 { is_xml_char(c) } else { !literal || !is_xml11_restricted_char(c) };
             ("SERE0006", allowed)
@@ -1505,14 +1521,15 @@ impl<'a> Writer<'a> {
     }
 
     /// A text node as CDATA sections; characters the encoding lacks are
-    /// written as references between sections (§5.1.5).
+    /// written as references between sections (§5.1.5), and carriage returns,
+    /// which would become line feeds (§5).
     fn cdata_text(&self, s: &str, out: &mut String) -> Result<()> {
         let s = &*self.params.normalized(s);
         self.params.check_start(s)?;
         let mut open = false;
         let mut brackets = 0;
         for (i, c) in s.char_indices() {
-            if needs_reference(c, self.max_char) {
+            if c == '\r' || needs_reference(c, self.max_char) {
                 self.check_allowed(c, false)?;
                 if open {
                     out.push_str("]]>");
@@ -2043,7 +2060,7 @@ impl<'a> Writer<'a> {
         }
         self.has_content(out);
         if let Some(layout) = &mut self.layout {
-            let is_space = text.trim().is_empty();
+            let is_space = is_space(text);
             if is_space && layout.indented() != Some(false) {
                 layout.hold(Space { text: text.to_owned(), unescaped: unescaped.to_vec(), cdata });
                 return Ok(());
@@ -2064,11 +2081,14 @@ impl<'a> Writer<'a> {
 
     /// Writes text.
     fn characters(&mut self, text: &str, unescaped: &[Range<usize>], cdata: bool, out: &mut String) -> Result<()> {
-        if self.open.is_empty() && self.top.document {
-            self.top.any = true;
-            self.top.text |= !text.trim().is_empty();
+        if self.open.is_empty() {
+            // Text can also be an item of its own.
             if self.top.elements.is_some() {
                 return Err(not_an_entity());
+            }
+            if self.top.document {
+                self.top.any = true;
+                self.top.text |= !is_space(text);
             }
         }
         let write = |writer: &mut Self, text: &str, out: &mut String| {

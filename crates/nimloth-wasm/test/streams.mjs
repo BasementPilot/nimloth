@@ -186,6 +186,11 @@ export const streamTests = ({ equal, fails }) => {
       fails("NMLT0005", () => sheet.stream([bytes], { output, unknown: 1 }));
       fails("NMLT0005", () => sheet.stream([bytes], { output, streams: 5 }));
       fails("NMLT0005", () => sheet.stream([bytes], { output, sourceUri: "urn:a", streams: { "urn:a": "<a/>" } }));
+      // It counts more than a file with the same URI.
+      const files = { "urn:a": "<file/>" };
+      const chunks = [];
+      sheet.stream([encode("<pieces/>")], { output: () => (piece) => chunks.push(...piece), sourceUri: "urn:a", resources: { files } });
+      equal(new TextDecoder().decode(new Uint8Array(chunks)).includes("pieces"), true);
       fails("XPDY0130", () => sheet.stream([bytes], { output, maxSteps: 10 }));
       // The instance is busy in between, and afterwards it is not.
       const used = nimloth.parse("<a/>");
@@ -279,6 +284,11 @@ export const streamTests = ({ equal, fails }) => {
       }
       equal(codes(schema.validateStream([bad], { maxViolations: 1 })), [false, [["cvc-datatype-valid", 3]]]);
       equal(schema.validateStream([encode("<a><n>1</n></a>")]), { valid: true, violations: [] });
+      // Views of any kind are one piece, although they can be iterated over.
+      const view = new Uint16Array(encode("<a><n>1</n></a> ").slice().buffer);
+      for (const way of [view, new DataView(view.buffer), view.buffer, () => view, [view]]) {
+        equal(schema.validateStream(way), { valid: true, violations: [] });
+      }
       fails("NMLT0003", () => schema.validateStream([encode("<a><n>1</n>")]));
       fails("NMLT0005", () => schema.validateStream(7));
       fails("NMLT0005", () => schema.validateStream([bad], { other: 1 }));

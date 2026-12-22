@@ -208,3 +208,22 @@ fn big_integers_and_decimals_in_casts() {
     assert_eval("(1000000000000000000000000000000000000000 to 1)", "");
     assert_error("1 to 1000000000000000000000000000000000000000", "XPDY0130");
 }
+
+#[test]
+fn a_fixed_time_gets_the_implicit_timezone() {
+    let time = nimloth_xdm::atomic::DateTime::parse("2026-12-15T10:30:00", nimloth_xdm::AtomicType::DateTime).unwrap();
+    let text = "string(current-dateTime()), current-dateTime() instance of xs:dateTimeStamp";
+    let expr = compile(text, &StaticContext::default()).unwrap();
+    for first in [true, false] {
+        let mut ctx = DynamicContext::new();
+        if first {
+            ctx.set_implicit_timezone(120).unwrap();
+        }
+        ctx.set_current_date_time(Some(time.clone()));
+        if !first {
+            ctx.set_implicit_timezone(120).unwrap();
+        }
+        let found: Vec<String> = expr.evaluate(&ctx).unwrap().iter().map(|i| i.string_value().unwrap()).collect();
+        assert_eq!(found, ["2026-12-15T10:30:00+02:00", "true"]);
+    }
+}

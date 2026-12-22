@@ -7,7 +7,7 @@
 //! range is materialized subject to the sequence-length limit.
 
 use nimloth_functions::FunctionDefinition;
-use nimloth_xdm::atomic::{ComparisonOp, cast_from_str, value_compare};
+use nimloth_xdm::atomic::{ComparisonOp, cast_from_str, round_half_up, value_compare};
 use nimloth_xdm::{AtomicType, AtomicValue, Integer, Item, Result, Sequence, namespaces};
 
 use super::{Evaluator, Focus};
@@ -162,10 +162,10 @@ impl Evaluator<'_> {
         predicate: &Ir,
         focus: Option<&Focus>,
     ) -> Result<Option<Sequence>> {
-        let Some(position) = super::path::constant_position(predicate) else { return Ok(None) };
+        let Some(position) = predicate.as_const().and_then(super::path::selected_place) else { return Ok(None) };
         let Some(bounds) = self.range_of(base, focus)? else { return Ok(None) };
         let item = bounds.zip(position).and_then(|(b, p)| {
-            let offset = i128::try_from(p).ok()? - 1;
+            let offset = p - 1;
             (offset < b.len()).then(|| Sequence::from(integer(b.from + offset)))
         });
         Ok(Some(item.unwrap_or_default()))
@@ -201,8 +201,8 @@ fn exists_in_range(op: ComparisonOp, a: &AtomicValue, b: Bounds) -> Result<bool>
         }
         ComparisonOp::Ne => {
             // Raises XPTY0004 for incomparable types, like the item-wise rule.
-            let differs_from_lo = value_compare(a, &lo, ComparisonOp::Ne, 0)?;
-            b.from != b.to || differs_from_lo
+            // Different integers can be the same as xs:double or xs:float.
+            value_compare(a, &lo, ComparisonOp::Ne, 0)? || value_compare(a, &hi, ComparisonOp::Ne, 0)?
         }
         ComparisonOp::Lt => value_compare(a, &hi, ComparisonOp::Lt, 0)?,
         ComparisonOp::Le => value_compare(a, &hi, ComparisonOp::Le, 0)?,
@@ -224,10 +224,9 @@ fn is_integral(a: &AtomicValue) -> bool {
 /// `fn:subsequence` positions (F&O §14.1.10) mapped onto a range.
 fn subsequence(bounds: Option<Bounds>, start: f64, length: Option<f64>) -> Option<Bounds> {
     let b = bounds?;
-    let round = |x: f64| if x.is_finite() { (x + 0.5).floor() } else { x };
-    let first = round(start);
+    let first = round_half_up(start);
     let end = match length {
-        Some(l) => first + round(l),
+        Some(l) => first + round_half_up(l),
         None => f64::INFINITY,
     };
     // Positions p (1-based) with first <= p < end, within 1..=len.
@@ -238,7 +237,8 @@ fn subsequence(bounds: Option<Bounds>, start: f64, length: Option<f64>) -> Optio
         return None;
     }
     let lo = lo.ceil() as i128;
-    let hi = hi.floor() as i128;
+    // As a double, the length can be more.
+    let hi = (hi.floor() as i128).min(b.len());
     if lo > hi {
         return None;
     }

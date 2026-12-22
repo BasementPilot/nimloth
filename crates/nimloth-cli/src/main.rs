@@ -14,7 +14,7 @@ mod xpath_command;
 mod xquery_command;
 mod xslt_command;
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -48,9 +48,55 @@ pub(crate) enum Status {
     Input = 3,
 }
 
-fn run(arguments: Vec<String>) -> Status {
+/// Standard output, which remembers that something could not be written.
+struct Output {
     // Not locked: transformations write trace values from another thread.
-    let mut stdout = std::io::stdout();
+    stdout: std::io::Stdout,
+    error: Option<std::io::Error>,
+}
+
+impl Output {
+    fn checked<T>(&mut self, result: std::io::Result<T>) -> std::io::Result<T> {
+        if let Err(e) = &result {
+            if e.kind() != ErrorKind::Interrupted && self.error.is_none() {
+                self.error = Some(std::io::Error::new(e.kind(), e.to_string()));
+            }
+        }
+        result
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.stdout.write(bytes);
+        self.checked(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let flushed = self.stdout.flush();
+        self.checked(flushed)
+    }
+}
+
+/// Runs the command. Its status is that of an error if a part of its output was lost.
+fn run(arguments: Vec<String>) -> Status {
+    let mut stdout = Output { stdout: std::io::stdout(), error: None };
+    let status = execute(&arguments, &mut stdout);
+    // The end of the output can still be in a buffer.
+    let _ = stdout.flush();
+    match stdout.error {
+        Some(e) if status == Status::Success => {
+            // Who closed a pipe does not want to know more.
+            if e.kind() != ErrorKind::BrokenPipe {
+                let _ = writeln!(std::io::stderr(), "error: cannot write to standard output: {e}");
+            }
+            Status::Input
+        }
+        _ => status,
+    }
+}
+
+fn execute(arguments: &[String], stdout: &mut Output) -> Status {
     let mut stderr = std::io::stderr();
     let Some(command) = arguments.first() else {
         let _ = writeln!(stderr, "{USAGE}");
@@ -95,11 +141,11 @@ fn run(arguments: Vec<String>) -> Status {
                 Status::Usage
             }
         },
-        "xpath" => xpath_command::run(&arguments[1..], &mut stdout, &mut stderr),
-        "validate" => validate_command::run(&arguments[1..], &mut stdout, &mut stderr),
-        "xslt" => xslt_command::run(&arguments[1..], &mut stdout, &mut stderr),
-        "xquery" => xquery_command::run(&arguments[1..], &mut stdout, &mut stderr),
-        "lsp" => lsp::run(&arguments[1..], &mut stdout, &mut stderr),
+        "xpath" => xpath_command::run(&arguments[1..], stdout, &mut stderr),
+        "validate" => validate_command::run(&arguments[1..], stdout, &mut stderr),
+        "xslt" => xslt_command::run(&arguments[1..], stdout, &mut stderr),
+        "xquery" => xquery_command::run(&arguments[1..], stdout, &mut stderr),
+        "lsp" => lsp::run(&arguments[1..], stdout, &mut stderr),
         other => {
             let _ = writeln!(stderr, "nimloth: unknown command '{other}'\n\n{USAGE}");
             Status::Usage
@@ -111,7 +157,14 @@ fn run(arguments: Vec<String>) -> Status {
 pub(crate) const HAS_THREADS: bool = !cfg!(target_family = "wasm");
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments = std::env::args_os().skip(1).map(std::ffi::OsString::into_string).collect();
+    let arguments: Vec<String> = match arguments {
+        Ok(arguments) => arguments,
+        Err(argument) => {
+            let _ = writeln!(std::io::stderr(), "nimloth: the argument {argument:?} is not valid Unicode");
+            return ExitCode::from(Status::Usage as u8);
+        }
+    };
     // Evaluate on a thread with a generous stack: deeply nested expressions
     // recurse in the compiler and evaluator.
     let status = if HAS_THREADS {

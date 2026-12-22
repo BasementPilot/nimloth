@@ -1,18 +1,20 @@
 //! The names that documents define, and what a name at a place means.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::json::Json;
 use super::project::{Language, SCH, Source, XSD, XSL, resolved};
 use super::query;
-use super::scan::{Place, split};
+use super::scan::{Place, split, unescape};
 use super::text::name_at;
 
+pub(crate) const XML: &str = "http://www.w3.org/XML/1998/namespace";
 pub(crate) const FN: &str = "http://www.w3.org/2005/xpath-functions";
 
 /// What can have a name. The sets of names are separate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     Variable,
     Function,
@@ -104,8 +106,17 @@ pub(crate) fn prefixes(source: &Source, element: Option<usize>) -> Vec<(String, 
 
 /// The key of a name as it is written at an element.
 fn key(source: &Source, element: Option<usize>, name: &str, default: &str) -> String {
+    key_with(|prefix| prefix_uri(source, element, prefix), name, default)
+}
+
+fn key_with(uri: impl Fn(&str) -> Option<String>, name: &str, default: &str) -> String {
     let (prefix, local) = split(name);
-    let uri = if prefix.is_empty() { Some(default.to_owned()) } else { prefix_uri(source, element, prefix) };
+    let uri = match prefix {
+        "" => Some(default.to_owned()),
+        // It needs no declaration.
+        "xml" => Some(XML.to_owned()),
+        _ => uri(prefix),
+    };
     format!("{{{}}}{local}", uri.unwrap_or_default())
 }
 
@@ -277,6 +288,9 @@ fn xquery(source: &Source) -> Vec<Definition> {
     let text = source.text.as_str();
     let slice = |range: &Range<usize>| text.get(range.clone()).unwrap_or_default().to_owned();
     let mut found = Vec::new();
+    // They are the same everywhere, and finding them takes the whole text.
+    let prefixes: HashMap<String, String> = prefixes(source, None).into_iter().rev().collect();
+    let key = |name: &str, default: &str| key_with(|prefix| prefixes.get(prefix).cloned(), name, default);
     for declaration in query::declarations(text) {
         let name = slice(&declaration.name);
         let kind = if declaration.is_function { Kind::Function } else { Kind::Variable };
@@ -285,7 +299,7 @@ fn xquery(source: &Source) -> Vec<Definition> {
             let name = slice(param);
             found.push(Definition {
                 kind: Kind::Variable,
-                key: key(source, None, &name, ""),
+                key: key(&name, ""),
                 detail: format!("${name}"),
                 range: param.clone(),
                 name: param.clone(),
@@ -294,7 +308,7 @@ fn xquery(source: &Source) -> Vec<Definition> {
         }
         found.push(Definition {
             kind,
-            key: key(source, None, &name, if declaration.is_function { FN } else { "" }),
+            key: key(&name, if declaration.is_function { FN } else { "" }),
             range: declaration.range,
             name: declaration.name,
             scope: None,
@@ -326,9 +340,15 @@ pub(crate) fn target(source: &Source, offset: usize) -> Option<Target> {
     }
     let name = text.get(range.clone())?;
     let before = text.get(..range.start).unwrap_or_default();
+    // `Q{uri}` in front of it is its namespace.
+    let braced = before.strip_suffix('}').and_then(|rest| {
+        let (start, uri) = rest.rsplit_once("Q{")?;
+        (!uri.contains(['{', '}'])).then_some((start, uri))
+    });
+    let before = braced.map_or(before, |(start, _)| start);
     let scan = &source.scan;
     let (element, expression, attribute) = match scan.place(offset) {
-        _ if source.language == Language::XQuery => (None, 0..text.len(), ""),
+        _ if source.language == Language::XQuery => (None, query::part_at(text, offset)..text.len(), ""),
         Place::Value(element, attribute) => {
             let attribute = scan.elements.get(element)?.attributes.get(attribute)?;
             (Some(element), attribute.value.clone(), scan.slice(&attribute.name))
@@ -355,12 +375,14 @@ pub(crate) fn target(source: &Source, offset: usize) -> Option<Target> {
     };
     // A colon at the end belongs to `:=`.
     let name = name.trim_end_matches(':');
-    Some(Target {
-        kind,
-        key: key(source, element, name, &default),
-        range: range.start..range.start + name.len(),
-        expression,
-    })
+    let key = match braced {
+        Some((_, uri)) => {
+            let uri = unescape(uri).0.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            format!("{{{uri}}}{name}")
+        }
+        None => key(source, element, name, &default),
+    };
+    Some(Target { kind, key, range: range.start..range.start + name.len(), expression })
 }
 
 /// The references in a schema to what it defines itself or with others.
@@ -368,20 +390,29 @@ pub(crate) fn references(source: &Source) -> Vec<Target> {
     let scan = &source.scan;
     let mut found = Vec::new();
     for (index, element) in scan.elements.iter().enumerate().filter(|_| source.language == Language::Xsd) {
+        // Annotations can have anything.
+        if scan.expanded(index).0 != XSD {
+            continue;
+        }
         for attribute in &element.attributes {
             let name = scan.slice(&attribute.name);
             let local = split(scan.name(index)).1;
             let Some(kind) = reference(source.language, local, name).filter(|_| name != "name") else { continue };
             let default = default_namespace(source, index);
             let (start, text) = (attribute.value.start, scan.slice(&attribute.value));
+            let mut end = 0;
             for word in text.split_ascii_whitespace() {
+                // Another word can start in the same way.
+                end += text.get(end..).and_then(|rest| rest.find(word)).unwrap_or(0);
+                let place = end..end + word.len();
+                end = place.end;
                 let key = key(source, Some(index), word, &default);
                 let is_built_in = key.strip_prefix('{').and_then(|k| k.split_once('}'));
                 if is_built_in.is_some_and(|(uri, name)| uri == XSD && super::complete::is_type(name)) {
                     continue;
                 }
-                let from = start + text.find(word).unwrap_or(0);
-                found.push(Target { kind, key, range: from..from + word.len(), expression: attribute.value.clone() });
+                let from = start + place.start;
+                found.push(Target { kind, key, range: from..start + place.end, expression: attribute.value.clone() });
             }
         }
     }
@@ -539,10 +570,11 @@ fn declaration(source: &Source, index: usize) -> Option<Json> {
         "attribute-set" | "accumulator" | "character-map" | "decimal-format" => ("name", Kind::AttributeSet),
         _ => return None,
     };
-    let value = scan.value(index, attribute);
+    let value = scan.value(index, attribute).filter(|value| !value.trim().is_empty());
     let mut name = match (local, value) {
         ("variable" | "param", Some(name)) => format!("${name}"),
         ("function", Some(name)) => name,
+        // Editors do not take a name that is empty.
         (_, value) => format!("{local} {}", value.unwrap_or_default()).trim_end().to_owned(),
     };
     if let Some(mode) = scan.value(index, "mode").filter(|_| local == "template") {

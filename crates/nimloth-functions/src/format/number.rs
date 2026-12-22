@@ -177,11 +177,13 @@ fn analyse(picture: &[char], df: &DecimalFormat) -> Result<SubPicture> {
     let active: Vec<bool> = picture.iter().map(|c| df.is_active(*c)).collect();
     // An exponent separator is one only between two active characters.
     let mut exponent_at = None;
+    let first_active = active.iter().position(|a| *a);
+    let last_active = active.iter().rposition(|a| *a);
     for (i, c) in picture.iter().enumerate() {
         if *c == df.exponent_separator
             && !active[i]
-            && active[..i].iter().any(|a| *a)
-            && active[i + 1..].iter().any(|a| *a)
+            && first_active.is_some_and(|first| first < i)
+            && last_active.is_some_and(|last| last > i)
         {
             if exponent_at.is_some() {
                 return Err(err("more than one exponent separator"));
@@ -263,17 +265,23 @@ fn analyse(picture: &[char], df: &DecimalFormat) -> Result<SubPicture> {
         }
     }
     let is_digit = |c: &char| df.digit_value(*c).is_some() || *c == df.digit;
-    for (i, c) in integer.iter().enumerate() {
+    let mut behind = 0;
+    for c in integer.iter().rev() {
         if *c == g {
-            sp.integer_grouping.push(integer[i + 1..].iter().filter(|c| is_digit(c)).count());
+            sp.integer_grouping.push(behind);
+        } else if is_digit(c) {
+            behind += 1;
         }
     }
-    sp.integer_digit_positions = integer.iter().filter(|c| is_digit(c)).count();
+    sp.integer_digit_positions = behind;
     sp.min_integer = integer.iter().filter(|c| df.digit_value(**c).is_some()).count();
     sp.scaling = sp.min_integer;
-    for (i, c) in fraction.iter().enumerate() {
+    let mut before = 0;
+    for c in fraction {
         if *c == g {
-            sp.fraction_grouping.push(fraction[..i].iter().filter(|c| is_digit(c)).count());
+            sp.fraction_grouping.push(before);
+        } else if is_digit(c) {
+            before += 1;
         }
     }
     sp.min_fraction = fraction.iter().filter(|c| df.digit_value(**c).is_some()).count();
@@ -539,8 +547,9 @@ pub(crate) fn format_number(value: Option<&AtomicValue>, picture: &str, df: &Dec
     out.push_str(&insert_grouping(&integer, &sp.integer_grouping, sp.integer_digit_positions, df.grouping_separator));
     if !fraction.is_empty() {
         out.push(df.decimal_separator);
+        let mut separators = sp.fraction_grouping.iter().skip_while(|i| **i == 0).peekable();
         for (i, c) in fraction.iter().enumerate() {
-            if i > 0 && sp.fraction_grouping.contains(&i) {
+            if separators.next_if(|separator| **separator == i).is_some() {
                 out.push(df.grouping_separator);
             }
             out.push(*c);

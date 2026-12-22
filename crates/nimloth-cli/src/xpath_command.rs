@@ -3,13 +3,15 @@
 use std::io::Write;
 
 use nimloth::{
-    AtomicValue, ErrorCategory, Item, NodeKind, OutputParams, Sequence, XPath, XmlVersion, serialize_adaptive,
+    AtomicValue, ErrorCategory, Item, Method, NodeKind, OutputParams, Sequence, XPath, XmlVersion, serialize_adaptive,
     serialize_node, serialize_sequence,
 };
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options, warn_skipped, warn_undeclared, working_directory};
+use crate::input::{
+    load, load_schema, name_and_value, options, reads_input_twice, warn_skipped, warn_undeclared, working_directory,
+};
 
 pub(crate) const HELP: &str = "\
 Evaluate an XPath 3.1 expression.
@@ -118,6 +120,12 @@ pub(crate) fn report(stderr: &mut dyn Write, error: &nimloth::Error) -> Status {
     }
 }
 
+/// Reports that the document to work on cannot be used, for whatever reason.
+pub(crate) fn report_input(stderr: &mut dyn Write, error: &nimloth::Error) -> Status {
+    report(stderr, error);
+    Status::Input
+}
+
 pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> Status {
     let parsed = match parse(arguments, SPECS) {
         Ok(p) => p,
@@ -127,12 +135,18 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         let _ = writeln!(stdout, "{HELP}");
         return Status::Success;
     }
+    if let Some(message) = crate::input::misused(&parsed) {
+        return usage_error(stderr, message);
+    }
     let (expression, input) = match parsed.positionals.as_slice() {
         [e] => (e, None),
         [e, f] => (e, Some(f)),
         [] => return usage_error(stderr, "missing expression"),
         _ => return usage_error(stderr, "too many arguments"),
     };
+    if reads_input_twice(&parsed, &input.map(String::as_str).into_iter().collect::<Vec<_>>()) {
+        return usage_error(stderr, "standard input can only be read once");
+    }
 
     // The CLI runs on a thread with a 256 MiB stack (see main.rs).
     let mut builder = XPath::builder().stack_budget(STACK_BUDGET);
@@ -195,7 +209,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     }
     let mut variables = Vec::new();
     for (option, value) in parsed.options.iter().filter(|(name, _)| name == "--namespace" || name == "--var") {
-        let Some((name, value)) = value.split_once('=') else {
+        let Some((name, value)) = name_and_value(value) else {
             return usage_error(stderr, &format!("{option} expects NAME=VALUE, got '{value}'"));
         };
         let result = match option.as_str() {
@@ -230,7 +244,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
                 warn_skipped(&d, stderr);
                 Some(d)
             }
-            Err(e) => return report(stderr, &e),
+            Err(e) => return report_input(stderr, &e),
         },
     };
 
@@ -265,9 +279,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     match evaluation.evaluate() {
         Ok(result) => match output {
             None => {
-                for item in result.iter() {
-                    let _ = writeln!(stdout, "{}", line(item));
-                }
+                // What cannot be written is told in the end.
+                let _ = result.iter().try_for_each(|item| writeln!(stdout, "{}", line(item)));
                 Status::Success
             }
             Some(params) => match encoded(&result, params) {
@@ -306,7 +319,17 @@ fn encoded(result: &Sequence, mut params: OutputParams) -> nimloth::Result<Vec<u
     for item in result.iter() {
         match is_tree(item) {
             true => text.push_str(&serialize_sequence(std::slice::from_ref(item), &params)?),
-            false => text.push_str(&line(item)),
+            false => match item {
+                // Their markup can have references to what the encoding lacks.
+                Item::Node(node) => {
+                    let method = match node.kind() {
+                        NodeKind::Attribute | NodeKind::Namespace => Method::Adaptive,
+                        _ => Method::Xml,
+                    };
+                    text.push_str(&serialize_sequence(std::slice::from_ref(item), &params.clone().method(method))?);
+                }
+                _ => text.push_str(&line(item)),
+            },
         }
         text.push('\n');
     }

@@ -1,8 +1,9 @@
 //! Reading documents named on the command line.
 
 use std::io::{Read, Write};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use crate::args::Parsed;
 use nimloth::{Document, Error, FileResolver, NimlothCode, ParseOptions, ResourceResolver, Result};
 
 /// The options for parsing documents when external entities may be read from
@@ -16,10 +17,6 @@ pub(crate) fn options(entities: Option<&str>, has: impl Fn(&str) -> bool, max_st
     let xinclude = has("--xinclude");
     let resolver: Option<Arc<dyn ResourceResolver>> = match entities {
         Some(directory) => Some(Arc::new(FileResolver::new(directory)?)),
-        None if xinclude => {
-            let message = "--xinclude needs --entities with the directory that has what is included";
-            return Err(Error::nimloth(NimlothCode::InvalidArgument, message));
-        }
         None => None,
     };
     Ok(ParseOptions::default()
@@ -29,6 +26,30 @@ pub(crate) fn options(entities: Option<&str>, has: impl Fn(&str) -> bool, max_st
         .skip_element_whitespace(has("--skip-whitespace"))
         .xinclude(xinclude)
         .xinclude_fixup(!has("--no-fixup")))
+}
+
+/// What is wrong with the options about documents, in every command.
+pub(crate) fn misused(parsed: &Parsed) -> Option<&'static str> {
+    let includes = parsed.flags.iter().any(|flag| flag == "--xinclude");
+    let has_directory = parsed.options.iter().any(|(option, _)| option == "--entities");
+    (includes && !has_directory).then_some("--xinclude needs --entities with the directory that has what is included")
+}
+
+/// Whether standard input is named more than once, as a document or in one of the options with files.
+pub(crate) fn reads_input_twice(parsed: &Parsed, documents: &[&str]) -> bool {
+    let files = parsed.options.iter().filter_map(|(option, value)| match option.as_str() {
+        "--schema" | "--package" => Some(value.as_str()),
+        "--module" => value.rsplit_once('=').map(|(_, path)| path),
+        _ => None,
+    });
+    files.chain(documents.iter().copied()).filter(|path| *path == "-").count() > 1
+}
+
+/// `NAME=VALUE`, where the name can be `Q{uri}local` with the same character in the URI.
+pub(crate) fn name_and_value(text: &str) -> Option<(&str, &str)> {
+    let uri = if text.starts_with("Q{") { text.find('}')? } else { 0 };
+    let at = uri + text.get(uri..)?.find('=')?;
+    Some((text.get(..at)?, text.get(at + 1..)?))
 }
 
 /// The `file:` URI of the working directory, with a final slash.
@@ -41,10 +62,18 @@ pub(crate) fn working_directory() -> Option<String> {
 /// options with its URI.
 pub(crate) fn read(path: &str, options: &ParseOptions) -> Result<(Vec<u8>, ParseOptions)> {
     if path == "-" {
-        let mut bytes = Vec::new();
-        std::io::stdin()
-            .read_to_end(&mut bytes)
-            .map_err(|e| Error::nimloth(NimlothCode::Resource, format!("cannot read standard input: {e}")))?;
+        // A schema can be needed more than once.
+        static INPUT: OnceLock<Vec<u8>> = OnceLock::new();
+        let bytes = match INPUT.get() {
+            Some(known) => known.clone(),
+            None => {
+                let mut bytes = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| Error::nimloth(NimlothCode::Resource, format!("cannot read standard input: {e}")))?;
+                INPUT.get_or_init(|| bytes).clone()
+            }
+        };
         // Entities are relative to the working directory.
         let base_uri = options.base_uri.clone().or_else(|| options.resolver.as_ref().and_then(|_| working_directory()));
         return Ok((bytes, options.clone().base_uri(base_uri)));
@@ -53,7 +82,8 @@ pub(crate) fn read(path: &str, options: &ParseOptions) -> Result<(Vec<u8>, Parse
         std::fs::read(path).map_err(|e| Error::nimloth(NimlothCode::Resource, format!("cannot read {path}: {e}")))?;
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.into());
     let uri = nimloth::uri::file_path_to_uri(&absolute.display().to_string());
-    Ok((bytes, options.clone().document_uri(uri)))
+    // The base of the options is for standard input.
+    Ok((bytes, options.clone().document_uri(uri).base_uri(None)))
 }
 
 /// Reads the document `path`, or standard input for `-`.
@@ -86,7 +116,7 @@ pub(crate) fn load_schema<'a>(
 ) -> Result<nimloth::Schema> {
     let options = &options.clone().xinclude(false);
     let mut builder = nimloth::Schema::builder()
-        .allow_file_access_with(options.clone())
+        .allow_file_access_with(options.clone().base_uri(None))
         .max_steps(options.max_steps)
         .allow_undeclared(allow_undeclared);
     for path in paths {

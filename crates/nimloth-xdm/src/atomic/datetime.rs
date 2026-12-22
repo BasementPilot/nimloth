@@ -548,10 +548,11 @@ impl DateTime {
 
 /// Floor division of decimals, returning an integer.
 fn floor_div(a: &Decimal, b: &Decimal) -> Result<Integer> {
-    let q = a.checked_div(b).ok_or_else(overflow)?;
-    let t = q.trunc_to_integer();
-    let back = Decimal::from_integer(&t).unwrap_or(Decimal::ZERO);
-    if back > q { t.checked_sub(&Integer::ONE).ok_or_else(overflow) } else { Ok(t) }
+    // Not with `checked_div`, whose result is rounded.
+    let quotient = a.checked_idiv(b).ok_or_else(overflow)?;
+    let rest = a.checked_rem(b).ok_or_else(overflow)?;
+    let is_above = !rest.is_zero() && (rest.signum() < 0) != (b.signum() < 0);
+    if is_above { quotient.checked_sub(&Integer::ONE).ok_or_else(overflow) } else { Ok(quotient) }
 }
 
 /// `Z`, `+hh:mm` or `-hh:mm`.

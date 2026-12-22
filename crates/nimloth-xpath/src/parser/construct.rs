@@ -4,6 +4,7 @@
 //! The text of direct constructors has no tokens. It is read from the
 //! source, and the tokens go on after it.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use nimloth_xdm::chars::{
@@ -229,11 +230,13 @@ impl Parser<'_> {
         let mut parts = Vec::new();
         loop {
             let rest = &self.lexer.src[at..];
-            let (end, stop) = match (rest.find("]``"), rest.find("`{")) {
-                (_, Some(open)) if rest.find("]``").is_none_or(|end| open < end) => (open, false),
-                (Some(end), _) => (end, true),
-                _ => return Err(error("XPST0003", "a string constructor has no end", start.start, start.end)),
+            // Whatever comes first: looking for the end every time would read all of the rest.
+            let stops = |i: &usize| rest.as_bytes()[*i..].starts_with(b"]``");
+            let mut places = rest.match_indices(['`', ']']).map(|(i, _)| i);
+            let Some(end) = places.find(|i| rest[*i..].starts_with("`{") || stops(i)) else {
+                return Err(error("XPST0003", "a string constructor has no end", start.start, start.end));
             };
+            let stop = stops(&end);
             let text = &rest[..end];
             self.budget.spend_text(text.len())?;
             if let Some((i, c)) = text.char_indices().find(|(_, c)| !self.lexer.version.allows(*c)) {
@@ -441,6 +444,7 @@ impl Parser<'_> {
     /// Reads a start tag after its name, up to `>` or `/>`.
     fn start_tag(&mut self, mut at: usize) -> Result<(StartTag, usize)> {
         let mut tag = StartTag { namespaces: Vec::new(), attributes: Vec::new(), early: false };
+        let mut prefixes: HashSet<Option<Arc<str>>> = HashSet::new();
         loop {
             let next = self.skip_space(at);
             let rest = &self.lexer.src[next..];
@@ -465,7 +469,7 @@ impl Parser<'_> {
             if let Some(prefix) = prefix {
                 let namespace = namespace_attribute(prefix, &parts, self.lexer.version)
                     .map_err(|e| e.with_span(Span::new(next, after)))?;
-                if tag.namespaces.iter().any(|(p, _)| *p == namespace.0) {
+                if !prefixes.insert(namespace.0.clone()) {
                     let message = "two attributes declare the same namespace prefix";
                     return Err(error("XQST0071", message, next, after));
                 }

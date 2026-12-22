@@ -1,6 +1,7 @@
 //! Modules and their prologs (XQuery 3.1 §4).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use nimloth_functions::DecimalFormat;
@@ -48,7 +49,7 @@ pub fn parse_module(
 struct Setters {
     /// The setters that were there, by name.
     seen: Vec<&'static str>,
-    prefixes: Vec<Arc<str>>,
+    prefixes: HashSet<Arc<str>>,
     base_uri: Option<String>,
     collation: Option<(String, Span)>,
     /// The formats by the token of their name.
@@ -67,12 +68,19 @@ impl Setters {
     }
 
     fn prefix(&mut self, prefix: &str, span: Span) -> Result<()> {
-        if self.prefixes.iter().any(|p| **p == *prefix) {
+        if !self.prefixes.insert(Arc::from(prefix)) {
             return Err(Error::new("XQST0033", format!("the prefix '{prefix}' is declared twice")).with_span(span));
         }
-        self.prefixes.push(Arc::from(prefix));
         Ok(())
     }
+}
+
+/// The names of what the second part of a prolog has declared so far.
+#[derive(Default)]
+struct Declared {
+    variables: HashSet<QName>,
+    /// With the number of parameters.
+    functions: HashSet<(QName, usize)>,
 }
 
 impl Parser<'_> {
@@ -90,13 +98,14 @@ impl Parser<'_> {
         };
         let mut setters = Setters::default();
         if let Some((prefix, _)) = &module.library {
-            setters.prefixes.push(prefix.clone());
+            setters.prefixes.insert(prefix.clone());
         }
         while self.first_declaration(&mut module, &mut setters)? {
             self.expect_sym(Sym::Semicolon)?;
         }
         self.finish_setters(setters, schemas)?;
-        while self.second_declaration(&mut module)? {
+        let mut declared = Declared::default();
+        while self.second_declaration(&mut module, &mut declared)? {
             self.expect_sym(Sym::Semicolon)?;
         }
         if module.library.is_none() {
@@ -500,7 +509,7 @@ impl Parser<'_> {
 
     /// A declaration of the second part of the prolog: variables, functions,
     /// the context item and options.
-    fn second_declaration(&mut self, module: &mut Module) -> Result<bool> {
+    fn second_declaration(&mut self, module: &mut Module, declared: &mut Declared) -> Result<bool> {
         self.budget.spend(1)?;
         let start = self.span();
         if !self.at_keyword("declare") {
@@ -535,10 +544,10 @@ impl Parser<'_> {
         let private = visibility.first().is_some_and(|(name, _)| name.local_name() == "private");
         if variable {
             self.advance();
-            self.variable(module, private, start)?;
+            self.variable(module, declared, (private, start))?;
         } else {
             self.expect_keyword("function")?;
-            self.function(module, private, start)?;
+            self.function(module, declared, (private, start))?;
         }
         Ok(true)
     }
@@ -632,7 +641,7 @@ impl Parser<'_> {
         }
     }
 
-    fn variable(&mut self, module: &mut Module, private: bool, start: Span) -> Result<()> {
+    fn variable(&mut self, module: &mut Module, declared: &mut Declared, (private, start): (bool, Span)) -> Result<()> {
         let name = self.var_name()?;
         let span = start.to(self.last_span());
         Self::own_name(module, &name, span)?;
@@ -647,14 +656,14 @@ impl Parser<'_> {
         } else {
             None
         };
-        if module.variables.iter().any(|v| v.name == name) {
+        if !declared.variables.insert(name.clone()) {
             return Err(Error::new("XQST0049", format!("${name} is declared twice")).with_span(span));
         }
         module.variables.push(VariableDeclaration { name, ty, value, external, private, span });
         Ok(())
     }
 
-    fn function(&mut self, module: &mut Module, private: bool, start: Span) -> Result<()> {
+    fn function(&mut self, module: &mut Module, declared: &mut Declared, (private, start): (bool, Span)) -> Result<()> {
         if let Tok::Name(n) = self.peek() {
             if RESERVED_FUNCTION_NAMES.contains(&n.as_str()) {
                 let message = format!("'{n}' cannot be the name of a function");
@@ -680,7 +689,7 @@ impl Parser<'_> {
         } else {
             Some(self.enclosed_expr()?)
         };
-        if module.functions.iter().any(|f| f.name == name && f.params.len() == params.len()) {
+        if !declared.functions.insert((name.clone(), params.len())) {
             return error("XQST0034", "is declared twice");
         }
         module.functions.push(FunctionDeclaration { name, params, result, body, private, span });

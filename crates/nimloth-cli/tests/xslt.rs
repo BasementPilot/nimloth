@@ -239,7 +239,7 @@ fn streaming() {
     let (status, _, errors) = files.run("xslt --stream fails.xsl in.xml");
     assert!(status == 1 && errors.contains("FOAR0001"), "{errors}");
     let (status, _, errors) = files.run("xslt --stream copy.xsl none.xml");
-    assert!(status != 0 && errors.contains("FODC0002"), "{errors}");
+    assert!(status == 3 && errors.contains("NMLT0004"), "{errors}");
     // The result must not replace what is being read.
     let (status, _, errors) = files.run("xslt --stream -o in.xml copy.xsl in.xml");
     assert!(status == 1 && errors.contains("XTDE1500"), "{errors}");
@@ -247,4 +247,75 @@ fn streaming() {
     for arguments in ["--stream --initial-template t main.xsl", "--stream --schema s.xsd copy.xsl in.xml"] {
         assert_eq!(files.run(&format!("xslt {arguments}")).0, 2, "{arguments}");
     }
+}
+
+/// Results must not replace each other, whatever the file system takes for the same name.
+#[test]
+fn results_with_the_same_file() {
+    let files = Files::new("xslt-same-file");
+    let (status, _, error) = files.run("xslt -o out/a.xml -p to=a.xml many.xsl in.xml");
+    assert!(status == 1 && error.contains("XTDE1490"), "{status} {error}");
+    if cfg!(windows) {
+        let (status, _, error) = files.run("xslt -o out/a.xml -p to=A.XML many.xsl in.xml");
+        assert!(status == 1 && error.contains("XTDE1490"), "{status} {error}");
+        for name in ["nul", "sub/con.xml", "a.xml.", "a.xml::$DATA", "LPT1.txt/b"] {
+            let (status, _, error) = files.run(&format!("xslt -o out/a.xml -p to={name} many.xsl in.xml"));
+            assert_eq!(status, 3, "{name}: {error}");
+        }
+        assert!(!files.0.join("out/a.xml").exists());
+        files.gives("xslt -o out/a.xml -p to=console.xml many.xsl in.xml", "");
+    }
+}
+
+/// Results do not destroy what is being read, whatever name they have for it.
+#[test]
+fn streams_do_not_write_to_their_source() {
+    let files = Files::new("xslt-stream-same-file");
+    let mode = "<xsl:mode streamable='yes' on-no-match='shallow-copy'/>";
+    std::fs::write(files.0.join("copy.xsl"), sheet(mode)).unwrap();
+    let to = "<xsl:param name='to'/><xsl:template match='/'><xsl:result-document href='{$to}'><b/></xsl:result-document><xsl:copy-of select='.'/></xsl:template>";
+    std::fs::write(files.0.join("to.xsl"), sheet(&format!("<xsl:mode streamable='yes'/>{to}"))).unwrap();
+    let text = format!("<r>{}</r>", "<x>abc</x>".repeat(30_000));
+    let source = files.0.join("source.xml");
+    let keeps = |name: &str| {
+        std::fs::write(&source, &text).unwrap();
+        for arguments in [format!("-o {name} copy.xsl"), format!("-o other.xml -p to={name} to.xsl")] {
+            let (status, _, error) = files.run(&format!("xslt --stream {arguments} source.xml"));
+            assert!(status == 1 && error.contains("XTDE1500"), "{arguments}: {status} {error}");
+            assert!(std::fs::read_to_string(&source).unwrap() == text, "{arguments}");
+        }
+    };
+    keeps("source.xml");
+    let link = files.0.join("link.xml");
+    let _ = std::fs::remove_file(&link);
+    std::fs::write(&source, &text).unwrap();
+    if std::fs::hard_link(&source, &link).is_ok() {
+        keeps("link.xml");
+    }
+    // A copy with the same times is another file.
+    let copy = files.0.join("same.xml");
+    std::fs::copy(&source, &copy).unwrap();
+    let times = std::fs::metadata(&source).unwrap();
+    let times = std::fs::FileTimes::new().set_modified(times.modified().unwrap());
+    #[cfg(windows)]
+    let times = {
+        use std::os::windows::fs::FileTimesExt;
+        times.set_created(std::fs::metadata(&source).unwrap().created().unwrap())
+    };
+    std::fs::File::options().write(true).open(&copy).unwrap().set_times(times).unwrap();
+    assert_eq!(files.run("xslt --stream -o same.xml copy.xsl source.xml"), (0, String::new(), String::new()));
+    if cfg!(windows) {
+        keeps("SOURCE.xml");
+        let (status, _, error) = files.run("xslt --stream -o a.xml -p to=A.xml to.xsl source.xml");
+        assert!(status == 1 && error.contains("XTDE1490"), "{status} {error}");
+    }
+    assert_eq!(files.run("xslt --stream -o copy.xml copy.xsl source.xml"), (0, String::new(), String::new()));
+    // The document to work on is an input, streamed or not.
+    std::fs::write(files.0.join("e.xml"), "<!DOCTYPE r [<!ENTITY e SYSTEM 'e.ent'>]><r>&e;</r>").unwrap();
+    for option in ["", "--stream "] {
+        let (status, _, error) = files.run(&format!("xslt {option}copy.xsl e.xml"));
+        assert!(status == 3 && error.contains("NMLT0002"), "{option}: {status} {error}");
+    }
+    let (status, _, error) = files.run("xslt --stream copy.xsl none.xml");
+    assert!(status == 3 && error.contains("NMLT0004"), "{status} {error}");
 }

@@ -1,6 +1,7 @@
 //! XDM sequences.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use crate::atomic::{AtomicValue, Decimal};
@@ -48,6 +49,10 @@ struct Joined {
     /// Taken when the items are put together.
     parts: Mutex<Option<(Sequence, Sequence)>>,
     items: OnceLock<Arc<[Item]>>,
+    /// The first and the last item, so that a look at them does not put the items together.
+    ends: (Item, Item),
+    /// The last two tests that all items passed, see [`Sequence::all_pass`], or 0.
+    passed: [AtomicU32; 2],
 }
 
 impl Joined {
@@ -136,6 +141,17 @@ impl Sequence {
         Self { repr: Repr::One(item.into()) }
     }
 
+    /// The same sequence. If it is a single node, that has a counter of its own for handles, see
+    /// [`Document::detached`](crate::Document::detached). Longer sequences stay as they are, as they would
+    /// have to be copied.
+    #[must_use]
+    pub fn detached(self) -> Self {
+        match self.into_one() {
+            Ok(item) => Self::one(item.detached()),
+            Err(sequence) => sequence,
+        }
+    }
+
     /// The item of a sequence that has one, or else the sequence.
     pub fn into_one(self) -> std::result::Result<Item, Self> {
         match self.repr {
@@ -195,9 +211,11 @@ impl Sequence {
         if len < LONG {
             return self.iter().chain(other.iter()).cloned().collect();
         }
-        let (first, second) = Self::gathered(self, other);
-        let parts = Mutex::new(Some((first, second)));
-        Self { repr: Repr::Joined(Arc::new(Joined { len, parts, items: OnceLock::new() })) }
+        let (Some(first), Some(last)) = (self.first(), other.last()) else { return Self::empty() };
+        let ends = (first.clone(), last.clone());
+        let parts = Mutex::new(Some(Self::gathered(self, other)));
+        let joined = Joined { len, parts, items: OnceLock::new(), ends, passed: Default::default() };
+        Self { repr: Repr::Joined(Arc::new(joined)) }
     }
 
     /// Parts with the same items, where a few next to each other are in one of them.
@@ -226,6 +244,39 @@ impl Sequence {
         (first, second)
     }
 
+    /// Whether all items pass a test. Other than with [`iter`](Self::iter), the items of long sequences that
+    /// were joined are not put together. They remember `number`, which stands for the test, so that one that
+    /// grows again and again is not looked at from its start each time; it is 0 for tests without a number.
+    pub fn all_pass(&self, number: u32, test: &mut dyn FnMut(&Item) -> bool) -> bool {
+        let Repr::Joined(whole) = &self.repr else { return self.iter().all(test) };
+        let has_passed = |joined: &Joined| {
+            number != 0 && joined.passed.iter().any(|passed| passed.load(Ordering::Relaxed) == number)
+        };
+        if has_passed(whole) {
+            return true;
+        }
+        let mut pending = vec![self.clone()];
+        while let Some(part) = pending.pop() {
+            if let Repr::Joined(joined) = &part.repr {
+                if has_passed(joined) {
+                    continue;
+                }
+                let parts = if joined.items.get().is_none() { joined.parts().clone() } else { None };
+                if let Some((first, second)) = parts {
+                    pending.extend([second, first]);
+                    continue;
+                }
+            }
+            if !part.iter().all(&mut *test) {
+                return false;
+            }
+        }
+        // Functions that call each other can have different types.
+        let [last, before] = &whole.passed;
+        before.store(last.swap(number, Ordering::Relaxed), Ordering::Relaxed);
+        true
+    }
+
     /// Whether the sequence is empty.
     pub fn is_empty(&self) -> bool {
         matches!(self.repr, Repr::Empty)
@@ -233,7 +284,18 @@ impl Sequence {
 
     /// The first item.
     pub fn first(&self) -> Option<&Item> {
-        self.as_slice().first()
+        match &self.repr {
+            Repr::Joined(joined) => Some(&joined.ends.0),
+            _ => self.as_slice().first(),
+        }
+    }
+
+    /// The last item.
+    pub fn last(&self) -> Option<&Item> {
+        match &self.repr {
+            Repr::Joined(joined) => Some(&joined.ends.1),
+            _ => self.as_slice().last(),
+        }
     }
 
     /// Moves the items out if this sequence owns them exclusively (used to
@@ -284,6 +346,10 @@ impl Sequence {
         let (items, offset) = match &self.repr {
             Repr::Many(items) => (items, 0),
             Repr::Part { items, start, .. } => (items, *start as usize),
+            Repr::Joined(joined) if end == 1 && start == 0 => return Self::one(joined.ends.0.clone()),
+            Repr::Joined(joined) if start + 1 == joined.len && start < end => {
+                return Self::one(joined.ends.1.clone());
+            }
             Repr::Joined(joined) => (joined.items(), 0),
             _ => return Self::empty(),
         };

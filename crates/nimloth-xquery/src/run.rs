@@ -210,7 +210,7 @@ impl Runtime {
 
     /// The value of a function that ends with the call of another one. If that
     /// has the same type of result, and so on, all of them take the stack of
-    /// one.
+    /// one. Without a type, the value is what the other function gives.
     #[inline(never)]
     fn follow(
         self: &Rc<Self>,
@@ -220,7 +220,7 @@ impl Runtime {
     ) -> Result<Sequence> {
         for _ in 0..MAX_TAIL_CALLS {
             let Some(function) = self.program.functions.get(index) else { return Ok(Sequence::empty()) };
-            if result.is_some() && function.result.as_ref() != result {
+            if function.result.is_some() && function.result.as_ref() != result {
                 return self.call(index, &args);
             }
             self.budget().spend(1)?;
@@ -251,14 +251,12 @@ impl Runtime {
             return Ok(value);
         }
         self.set_global(index, Lazy::Busy);
-        let value = self.compute_global(index);
+        let value = self.compute_global(index).map(|value| match self.home.get() {
+            Some(home) => home.remember(index, value),
+            None => value,
+        });
         match &value {
-            Ok(value) => {
-                self.set_global(index, Lazy::Done(value.clone()));
-                if let Some(home) = self.home.get() {
-                    home.remember(index, value);
-                }
-            }
+            Ok(value) => self.set_global(index, Lazy::Done(value.clone())),
             Err(_) => {
                 self.failed.set(true);
                 self.set_global(index, Lazy::New);

@@ -10,7 +10,7 @@ mod query;
 mod scan;
 mod text;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::Range;
 use std::rc::Rc;
@@ -214,20 +214,31 @@ impl State {
         let changed = std::mem::take(&mut self.changed);
         let open = self.project.open_documents();
         let mut mains: BTreeMap<String, bool> = BTreeMap::new();
-        let has_schema = changed.iter().any(|uri| {
-            let source = self.project.source(uri);
-            source.is_none_or(|s| matches!(s.language, Language::Xsd | Language::Schematron))
+        // Those that an editor has closed come from their files again, all of them.
+        let sources: Vec<_> = changed.iter().map(|uri| (uri, self.project.source(uri))).collect();
+        let has_schema = sources.into_iter().any(|(uri, source)| match source {
+            None => true,
+            Some(source) => match source.language {
+                Language::Xsd | Language::Schematron => true,
+                // Rules can use the functions of a stylesheet.
+                Language::Xslt => self.checker.has_part(&mut self.project, uri),
+                _ => false,
+            },
         });
         if has_schema {
             self.checker.forget();
         }
         for source in &open {
-            let main = self.project.main_of(&source.uri);
+            let mut main = self.project.main_of(&source.uri);
+            // A file that is gone is no longer the one that this is a part of.
+            while main != source.uri && self.project.source(&main).is_none() {
+                main = self.project.main_of(&source.uri);
+            }
             let is_affected = mains.get(&main).copied().unwrap_or(false)
                 || !self.problems.contains_key(&main)
                 || has_schema && source.language == Language::Xml
                 || changed.contains(&source.uri)
-                || self.project.closure(&main).iter().any(|part| changed.contains(&part.uri));
+                || self.project.depends_on(&main, &changed);
             mains.insert(main, is_affected);
         }
         self.problems.retain(|main, _| mains.contains_key(main));
@@ -244,8 +255,13 @@ impl State {
         for uri in std::mem::take(&mut self.shown) {
             by_document.insert(uri, Vec::new());
         }
+        let mut seen = HashSet::new();
         for problem in self.problems.values().flatten() {
-            by_document.entry(problem.uri.clone()).or_default().push(problem);
+            // Several programs can have the same part.
+            let Problem { uri, range, code, message, .. } = problem;
+            if seen.insert((uri, range.clone(), code, message)) {
+                by_document.entry(problem.uri.clone()).or_default().push(problem);
+            }
         }
         let mut messages = Vec::new();
         for (uri, mut problems) in by_document {
@@ -301,6 +317,10 @@ impl Server<'_> {
         if id == Json::Null {
             self.state.notice(method, params);
             return Ok(None);
+        }
+        if self.state.is_shut_down {
+            let error = Json::map([("code", Json::Number(-32600.0)), ("message", "the server is shut down".into())]);
+            return self.send(vec![("id", id), ("error", error)]).map(|()| None);
         }
         let result = match method {
             "initialize" => Some(self.state.initialize(params)),
@@ -360,8 +380,8 @@ impl State {
                 }
             }
             "textDocument/didClose" => {
-                self.project.close(uri);
-                self.touch(normalized(uri));
+                let uri = self.project.close(uri);
+                self.touch(uri);
             }
             "textDocument/didSave" | "workspace/didChangeWatchedFiles" => self.touch_all(),
             _ => {}

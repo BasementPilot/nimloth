@@ -4,18 +4,36 @@ use std::ops::Range;
 
 use super::json::Json;
 
+const BYTE_ORDER_MARK: char = '\u{FEFF}';
+
 /// The text of a document with the starts of its lines.
 #[derive(Clone, Debug)]
 pub(crate) struct Text {
     text: String,
     lines: Vec<usize>,
+    /// Places in the text and how many units of UTF-16 are before them, one for each part of a line.
+    units: Vec<(usize, usize)>,
 }
+
+/// How far the places are from each other.
+const PART: usize = 1024;
 
 impl Text {
     pub fn new(text: String) -> Text {
-        let ends = text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1);
+        // A carriage return without a line feed ends a line as well.
+        let is_end = |i: usize, b: u8| b == b'\n' || b == b'\r' && text.as_bytes().get(i + 1) != Some(&b'\n');
+        let ends = text.bytes().enumerate().filter(|(i, b)| is_end(*i, *b)).map(|(i, _)| i + 1);
         let lines = std::iter::once(0).chain(ends).collect();
-        Text { text, lines }
+        let mut units = vec![(0, 0)];
+        let (mut next, mut count) = (PART, 0);
+        for (i, c) in text.char_indices() {
+            if i >= next {
+                units.push((i, count));
+                next = i + PART;
+            }
+            count += c.len_utf16();
+        }
+        Text { text, lines, units }
     }
 
     pub fn as_str(&self) -> &str {
@@ -47,11 +65,18 @@ impl Text {
         self.lines.partition_point(|start| *start <= offset).saturating_sub(1)
     }
 
+    /// The number of units before a place.
+    fn units_before(&self, offset: usize) -> usize {
+        let part = self.units.partition_point(|(start, _)| *start <= offset).saturating_sub(1);
+        let (start, count) = self.units.get(part).copied().unwrap_or_default();
+        count + self.text.get(start..offset).unwrap_or_default().encode_utf16().count()
+    }
+
     fn position(&self, offset: usize) -> Json {
         let line = self.line_of(offset);
         let start = self.lines.get(line).copied().unwrap_or(0);
-        let before = self.text.get(start..offset).unwrap_or_default();
-        Json::map([("line", line.into()), ("character", before.encode_utf16().count().into())])
+        let character = self.units_before(offset).saturating_sub(self.units_before(start));
+        Json::map([("line", line.into()), ("character", character.into())])
     }
 
     pub fn range(&self, range: &Range<usize>) -> Json {
@@ -68,6 +93,8 @@ impl Text {
     /// The word at a place, counted from 1 and with columns in characters.
     pub fn word(&self, line: usize, column: usize) -> Range<usize> {
         let (start, text) = self.line(line.saturating_sub(1));
+        // The parsers do not count a byte order mark.
+        let column = column + usize::from(start == 0 && text.starts_with(BYTE_ORDER_MARK));
         let from = text.char_indices().nth(column.saturating_sub(1)).map_or(text.len(), |(i, _)| i);
         start + from..start + from + word_length(text.get(from..).unwrap_or_default())
     }
@@ -116,5 +143,9 @@ mod tests {
         assert_eq!(text.word(2, 4), 9..10);
         assert_eq!(text.whole_line(2), 3..10);
         assert_eq!(name_at("f($a:bc)", 5), 3..7);
+        // A carriage return alone ends a line, and the byte order mark is no column.
+        let text = Text::new("\u{FEFF}a b\rc\r\nd".to_owned());
+        assert_eq!((text.word(1, 3), text.word(2, 1), text.word(3, 1)), (5..6, 7..8, 10..11));
+        assert_eq!(text.position(10), place(2, 0));
     }
 }

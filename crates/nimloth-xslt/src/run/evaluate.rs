@@ -21,10 +21,12 @@ impl Runtime {
         let initial = focus.as_ref().map(|f| f.item.clone());
         let host: Rc<dyn nimloth_xpath::Host> = Rc::clone(self) as Rc<dyn nimloth_xpath::Host>;
         let previous = self.current.replace(Cx::of_function(None).dynamic);
+        let package = self.package.replace(i.package);
         let result = compiled.evaluate_hosted(&self.xpath, &host, focus.as_ref(), initial.as_ref(), &|index| {
             Ok(values.get(index).cloned().unwrap_or_default())
         });
         self.current.replace(previous);
+        self.package.set(package);
         let mut value = result?;
         if let Some(ty) = &i.ty {
             value = self.convert(value, ty, "XPTY0004")?;

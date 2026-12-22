@@ -253,6 +253,9 @@ impl DocumentBuilder {
     /// Opens an element with the given namespace declarations
     /// (`(prefix, uri)`, prefix `None` for the default namespace, empty URI
     /// for an undeclaration).
+    ///
+    /// The caller sees to it that the prefixes of the element and its attributes are declared here or further out, with
+    /// their namespaces: otherwise a serialized document has names without a declaration.
     pub fn start_element(&mut self, name: QName, namespaces: &[(Option<&str>, &str)]) -> Result<()> {
         self.flush_text()?;
         let id = self.next_id()?;
@@ -278,7 +281,7 @@ impl DocumentBuilder {
     }
 
     /// Adds an attribute to the element just opened. Attributes must be
-    /// added before any child content.
+    /// added before any child content. The caller sees to it that an element has no two with the same name.
     pub fn attribute(&mut self, name: QName, value: &str) -> Result<()> {
         self.typed_attribute(name, value, AttributeType::Untyped)
     }
@@ -369,8 +372,11 @@ impl DocumentBuilder {
         }
     }
 
-    /// Appends a comment.
+    /// Appends a comment. It is an error if it has `--` or ends with `-`, which no document can have there.
     pub fn comment(&mut self, text: &str) -> Result<()> {
+        if text.contains("--") || text.ends_with('-') {
+            return Err(misuse("comments cannot have '--', or '-' at the end"));
+        }
         self.flush_text()?;
         self.accepting_attributes = false;
         let id = self.next_id()?;
@@ -380,8 +386,11 @@ impl DocumentBuilder {
         Ok(())
     }
 
-    /// Appends a processing instruction.
+    /// Appends a processing instruction. It is an error if the data have `?>`, which would end it.
     pub fn processing_instruction(&mut self, target: &str, data: &str) -> Result<()> {
+        if data.contains("?>") {
+            return Err(misuse("processing instructions cannot have '?>'"));
+        }
         self.flush_text()?;
         self.accepting_attributes = false;
         let id = self.next_id()?;
@@ -774,6 +783,10 @@ mod tests {
 
     #[test]
     fn misuse_is_an_error() {
+        for (comment, is_wrong) in [("a--b", true), ("a-", true), ("-a-b", false)] {
+            assert_eq!(DocumentBuilder::new().comment(comment).is_err(), is_wrong, "{comment}");
+        }
+        assert!(DocumentBuilder::new().processing_instruction("a", "b?>").is_err());
         let mut b = DocumentBuilder::new();
         assert!(b.attribute(QName::local("x"), "1").is_err());
         assert!(b.end_element().is_err());

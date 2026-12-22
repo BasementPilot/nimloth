@@ -19,12 +19,13 @@ pub(crate) mod validate;
 use std::any::Any;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use nimloth_functions::{FunctionContext, Transformer, convert_argument};
+use nimloth_functions::{FileKey, FunctionContext, Transformer, convert_argument};
+use nimloth_xdm::node::WeakDocument;
 use nimloth_xdm::stack::MAX_TAIL_CALLS;
 use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{Atoms, Error, ErrorCategory, Item, Node, QName, Result, Sequence, WorkBudget};
@@ -99,6 +100,14 @@ impl Cx {
             return self.clone();
         }
         self.with(|d| d.rule = None)
+    }
+
+    /// The context for sort keys (§6.6.2).
+    pub fn for_sorting(&self) -> Cx {
+        if self.dynamic.mode.is_none() {
+            return self.without_rule();
+        }
+        self.with(|d| (d.rule, d.mode) = (None, None))
     }
 
     /// The context for what an instruction calls. One in a streamable
@@ -221,6 +230,8 @@ pub(crate) struct Runtime {
     pub output_base: Option<String>,
     pub evaluate_enabled: bool,
     pub assertions: bool,
+    /// Whether functions that leave the transformation keep their messages to themselves.
+    pub silent: bool,
     /// Whether all results become trees, or none.
     pub build_trees: Option<bool>,
     /// The version of HTML if the stylesheet does not say it.
@@ -234,8 +245,6 @@ pub(crate) struct Runtime {
     /// The package of the expression being evaluated.
     package: Cell<usize>,
     globals: RefCell<Vec<GlobalState>>,
-    /// The last error in a global variable.
-    pub failed_global: RefCell<Option<Error>>,
     /// A context where everything is absent.
     blank: Rc<Dynamic>,
     counted: RefCell<number::Counted>,
@@ -247,14 +256,16 @@ pub(crate) struct Runtime {
     siblings: RefCell<pattern::Siblings>,
     pub keys: RefCell<keys::Indexes>,
     pub accumulators: RefCell<accumulate::Computed>,
-    calls: RefCell<HashMap<(usize, Vec<keys::Atom>), Sequence>>,
+    calls: RefCell<HashMap<Call, Sequence>>,
     pub messages: RefCell<Vec<MessageRecord>>,
     pub warnings: RefCell<Vec<String>>,
     pub results: RefCell<Vec<ResultTree>>,
     /// The URIs of documents that were read.
-    pub read: RefCell<std::collections::HashSet<String>>,
+    pub read: RefCell<HashSet<String>>,
+    /// Those that were looked up, and what identifies their files.
+    pub read_files: RefCell<(HashSet<String>, HashSet<FileKey>)>,
     /// Documents without some of their whitespace, by package.
-    pub prepared_documents: RefCell<HashMap<(usize, u64, u32), Node>>,
+    pub prepared_documents: PreparedDocuments,
     /// The documents that are being read, the innermost last.
     streams: RefCell<Vec<Rc<stream::Stream>>>,
     /// Where results are written.
@@ -328,6 +339,52 @@ impl Host for Runtime {
     }
 }
 
+/// A function and the arguments of a call.
+pub(crate) type Call = (usize, Vec<keys::Atom>);
+
+/// Documents without the whitespace that a package does not want. A function that is called after its
+/// transformation finds the same ones.
+pub(crate) type PreparedDocuments = Arc<Mutex<Prepared>>;
+
+/// How many documents are remembered before those that are gone are removed.
+const MIN_PRUNED: usize = 16;
+
+#[derive(Default)]
+pub(crate) struct Prepared {
+    /// By the package and the original, which need not stay in memory for this: nobody can ask for one that is
+    /// gone. Nothing for those that have no such whitespace.
+    known: HashMap<(usize, u64, u32), (WeakDocument, Option<Node>)>,
+    prune_at: usize,
+}
+
+impl Prepared {
+    fn get(&self, package: usize, document: &Node) -> Option<Node> {
+        let (tree, node, _) = document.identity();
+        let (_, prepared) = self.known.get(&(package, tree, node))?;
+        Some(prepared.clone().unwrap_or_else(|| document.clone()))
+    }
+
+    /// Keeps what a document becomes, unless another thread was faster. Returns the one that counts.
+    fn remember(&mut self, package: usize, document: &Node, prepared: Node) -> Node {
+        if let Some(known) = self.get(package, document) {
+            return known;
+        }
+        let mut insert = |of: &Node, prepared| {
+            let (tree, node, _) = of.identity();
+            self.known.insert((package, tree, node), (of.document().downgrade(), prepared));
+        };
+        insert(&prepared, None);
+        if *document != prepared {
+            insert(document, Some(prepared.clone()));
+        }
+        if self.known.len() >= self.prune_at.max(MIN_PRUNED) {
+            self.known.retain(|_, (original, _)| original.is_alive());
+            self.prune_at = 2 * self.known.len();
+        }
+        prepared
+    }
+}
+
 /// What is needed to start a transformation.
 pub(crate) struct Setup {
     pub program: Arc<Program>,
@@ -337,6 +394,8 @@ pub(crate) struct Setup {
     pub output_base: Option<String>,
     pub evaluate_enabled: bool,
     pub assertions: bool,
+    /// Whether functions that leave the transformation keep their messages to themselves.
+    pub silent: bool,
     pub build_trees: Option<bool>,
     /// The version of HTML if the stylesheet does not say it.
     pub html_version: Option<String>,
@@ -346,6 +405,7 @@ pub(crate) struct Setup {
     pub output_change: Option<OutputChange>,
     pub transformer: Arc<crate::function::TransformFunction>,
     pub profile: bool,
+    pub documents: PreparedDocuments,
 }
 
 impl Runtime {
@@ -361,6 +421,7 @@ impl Runtime {
             output_base: setup.output_base,
             evaluate_enabled: setup.evaluate_enabled,
             assertions: setup.assertions,
+            silent: setup.silent,
             build_trees: setup.build_trees,
             html_version: setup.html_version,
             output_change: setup.output_change,
@@ -368,7 +429,6 @@ impl Runtime {
             current: RefCell::default(),
             package: Cell::new(setup.main),
             globals: RefCell::new(globals),
-            failed_global: RefCell::default(),
             blank: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }),
             counted: RefCell::default(),
             spare_slots: RefCell::default(),
@@ -379,7 +439,8 @@ impl Runtime {
             warnings: RefCell::default(),
             results: RefCell::default(),
             read: RefCell::default(),
-            prepared_documents: RefCell::default(),
+            read_files: RefCell::default(),
+            prepared_documents: setup.documents,
             siblings: RefCell::default(),
             named_rules: RefCell::default(),
             streams: RefCell::default(),
@@ -585,17 +646,32 @@ impl Runtime {
                 return Err(Error::new("XTDE0640", format!("the value of ${name} depends on itself")));
             }
         }
+        if let Some(value) = self.home.get().and_then(|home| home.global(index)) {
+            self.set_global(index, GlobalState::Done(value.clone()));
+            return Ok(value);
+        }
         self.set_global(index, GlobalState::Busy);
         let value = self.measured((ProfileKind::Variable, index), || self.compute_global(index));
-        if let Err(error) = &value {
-            self.failed_global.replace(Some(error.clone()));
-        }
+        let value = value.map_err(Error::in_global).map(|value| match self.home.get() {
+            Some(home) => home.remember(index, value),
+            None => value,
+        });
         let state = match &value {
             Ok(value) => GlobalState::Done(value.clone()),
             Err(_) => GlobalState::New,
         };
         self.set_global(index, state);
         value
+    }
+
+    /// The global variables that have a value already.
+    pub fn known_globals(&self) -> Vec<(usize, Sequence)> {
+        let globals = self.globals.borrow();
+        let known = globals.iter().enumerate().filter_map(|(index, state)| match state {
+            GlobalState::Done(value) => Some((index, value.clone())),
+            _ => None,
+        });
+        known.collect()
     }
 
     fn set_global(&self, index: usize, state: GlobalState) {
@@ -682,7 +758,14 @@ impl Runtime {
     /// The result of a call that was made before.
     #[inline(never)]
     fn known_call(&self, index: usize, key: &[keys::Atom]) -> Option<Sequence> {
-        self.calls.borrow().get(&(index, key.to_vec())).cloned()
+        let call = (index, key.to_vec());
+        let known = self.calls.borrow().get(&call).cloned();
+        known.or_else(|| self.home.get()?.known_call(&call))
+    }
+
+    /// The results of functions that are kept.
+    pub fn known_calls(&self) -> Vec<(Call, Sequence)> {
+        self.calls.borrow().iter().map(|(call, value)| (call.clone(), value.clone())).collect()
     }
 
     #[inline(never)]
@@ -707,6 +790,9 @@ impl Runtime {
             value = self.convert(value, ty, "XTTE0780")?;
         }
         if let Some(key) = key {
+            if let Some(home) = self.home.get() {
+                value = home.remember_call((index, key.clone()), value);
+            }
             self.calls.borrow_mut().insert((index, key), value.clone());
         }
         Ok(value)
@@ -899,14 +985,13 @@ impl Runtime {
         if package.spaces.is_empty() && !(package.strip_types && document.document().is_typed()) {
             return Ok(document);
         }
-        let (tree, node, _) = document.identity();
-        if let Some(done) = self.prepared_documents.borrow().get(&(number, tree, node)) {
-            return Ok(done.clone());
+        if let Some(done) = self.prepared_documents.lock().ok().and_then(|known| known.get(number, &document)) {
+            return Ok(done);
         }
         let stripped = crate::space::strip(&document, &package.spaces, package.strip_types, self.budget())?;
-        self.prepared_documents.borrow_mut().insert((number, tree, node), stripped.clone());
-        let (tree, node, _) = stripped.identity();
-        self.prepared_documents.borrow_mut().insert((number, tree, node), stripped.clone());
+        if let Ok(mut documents) = self.prepared_documents.lock() {
+            return Ok(documents.remember(number, &document, stripped));
+        }
         Ok(stripped)
     }
 }

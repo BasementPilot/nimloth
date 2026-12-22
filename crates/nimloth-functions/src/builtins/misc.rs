@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{AtomicType, AtomicValue, Error, Item, Node, NodeKind, QName, Result, Sequence, XdmMap, namespaces};
 
 use super::Registrar;
@@ -274,8 +275,10 @@ fn ids(arg: &Sequence, root: &Node, element_with_id: bool) -> Result<Sequence> {
 
 fn idrefs(ctx: &dyn FunctionContext, arg: &Sequence, root: &Node) -> Result<Sequence> {
     // Unlike those of fn:id, the strings are not split.
-    let wanted: std::collections::HashSet<String> =
-        arg.iter().filter_map(|i| Some(i.as_atomic()?.string_value().trim().to_owned())).collect();
+    let wanted: std::collections::HashSet<String> = arg
+        .iter()
+        .filter_map(|i| Some(i.as_atomic()?.string_value().trim_matches(is_xml_whitespace).to_owned()))
+        .collect();
     if wanted.is_empty() {
         return Ok(Sequence::empty());
     }

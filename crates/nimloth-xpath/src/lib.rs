@@ -30,7 +30,7 @@ mod uses;
 pub use eval::joint::{Branch, Joining, Together, weight};
 pub use eval::parts::PartSink;
 pub use eval::reading::PathReader;
-pub use eval::{Documents, Focus, Host};
+pub use eval::{Documents, Focus, Host, SharedDocuments};
 pub use expression::{
     CompiledExpression, DynamicContext, Evaluated, PreparedContext, ProgramContext, TraceHandler, Traces, compile,
     compile_within, function_uses,

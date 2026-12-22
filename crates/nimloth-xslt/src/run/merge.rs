@@ -42,7 +42,11 @@ fn within_group(i: &Merge, group: Vec<Row>, position: usize, size: usize, outer:
     let mut focus = None;
     for (_, entry) in group {
         focus.get_or_insert_with(|| entry.item.clone());
-        key.get_or_insert_with(|| entry.key.iter().flat_map(|v| v.iter().cloned()).collect::<Sequence>());
+        key.get_or_insert_with(|| {
+            let items = entry.key.iter().flat_map(|v| v.iter().cloned());
+            let named = |item| if let Item::Atomic(atom) = item { super::group::as_key(atom) } else { item };
+            items.map(named).collect::<Sequence>()
+        });
         if let Some(items) = sources.get_mut(entry.source) {
             items.push(entry.item);
         }
@@ -111,7 +115,9 @@ impl Runtime {
                 let options = self.xpath.resources.parse_options();
                 let stream = match fragment.filter(|f| !f.is_empty()) {
                     Some(_) => None,
-                    None => self.open_stream(&uri, self.main, &source.accumulators, Some(&source.validate), options)?,
+                    None => {
+                        self.open_stream(&uri, source.package, &source.accumulators, Some(&source.validate), options)?
+                    }
                 };
                 let Some(stream) = stream else { break };
                 let item = Item::Node(stream.root().clone());
@@ -288,7 +294,7 @@ impl Runtime {
             let uris = self.merge_uris(source, cx, frame)?;
             let size = uris.len();
             for (i, uri) in uris.iter().enumerate() {
-                let node = self.read_document(uri, source.base.as_deref(), self.main, &source.validate)?;
+                let node = self.read_document(uri, source.base.as_deref(), source.package, &source.validate)?;
                 self.accumulators.borrow_mut().restrict(&node, &source.accumulators);
                 inputs.push(self.eval(&source.select, &outer.focused(Item::Node(node), i + 1, size), frame)?);
             }

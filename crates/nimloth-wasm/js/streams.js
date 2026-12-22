@@ -36,7 +36,7 @@ export class Streams extends Host {
     let often = true;
     if (typeof Blob === "function" && source instanceof Blob) {
       open = () => source.stream();
-    } else if (Array.isArray(source)) {
+    } else if (Array.isArray(source) || ArrayBuffer.isView(source) || source instanceof ArrayBuffer) {
       open = () => source;
     } else if (typeof source !== "function") {
       if (!isInPieces(source)) {
@@ -126,7 +126,8 @@ function isInPieces(value) {
 }
 
 function iterator(source, waits, wrong) {
-  if (source instanceof Uint8Array || source instanceof ArrayBuffer) return [source].values();
+  // Views of numbers can be iterated over as well, but they are one piece.
+  if (ArrayBuffer.isView(source) || source instanceof ArrayBuffer) return [source].values();
   if (isInPieces(source)) {
     if (typeof source[Symbol.iterator] === "function") return source[Symbol.iterator]();
     if (!waits) throw wrong("promises and web streams need 'streamAsync'");

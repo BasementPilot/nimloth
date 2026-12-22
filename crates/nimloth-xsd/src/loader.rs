@@ -119,6 +119,8 @@ pub(crate) struct Loader<'a> {
     imports_schemas: bool,
     /// Documents from files by location in lower case.
     files: HashMap<String, Vec<Document>>,
+    /// Where documents come from that do not say it themselves, by their tree.
+    located: HashMap<u64, String>,
     /// Overrides that replaced something.
     used: HashSet<Node>,
     depth: usize,
@@ -193,6 +195,7 @@ fn apply_version_control(document: &Document) -> Result<Document> {
                     if node.parent().is_some_and(|p| p.kind() == NodeKind::Document) {
                         let name = node.name().cloned().unwrap_or_else(|| QName::local("schema"));
                         builder.start_element(name, &node.namespace_declarations())?;
+                        keep_place(&mut builder, &node);
                         if let Some(target) = attribute(&node, "targetNamespace") {
                             builder.attribute(QName::local("targetNamespace"), &target)?;
                         }
@@ -202,6 +205,7 @@ fn apply_version_control(document: &Document) -> Result<Document> {
                 }
                 let Some(name) = node.name() else { continue };
                 builder.start_element(name.clone(), &node.namespace_declarations())?;
+                keep_place(&mut builder, &node);
                 for a in node.attributes() {
                     if let Some(name) = a.name() {
                         builder.attribute(name.clone(), &a.string_value())?;
@@ -217,6 +221,18 @@ fn apply_version_control(document: &Document) -> Result<Document> {
         }
     }
     builder.finish()
+}
+
+/// The element that was just started comes from the same place as `node`: relative URIs of an
+/// external entity and the lines in messages depend on that.
+fn keep_place(builder: &mut DocumentBuilder, node: &Node) {
+    let element = builder.last_node();
+    if let Some(uri) = node.entity_base_uri() {
+        builder.set_node_base_uri(element, uri);
+    }
+    if let Some(line) = node.line() {
+        builder.set_line(element, line);
+    }
 }
 
 const VERSIONING: &str = "http://www.w3.org/2007/XMLSchema-versioning";
@@ -294,6 +310,7 @@ impl<'a> Loader<'a> {
             loaded: HashMap::new(),
             imports_schemas: false,
             files: HashMap::new(),
+            located: HashMap::new(),
             used: HashSet::new(),
             depth: 0,
         }
@@ -385,6 +402,10 @@ impl<'a> Loader<'a> {
         // Several passes look at every node.
         self.budget.spend_items(document.node_count().saturating_mul(4))?;
         let included = apply_version_control(document)?;
+        if let Some(uri) = self.located.get(&document.root().identity().0).cloned() {
+            // This can be a copy.
+            self.located.insert(included.root().identity().0, uri);
+        }
         let Some(root) = included.root().children().find(|n| n.kind() == NodeKind::Element) else {
             return Ok(index);
         };
@@ -439,7 +460,8 @@ impl<'a> Loader<'a> {
     /// several locations lead to the same file, so one that only differs
     /// in case and has the same content counts as the same.
     fn identity(&mut self, document: &Document) -> Result<Option<String>> {
-        let Some(uri) = location(document) else { return Ok(None) };
+        let known = || self.located.get(&document.root().identity().0).cloned();
+        let Some(uri) = location(document).or_else(known) else { return Ok(None) };
         if !uri.starts_with("file:") {
             return Ok(Some(uri));
         }
@@ -478,7 +500,7 @@ impl<'a> Loader<'a> {
         let name = QName::new(namespace.as_deref(), &name);
         let key = (space, name.clone());
         if let Some(existing) = self.definitions.get(&key) {
-            if same_definition(&existing.node, &node) {
+            if same_definition(&existing.node, &node, &self.located) {
                 return Ok(());
             }
             let message = format!("the {} {} is defined twice", space.describe(), name.readable());
@@ -541,13 +563,24 @@ impl<'a> Loader<'a> {
     }
 
     fn resolve(&mut self, source: &dyn Source, node: &Node, location: &str) -> Option<Result<Document>> {
-        let uri = match node.base_uri() {
+        let own = self.located.get(&node.identity().0);
+        let base = match (node.base_uri(), own) {
+            // `xml:base` in a document without a URI is relative to where it comes from.
+            (Some(base), Some(own)) if !uri::is_absolute(&base) => uri::resolve(own, &base).or(Some(base)),
+            (base, own) => base.or_else(|| own.cloned()),
+        };
+        let uri = match base {
             Some(base) => uri::resolve(&base, location).unwrap_or_else(|| location.to_owned()),
             None => location.to_owned(),
         };
         let found = source.load(&uri);
-        if found.is_none() {
-            self.unresolved.push(uri);
+        match &found {
+            // What a resolver has parsed itself need not have a URI.
+            Some(Ok(document)) if document.document_uri().is_none() => {
+                self.located.insert(document.root().identity().0, uri);
+            }
+            None => self.unresolved.push(uri),
+            _ => {}
         }
         found
     }
@@ -619,7 +652,9 @@ impl<'a> Loader<'a> {
         let location = token(node, "schemaLocation").unwrap_or_default();
         let children = schema_children(node);
         let redefined = match self.resolve(source, node, &location) {
-            Some(document) => self.load_part(source, &document?, namespace, index, overrides)?,
+            // Overrides replace what is in xs:redefine, but do not reach the redefined document (§4.2.5,
+            // Appendix F.2).
+            Some(document) => self.load_part(source, &document?, namespace, index, &[])?,
             None if children.is_empty() => return Ok(()),
             None => {
                 let message = format!("the redefined schema {location} cannot be found");
@@ -628,7 +663,15 @@ impl<'a> Loader<'a> {
         };
         for child in children {
             let Some(space) = ComponentKind::of(&local(&child)) else { continue };
-            let name = QName::new(namespace.as_deref(), &token(&child, "name").unwrap_or_default());
+            let name = token(&child, "name").unwrap_or_default();
+            self.budget.spend_items(overrides.len())?;
+            let (mut child, mut place) = (child, index);
+            if let Some(o) = overrides.iter().find(|o| o.space == space && o.name == name) {
+                self.used.insert(o.node.clone());
+                child = o.node.clone();
+                place = self.overridden(index, &o.visible);
+            }
+            let name = QName::new(namespace.as_deref(), &name);
             let Some(previous) = self.definitions.get(&(space, name.clone())) else {
                 let (kind, name) = (space.describe(), name.readable());
                 // It can be there, but is not read yet.
@@ -644,7 +687,7 @@ impl<'a> Loader<'a> {
                 };
                 return Err(schema_error("src-redefine", message, &child));
             };
-            if same_definition(&previous.node, &child) {
+            if same_definition(&previous.node, &child, &self.located) {
                 continue;
             }
             // Only definitions of the redefined schema can be replaced, not
@@ -658,7 +701,7 @@ impl<'a> Loader<'a> {
                 return Err(schema_error("src-redefine", message, &child));
             }
             let redefines = Some(Box::new(previous.clone()));
-            self.definitions.insert((space, name), Definition { node: child, document: index, redefines });
+            self.definitions.insert((space, name), Definition { node: child, document: place, redefines });
         }
         Ok(())
     }
@@ -728,10 +771,10 @@ fn location(document: &Document) -> Option<String> {
 /// Whether two nodes are the same definition: the same node, or the same
 /// place in two copies of the same document (a document that is included
 /// along different paths, or rebuilt by conditional inclusion).
-fn same_definition(a: &Node, b: &Node) -> bool {
+fn same_definition(a: &Node, b: &Node, located: &HashMap<u64, String>) -> bool {
+    let place = |node: &Node| location(node.document()).or_else(|| located.get(&node.identity().0).cloned());
     a == b
         || (a.identity().1 == b.identity().1
-            && a.document().document_uri().is_some()
-            && location(a.document()) == location(b.document())
-            && a.document().node_count() == b.document().node_count())
+            && a.document().node_count() == b.document().node_count()
+            && place(a).is_some_and(|uri| place(b) == Some(uri)))
 }

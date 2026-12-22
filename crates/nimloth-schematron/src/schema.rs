@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nimloth_functions::{EvaluationLimits, Resources, SharedFunctionHost};
+use nimloth_xdm::stack::{PROGRAM_STACK, one_after_another};
 use nimloth_xdm::uri::file_path_to_uri;
 use nimloth_xdm::{CancellationToken, Document, Error, Item, NimlothCode, Node, QName, Result, Sequence, WorkBudget};
 use nimloth_xml::ParseOptions;
@@ -206,6 +207,10 @@ impl SchemaBuilder {
     /// missing, `nmlt:NMLT0005` if there is no such phase, and the static errors
     /// of XPath and XSLT.
     pub fn compile(self, schema: &Node) -> Result<Schema> {
+        one_after_another(PROGRAM_STACK, || self.compile_here(schema))?
+    }
+
+    fn compile_here(self, schema: &Node) -> Result<Schema> {
         let budget = WorkBudget::new(self.max_steps.unwrap_or(u64::MAX)).with_cancellation(self.cancellation.clone());
         let model = Model::read(schema, Loader::new(Arc::clone(&self.resources), budget))?;
         if self.phase.as_deref() == Some(ANY_PHASE) {
@@ -231,6 +236,10 @@ impl SchemaBuilder {
     /// # Ok::<(), nimloth_xdm::Error>(())
     /// ```
     pub fn check(self, schema: &Node) -> Vec<Error> {
+        one_after_another(PROGRAM_STACK, || self.check_here(schema)).unwrap_or_else(|error| vec![error])
+    }
+
+    fn check_here(self, schema: &Node) -> Vec<Error> {
         let budget = WorkBudget::new(self.max_steps.unwrap_or(u64::MAX)).with_cancellation(self.cancellation.clone());
         let model = match Model::read(schema, Loader::new(Arc::clone(&self.resources), budget)) {
             Ok(model) => model,
@@ -431,6 +440,11 @@ impl<'s> Validation<'s> {
     /// documents that are missing, and `nmlt:NMLT0005` if the phase depends on the document and no
     /// condition holds.
     pub fn run(&self, document: &Node) -> Result<Report> {
+        // There is a program for each pattern, and most of them take less time than a thread for it.
+        one_after_another(self.max_stack_bytes.unwrap_or(PROGRAM_STACK), || self.run_here(document))?
+    }
+
+    fn run_here(&self, document: &Node) -> Result<Report> {
         let program = &self.schema.program;
         let mut steps = self.limits.max_steps;
         let chosen = match &program.chooser {

@@ -44,6 +44,8 @@ struct StaticVariable {
 /// Reads the modules of one package.
 pub(crate) struct Loader<'a> {
     resources: &'a Resources,
+    /// The same for the evaluation of static expressions.
+    shared_resources: std::cell::OnceCell<Arc<Resources>>,
     parameters: &'a HashMap<QName, Sequence>,
     library: Arc<FunctionLibrary>,
     budget: &'a WorkBudget,
@@ -71,6 +73,7 @@ impl<'a> Loader<'a> {
     ) -> Self {
         Self {
             resources,
+            shared_resources: std::cell::OnceCell::new(),
             parameters,
             library,
             budget,
@@ -263,7 +266,7 @@ impl<'a> Loader<'a> {
         if is_xsl && attributes.iter().any(|(n, _)| is_shadow(n)) {
             let mut shadows = Vec::new();
             for (n, v) in attributes.iter().filter(|(n, _)| is_shadow(n)) {
-                let local = n.local_name().trim_start_matches('_');
+                let local = n.local_name().strip_prefix('_').unwrap_or_default();
                 shadows.push((QName::local(local), self.template(v, scope.as_ref().unwrap_or(parent))?));
             }
             attributes.retain(|(n, _)| !is_shadow(n) && !shadows.iter().any(|(s, _)| s == n));
@@ -281,6 +284,17 @@ impl<'a> Loader<'a> {
             if applies && others.contains(&n.local_name()) {
                 standard_attribute(scope.get_or_insert_with(|| parent.copy()), n.local_name(), value)?;
             }
+        }
+        if let Some(names) = node.attribute(Some(crate::ORIGIN), "variables") {
+            let scope = scope.get_or_insert_with(|| parent.copy());
+            let mut variables = HashMap::new();
+            let names = names.string_value();
+            let mut names = names.split_ascii_whitespace();
+            while let (Some(name), Some(meant)) = (names.next(), names.next()) {
+                let meant = if meant == "-" { None } else { Some(scope.qname(meant, "XTSE0020")?) };
+                variables.insert(scope.qname(name, "XTSE0020")?, meant);
+            }
+            scope.variables = Some(Rc::new(variables));
         }
         let preserve = match node.attribute(Some(namespaces::XML), "space").map(|a| a.string_value()).as_deref() {
             Some("preserve") => true,
@@ -324,20 +338,26 @@ impl<'a> Loader<'a> {
     /// The static context of static expressions (§9.7).
     fn context(&self, scope: &Scope) -> Result<StaticContext> {
         let mut context = static_context(scope, &self.library)?;
+        // The compatibility and the default collation are not those of the stylesheet there.
+        context.set_compatible(false);
+        context.set_default_collation(namespaces::CODEPOINT_COLLATION)?;
         context.set_schema(self.schema.clone());
-        for name in self.variables.keys() {
-            context.declare_variable(name.clone());
-        }
         Ok(context)
     }
 
     fn evaluate(&self, expression: &str, scope: &Scope) -> Result<Sequence> {
-        let expression = compile_within(expression, &self.context(scope)?, self.budget)?;
+        let mut context = self.context(scope)?;
         let mut dynamic = DynamicContext::new();
-        for (name, variable) in &self.variables {
-            dynamic.set_variable(name.clone(), variable.value.clone());
+        if expression.contains('$') {
+            // There can be many others.
+            self.budget.spend_items(self.variables.len() / 16)?;
+            for (name, variable) in self.variables.iter().filter(|(name, _)| expression.contains(name.local_name())) {
+                context.declare_variable(name.clone());
+                dynamic.set_variable(name.clone(), variable.value.clone());
+            }
         }
-        dynamic.set_resources(Arc::new(self.resources.clone()));
+        let expression = compile_within(expression, &context, self.budget)?;
+        dynamic.set_resources(Arc::clone(self.shared_resources.get_or_init(|| Arc::new(self.resources.clone()))));
         expression.evaluate_within(&dynamic, self.budget)
     }
 
@@ -626,6 +646,6 @@ pub(crate) fn read_document_with(
         return Ok(document);
     }
     let missing = || Error::new("FODC0002", "there is no such resource, or access is not permitted");
-    let bytes = resources.bytes(uri).ok_or_else(missing)?.map_err(|e| Error::new("FODC0002", e))?;
+    let bytes = resources.bytes_within(uri, budget)?.ok_or_else(missing)?.map_err(|e| Error::new("FODC0002", e))?;
     Ok(nimloth_xml::parse_document_within(&bytes, options, budget)?.root())
 }

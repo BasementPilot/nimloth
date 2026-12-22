@@ -2,12 +2,12 @@
 //! `xsl:result-document`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nimloth_functions::{complete_output, output_normalization, read_output_parameters};
+use nimloth_functions::{FileKey, complete_output, file_keys, output_normalization, read_output_parameters};
 use nimloth_xdm::chars::{is_public_id_char, is_xml_whitespace, trim_xml_whitespace};
 use nimloth_xdm::node::construct::{Markup, TreePart, TreeSink};
 use nimloth_xdm::{AtomicValue, Error, Item, NimlothCode, Node, NodeKind, QName, Result, Sequence, WorkBudget, uri};
@@ -68,6 +68,10 @@ fn open(opener: &ResultOpener, uri: Option<&str>) -> Result<Box<dyn Write>> {
 }
 
 fn not_written(uri: Option<&str>, error: &io::Error) -> Error {
+    // The function that opens results can say itself what is wrong.
+    if let Some(own) = error.get_ref().and_then(|inner| inner.downcast_ref::<Error>()) {
+        return own.clone();
+    }
     let name = uri.unwrap_or("the principal result");
     Error::nimloth(NimlothCode::Resource, format!("cannot write '{name}': {error}"))
 }
@@ -634,7 +638,10 @@ impl Format {
         let p = &mut self.params;
         match name {
             "method" => match Method::from_name(word) {
-                Some(method) => self.method = Some(method),
+                Some(method) => {
+                    self.method = Some(method);
+                    self.unknown_method = None;
+                }
                 None if word.contains([':', '{']) => {
                     self.unknown_method = names(word, false)?.first().map(QName::eqname);
                 }
@@ -695,13 +702,22 @@ impl Format {
 
 /// Adds the characters of a map, after those of the maps it uses.
 fn add_map(package: &Package, name: &QName, out: &mut HashMap<char, String>) {
-    // The compiler has checked that no map uses itself.
-    if let Some((used, characters)) = package.character_maps.get(name) {
-        for name in used {
-            add_map(package, name, out);
+    // From the last to the first: what is there already counts, and seeing a map again changes nothing.
+    let mut found: HashMap<char, &String> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut open = vec![name];
+    while let Some(name) = open.pop() {
+        if !seen.insert(name) {
+            continue;
         }
-        out.extend(characters.iter().cloned());
+        if let Some((used, characters)) = package.character_maps.get(name) {
+            for (character, string) in characters.iter().rev() {
+                found.entry(*character).or_insert(string);
+            }
+            open.extend(used);
+        }
     }
+    out.extend(found.into_iter().map(|(character, string)| (character, string.clone())));
 }
 
 impl Runtime {
@@ -932,9 +948,43 @@ impl Runtime {
         self.check_unread(uri)
     }
 
+    /// Whether a result that is about to be written has the file of a document that was read, under another
+    /// name: with other capital letters, by a link.
+    fn is_read_file(&self, uri: &str) -> bool {
+        if self.destination.is_none() || !self.xpath.resources.allows_files() {
+            return false;
+        }
+        let target = file_keys(uri);
+        let mut files = self.read_files.borrow_mut();
+        let (known, keys) = &mut *files;
+        // Most results have new files.
+        if target.is_empty() {
+            return false;
+        }
+        for uri in self.read.borrow().iter() {
+            if !known.contains(uri) {
+                keys.extend(file_keys(uri));
+                known.insert(uri.clone());
+            }
+        }
+        #[cfg(windows)]
+        let is_same = |key: &FileKey| match key {
+            // A copy can have the same times.
+            FileKey::Times(..) => self
+                .read
+                .borrow()
+                .iter()
+                .any(|other| file_keys(other).contains(key) && nimloth_functions::is_same_file(uri, other)),
+            _ => true,
+        };
+        #[cfg(not(windows))]
+        let is_same = |_: &FileKey| true;
+        target.iter().any(|key| keys.contains(key) && is_same(key))
+    }
+
     /// A document that was read, perhaps not up to its end, stays as it is.
     fn check_unread(&self, uri: Option<&str>) -> Result<()> {
-        match uri.is_some_and(|uri| self.read.borrow().contains(uri)) {
+        match uri.is_some_and(|uri| self.read.borrow().contains(uri) || self.is_read_file(uri)) {
             true => Err(Error::new("XTDE1500", "a document that was read cannot be written")),
             false => Ok(()),
         }

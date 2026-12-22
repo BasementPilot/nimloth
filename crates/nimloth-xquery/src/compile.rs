@@ -346,7 +346,7 @@ impl Compiler<'_> {
         let Some(prepared) = &unit.prepared else { return Ok(()) };
         let code_of = |expr: &Expr, params: &[QName], own: Option<&QName>| -> Result<Code> {
             let known = |name: &QName| params.contains(name) || (unit.visible.contains_key(name) && own != Some(name));
-            let expression = prepared.compile_ast(expr, &unit.source.text, self.budget, &known)?;
+            let expression = prepared.compile_part(expr, &unit.source.text, self.budget, &known)?;
             let reference = |name: &QName| match params.iter().position(|p| p == name) {
                 Some(index) => Reference::Parameter(index),
                 None => Reference::Global(unit.visible.get(name).copied().unwrap_or(usize::MAX)),

@@ -10,8 +10,8 @@ use nimloth::{AtomicValue, Error, EvaluationLimits, Item, NimlothCode, QName, Se
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options, read, warn_skipped, working_directory};
-use crate::xpath_command::{parse_steps, parse_version, report, set_language, trace};
+use crate::input::{load, load_schema, options, read, reads_input_twice, warn_skipped, working_directory};
+use crate::xpath_command::{parse_steps, parse_version, report, report_input, set_language, trace};
 use crate::xslt_command::{Failure, Given, pair, write};
 
 pub(crate) const HELP: &str = "\
@@ -174,7 +174,7 @@ fn query(
         run = run.variable(name, value);
     }
     if let Some(path) = source {
-        let mut document = load(path, &parsing)?;
+        let mut document = load(path, &parsing).map_err(Failure::Input)?;
         warn_skipped(&document, stderr);
         let schemas: Vec<&str> = given.all("--schema").collect();
         if !schemas.is_empty() {
@@ -202,13 +202,16 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         let _ = writeln!(stdout, "{HELP}");
         return Status::Success;
     }
+    if let Some(message) = crate::input::misused(&parsed) {
+        return usage_error(stderr, message);
+    }
     let mut positionals = parsed.positionals.iter().map(String::as_str);
     let file = if parsed.options.iter().any(|(name, _)| name == "--query") { None } else { positionals.next() };
     let source = positionals.next();
     if positionals.next().is_some() {
         return usage_error(stderr, "too many arguments");
     }
-    if file == Some("-") && source == Some("-") {
+    if reads_input_twice(&parsed, &file.into_iter().chain(source).collect::<Vec<_>>()) {
         return usage_error(stderr, "standard input can only be read once");
     }
     let result = Given::new(&parsed).and_then(|given| query(&given, file, source, stdout, stderr));
@@ -216,5 +219,6 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         Ok(()) => Status::Success,
         Err(Failure::Usage(message)) => usage_error(stderr, &message),
         Err(Failure::Error(e)) => report(stderr, &e),
+        Err(Failure::Input(e)) => report_input(stderr, &e),
     }
 }

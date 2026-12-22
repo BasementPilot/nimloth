@@ -31,7 +31,8 @@ pub(crate) fn call_key(args: &[Sequence]) -> Option<Vec<Atom>> {
                 Item::Node(node) => Atom::Node(node.identity()),
                 Item::Atomic(value) => {
                     let text = match value.plain() {
-                        AtomicValue::QName(name) => name.eqname(),
+                        // The prefix is a part of the value that the function can see.
+                        AtomicValue::QName(name) => format!("{} {}", name.eqname(), name.lexical()),
                         _ => value.string_value(),
                     };
                     Atom::Value(value.type_name(), text)
@@ -145,13 +146,14 @@ impl Runtime {
         for node in root.axis_within(Axis::DescendantOrSelf, self.budget())? {
             self.index_node(declared, &node, &mut index)?;
             if node.kind() == NodeKind::Element {
-                for attribute in node.attributes() {
-                    self.index_node(declared, &attribute, &mut index)?;
-                }
+                // In document order, namespaces come first.
                 if namespaces {
                     for namespace in node.axis_within(Axis::Namespace, self.budget())? {
                         self.index_node(declared, &namespace, &mut index)?;
                     }
+                }
+                for attribute in node.attributes() {
+                    self.index_node(declared, &attribute, &mut index)?;
                 }
             }
         }

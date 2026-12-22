@@ -28,7 +28,7 @@ const MIN_PRUNED: usize = 64;
 type Visit<'v> = &'v mut dyn FnMut(Item, usize, usize, &mut Frame) -> Result<bool>;
 
 /// A place, and the part of the document that it is for once that was passed.
-type Known = (Option<WeakDocument>, Rc<Place>);
+type Known = (Option<Vec<WeakDocument>>, Rc<Place>);
 
 /// A document that is being read.
 pub(crate) struct Stream {
@@ -336,7 +336,7 @@ impl Runtime {
                     let atoms = self.atomize(&self.eval(xp, &cx, frame)?)?;
                     super::group::check_adjacent(i, &atoms)?;
                     let numbers: Vec<u32> = atoms.iter().map(|a| interner.intern(a)).collect();
-                    key = Some(atoms.into_iter().map(Item::Atomic).collect::<Sequence>());
+                    key = Some(atoms.into_iter().map(super::group::as_key).collect::<Sequence>());
                     let starts = last.as_ref() != Some(&numbers);
                     last = Some(numbers);
                     (starts, false)
@@ -412,13 +412,14 @@ impl Runtime {
         if places.get(&number).is_some_and(|(node, _)| is_alive(node)) {
             return Ok(());
         }
-        if !node.is_shared() {
+        let others = node.others();
+        if others.is_empty() {
             places.remove(&number);
             return Ok(());
         }
-        places.insert(number, (Some(node.document().downgrade()), place));
+        places.insert(number, (Some(others), place));
         if places.len() >= stream.prune_at.get() {
-            places.retain(|_, (weak, _)| weak.as_ref().is_none_or(WeakDocument::is_alive));
+            places.retain(|_, (weak, _)| weak.is_none() || is_alive(weak));
             stream.prune_at.set((2 * places.len()).max(MIN_PRUNED));
         }
         Ok(())
@@ -617,8 +618,8 @@ fn each_of(value: &Sequence, before: usize, frame: &mut Frame, visit: Visit<'_>)
 }
 
 /// Whether somebody has a node that was passed.
-fn is_alive(node: &Option<WeakDocument>) -> bool {
-    node.as_ref().is_some_and(WeakDocument::is_alive)
+fn is_alive(node: &Option<Vec<WeakDocument>>) -> bool {
+    node.as_ref().is_some_and(|parts| parts.iter().any(WeakDocument::is_alive))
 }
 
 fn circular() -> Error {

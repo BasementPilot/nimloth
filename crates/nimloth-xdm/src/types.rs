@@ -368,6 +368,30 @@ pub fn item_subtype(a: &ItemType, b: &ItemType) -> bool {
 }
 
 impl ItemType {
+    /// The number of the test for this type, see [`Sequence::all_pass`]. Types with names have none.
+    pub fn number(&self) -> u32 {
+        // Those below are for conversions.
+        const FIRST: u32 = 1 << 16;
+        let is_plain = |test: &NodeNameTest| test.name.is_none() && test.type_name.is_none() && test.ty.is_none();
+        FIRST
+            + match self {
+                ItemType::Atomic(t) => 1000 + *t as u32,
+                ItemType::Numeric => 0,
+                ItemType::AnyFunction => 1,
+                ItemType::AnyMap => 2,
+                ItemType::AnyArray => 3,
+                ItemType::Kind(KindTest::AnyNode) => 4,
+                ItemType::Kind(KindTest::Element(test)) if is_plain(test) => 5,
+                ItemType::Kind(KindTest::Attribute(test)) if is_plain(test) => 6,
+                ItemType::Kind(KindTest::Text) => 7,
+                ItemType::Kind(KindTest::Comment) => 8,
+                ItemType::Kind(KindTest::ProcessingInstruction(None)) => 9,
+                ItemType::Kind(KindTest::NamespaceNode) => 10,
+                ItemType::Kind(KindTest::Document(None)) => 11,
+                _ => return 0,
+            }
+    }
+
     /// Whether an atomic value is an instance of this item type.
     pub fn matches_atomic(&self, a: &crate::AtomicValue) -> bool {
         match self {
@@ -390,6 +414,8 @@ impl ItemType {
             (ItemType::AnyMap, Item::Map(_)) | (ItemType::AnyArray, Item::Array(_)) => true,
             (ItemType::TypedMap(t), Item::Map(m)) => m.entries().all(|(k, v)| t.0.matches_atomic(k) && t.1.matches(v)),
             (ItemType::TypedArray(t), Item::Array(a)) => a.members().iter().all(|m| t.matches(m)),
+            // The number comes first: `concat` can have billions of parameters.
+            (ItemType::TypedFunction(test), Item::Function(f)) if f.arity() != test.params.len() => false,
             (ItemType::TypedFunction(test), Item::Function(f)) => {
                 let signature = FunctionTest { params: f.parameter_types(), result: f.return_type() };
                 item_subtype(&ItemType::TypedFunction(Box::new(signature)), &ItemType::TypedFunction(test.clone()))
@@ -451,7 +477,7 @@ impl SequenceType {
             None => sequence.is_empty(),
             // Long sequences are passed on and on as `item()*`.
             Some(ItemType::AnyItem) => self.occurrence.allows(sequence.len()),
-            Some(t) => self.occurrence.allows(sequence.len()) && sequence.iter().all(|i| t.matches(i)),
+            Some(t) => self.occurrence.allows(sequence.len()) && sequence.all_pass(t.number(), &mut |i| t.matches(i)),
         }
     }
 

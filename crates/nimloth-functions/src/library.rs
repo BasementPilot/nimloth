@@ -387,6 +387,28 @@ impl HostClosure {
         Ok(Export { guard, budget, call }.sequence(&value)?.unwrap_or(value))
     }
 
+    /// Whether there is one of these in a value, also in maps, arrays and what functions hold. Where many parts of
+    /// a value are the same, looking at all of them could take forever: then the answer is that there can be one.
+    pub fn is_in(value: &Sequence) -> bool {
+        const MOST: usize = 1 << 20;
+        let mut looked_at = 0;
+        let mut open: Vec<&Item> = value.iter().collect();
+        while let Some(item) = open.pop() {
+            match item {
+                Item::Atomic(_) | Item::Node(_) => continue,
+                Item::Function(function) if function.as_any().is::<HostClosure>() => return true,
+                Item::Function(function) => open.extend(function.held_items()),
+                Item::Array(array) => open.extend(array.members().into_iter().flat_map(|value| value.iter())),
+                Item::Map(map) => open.extend(map.entries().flat_map(|(_, value)| value.iter())),
+            }
+            looked_at += 1;
+            if looked_at > MOST {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Calls the function.
     ///
     /// # Errors
@@ -536,6 +558,10 @@ impl nimloth_xdm::FunctionItem for NativeClosure {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn held_items(&self) -> Vec<&nimloth_xdm::Item> {
+        self.captured.iter().flat_map(|value| value.iter()).collect()
     }
 
     fn detach_items(&mut self) -> Vec<nimloth_xdm::Item> {

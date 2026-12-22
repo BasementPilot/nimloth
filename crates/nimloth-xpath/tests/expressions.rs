@@ -68,6 +68,13 @@ fn sequences_and_ranges() {
     assert_eval("(1 to 10)[last()]", "10");
     assert_eval("(1 to 10)[position() > 8]", "9 10");
     assert_eval("(5, 6, 7)[2.5]", "");
+    // More items than fit into 32 bits, or than doubles can count.
+    assert_eval("(1 to 5000000000)[5000000000]", "5000000000");
+    assert_eval("(1 to 5000000000)[6000000000]", "");
+    assert_eval("(1 to 10000000000000000)[9000000000000000]", "9000000000000000");
+    assert_eval("(1 to 9007199254740993)[9007199254740993]", "9007199254740993");
+    assert_eval("subsequence(1 to 5000000000, 4999999999)", "4999999999 5000000000");
+    assert_eval("(1 to 5)[-1], (1 to 5)[0], (1 to 5)[4294967297]", "");
     assert_error("1 to 'a'", "XPTY0004");
     assert_error("1 to 1.5", "XPTY0004");
 }

@@ -143,35 +143,6 @@ pub(crate) fn source_text(options: &Options<'_>, key: &str, version: XmlVersion)
     }
 }
 
-/// The text of a file as bytes. A JavaScript string has no encoding any
-/// more: if an XML declaration names one, it becomes UTF-8.
-pub(crate) fn utf8(text: &str) -> Vec<u8> {
-    match declared_encoding(text) {
-        // With spaces to have the same length, so that the rest stays where
-        // it is.
-        Some((start, end)) if !text[start..end].eq_ignore_ascii_case("UTF-8") => {
-            let spaces = " ".repeat((end - start).saturating_sub("UTF-8".len()));
-            let (quote, rest) = text[end..].split_at(1);
-            format!("{}UTF-8{quote}{spaces}{rest}", &text[..start]).into_bytes()
-        }
-        _ => text.as_bytes().to_vec(),
-    }
-}
-
-/// Where the XML declaration has the name of the encoding.
-fn declared_encoding(text: &str) -> Option<(usize, usize)> {
-    let rest = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let rest = rest.strip_prefix("<?xml").filter(|rest| rest.starts_with([' ', '\t', '\r', '\n']))?;
-    let end = text.len() - rest.len() + rest.find("?>")?;
-    let value = rest.split_once("?>")?.0;
-    let value = &value[value.find("encoding")? + "encoding".len()..];
-    let value = value.trim_start().strip_prefix('=')?.trim_start();
-    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let length = value[1..].find(quote)?;
-    let start = end - value.len() + 1;
-    Some((start, start + length))
-}
-
 pub(crate) fn list(value: &Value) -> Option<&[Value]> {
     match value {
         Value::List(values) => Some(values),
@@ -228,21 +199,6 @@ mod tests {
         let Ok(options) = Options::new(&value) else { panic!() };
         assert!(options.finish().is_err_and(|e| e.message().contains("'a'")));
         assert!(Options::new(&Value::Bool(true)).is_err());
-    }
-
-    #[test]
-    fn encodings_of_strings() {
-        for (text, expected) in [
-            ("<a/>", "<a/>"),
-            ("<?xml version='1.0'?><a encoding='x'/>", "<?xml version='1.0'?><a encoding='x'/>"),
-            ("<?xml version='1.0' encoding='utf-8'?>ä", "<?xml version='1.0' encoding='utf-8'?>ä"),
-            ("<?xml encoding = \"ISO-8859-1\" ?>ä", "<?xml encoding = \"UTF-8\"      ?>ä"),
-            ("\u{FEFF}<?xml encoding='a'?>ä", "\u{FEFF}<?xml encoding='UTF-8'?>ä"),
-            ("<?xml-model encoding='a'?>", "<?xml-model encoding='a'?>"),
-            ("<?xml encoding='a?>", "<?xml encoding='a?>"),
-        ] {
-            assert_eq!(String::from_utf8(utf8(text)).ok().as_deref(), Some(expected), "{text}");
-        }
     }
 
     #[test]

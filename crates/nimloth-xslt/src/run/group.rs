@@ -2,11 +2,12 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nimloth_functions::Collation;
 use nimloth_xdm::atomic::{ComparisonOp, compare, value_compare};
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence, namespaces, uri};
 
 use super::tree::Out;
@@ -62,6 +63,14 @@ pub(super) fn check_adjacent(i: &ForEachGroup, key: &[AtomicValue]) -> Result<()
     Err(Error::new("XTTE1100", format!("the key of an item has {} values, not one", key.len())))
 }
 
+/// A part of a key as `current-grouping-key` and `current-merge-key` yield it (§14.2.2, §15.6.2).
+pub(super) fn as_key(atom: AtomicValue) -> Item {
+    Item::Atomic(match atom {
+        AtomicValue::UntypedAtomic(text) => AtomicValue::string(text),
+        other => other,
+    })
+}
+
 /// The context for a group.
 #[inline(never)]
 pub(super) fn within_group(group: &Group, position: usize, size: usize, outer: &Cx) -> Cx {
@@ -103,7 +112,7 @@ impl Runtime {
             Some("lower-first") => Some("lower"),
             Some(other) => return Err(wrong("case-order", other)),
         };
-        let lang = attribute(&key.lang)?.filter(|l| !l.trim().is_empty());
+        let lang = attribute(&key.lang)?.filter(|l| !l.trim_matches(is_xml_whitespace).is_empty());
         if let Some(lang) = &lang {
             if nimloth_xdm::atomic::cast_from_str(lang, AtomicType::Language).is_err() {
                 return Err(wrong("lang", lang));
@@ -115,7 +124,7 @@ impl Runtime {
             None if lang.is_some() || case_first.is_some() => {
                 let mut uri = format!("{}?", "http://www.w3.org/2013/collation/UCA");
                 if let Some(lang) = &lang {
-                    uri.push_str(&format!("lang={}", lang.trim()));
+                    uri.push_str(&format!("lang={}", lang.trim_matches(is_xml_whitespace)));
                 }
                 if let Some(first) = case_first {
                     uri.push_str(&format!("{}caseFirst={first}", if lang.is_some() { ";" } else { "" }));
@@ -213,7 +222,7 @@ impl Runtime {
         let orders: Vec<Order> = keys.iter().map(|k| self.order(k, cx, frame)).collect::<Result<_>>()?;
         let size = value.len();
         self.budget().spend_items(size)?;
-        let outer = cx.temporary().without_rule();
+        let outer = cx.temporary().for_sorting();
         let mut rows = Vec::with_capacity(size);
         for (index, item) in value.iter().enumerate() {
             let cx = outer.focused(item.clone(), index + 1, size);
@@ -283,7 +292,7 @@ impl Runtime {
         };
         if !i.sort.is_empty() {
             let orders: Vec<Order> = i.sort.iter().map(|k| self.order(k, cx, frame)).collect::<Result<_>>()?;
-            let outer = outer.temporary();
+            let outer = outer.temporary().for_sorting();
             let size = groups.len();
             let mut rows = Vec::with_capacity(size);
             for (index, group) in groups.into_iter().enumerate() {
@@ -325,7 +334,7 @@ impl Runtime {
             self.budget().spend_items(atoms.len())?;
             let atoms: Vec<AtomicValue> = atoms.into_iter().collect();
             let numbers: Vec<u32> = atoms.iter().map(|a| interner.intern(a)).collect();
-            let key_of = |atoms: &[AtomicValue]| -> Sequence { atoms.iter().cloned().map(Item::Atomic).collect() };
+            let key_of = |atoms: &[AtomicValue]| -> Sequence { atoms.iter().cloned().map(as_key).collect() };
             if adjacent {
                 match groups.last_mut().filter(|_| last.as_ref() == Some(&numbers)) {
                     Some(group) => group.items.push(item.clone()),
@@ -339,15 +348,14 @@ impl Runtime {
             } else {
                 numbers.iter().zip(&atoms).map(|(n, a)| (vec![*n], key_of(std::slice::from_ref(a)))).collect()
             };
-            let mut seen: Vec<usize> = Vec::new();
+            let mut seen: HashSet<usize> = HashSet::new();
             for (numbers, key) in keys {
                 let place = *places.entry(numbers).or_insert_with(|| {
                     groups.push(Group { items: Vec::new(), key: Some(key) });
                     groups.len() - 1
                 });
                 // An item is only once in each group.
-                if !seen.contains(&place) {
-                    seen.push(place);
+                if seen.insert(place) {
                     if let Some(group) = groups.get_mut(place) {
                         group.items.push(item.clone());
                     }

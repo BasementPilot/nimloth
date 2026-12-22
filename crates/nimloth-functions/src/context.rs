@@ -14,7 +14,9 @@ pub struct EvaluationLimits {
     /// default, 10,000,000 where addresses have 32 bits.
     pub max_sequence_length: usize,
     /// Maximum length (in bytes) of a constructed string: 1 GiB by default,
-    /// 256 MiB where addresses have 32 bits.
+    /// 256 MiB where addresses have 32 bits. Constant parts of an expression
+    /// are computed when it is compiled, with a limit of 1 MiB instead of this
+    /// one, and the texts of single values such as numbers do not count.
     pub max_string_length: usize,
     /// Maximum stack growth (in bytes) allowed for evaluating one
     /// expression; deeper recursion raises `err:XPDY0130`.

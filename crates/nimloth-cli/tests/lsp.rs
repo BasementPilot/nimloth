@@ -73,6 +73,8 @@ fn a_session() {
     assert!(editor.receive().contains("-32700"));
     editor.send(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#);
     assert_eq!(editor.receive(), r#"{"jsonrpc":"2.0","id":2,"result":null}"#);
+    editor.send(r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{}}"#);
+    assert!(editor.receive().contains("-32600"));
     editor.send(r#"{"jsonrpc":"2.0","method":"exit"}"#);
     assert!(editor.program.wait().unwrap().success());
 }

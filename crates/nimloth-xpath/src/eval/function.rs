@@ -115,6 +115,9 @@ pub(crate) struct Closure {
 }
 
 impl FunctionItem for Closure {
+    fn held_items(&self) -> Vec<&Item> {
+        self.captured.iter().flat_map(|(_, value)| value.iter()).collect()
+    }
     fn detach_items(&mut self) -> Vec<Item> {
         self.captured.drain(..).flat_map(|(_, mut s)| s.take_items()).collect()
     }
@@ -141,9 +144,20 @@ impl FunctionItem for Closure {
 pub(crate) struct PartialFunction {
     pub base: Item,
     pub bound: Vec<Option<Sequence>>,
+    /// The signature. It is not looked up in `base`, as those can be nested to any depth.
+    params: Vec<SequenceType>,
+    result: SequenceType,
 }
 
 impl PartialFunction {
+    fn new(base: Item, bound: Vec<Option<Sequence>>) -> Self {
+        let all = parameter_types(&base).into_iter().map(Some).chain(std::iter::repeat(None));
+        let open = bound.iter().zip(all).filter(|(b, _)| b.is_none());
+        let params = open.map(|(_, ty)| ty.unwrap_or_else(SequenceType::any)).collect();
+        let result = return_type(&base);
+        Self { base, bound, params, result }
+    }
+
     /// All arguments for `base`.
     #[inline(never)]
     fn complete(&self, args: Vec<Sequence>) -> Vec<Sequence> {
@@ -153,6 +167,9 @@ impl PartialFunction {
 }
 
 impl FunctionItem for PartialFunction {
+    fn held_items(&self) -> Vec<&Item> {
+        std::iter::once(&self.base).chain(self.bound.iter().flatten().flat_map(|value| value.iter())).collect()
+    }
     fn detach_items(&mut self) -> Vec<Item> {
         let mut out = vec![std::mem::replace(&mut self.base, Item::Atomic(AtomicValue::Boolean(false)))];
         for mut bound in self.bound.drain(..).flatten() {
@@ -164,19 +181,13 @@ impl FunctionItem for PartialFunction {
         None
     }
     fn arity(&self) -> usize {
-        self.bound.iter().filter(|b| b.is_none()).count()
+        self.params.len()
     }
     fn parameter_types(&self) -> Vec<SequenceType> {
-        let all = parameter_types(&self.base);
-        self.bound
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.is_none())
-            .map(|(i, _)| all.get(i).cloned().unwrap_or_else(SequenceType::any))
-            .collect()
+        self.params.clone()
     }
     fn return_type(&self) -> SequenceType {
-        return_type(&self.base)
+        self.result.clone()
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -235,7 +246,7 @@ fn partially_applied(base: Item, bound: Vec<Option<Sequence>>) -> Result<Sequenc
             format!("{} cannot be partially applied to {} arguments", base.describe(), bound.len()),
         ));
     }
-    Ok(Sequence::one(Item::Function(Arc::new(PartialFunction { base, bound }))))
+    Ok(Sequence::one(Item::Function(Arc::new(PartialFunction::new(base, bound)))))
 }
 
 fn return_type(item: &Item) -> SequenceType {

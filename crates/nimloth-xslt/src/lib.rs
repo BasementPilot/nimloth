@@ -75,6 +75,9 @@ pub mod vocabulary {
 
 /// The namespace of an attribute `module` with which programs that write stylesheets say from which document an
 /// element of XSLT comes. The line of the element is one in that document.
+///
+/// In an attribute `variables`, they can say which global variables names mean in the element: a list of names, each
+/// followed by that of the variable, or by `-` if the name is not declared there.
 #[doc(hidden)]
 pub const ORIGIN: &str = "urn:nimloth:origin";
 

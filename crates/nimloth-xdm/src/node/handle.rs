@@ -80,6 +80,12 @@ impl Node {
         self.order_key()
     }
 
+    /// The same node with a counter of its own for handles, see [`Document::detached`].
+    #[must_use]
+    pub fn detached(self) -> Node {
+        Node { doc: self.doc.detached(), ..self }
+    }
+
     /// The tree containing this node.
     pub fn document(&self) -> &Document {
         &self.doc

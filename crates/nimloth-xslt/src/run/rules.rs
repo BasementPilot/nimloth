@@ -65,7 +65,7 @@ impl Runtime {
     ) -> Result<()> {
         let mode = match i.mode {
             ModeRef::Named(mode) => mode,
-            ModeRef::Current => self.current_mode(cx),
+            ModeRef::Current(package) => self.current_mode(cx, package),
         };
         if i.sort.is_empty() && self.may_read() {
             return self.apply_to_read(i, mode, cx, frame, out);
@@ -107,9 +107,9 @@ impl Runtime {
         Ok(())
     }
 
-    fn current_mode(&self, cx: &Cx) -> usize {
+    fn current_mode(&self, cx: &Cx, package: usize) -> usize {
         cx.dynamic.mode.unwrap_or_else(|| {
-            let modes = self.program.packages.get(self.main).map(|p| &p.modes);
+            let modes = self.program.packages.get(package).map(|p| &p.modes);
             modes.and_then(|m| m.get(&None)).copied().unwrap_or_default()
         })
     }
@@ -432,10 +432,10 @@ impl Runtime {
                 _ => Ok(()),
             },
             (NoMatch::TextOnlyCopy | NoMatch::ShallowSkip, Item::Array(array)) => {
-                for member in array.members() {
-                    self.apply(member, mode, &passed, cx, out)?;
-                }
-                Ok(())
+                // Like `apply-templates select="?*"` (§6.7).
+                self.budget().spend_items(array.len())?;
+                let items: Sequence = array.members().iter().flat_map(|member| member.iter().cloned()).collect();
+                self.apply(&items, mode, &passed, cx, out)
             }
             (NoMatch::TextOnlyCopy, Item::Atomic(value)) => out.text(&value.string_value(), None),
             _ => Ok(()),
@@ -464,7 +464,7 @@ impl Runtime {
                 let base = if matches!(out, Out::Tree(_)) { None } else { node.base_uri() };
                 self.construct(name, true, &PRESERVE, base.as_deref(), out, &mut |out| {
                     match out {
-                        Out::Tree(tree) => tree.scope_of(node)?,
+                        Out::Tree(tree) => tree.scope_of(node, self.budget())?,
                         _ => {
                             for (prefix, uri) in node.in_scope_namespaces() {
                                 out.namespace(prefix.as_deref(), &uri)?;

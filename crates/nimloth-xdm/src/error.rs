@@ -183,6 +183,7 @@ struct Inner {
     value: Option<crate::Sequence>,
     origin: Option<Arc<Origin>>,
     limit: Option<LimitKind>,
+    is_global: bool,
 }
 
 impl Error {
@@ -280,6 +281,7 @@ impl Error {
                 value: None,
                 origin: None,
                 limit: None,
+                is_global: false,
             }),
         }
     }
@@ -375,6 +377,28 @@ impl Error {
     /// stylesheet. Then [`Error::location`] is relative to the expression.
     pub fn origin(&self) -> Option<&Origin> {
         self.inner.origin.as_deref()
+    }
+
+    /// Says that the error arose in the value of a global variable of a stylesheet, where no instruction
+    /// that uses the variable can catch it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn in_global(mut self) -> Self {
+        self.inner.is_global = true;
+        self
+    }
+
+    /// Takes back [`Error::in_global`] where the error leaves the stylesheet.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn out_of_global(mut self) -> Self {
+        self.inner.is_global = false;
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn is_global(&self) -> bool {
+        self.inner.is_global
     }
 
     /// Attaches the place of an instruction unless one is already present.

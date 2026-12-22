@@ -8,7 +8,7 @@ use nimloth_xdm::{AtomicValue, DocumentBuilder, Error, Item, LoneNode, Node, QNa
 
 use super::{Evaluator, Focus};
 use crate::compile::ir::{Ir, IrKind};
-use crate::compile::query::{ElementIr, NameIr, PartIr, QueryIr};
+use crate::compile::query::{ElementIr, MANY_NAMESPACES, NameIr, PartIr, QueryIr};
 
 type Value = Result<Sequence>;
 
@@ -147,6 +147,9 @@ impl Evaluator<'_> {
         }
         for (prefix, uri) in &element.namespaces {
             tree.namespace(prefix.as_deref(), uri)?;
+        }
+        if element.offered.len() > MANY_NAMESPACES {
+            self.spend(element.offered.len())?;
         }
         tree.offer_namespaces(&element.offered);
         match &element.stat {

@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, QName, Result, Sequence, namespaces};
 use nimloth_xml::{Method, Normalization, OutputParams, serialize_sequence_within};
 
@@ -36,7 +37,7 @@ fn method(name: &str, value: &AtomicValue) -> Result<Method> {
         AtomicValue::QName(q) => Err(Error::new("SEPM0016", format!("unsupported output method {}", q.eqname()))),
         other => {
             let text = other.string_value();
-            Method::from_name(text.trim()).ok_or_else(|| invalid_value(name, &text))
+            Method::from_name(text.trim_matches(is_xml_whitespace)).ok_or_else(|| invalid_value(name, &text))
         }
     }
 }
@@ -151,7 +152,7 @@ fn element_error(message: impl Into<String>) -> Error {
 }
 
 fn yes_no(name: &str, value: &str) -> Result<bool> {
-    match value.trim() {
+    match value.trim_matches(is_xml_whitespace) {
         "yes" | "true" | "1" => Ok(true),
         "no" | "false" | "0" => Ok(false),
         other => Err(element_error(format!("invalid value '{other}' for {name}"))),
@@ -246,7 +247,7 @@ pub(crate) fn from_element(root: &Node, p: &mut OutputParams, seen: &mut Seen) -
         let value = value.ok_or_else(|| element_error(format!("{local} needs a value attribute")))?;
         match local.as_str() {
             "method" | "json-node-output-method" => {
-                let v = value.trim();
+                let v = value.trim_matches(is_xml_whitespace);
                 let v = v.strip_prefix("Q{}").unwrap_or(v);
                 let m = if v.contains(':') {
                     return Err(Error::new("SEPM0016", format!("unsupported output method {v}")));
@@ -267,16 +268,17 @@ pub(crate) fn from_element(root: &Node, p: &mut OutputParams, seen: &mut Seen) -
             "omit-xml-declaration" => p.omit_xml_declaration = yes_no(&local, &value)?,
             "undeclare-prefixes" => p.undeclare_prefixes = yes_no(&local, &value)?,
             "standalone" => {
-                p.standalone = if value.trim() == "omit" { None } else { Some(yes_no(&local, &value)?) };
+                p.standalone =
+                    if value.trim_matches(is_xml_whitespace) == "omit" { None } else { Some(yes_no(&local, &value)?) };
             }
             "doctype-public" => p.doctype_public = Some(value),
             "doctype-system" => p.doctype_system = Some(value),
-            "encoding" => p.encoding = value.trim().to_owned(),
-            "html-version" => p.html_version = Some(value.trim().to_owned()),
+            "encoding" => p.encoding = value.trim_matches(is_xml_whitespace).to_owned(),
+            "html-version" => p.html_version = Some(value.trim_matches(is_xml_whitespace).to_owned()),
             "item-separator" => p.item_separator = Some(value),
             "media-type" => p.media_type = Some(value),
-            "normalization-form" => normalization = Some(value.trim().to_owned()),
-            "version" => p.version = Some(value.trim().to_owned()),
+            "normalization-form" => normalization = Some(value.trim_matches(is_xml_whitespace).to_owned()),
+            "version" => p.version = Some(value.trim_matches(is_xml_whitespace).to_owned()),
             "cdata-section-elements" => p.cdata_section_elements = element_qnames(&child, &value)?,
             "suppress-indentation" => p.suppress_indentation = element_qnames(&child, &value)?,
             other => return Err(element_error(format!("unknown serialization parameter {other}"))),

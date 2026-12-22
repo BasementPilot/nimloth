@@ -84,8 +84,9 @@ fn step_type(axis: Axis, test: &NodeTest) -> StaticType {
     }
 }
 
-/// Whether the expression calls a function that reads the focus position
-/// or size (conservatively anywhere in the subtree).
+/// Whether the expression can read the focus position or size (conservatively
+/// anywhere in the subtree): by calls, by references such as `position#0`, or by
+/// `fn:function-lookup`, which can give one.
 pub(crate) fn reads_position(ir: &Ir) -> bool {
     calls(ir, &["position", "last"])
 }
@@ -105,14 +106,17 @@ pub(crate) fn may_refer_to_size(ir: &Ir) -> bool {
         }
         pending.extend(node.children());
     }
-    calls(ir, &["function-lookup"])
+    calls(ir, &[])
 }
 
 fn calls(ir: &Ir, names: &[&str]) -> bool {
     let mut pending = vec![ir];
     while let Some(node) = pending.pop() {
-        if let IrKind::Call { function, .. } = &node.kind {
-            if function.name().namespace() == Some(namespaces::FN) && names.contains(&function.name().local_name()) {
+        if let IrKind::Call { function, .. } | IrKind::FocusFunctionRef { function, .. } = &node.kind {
+            let local = function.name().local_name();
+            if function.name().namespace() == Some(namespaces::FN)
+                && (names.contains(&local) || local == "function-lookup")
+            {
                 return true;
             }
         }

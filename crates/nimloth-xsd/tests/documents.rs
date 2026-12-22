@@ -182,6 +182,43 @@ fn override_documents() {
     no(&s, "<r>5</r>", "cvc-datatype-valid");
 }
 
+/// Overrides replace what is in `xs:redefine`, and leave the redefined document alone (Appendix F.2).
+#[test]
+fn override_of_redefinitions() {
+    let limited = |name: &str, base: &str, n: u32| {
+        format!(
+            "<xs:simpleType name='{name}'><xs:restriction base='{base}'><xs:maxLength value='{n}'/></xs:restriction></xs:simpleType>"
+        )
+    };
+    let within = |kind: &str, location: &str, content: &str| {
+        format!("<xs:schema {XS}><xs:{kind} schemaLocation='{location}'>{content}</xs:{kind}></xs:schema>")
+    };
+    let base = format!(
+        "<xs:schema {XS}>{}{}<xs:element name='t' type='T'/><xs:element name='u' type='U'/></xs:schema>",
+        limited("T", "xs:string", 8),
+        limited("U", "xs:string", 8)
+    );
+    let with = |redefined: &str, overriding: &str| {
+        build(&[
+            ("main.xsd", within("override", "middle.xsd", overriding)),
+            ("middle.xsd", within("redefine", "base.xsd", redefined)),
+            ("base.xsd", base.clone()),
+        ])
+    };
+    let s = with(&limited("U", "U", 6), &limited("T", "xs:string", 1)).unwrap();
+    ok(&s, "<t>12345678</t>");
+    ok(&s, "<u>123456</u>");
+    no(&s, "<u>1234567</u>", "cvc-datatype-valid");
+    let s = with(&limited("T", "T", 6), &limited("T", "T", 3)).unwrap();
+    ok(&s, "<t>123</t>");
+    no(&s, "<t>12345</t>", "cvc-datatype-valid");
+    ok(&s, "<u>12345678</u>");
+    // What replaces a redefinition has to be one.
+    assert!(
+        with(&limited("T", "T", 6), &limited("T", "xs:string", 3)).unwrap_err().to_string().contains("src-redefine")
+    );
+}
+
 #[test]
 fn conditional_inclusion() {
     let s = schema(

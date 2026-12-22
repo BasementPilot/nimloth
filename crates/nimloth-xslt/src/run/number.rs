@@ -7,7 +7,7 @@ use std::rc::Rc;
 use nimloth_functions::format_numeral;
 use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::node::Axis;
-use nimloth_xdm::{AtomicType, AtomicValue, Error, Integer, Item, Node, NodeKind, Result};
+use nimloth_xdm::{AtomicType, AtomicValue, Error, Integer, Item, Node, NodeKind, QName, Result};
 
 use super::tree::Out;
 use super::{Cx, Frame, Runtime};
@@ -19,9 +19,21 @@ use crate::ir::*;
 #[derive(Default)]
 pub(crate) struct Counted(HashMap<CountedKey, Rc<HashMap<u32, usize>>>);
 
-/// The address of the instruction, the parent or root, and the kind and
-/// name of the numbered node if they are what counts.
-type CountedKey = (usize, (u64, u32, u32), Option<(u8, String)>);
+/// The address of the instruction, and the parent or root.
+type CountedKey = (usize, (u64, u32, u32));
+
+/// How many nodes of each kind and name there were. Without `count`, these are what counts, and one pass
+/// is enough for the nodes of all names.
+#[derive(Default)]
+struct Alike(HashMap<(NodeKind, Option<QName>), usize>);
+
+impl Alike {
+    fn next(&mut self, node: &Node) -> usize {
+        let number = self.0.entry((node.kind(), node.name().cloned())).or_default();
+        *number += 1;
+        *number
+    }
+}
 
 /// What is counted.
 struct Counting<'a, 'f> {
@@ -115,7 +127,7 @@ impl Runtime {
                     other => {
                         let number = nimloth_xdm::atomic::cast(other, AtomicType::Double).ok().and_then(|v| v.to_f64());
                         number.filter(|n| n.is_finite()).and_then(|n| {
-                            let rounded = AtomicValue::Double((n + 0.5).floor());
+                            let rounded = AtomicValue::Double(nimloth_xdm::atomic::round_half_up(n));
                             match nimloth_xdm::atomic::cast(&rounded, AtomicType::Integer) {
                                 Ok(AtomicValue::Integer(n, _)) => Some(n),
                                 _ => None,
@@ -187,11 +199,7 @@ impl Runtime {
         if [&c.number.count, &c.number.from].into_iter().flatten().any(uses_locals) {
             return None;
         }
-        let kind = match c.number.count {
-            Some(_) => None,
-            None => Some((c.selected.kind() as u8, c.selected.name().map(|n| n.eqname()).unwrap_or_default())),
-        };
-        Some((std::ptr::from_ref(c.number) as usize, place.identity(), kind))
+        Some((std::ptr::from_ref(c.number) as usize, place.identity()))
     }
 
     /// The number of a node among its siblings.
@@ -207,8 +215,13 @@ impl Runtime {
         }
         let mut numbers = HashMap::new();
         let mut number = 0;
+        let mut alike = Alike::default();
         for child in parent.children() {
             self.budget().spend(1)?;
+            if key.is_some() && c.number.count.is_none() {
+                numbers.insert(child.identity().1, alike.next(&child));
+                continue;
+            }
             let is_last = key.is_none() && child == *node;
             if child == *node || self.counts(c, &child)? {
                 number += 1;
@@ -237,6 +250,7 @@ impl Runtime {
         }
         let mut numbers = HashMap::new();
         let mut number = 0;
+        let mut alike = Alike::default();
         for node in root.axis_within(Axis::DescendantOrSelf, self.budget())? {
             self.budget().spend(1)?;
             if key.is_none() && node > *c.selected {
@@ -244,8 +258,11 @@ impl Runtime {
             }
             if self.starts(c, &node)? {
                 number = 0;
+                alike = Alike::default();
             }
-            if self.counts(c, &node)? {
+            if key.is_some() && c.number.count.is_none() {
+                number = alike.next(&node);
+            } else if self.counts(c, &node)? {
                 number += 1;
             }
             numbers.insert(node.identity().1, number);
@@ -278,7 +295,7 @@ impl Runtime {
             }
         }
         if let Some(value) = get(&i.letter_value)? {
-            if !matches!(value.trim(), "alphabetic" | "traditional") {
+            if !matches!(value.trim_matches(is_xml_whitespace), "alphabetic" | "traditional") {
                 return Err(Error::new("XTDE0030", format!("'{value}' is not permitted for letter-value")));
             }
         }
@@ -286,8 +303,8 @@ impl Runtime {
         let ordinal = ordinal.as_deref().map(|o| if o == "yes" { "" } else { o });
         let separator = get(&i.grouping_separator)?.filter(|s| !s.is_empty());
         let size = match get(&i.grouping_size)? {
-            Some(size) if !size.trim().is_empty() => Some(
-                size.trim()
+            Some(size) if !size.trim_matches(is_xml_whitespace).is_empty() => Some(
+                size.trim_matches(is_xml_whitespace)
                     .parse::<usize>()
                     .map_err(|_| Error::new("XTDE0030", format!("'{size}' is not permitted for grouping-size")))?,
             ),
@@ -352,9 +369,12 @@ fn rebase(places: &mut [Place], start: &str) -> Result<()> {
     let starts: Vec<Integer> = start
         .split(is_xml_whitespace)
         .filter(|s| !s.is_empty())
-        .map(|s| match nimloth_xdm::atomic::cast_from_str(s, AtomicType::Integer) {
-            Ok(AtomicValue::Integer(n, _)) => Ok(n),
-            _ => Err(Error::new("XTDE0030", format!("'{start}' is not a list of integers"))),
+        // Each is -?[0-9]+, without the plus sign of xs:integer.
+        .map(|s| {
+            match nimloth_xdm::atomic::cast_from_str(if s.starts_with('+') { "" } else { s }, AtomicType::Integer) {
+                Ok(AtomicValue::Integer(n, _)) => Ok(n),
+                _ => Err(Error::new("XTDE0030", format!("'{start}' is not a list of integers"))),
+            }
         })
         .collect::<Result<_>>()?;
     let Some(last) = starts.last() else {

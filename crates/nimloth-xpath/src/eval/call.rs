@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
-use nimloth_functions::{EvaluationLimits, FunctionContext, FunctionDefinition, strip_annotations};
+use nimloth_functions::{
+    EvaluationLimits, FunctionContext, FunctionDefinition, convert_argument, convert_builtin_argument,
+    strip_annotations,
+};
 use nimloth_xdm::{Error, Item, QName, Result, Sequence, WorkBudget};
 
 use super::reading::takes_atoms;
@@ -84,11 +87,11 @@ impl FunctionContext for CallContext<'_, '_> {
     }
 
     fn cached_document(&self, uri: &str) -> Option<nimloth_xdm::Node> {
-        self.eval.env.documents.by_uri.borrow().get(uri).cloned()
+        self.eval.env.documents.cached(uri)
     }
 
     fn cache_document(&mut self, uri: &str, document: nimloth_xdm::Node) {
-        self.eval.env.documents.by_uri.borrow_mut().insert(uri.to_owned(), document);
+        self.eval.env.documents.cache(uri, document);
     }
 
     fn sibling_position(&self, node: &nimloth_xdm::Node) -> Result<usize> {
@@ -181,19 +184,21 @@ impl Evaluator<'_> {
         let signature = function.signature();
         // Functions of the host language keep user-defined types.
         let strip = |ty| move |v| if function.is_of_host() { v } else { strip_annotations(v, ty) };
+        let convert = if function.is_of_host() { convert_argument } else { convert_builtin_argument };
         for (i, value) in values.iter_mut().enumerate() {
             let Some(ty) = signature.param_type(i) else { continue };
-            *value = self.convert(std::mem::take(value), ty).map(strip(ty)).map_err(|e| {
-                let e = if e.is("XPTY0004") {
-                    Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
-                } else {
-                    e
-                };
-                match span(i) {
-                    Some(span) => e.with_span(span),
-                    None => e,
-                }
-            })?;
+            *value =
+                convert(std::mem::take(value), ty, self.env.limits, self.env.budget).map(strip(ty)).map_err(|e| {
+                    let e = if e.is("XPTY0004") {
+                        Error::new("XPTY0004", format!("argument {} of {}: {}", i + 1, signature.name, e.message()))
+                    } else {
+                        e
+                    };
+                    match span(i) {
+                        Some(span) => e.with_span(span),
+                        None => e,
+                    }
+                })?;
         }
         Ok(())
     }

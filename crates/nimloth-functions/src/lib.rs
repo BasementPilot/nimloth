@@ -39,7 +39,7 @@ pub use builtins::hof::merge_sort;
 pub use clock::Clock;
 pub use collation::Collation;
 pub use context::{EvaluationLimits, FunctionContext};
-pub use conversion::{CoercedFunction, convert_argument, strip_annotations};
+pub use conversion::{CoercedFunction, convert_argument, convert_builtin_argument, strip_annotations};
 pub use format::DecimalFormat;
 pub use grouping::Interner;
 pub use host::{FunctionCall, FunctionHost, SharedFunctionHost};
@@ -52,6 +52,10 @@ pub use library::{
     FunctionDefinition, FunctionLibrary, HostCall, HostClosure, HostFunction, NativeClosure, NativeFunction,
 };
 pub use regex::SchemaPattern;
+#[doc(hidden)]
+#[cfg(windows)]
+pub use resources::is_same_file;
+pub use resources::{FileKey, file_keys};
 pub use resources::{ModuleLoader, ResourceReader, Resources, Transformer, decode_text};
 pub use signature::{FunctionSignature, parse_sequence_type};
 pub use unicode::{UNICODE_VERSION, is_alphanumeric};

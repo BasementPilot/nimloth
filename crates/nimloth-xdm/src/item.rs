@@ -28,6 +28,16 @@ pub enum Item {
 }
 
 impl Item {
+    /// The same item. A node has a counter of its own for handles, see
+    /// [`Document::detached`](crate::Document::detached).
+    #[must_use]
+    pub fn detached(self) -> Self {
+        match self {
+            Item::Node(node) => Item::Node(node.detached()),
+            other => other,
+        }
+    }
+
     /// The string value (`fn:string`); function items, maps and arrays have
     /// none (`FOTY0014`).
     pub fn string_value(&self) -> Result<String> {

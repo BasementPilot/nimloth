@@ -101,14 +101,23 @@ fn exact_enough(a: &AtomicValue) -> Option<f64> {
 /// for values that select nothing (zero, negative, fractional, NaN), `None`
 /// if the value is not a number.
 pub(super) fn selected_position(value: &Sequence) -> Option<Option<usize>> {
+    // No sequence in memory has positions that do not fit.
+    Some(selected_place(value)?.and_then(|position| usize::try_from(position).ok()))
+}
+
+/// The same for ranges, which can be longer than what fits in memory.
+pub(super) fn selected_place(value: &Sequence) -> Option<Option<i128>> {
     let [Item::Atomic(a)] = value.as_slice() else {
         return None;
     };
     if !a.is_numeric() {
         return None;
     }
-    let position = exact_enough(a).filter(|f| *f >= 1.0 && f.fract() == 0.0 && *f < 9.0e15);
-    Some(position.map(|f| f as usize))
+    if let AtomicValue::Integer(integer, _) = a.plain() {
+        return Some(integer.to_i128().filter(|i| *i >= 1));
+    }
+    let position = exact_enough(a).filter(|f| *f >= 1.0 && f.fract() == 0.0 && *f < 1.0e30);
+    Some(position.map(|f| f as i128))
 }
 
 /// The variable of a predicate such as `[$i]` or `[position() = $i]`. Both select a position if its
@@ -131,11 +140,20 @@ pub(super) fn position_variable(predicate: &Ir) -> Option<&Ir> {
 
 /// Whether the expression is `position()`.
 fn is_position(ir: &Ir) -> bool {
+    is_call_without_arguments(ir, "position")
+}
+
+/// Whether the expression is `last()`.
+pub(super) fn is_last(ir: &Ir) -> bool {
+    is_call_without_arguments(ir, "last")
+}
+
+fn is_call_without_arguments(ir: &Ir, name: &str) -> bool {
     match &ir.kind {
         IrKind::Call { function, args } => {
             args.is_empty()
                 && function.name().namespace() == Some(nimloth_xdm::namespaces::FN)
-                && function.name().local_name() == "position"
+                && function.name().local_name() == name
         }
         _ => false,
     }
@@ -171,7 +189,7 @@ pub(super) fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> 
     let clamp = |f: f64| f.clamp(0.0, 9.0e15) as usize;
     Some(match op {
         ComparisonOp::Eq => {
-            if n >= 1.0 && n.fract() == 0.0 && n < 9.0e15 {
+            if n >= 1.0 && n.fract() == 0.0 && n < 9.0e15 && n <= usize::MAX as f64 {
                 (n as usize - 1, Some(1))
             } else {
                 (0, Some(0))

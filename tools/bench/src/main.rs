@@ -6,12 +6,13 @@
 //!
 //! `-- xslt [name]` measures only stylesheets, and `-- write <folder>` writes
 //! them as files for other processors. `-- rules <folder>` measures the rules for
-//! invoices that are in the folder.
+//! invoices that are in the folder. `-- threads` measures several threads with the same document.
 
 #![forbid(unsafe_code)]
 
 mod rules;
 mod stylesheets;
+mod threads;
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -110,6 +111,7 @@ fn main() -> Result<(), nimloth::Error> {
         ["xslt"] => return stylesheets::run(None, Duration::from_secs(2)),
         ["xslt", name] => return stylesheets::run(Some(name), Duration::from_secs(8)),
         ["rules", folder] => return rules::run(folder.as_ref(), budget),
+        ["threads"] => return threads::run(&orders(5_000), Duration::from_secs(1)),
         ["write", folder] => {
             return stylesheets::write(folder.as_ref()).map_err(|e| nimloth::Error::new("FOER0000", e.to_string()));
         }
@@ -117,6 +119,7 @@ fn main() -> Result<(), nimloth::Error> {
     }
     stylesheets::run(None, budget)?;
     transformations(Duration::from_secs(2))?;
+    threads::run(&orders(5_000), budget)?;
     let xml = library(10_000);
     println!("workload: library with 10,000 books ({} bytes)", xml.len());
 

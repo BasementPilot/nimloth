@@ -803,6 +803,9 @@ fn find_violation(
     subsumes: Option<&Subsumes<'_>>,
     work: &mut usize,
 ) -> Result<Option<Violation>> {
+    if let Some(found) = compare_all_groups(schema, derived, base, subsumes, work)? {
+        return Ok(found);
+    }
     let names = representative_names(schema, [derived, base]);
     let start = (derived.start(), base.start());
     let mut seen = HashSet::from([start.clone()]);
@@ -863,6 +866,106 @@ fn find_violation(
         }
     }
     Ok(None)
+}
+
+/// The same for two `all` groups, member by member: as the order does not matter, only
+/// how often each element can occur counts, while there are as many states as sets of members.
+/// `None` if that does not decide it.
+fn compare_all_groups(
+    schema: &Components,
+    derived: &Model,
+    base: &Model,
+    subsumes: Option<&Subsumes<'_>>,
+    work: &mut usize,
+) -> Result<Option<Option<Violation>>> {
+    let (Body::All { members: own, optional: may_be_empty }, Body::All { members: general, optional }) =
+        (&derived.body, &base.body)
+    else {
+        return Ok(None);
+    };
+    if derived.wildcards().next().is_some() {
+        return Ok(None);
+    }
+    // Otherwise something else could match what a member does not.
+    let closed = base.wildcards().next().is_none() && !*optional;
+    // The member of the base type for each name.
+    let mut declared: HashMap<&QName, (usize, ElementId)> = HashMap::new();
+    for (index, (leaf, ..)) in general.iter().enumerate() {
+        let Some(leaf) = base.leaves.get(*leaf) else { return Ok(None) };
+        charge(work, leaf.names.len() + 1)?;
+        for (name, id) in leaf.names.iter() {
+            if declared.insert(name, (index, *id)).is_some() {
+                return Ok(None);
+            }
+        }
+    }
+    // How often elements for each member of the base type occur, with one of their names.
+    let mut counts: Vec<(u32, Option<u32>, Option<&QName>)> = vec![(0, Some(0), None); general.len()];
+    let mut known: HashSet<&QName> = HashSet::new();
+    let mut needed = false;
+    for (leaf, min, max) in own.iter().filter(|(_, _, max)| *max != Some(0)) {
+        let Some(leaf) = derived.leaves.get(*leaf) else { return Ok(None) };
+        charge(work, leaf.names.len() + 1)?;
+        // Elements cannot have an abstract declaration.
+        let mut names: Vec<_> = leaf.names.iter().filter(|(_, id)| !schema.element(**id).is_abstract).collect();
+        names.sort_by(|a, b| by_name(a.0, b.0));
+        if names.is_empty() && *min > 0 {
+            return Ok(None);
+        }
+        needed |= *min > 0;
+        let mut members: Vec<usize> = Vec::new();
+        for (name, id) in names {
+            if !known.insert(name) {
+                return Ok(None);
+            }
+            let Some((member, other)) = declared.get(name).copied() else {
+                if !closed {
+                    return Ok(None);
+                }
+                let problem = format!("the base type does not allow {} here", shown(name));
+                return Ok(Some(Some(Violation { name: Some(name.clone()), problem })));
+            };
+            if let Some(problem) = subsumes.filter(|_| *id != other).and_then(|s| s(*id, Some(other))) {
+                let problem = format!("{} is less constrained than in the base type: {problem}", shown(name));
+                return Ok(Some(Some(Violation { name: Some(name.clone()), problem })));
+            }
+            if !members.contains(&member) {
+                members.push(member);
+                charge(work, members.len())?;
+                if let Some((_, most, example)) = counts.get_mut(member) {
+                    *most = most.zip(*max).map(|(a, b)| a.saturating_add(b));
+                    example.get_or_insert(name);
+                }
+            }
+        }
+        if let [member] = members.as_slice() {
+            if let Some((least, ..)) = counts.get_mut(*member) {
+                *least = least.saturating_add(*min);
+            }
+        }
+    }
+    // Without any element there is less than the members require.
+    let empty = *may_be_empty && needed && !*optional;
+    let mut missing: Option<String> = None;
+    for ((least, most, example), (leaf, min, max)) in counts.iter().zip(general) {
+        if max.is_some_and(|max| most.is_none_or(|most| most > max)) {
+            let Some(name) = example.filter(|_| closed) else { return Ok(None) };
+            let problem = format!("the base type does not allow {} here", shown(name));
+            return Ok(Some(Some(Violation { name: Some(name.clone()), problem })));
+        }
+        if *min > if empty { 0 } else { *least } {
+            let names = base.leaves.get(*leaf).into_iter().flat_map(|leaf| leaf.names.keys());
+            missing.get_or_insert(names.map(QName::readable).min().unwrap_or_default());
+        }
+    }
+    Ok(match missing {
+        None => Some(None),
+        Some(_) if !closed => None,
+        Some(name) => {
+            let problem = format!("the base type requires more content ({name})");
+            Some(Some(Violation { name: None, problem }))
+        }
+    })
 }
 
 /// Whether some extension of a type with the content `root` has a restriction

@@ -8,7 +8,7 @@ use nimloth_xdm::{AtomicType, Error, Item, QName, Result, Sequence, namespaces};
 use super::Compiler;
 use super::ir::{InlineFunctionDef, Ir, IrKind, LookupKey};
 use crate::ast::{CastTarget, Expr, ExprKind, KeySpecifier, Param};
-use crate::eval::function::{BuiltinFunction, ConstructorFunction};
+use crate::eval::function::{BuiltinFunction, ConstructorFunction, Origin};
 
 impl Compiler<'_> {
     /// Dispatches the function, map, array and lookup expressions.
@@ -74,7 +74,9 @@ impl Compiler<'_> {
                 Ok(IrKind::FocusFunctionRef { function, arity })
             }
             Some(function) => {
-                let item = BuiltinFunction { function, arity, focus: None, origin: None };
+                // Default collation, base URI and the like are those of the reference.
+                let origin = Some(Origin { stat: Arc::clone(&self.stat), initial: None });
+                let item = BuiltinFunction { function, arity, focus: None, origin };
                 Ok(IrKind::Const(Box::new(Sequence::one(Item::Function(Arc::new(item))))))
             }
             None if library.is_missing(name) => {

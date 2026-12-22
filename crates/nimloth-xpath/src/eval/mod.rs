@@ -138,6 +138,8 @@ pub(crate) struct Environment<'a> {
 #[derive(Debug, Default)]
 pub struct Documents {
     by_uri: std::cell::RefCell<HashMap<String, nimloth_xdm::Node>>,
+    /// Those that other evaluations of the same program have as well.
+    shared: std::cell::OnceCell<SharedDocuments>,
     indexes: index::Indexes,
     steps: index::Steps,
     kept: index::KeptValues,
@@ -145,6 +147,40 @@ pub struct Documents {
     lists: beside::Lists,
     places: index::PlacesOfValues,
     reading: reading::Reading,
+}
+
+/// Documents by the URIs that they were asked for with, for several evaluations.
+pub type SharedDocuments = Arc<std::sync::Mutex<HashMap<String, nimloth_xdm::Node>>>;
+
+impl Documents {
+    /// Shares the documents that `fn:doc` found so far, and those that it will find, with everybody who has
+    /// `shared`: a URI stands for the same document in all of them.
+    pub fn share(&self, shared: &SharedDocuments) {
+        if self.shared.set(Arc::clone(shared)).is_ok() {
+            let mut known = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (uri, node) in self.by_uri.borrow().iter() {
+                known.entry(uri.clone()).or_insert_with(|| node.clone().detached());
+            }
+        }
+    }
+
+    fn cached(&self, uri: &str) -> Option<nimloth_xdm::Node> {
+        if let Some(node) = self.by_uri.borrow().get(uri) {
+            return Some(node.clone());
+        }
+        let shared = self.shared.get()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let node = shared.get(uri)?.clone().detached();
+        self.by_uri.borrow_mut().insert(uri.to_owned(), node.clone());
+        Some(node)
+    }
+
+    fn cache(&self, uri: &str, mut node: nimloth_xdm::Node) {
+        if let Some(shared) = self.shared.get() {
+            let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            node = shared.entry(uri.to_owned()).or_insert(node).clone().detached();
+        }
+        self.by_uri.borrow_mut().insert(uri.to_owned(), node);
+    }
 }
 
 /// A language that evaluates XPath expressions as parts of its programs.

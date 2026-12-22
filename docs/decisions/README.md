@@ -39,3 +39,4 @@
 | [0035](0035-functions-of-the-host-in-programs.md) | Functions of the host in stylesheets, queries and JavaScript |
 | [0036](0036-expressions-stay-a-tree.md) | Expressions stay a tree |
 | [0037](0037-language-server.md) | A language server in the program |
+| [0038](0038-a-counter-for-each-evaluation.md) | A counter for each evaluation |

@@ -1340,3 +1340,90 @@ fn long_rows_of_operators() {
     assert!(compile_with(Stylesheet::builder().check_streamability(true), &twice).unwrap_err().is("XTSE3430"));
     gives(&twice, &source, "180");
 }
+
+/// The content that several branches keep belongs to a node as well.
+#[test]
+fn accumulators_for_kept_content() {
+    let declarations = "<xsl:mode streamable='yes' use-accumulators='#all'/>
+        <xsl:accumulator name='c' streamable='yes' initial-value='0'>
+          <xsl:accumulator-rule match='*' select='$value + 1'/></xsl:accumulator>
+        <xsl:function name='f:ins' streamability='absorbing'><xsl:param name='n' as='element()*'/>
+          <xsl:for-each select='$n'>{accumulator-before('c')}{.},</xsl:for-each></xsl:function>";
+    let copy = "<xsl:sequence><xsl:copy-of select='r'/></xsl:sequence>";
+    let call = "<xsl:sequence><xsl:sequence select='f:ins(r/*)'/></xsl:sequence>";
+    let source = "<r><a/><b><c/></b></r>";
+    for (branches, expected) in [
+        (format!("{copy}{call}"), "<r><a/><b><c/></b></r>2,3,"),
+        (format!("{call}{copy}"), "2,3,<r><a/><b><c/></b></r>"),
+    ] {
+        let sheet =
+            format!("{declarations}<xsl:template match='/'><o><xsl:fork>{branches}</xsl:fork></o></xsl:template>");
+        let result = principal(read(&sheet, &[("in.xml", source)])).unwrap();
+        assert!(result.contains(expected), "{result}");
+    }
+}
+
+/// An error in one branch is the error of the instruction.
+#[test]
+fn errors_in_templates_of_branches() {
+    let mode = "<xsl:mode streamable='yes'/><xsl:mode name='k' streamable='yes' on-no-match='shallow-skip'/>
+        <xsl:template match='c' mode='k'><v><xsl:value-of select='xs:integer(.)'/></v></xsl:template>";
+    let apply = "<xsl:sequence><xsl:apply-templates select='*' mode='k'/></xsl:sequence>";
+    let fork = format!("<o><xsl:fork>{apply}{apply}</xsl:fork></o>");
+    let caught = format!("<xsl:try>{fork}<xsl:catch errors='*:FORG0001'><caught/></xsl:catch></xsl:try>");
+    let sheet = |body: &str| format!("{mode}<xsl:template match='/'>{body}</xsl:template>");
+    let run = |body: &str, text: &str| principal(read(&sheet(body), &[("in.xml", &format!("<r><c>{text}</c></r>"))]));
+    assert!(run(&caught, "x").unwrap().contains("<caught/>"));
+    assert!(run(&fork, "x").unwrap_err().is("FORG0001"));
+    assert!(run(&fork, "1").unwrap().contains("<v>1</v><v>1</v>"));
+}
+
+/// Values that grow with every element, with a type: the time grows with their length, not its square.
+#[test]
+fn growing_values() {
+    let start = std::time::Instant::now();
+    let source = format!("<r>{}</r>", "<a/>".repeat(30_000));
+    let files: &[(&str, &str)] = &[("in.xml", &source)];
+    let accumulator = "<xsl:mode streamable='yes' use-accumulators='#all'/>
+        <xsl:accumulator name='l' streamable='yes' as='xs:integer*' initial-value='()'>
+          <xsl:accumulator-rule match='a' select='$value, 1'/></xsl:accumulator>
+        <xsl:template match='r'><o><xsl:value-of select='count(a)'/>:<xsl:value-of select='count(accumulator-after(&quot;l&quot;))'/></o></xsl:template>";
+    assert!(principal(read(accumulator, files)).unwrap().contains(">30000:30000<"));
+    let in_memory = accumulator.replace("streamable='yes'", "");
+    assert!(principal(read(&in_memory, files)).unwrap().contains(">30000:30000<"));
+    let iterate = "<xsl:mode streamable='yes'/><xsl:template match='/'><xsl:iterate select='r/a'>
+        <xsl:param name='v' as='xs:integer*' select='()'/>
+        <xsl:on-completion><o><xsl:value-of select='count($v)'/></o></xsl:on-completion>
+        <xsl:next-iteration><xsl:with-param name='v' select='$v, 1'/></xsl:next-iteration></xsl:iterate></xsl:template>";
+    assert!(principal(read(iterate, files)).unwrap().contains(">30000<"));
+    // Types that nothing is converted to, and those for several others.
+    for (ty, item) in [("element()*", "."), ("node()*", "."), ("xs:numeric*", "1.5"), ("map(*)*", "map{}")] {
+        let rules = "<xsl:template match='/'><xsl:value-of select=\"count(fold-left(r/a, (),
+            function($all as TYPE, $a as node()) as TYPE { $all, $a/(ITEM) }))\"/></xsl:template>";
+        let rules = rules.replace("TYPE", ty).replace("ITEM", item);
+        assert!(principal(read(&rules, files)).unwrap().contains("30000"), "{ty}");
+    }
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+/// Text beside the only element that a document type declaration permits is an error, also for results in parts.
+#[test]
+fn results_that_are_no_documents() {
+    for method in ["xml", "xhtml"] {
+        for content in ["t<a/>", "<a/>t", "<xsl:text> </xsl:text><a/>", "<a/><b/>"] {
+            let sheet = compile(&format!(
+                "<xsl:output method='{method}' doctype-system='s.dtd' build-tree='no'/>\
+                 <xsl:template name='xsl:initial-template'>{content}</xsl:template>"
+            ))
+            .unwrap();
+            let run = || Transformation::new(&sheet);
+            let whole = run().run().into_result().and_then(|results| results.principal().serialize());
+            assert!(whole.unwrap_err().is("SEPM0004"), "{method} {content}");
+            for size in [1, 1000] {
+                let files = Files::default();
+                let parts = run().write_results(files.open()).result_part_size(size).run().into_result();
+                assert!(parts.is_err_and(|error| error.is("SEPM0004")), "{method} {content} {size}");
+            }
+        }
+    }
+}

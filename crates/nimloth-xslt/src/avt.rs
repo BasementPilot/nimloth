@@ -66,6 +66,8 @@ fn expression_end(text: &str) -> Option<usize> {
                 i += 1;
             }
             _ if comments > 0 => {}
+            // A URI in brackets can have quotes.
+            b'Q' if next == Some(&b'{') => i += text.get(i..)?.find('}')?,
             b'"' | b'\'' => {
                 // A doubled delimiter starts another literal, with the same
                 // effect.

@@ -256,7 +256,7 @@ impl Analysis<'_, '_, '_> {
                 Some(_) => Props::roaming(ty),
             };
         }
-        let Some(VarRef::Global(symbol)) = self.compiler.variable(&super::super::Unit::default(), name) else {
+        let Some(VarRef::Global(symbol)) = self.compiler.variable(None, &super::super::Unit::default(), name) else {
             return Props::grounded(Kinds::ANY);
         };
         let program = &self.compiler.shared.program;

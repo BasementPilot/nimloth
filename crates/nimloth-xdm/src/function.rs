@@ -29,6 +29,10 @@ pub trait FunctionItem: Send + Sync + fmt::Debug {
     fn detach_items(&mut self) -> Vec<Item> {
         Vec::new()
     }
+    /// The items that this function holds.
+    fn held_items(&self) -> Vec<&Item> {
+        Vec::new()
+    }
 }
 
 /// Destroys items iteratively: nested arrays, maps and function items that
@@ -49,6 +53,32 @@ pub fn drop_items(items: Vec<Item>) {
             Item::Atomic(_) | Item::Node(_) => {}
         }
     }
+}
+
+/// Like [`drop_items`] for what owns items without being one, such as a program that functions belong to.
+/// Those functions can own the next program: what is destroyed meanwhile waits for its turn here instead of
+/// being dropped recursively.
+pub fn drop_in_turn(items: Vec<Item>) {
+    thread_local! {
+        #[allow(clippy::missing_const_for_thread_local, reason = "it is const")]
+        static WAITING: std::cell::RefCell<Option<Vec<Item>>> = const { std::cell::RefCell::new(None) };
+    }
+    if items.is_empty() {
+        return;
+    }
+    // At the end of a thread it can be gone; then they are dropped with this closure.
+    let _ = WAITING.try_with(|waiting| {
+        if let Some(waiting) = waiting.borrow_mut().as_mut() {
+            waiting.extend(items);
+            return;
+        }
+        let mut next = items;
+        while !next.is_empty() {
+            *waiting.borrow_mut() = Some(Vec::new());
+            drop_items(next);
+            next = waiting.borrow_mut().take().unwrap_or_default();
+        }
+    });
 }
 
 /// The exact mathematical value of a finite numeric value.

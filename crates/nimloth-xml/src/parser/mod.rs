@@ -140,6 +140,34 @@ pub(crate) struct AttributeDeclaration {
     external: bool,
 }
 
+/// The declared attributes of an element type. An element must not cost time for each of them.
+#[derive(Clone, Default)]
+pub(crate) struct AttributeList {
+    all: Vec<AttributeDeclaration>,
+    by_name: HashMap<String, usize>,
+    /// Those that are not `#IMPLIED`, which matter if an element does not have them.
+    needed: Vec<usize>,
+}
+
+impl AttributeList {
+    fn add(&mut self, declaration: AttributeDeclaration) {
+        let index = self.all.len();
+        self.by_name.insert(declaration.name.clone(), index);
+        if !matches!(declaration.presence, Presence::Implied) {
+            self.needed.push(index);
+        }
+        self.all.push(declaration);
+    }
+
+    fn get(&self, name: &str) -> Option<&AttributeDeclaration> {
+        self.all.get(*self.by_name.get(name)?)
+    }
+
+    fn needed(&self) -> impl Iterator<Item = &AttributeDeclaration> {
+        self.needed.iter().filter_map(|index| self.all.get(*index))
+    }
+}
+
 pub(crate) struct Parser<'a> {
     options: &'a ParseOptions,
     sink: &'a mut dyn Sink,
@@ -198,7 +226,7 @@ pub(crate) struct State {
     place: Place,
     standalone: bool,
     /// The declared attributes of each element type.
-    attributes: HashMap<String, Vec<AttributeDeclaration>>,
+    attributes: HashMap<String, AttributeList>,
     declared_attributes: std::collections::HashSet<(String, String)>,
     /// Prefixes declared by each open element (for scope exit).
     scopes: Vec<Vec<Option<String>>>,

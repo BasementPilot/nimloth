@@ -66,7 +66,8 @@ OPTIONS:
                           a strict wildcard, with a warning
         --lax             Accept document elements that the schema does
                           not declare, and validate what it does declare
-        --max-errors N    Stop after N violations per document (default 100)
+        --max-errors N    Print N violations of the schema and N findings of
+                          rules per document at most (default 100)
         --max-steps N     Give up if reading the schema, or reading or
                           validating a document, takes more than N steps
                           (by default there is no limit)
@@ -132,6 +133,8 @@ struct Rules<'a> {
 struct Found {
     lines: Vec<String>,
     is_invalid: bool,
+    /// How many findings of rules are not among them.
+    omitted: usize,
     /// Why the rest is not known.
     error: Option<Error>,
 }
@@ -142,10 +145,12 @@ struct Schematron<'a> {
     schemas: Vec<schematron::Schema>,
     resources: Arc<Resources>,
     limits: EvaluationLimits,
+    /// How many findings are shown.
+    max_shown: usize,
 }
 
 impl<'a> Schematron<'a> {
-    fn load(rules: &'a Rules<'a>, parsing: &ParseOptions, stderr: &mut dyn Write) -> Result<Self> {
+    fn load(rules: &'a Rules<'a>, parsing: &ParseOptions, max_shown: usize, stderr: &mut dyn Write) -> Result<Self> {
         let mut resources = Resources::new();
         resources.allow_file_access(true);
         resources.set_entity_resolver(parsing.resolver.clone());
@@ -165,7 +170,7 @@ impl<'a> Schematron<'a> {
             schemas.push(schema);
         }
         let limits = EvaluationLimits::default().max_steps(parsing.max_steps);
-        Ok(Self { rules, schemas, resources, limits })
+        Ok(Self { rules, schemas, resources, limits, max_shown })
     }
 
     fn check(&self, document: &Document, found: &mut Found, out: [&mut dyn Write; 2]) -> Result<()> {
@@ -187,7 +192,10 @@ impl<'a> Schematron<'a> {
                 })?;
             }
             for finding in report.findings() {
-                found.lines.push(line_of(finding));
+                match found.lines.len() < self.max_shown {
+                    true => found.lines.push(line_of(finding)),
+                    false => found.omitted += 1,
+                }
                 found.is_invalid |= !self.rules.allowed.iter().any(|word| finding.is_marked(word));
             }
         }
@@ -221,6 +229,9 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     if flag("--help") {
         let _ = writeln!(stdout, "{HELP}");
         return Status::Success;
+    }
+    if let Some(message) = crate::input::misused(&parsed) {
+        return usage_error(stderr, message);
     }
     let mut schemas = Vec::new();
     let mut options = ValidationOptions::default();
@@ -309,7 +320,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         warn_undeclared(schema, stderr);
     }
     let parsing = parsing.line_numbers(true);
-    let schematron = match Schematron::load(&rules, &parsing, stderr) {
+    let schematron = match Schematron::load(&rules, &parsing, options.max_violations, stderr) {
         Ok(schematron) => schematron,
         Err(e) => {
             let _ = writeln!(stderr, "error: {e}");
@@ -344,7 +355,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             true => dtd_violations(path, &parsing, options.max_violations).map(|lines| Found {
                 is_invalid: !lines.is_empty(),
                 lines,
-                error: None,
+                ..Found::default()
             }),
             false => against_schema(path, stdout, stderr),
         };
@@ -353,6 +364,9 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
                 if !is_quiet {
                     for line in found.lines {
                         let _ = writeln!(stdout, "{path}: {line}");
+                    }
+                    if found.omitted > 0 {
+                        let _ = writeln!(stderr, "note: {path}: {} more findings (see --max-errors)", found.omitted);
                     }
                     if !found.is_invalid && found.error.is_none() {
                         let _ = writeln!(stdout, "{path}: valid");

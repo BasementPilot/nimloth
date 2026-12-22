@@ -1,7 +1,7 @@
 //! Elements, attributes, namespaces and character data.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use nimloth_xdm::chars::{is_ncname, is_xml_whitespace};
 use nimloth_xdm::{Error, QName, Result, namespaces};
@@ -335,9 +335,8 @@ impl Parser<'_> {
             }
         }
         if let Some(declared) = self.s.attributes.get(name) {
-            let types: HashMap<&str, _> = declared.iter().map(|d| (d.name.as_str(), d.kind.attribute_type())).collect();
             for (attribute, name) in resolved.iter_mut().zip(&raw_names) {
-                attribute.ty = types.get(&**name).copied().unwrap_or_default();
+                attribute.ty = declared.get(name).map(|d| d.kind.attribute_type()).unwrap_or_default();
             }
         }
         let decls: Vec<(Option<&str>, &str)> = declarations.iter().map(|(p, u)| (p.as_deref(), u.as_str())).collect();
@@ -472,29 +471,30 @@ impl Parser<'_> {
         let Some(declared) = self.s.attributes.get(element) else {
             return Ok(());
         };
-        self.budget.spend_items(declared.len())?;
+        self.budget.spend_items(attributes.len() + declared.needed.len())?;
         let allowed = self
             .options
             .max_expanded_bytes
             .saturating_add((self.s.parsed + self.main_text.len()).saturating_mul(MAX_FACTOR));
-        let present: HashMap<String, usize> =
-            attributes.iter().enumerate().map(|(i, (n, _))| (n.to_string(), i)).collect();
-        for def in declared {
-            let cdata = def.kind == AttributeKind::Cdata;
-            match present.get(&def.name).and_then(|i| attributes.get_mut(*i)) {
-                Some((_, value)) if !cdata => *value = Cow::Owned(normalize_tokens(value)),
-                Some(_) => {}
-                None => {
-                    if let Some(default) = def.presence.value() {
-                        self.s.defaulted_bytes += def.name.len() + default.len() + OVERHEAD;
-                        if self.s.defaulted_bytes > allowed {
-                            return Err(Error::limit("the default values of attributes are too large"));
-                        }
-                        self.budget.spend_text(default.len())?;
-                        let value = if cdata { default.clone() } else { normalize_tokens(default) };
-                        attributes.push((Cow::Owned(def.name.clone()), Cow::Owned(value)));
-                    }
+        for (name, value) in attributes.iter_mut() {
+            if declared.get(name).is_some_and(|d| d.kind != AttributeKind::Cdata) {
+                *value = Cow::Owned(normalize_tokens(value));
+            }
+        }
+        if declared.needed.is_empty() {
+            return Ok(());
+        }
+        let present: HashSet<String> = attributes.iter().map(|(name, _)| name.to_string()).collect();
+        for def in declared.needed().filter(|d| !present.contains(&d.name)) {
+            if let Some(default) = def.presence.value() {
+                self.s.defaulted_bytes += def.name.len() + default.len() + OVERHEAD;
+                if self.s.defaulted_bytes > allowed {
+                    return Err(Error::limit("the default values of attributes are too large"));
                 }
+                self.budget.spend_text(default.len())?;
+                let is_cdata = def.kind == AttributeKind::Cdata;
+                let value = if is_cdata { default.clone() } else { normalize_tokens(default) };
+                attributes.push((Cow::Owned(def.name.clone()), Cow::Owned(value)));
             }
         }
         Ok(())

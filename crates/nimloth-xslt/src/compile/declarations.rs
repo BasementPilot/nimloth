@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nimloth_functions::DecimalFormat;
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::types::{Occurrence, SequenceType, is_subtype};
 use nimloth_xdm::{Document, Error, NodeKind, QName, Result, namespaces, uri};
 use nimloth_xsd::Schema;
@@ -316,7 +317,7 @@ impl Compiler<'_, '_> {
         for d in declarations.iter().filter(|d| d.elem.is("namespace-alias")) {
             let elem = &d.elem;
             let side = |name: &str| -> Result<(Option<String>, String)> {
-                let prefix = elem.required(name)?.trim();
+                let prefix = elem.required(name)?.trim_matches(is_xml_whitespace);
                 if prefix == "#default" {
                     return Ok((None, elem.scope.namespace("").unwrap_or_default().to_owned()));
                 }
@@ -751,19 +752,22 @@ impl Compiler<'_, '_> {
         for param in elem.elements().take_while(|c| c.is("param")) {
             params.push(self.sequence_type(param)?.unwrap_or_else(SequenceType::any));
         }
-        if params.is_empty() && elem.attr("streamability").is_some_and(|s| s.trim() != "unclassified") {
+        if params.is_empty()
+            && elem.attr("streamability").is_some_and(|s| s.trim_matches(is_xml_whitespace) != "unclassified")
+        {
             return Err(elem.error("XTSE3155", "a function without parameters has no streamability"));
         }
         let ty = self.sequence_type(elem)?;
-        let cache = elem.flag("cache") == Some(true)
-            || elem.attr("new-each-time").and_then(crate::syntax::boolean) == Some(false);
+        let new_each_time = elem.attr("new-each-time").map(str::trim).and_then(crate::syntax::boolean);
+        // `cache` is only a hint, and does not allow what the other attribute forbids.
+        let cache = new_each_time.map_or(elem.flag("cache") == Some(true), |is_new| !is_new);
         let function = Function {
             params,
             ty,
             body: Vec::new(),
             slots: 0,
             cache,
-            new_each_time: elem.attr("new-each-time").map(str::trim).and_then(crate::syntax::boolean),
+            new_each_time,
             streamability: Streamability::parse(elem.attr("streamability")),
         };
         let index = self.shared.program.functions.len();
@@ -876,7 +880,8 @@ impl Compiler<'_, '_> {
 
     /// Compiles the body of a declared function (§10.3).
     pub(super) fn function_body(&mut self, elem: &Elem, symbol: usize) -> Result<()> {
-        let streamable = elem.attr("streamability").is_some_and(|s| s.trim() != "unclassified");
+        let streamable =
+            elem.attr("streamability").is_some_and(|s| s.trim_matches(is_xml_whitespace) != "unclassified");
         let mut unit = Unit { overriding: self.in_override, streamable, ..Unit::default() };
         let mut params = 0;
         for param in elem.elements().take_while(|c| c.is("param")) {
@@ -1013,6 +1018,15 @@ impl Compiler<'_, '_> {
         Ok(index)
     }
 
+    /// A mode that rules outside of `xsl:override` can be added to (§3.5.4).
+    fn own_mode(&mut self, elem: &Elem, name: Option<QName>) -> Result<usize> {
+        let mode = self.mode(elem, name)?;
+        if self.shared.program.modes.get(mode).is_some_and(|m| m.package != self.index) {
+            return Err(elem.error("XTSE3050", "rules for a mode of a used package must be in xsl:override"));
+        }
+        Ok(mode)
+    }
+
     /// Adds the rules of a template to its modes. Templates in
     /// `xsl:override` belong to a mode of a used package.
     pub(super) fn rules(
@@ -1039,7 +1053,7 @@ impl Compiler<'_, '_> {
         let mut all = false;
         match (override_modes, elem.attr("mode")) {
             (Some(given), _) => modes.extend_from_slice(given),
-            (None, None) => modes.push(self.mode(elem, elem.scope.default_mode.clone())?),
+            (None, None) => modes.push(self.own_mode(elem, elem.scope.default_mode.clone())?),
             (None, Some(value)) => {
                 let mut names = HashSet::new();
                 for token in value.split_ascii_whitespace() {
@@ -1062,13 +1076,7 @@ impl Compiler<'_, '_> {
                     if !names.insert(name.clone()) {
                         return Err(elem.error("XTSE0550", "a mode is named twice"));
                     }
-                    let mode = self.mode(elem, name)?;
-                    let foreign = self.shared.program.modes.get(mode).is_some_and(|m| m.package != self.index);
-                    if foreign {
-                        let message = "rules for a mode of a used package must be in xsl:override";
-                        return Err(elem.error("XTSE3050", message));
-                    }
-                    modes.push(mode);
+                    modes.push(self.own_mode(elem, name)?);
                 }
                 if (names.is_empty() && !all) || (all && !names.is_empty()) {
                     return Err(elem.error("XTSE0550", format!("'{value}' is not a list of modes")));
@@ -1087,9 +1095,15 @@ impl Compiler<'_, '_> {
                 continue;
             }
             for mode in &modes {
-                if let Some(mode) = self.shared.program.modes.get_mut(*mode) {
-                    mode.rules.push(rule.clone());
+                let Some(mode) = self.shared.program.modes.get_mut(*mode) else { continue };
+                let mut rule = rule.clone();
+                if mode.package != self.index && matches!(mode.typed, Typed::Strict | Typed::Lax) {
+                    // Rules of the package of the mode are changed at its end.
+                    let strict = mode.typed == Typed::Strict;
+                    let pattern = typed(&rule.pattern, self.package.schema.as_ref(), strict)?;
+                    rule.pattern = self.shared.program.places.moved(&rule.pattern, share(pattern));
                 }
+                mode.rules.push(rule);
             }
         }
         Ok(())
@@ -1166,7 +1180,7 @@ impl Compiler<'_, '_> {
 
     /// The URI of a collation that must be known.
     pub(super) fn collation(&self, elem: &Elem, uri: &str) -> Result<String> {
-        let uri = uri.trim();
+        let uri = uri.trim_matches(is_xml_whitespace);
         let absolute = match &elem.scope.base {
             Some(base) if !uri::is_absolute(uri) => uri::resolve(base, uri).unwrap_or_else(|| uri.to_owned()),
             _ => uri.to_owned(),
@@ -1325,7 +1339,9 @@ impl Compiler<'_, '_> {
                         method_name(&elem.scope, value).map_err(|e| elem.error("XTSE1570", e.message()))?
                     }
                     "parameter-document" => match &elem.scope.base {
-                        Some(base) => uri::resolve(base, value.trim()).unwrap_or_else(|| value.clone()),
+                        Some(base) => {
+                            uri::resolve(base, value.trim_matches(is_xml_whitespace)).unwrap_or_else(|| value.clone())
+                        }
                         None => value.clone(),
                     },
                     _ => value.clone(),
@@ -1402,7 +1418,8 @@ impl Compiler<'_, '_> {
                 if matches!(mode.typed, Typed::Strict | Typed::Lax) {
                     let strict = mode.typed == Typed::Strict;
                     for rule in &mut mode.rules {
-                        rule.pattern = share(typed(&rule.pattern, self.package.schema.as_ref(), strict)?);
+                        let pattern = share(typed(&rule.pattern, self.package.schema.as_ref(), strict)?);
+                        rule.pattern = self.shared.program.places.moved(&rule.pattern, pattern);
                     }
                 }
             }
@@ -1523,7 +1540,7 @@ pub(crate) fn element_names(scope: &Scope, value: &str, default: bool) -> Result
 
 /// The name of an output method.
 pub(crate) fn method_name(scope: &Scope, value: &str) -> Result<String> {
-    let value = value.trim();
+    let value = value.trim_matches(is_xml_whitespace);
     if !value.contains(':') {
         if nimloth_xml::Method::from_name(value).is_none() {
             return Err(error("XTSE1570", format!("there is no output method '{value}'")));

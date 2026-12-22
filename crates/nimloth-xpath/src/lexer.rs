@@ -374,7 +374,10 @@ impl Lexer<'_> {
     /// §3.1.1), from the `&` on.
     pub fn reference(&mut self) -> Result<char> {
         let start = self.pos;
-        let end = self.rest().bytes().take(64).position(|b| b == b';').map(|n| start + n + 1);
+        // References are not limited in length, as there can be zeros before a number.
+        let name = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'&' | b'#');
+        let length = self.rest().bytes().take_while(name).count();
+        let end = self.rest()[length..].starts_with(';').then_some(start + length + 1);
         let invalid = |end| syntax("'&' must start an entity or character reference", start, end);
         let end = end.ok_or_else(|| invalid(start + 1))?;
         let name = self.src.get(start + 1..end - 1).unwrap_or_default();

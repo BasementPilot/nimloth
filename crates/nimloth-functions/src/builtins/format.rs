@@ -1,6 +1,7 @@
 //! `fn:format-integer`, `fn:format-number` (F&O 3.1 §4.6, §4.7) and the
 //! date/time formatting functions (§9.8).
 
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{AtomicValue, Error, QName, Result, Sequence};
 
 use super::Registrar;
@@ -63,7 +64,7 @@ fn fn_format_integer(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Se
 /// prefix is bound in the static context (§4.7.2).
 fn decimal_format_name(ctx: &dyn FunctionContext, name: &str) -> Result<QName> {
     let unknown = || Error::new("FODF1280", format!("unknown decimal format '{name}'"));
-    let name = name.trim();
+    let name = name.trim_matches(is_xml_whitespace);
     if let Some(rest) = name.strip_prefix("Q{") {
         let (uri, local) = rest.split_once('}').ok_or_else(unknown)?;
         if !nimloth_xdm::chars::is_ncname(local) {

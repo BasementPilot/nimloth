@@ -10,7 +10,7 @@ use nimloth::xquery::{self, Execution, ModuleFunction, Query};
 use nimloth::xslt::{ResultTree, Stylesheet, TransformFunction, Transformation};
 use nimloth::{
     Document, Error, EvaluationLimits, Expression, Item, NimlothCode, Node, NodeKind, ParseOptions, QName, Resources,
-    Result, RootMode, Schema, Sequence, ValidationOptions, XPath,
+    Result, RootMode, Schema, Sequence, ValidationOptions, XPath, text_as_bytes,
 };
 use nimloth_xdm::stack::on_this_stack;
 
@@ -18,7 +18,7 @@ use crate::convert::{Exporter, item, sequence};
 use crate::functions::{Caller, Declaration, Declared, Scopes, declarations};
 use crate::host::Host;
 use crate::report::Report;
-use crate::request::{Options, date_time, name, number, source_text, utf8, whole, wrong, xml_version};
+use crate::request::{Options, date_time, name, number, source_text, whole, wrong, xml_version};
 use crate::wire::Value;
 
 /// The stack of a request. The memory of a WebAssembly module has enough for
@@ -334,15 +334,20 @@ impl Session {
         let mut files = HashMap::new();
         for (uri, content) in options.map("files")? {
             let bytes = match content {
-                Value::Text(text) => utf8(text),
-                Value::Bytes(bytes) => bytes.clone(),
+                Value::Text(text) => {
+                    resources.add_string(uri, text);
+                    text_as_bytes(text)
+                }
+                Value::Bytes(bytes) => {
+                    resources.add_text(uri, bytes.clone());
+                    bytes.clone()
+                }
                 _ => {
                     let document = self.document(content, "files", &ParseOptions::default())?;
                     resources.add_document(uri, document.as_xdm().clone());
                     continue;
                 }
             };
-            resources.add_text(uri, bytes.clone());
             files.insert(uri.clone(), bytes);
         }
         if options.flag("entities")?.unwrap_or(false) {
@@ -443,7 +448,7 @@ impl Session {
         options.finish()?;
         let (violations, document) = if let Some(source) = pieces {
             let input: Box<dyn Read + Send> = match source {
-                Value::Text(text) => Box::new(std::io::Cursor::new(utf8(&text))),
+                Value::Text(text) => Box::new(std::io::Cursor::new(text_as_bytes(&text))),
                 Value::Bytes(bytes) => Box::new(std::io::Cursor::new(bytes)),
                 source => Box::new(Later { host, source, input: None }),
             };
@@ -534,7 +539,7 @@ impl Session {
         let parsing = self.parsing(&options)?;
         let max_violations = max_violations(&options)?.unwrap_or(100);
         let bytes = match options.value("source") {
-            Some(Value::Text(text)) => utf8(text),
+            Some(Value::Text(text)) => text_as_bytes(text),
             Some(Value::Bytes(bytes)) => bytes.clone(),
             _ => return Err(wrong("'source' must be the text or the bytes of a document")),
         };
@@ -876,9 +881,11 @@ impl Session {
 fn add_streams(resources: &Resources, options: &Options<'_>, host: &Host) -> Result<Resources> {
     let mut resources = resources.clone();
     for (uri, source) in options.map("streams")? {
+        // They count more than files with the same URI.
+        resources.remove(uri);
         let (source, often) = match source {
             Value::Text(text) => {
-                resources.add_text(uri, utf8(text));
+                resources.add_string(uri, text);
                 continue;
             }
             Value::Bytes(bytes) => {

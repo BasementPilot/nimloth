@@ -46,6 +46,8 @@ type Tables = HashMap<u32, HashMap<String, u64>>;
 /// What a field has selected so far.
 #[derive(Clone, Default)]
 struct Field {
+    /// Whether there is a node. Nilled elements have no value, but they count.
+    selected: bool,
     value: Option<String>,
     /// The depth of the selected element whose value is not known yet.
     waiting: Option<usize>,
@@ -390,7 +392,7 @@ impl<P: Clone> Keys<P> {
 /// belongs to.
 fn select<P>(paths: &[Path], field: &mut Field, start: &Start<'_, P>, names: &[QName], base: usize) -> Result<()> {
     if !start.skipped && paths.iter().any(|p| p.attribute.is_none() && p.reaches(names, base)) {
-        if !start.simple || field.value.is_some() || field.waiting.is_some() {
+        if !start.simple || std::mem::replace(&mut field.selected, true) {
             field.bad = true;
             return Ok(());
         }
@@ -405,7 +407,7 @@ fn select<P>(paths: &[Path], field: &mut Field, start: &Start<'_, P>, names: &[Q
         return Ok(());
     }
     for key in (start.attributes)(&|name| tests.iter().any(|t| t.matches(name)))? {
-        if field.value.is_some() || field.waiting.is_some() {
+        if std::mem::replace(&mut field.selected, true) {
             field.bad = true;
             return Ok(());
         }

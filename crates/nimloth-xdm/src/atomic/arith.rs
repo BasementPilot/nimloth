@@ -117,10 +117,7 @@ pub fn arithmetic(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue, implicit_t
         0 => integer_op(op, &as_integer(&a), &as_integer(&b)),
         1 => decimal_op(op, &as_decimal(&a)?, &as_decimal(&b)?),
         2 => {
-            let x = a.to_f64().unwrap_or(f64::NAN) as f32;
-            let y = b.to_f64().unwrap_or(f64::NAN) as f32;
-            let x = if let AtomicValue::Float(f) = a { f } else { x };
-            let y = if let AtomicValue::Float(f) = b { f } else { y };
+            let (x, y) = (promoted_to_float(&a), promoted_to_float(&b));
             match op {
                 ArithmeticOp::IntegerDivide => float_idiv(f64::from(x), f64::from(y)),
                 _ => Ok(AtomicValue::Float(float_op(op, x, y))),
@@ -134,6 +131,23 @@ pub fn arithmetic(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue, implicit_t
                 _ => Ok(AtomicValue::Double(double_op(op, x, y))),
             }
         }
+    }
+}
+
+/// The nearest whole number, the higher one of two (`fn:round`), as for positions in `fn:substring`.
+pub fn round_half_up(x: f64) -> f64 {
+    // Adding a half first would be rounded itself: 0.49999999999999994 + 0.5 is 1.
+    let lower = x.floor();
+    if x - lower >= 0.5 { lower + 1.0 } else { lower }
+}
+
+/// A number as it is cast to `xs:float`: rounded once, not to a double before.
+fn promoted_to_float(value: &AtomicValue) -> f32 {
+    match value {
+        AtomicValue::Float(f) => *f,
+        AtomicValue::Integer(i, _) => i.to_f32(),
+        AtomicValue::Decimal(d) => d.to_f32(),
+        other => other.to_f64().unwrap_or(f64::NAN) as f32,
     }
 }
 
@@ -361,6 +375,12 @@ fn add_duration(x: &DateTime, tx: AtomicType, d: &Duration, td: AtomicType, subt
         (AtomicType::DateTime | AtomicType::Date | AtomicType::Time, AtomicType::DayTimeDuration) => {
             let seconds =
                 if subtract { d.seconds().checked_neg().ok_or_else(duration_overflow)? } else { d.seconds().clone() };
+            // Whole days do not change a time, so that they cannot leave the range of years either.
+            let day = Decimal::from_parts(86_400, 0);
+            let seconds = match family(tx) {
+                AtomicType::Time => seconds.checked_rem(&day).ok_or_else(duration_overflow)?,
+                _ => seconds,
+            };
             x.add_seconds(&seconds)?.project(family(tx))
         }
         _ => return Err(Error::new("XPTY0004", "unsupported date/time arithmetic")),

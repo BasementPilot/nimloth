@@ -7,26 +7,81 @@
 //! [`Resources::allow_file_access`] is enabled, and environment variables
 //! are visible only when the host supplies them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use nimloth_xdm::uri::file_uri_to_path;
+use nimloth_xdm::budget::text_cost;
+use nimloth_xdm::uri::{encode_path, file_uri_to_path};
 use nimloth_xdm::{Document, Error, Item, Result, Sequence, WorkBudget, XmlVersion};
 use nimloth_xml::{ParseOptions, Reopen, ResourceResolver};
 
 use crate::builtins::resources::must_pass;
 use crate::context::FunctionContext;
 
+/// Another spelling of a URI.
+type Spelling = dyn Fn(&str) -> String + Send + Sync;
+
+/// What tells a file from others, whatever name it has.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FileKey {
+    Path(std::path::PathBuf),
+    /// The device and the number of a file.
+    Number(u64, u64),
+    /// The length and when a file was made and changed: what there is on Windows without its own functions.
+    Times(u64, std::time::SystemTime, std::time::SystemTime),
+}
+
+/// What identifies the file of a URI, or nothing if there is none.
+#[doc(hidden)]
+pub fn file_keys(uri: &str) -> Vec<FileKey> {
+    let Some(path) = file_uri_to_path(uri) else { return Vec::new() };
+    let Ok(data) = std::fs::metadata(&path) else { return Vec::new() };
+    if !data.is_file() {
+        return Vec::new();
+    }
+    let mut keys: Vec<FileKey> = std::fs::canonicalize(&path).into_iter().map(FileKey::Path).collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        keys.push(FileKey::Number(data.dev(), data.ino()));
+    }
+    #[cfg(windows)]
+    if let (Ok(made), Ok(changed), true) = (data.created(), data.modified(), data.len() > 0) {
+        keys.push(FileKey::Times(data.len(), made, changed));
+    }
+    keys
+}
+
+/// Whether two files of the same length that were made and changed at the same time are the same one: then one cannot be
+/// opened while nobody else may use the other. This is unknown, and taken for yes, if somebody uses one already.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn is_same_file(a: &str, b: &str) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const IN_USE: Option<i32> = Some(32);
+    let path = |uri: &str| file_uri_to_path(uri).unwrap_or_default();
+    match std::fs::OpenOptions::new().read(true).share_mode(0).open(path(a)) {
+        Ok(_held) => std::fs::File::open(path(b)).is_err_and(|error| error.raw_os_error() == IN_USE),
+        Err(error) => error.raw_os_error() == IN_USE,
+    }
+}
+
 /// The resources of a dynamic context.
 #[derive(Clone, Default)]
 pub struct Resources {
     documents: HashMap<String, Document>,
-    texts: HashMap<String, Vec<u8>>,
+    texts: HashMap<String, Content>,
     collections: HashMap<Option<String>, Vec<Item>>,
+    /// The URIs of documents in collections that the host has removed or replaced since.
+    hidden: HashSet<(Option<String>, String)>,
+    /// The documents in collections by their URIs.
+    members: HashMap<String, nimloth_xdm::Node>,
     uri_collections: HashMap<Option<String>, Vec<String>>,
     readers: HashMap<String, Reader>,
     file_access: bool,
+    spelling: Option<Arc<Spelling>>,
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
     skip_unknown_entities: bool,
@@ -36,6 +91,23 @@ pub struct Resources {
     default_language: Option<Box<str>>,
     transformer: Option<Arc<dyn Transformer>>,
     module_loader: Option<Arc<dyn ModuleLoader>>,
+}
+
+/// A text resource.
+#[derive(Clone)]
+enum Content {
+    Bytes(Vec<u8>),
+    /// A string of the host, which has no encoding any more.
+    Text(Arc<str>),
+}
+
+impl Content {
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Content::Bytes(bytes) => bytes.clone(),
+            Content::Text(text) => nimloth_xml::text_as_bytes(text),
+        }
+    }
 }
 
 type Input = Box<dyn Read + Send>;
@@ -187,18 +259,39 @@ impl Resources {
     /// Makes a text resource (raw bytes) available to `fn:unparsed-text`
     /// and `fn:json-doc` under the absolute `uri`; it is also parsed on
     /// demand by `fn:doc`.
+    ///
+    /// It takes the place of a text or [reader](Self::add_reader) with this URI. A
+    /// [document](Self::add_document) stays what `fn:doc` returns.
     pub fn add_text(&mut self, uri: &str, bytes: Vec<u8>) {
-        self.texts.insert(uri.to_owned(), bytes);
+        self.readers.remove(uri);
+        self.texts.insert(uri.to_owned(), Content::Bytes(bytes));
+    }
+
+    /// The same for text that is already decoded: neither the encoding that an XML declaration in
+    /// it names nor the one that `fn:unparsed-text` asks for matters.
+    pub fn add_string(&mut self, uri: &str, text: &str) {
+        self.readers.remove(uri);
+        self.texts.insert(uri.to_owned(), Content::Text(Arc::from(text)));
+    }
+
+    /// A resource that is already decoded.
+    pub(crate) fn string(&self, uri: &str) -> Option<&str> {
+        match self.registered(&self.texts, uri)? {
+            Content::Text(text) => Some(text.strip_prefix('\u{FEFF}').unwrap_or(text)),
+            Content::Bytes(_) => None,
+        }
     }
 
     /// Makes a document or text available under the absolute `uri` that is only
     /// read when it is needed, each time from the start. Stylesheets that can
-    /// [stream](Self::reader) it do not need all of it in memory.
+    /// [stream](Self::reader) it do not need all of it in memory. It takes the place of
+    /// everything else with this URI.
     pub fn add_reader(
         &mut self,
         uri: &str,
         open: impl Fn() -> std::io::Result<Box<dyn Read + Send>> + Send + Sync + 'static,
     ) {
+        self.remove(uri);
         self.readers.insert(uri.to_owned(), Reader::Often(Arc::new(open)));
     }
 
@@ -206,12 +299,51 @@ impl Resources {
     /// Reading it a second time is an error. Where several parts of a stylesheet need the
     /// same content of it, that stays in memory.
     pub fn add_reader_once(&mut self, uri: &str, input: impl Read + Send + 'static) {
+        self.remove(uri);
         self.readers.insert(uri.to_owned(), Reader::Once(Arc::new(Mutex::new(Some(Box::new(input))))));
+    }
+
+    /// Forgets the document, text or reader with this URI. Collections keep their documents.
+    pub fn remove(&mut self, uri: &str) {
+        self.documents.remove(uri);
+        if self.members.remove(uri).is_some() {
+            self.hidden.extend(self.collections.keys().map(|collection| (collection.clone(), uri.to_owned())));
+        }
+        self.texts.remove(uri);
+        self.readers.remove(uri);
     }
 
     /// Defines a collection (`None` for the default collection).
     pub fn add_collection(&mut self, uri: Option<&str>, items: Vec<Item>) {
-        self.collections.insert(uri.map(str::to_owned), items);
+        let members = |items: &[Item]| -> Vec<(String, nimloth_xdm::Node)> {
+            let nodes = items.iter().filter_map(Item::as_node);
+            nodes.filter_map(|node| Some((node.document_uri()?.to_owned(), node.clone()))).collect()
+        };
+        let found = members(&items);
+        let name = uri.map(str::to_owned);
+        self.hidden.retain(|(collection, _)| *collection != name);
+        if let Some(before) = self.collections.insert(name, items) {
+            // Those of the one before are gone, except for documents that others have as well.
+            let mut gone = HashSet::new();
+            for (uri, node) in members(&before) {
+                if self.members.get(&uri) == Some(&node) {
+                    self.members.remove(&uri);
+                    gone.insert(uri);
+                }
+            }
+            let mut others: Vec<_> = self.collections.iter().collect();
+            others.sort_by_key(|(collection, _)| *collection);
+            for (collection, items) in others {
+                for (uri, node) in members(items) {
+                    if gone.contains(&uri) && !self.hidden.contains(&(collection.clone(), uri.clone())) {
+                        self.members.entry(uri).or_insert(node);
+                    }
+                }
+            }
+        }
+        for (uri, node) in found {
+            self.members.entry(uri).or_insert(node);
+        }
     }
 
     /// Defines a URI collection (`None` for the default one).
@@ -222,6 +354,22 @@ impl Resources {
     /// Allows `file:` URIs to be read from the file system.
     pub fn allow_file_access(&mut self, allow: bool) {
         self.file_access = allow;
+    }
+
+    /// Whether `file:` URIs can be read.
+    #[doc(hidden)]
+    pub fn allows_files(&self) -> bool {
+        self.file_access
+    }
+
+    /// How documents and texts are looked up that are not registered under a URI as it is written.
+    #[doc(hidden)]
+    pub fn set_spelling(&mut self, spelling: impl Fn(&str) -> String + Send + Sync + 'static) {
+        self.spelling = Some(Arc::new(spelling));
+    }
+
+    fn registered<'a, T>(&self, map: &'a HashMap<String, T>, uri: &str) -> Option<&'a T> {
+        map.get(uri).or_else(|| map.get(&self.spelling.as_ref()?(uri)))
     }
 
     /// Lets documents that `fn:doc`, `fn:collection` and `fn:parse-xml`
@@ -287,20 +435,17 @@ impl Resources {
     /// A registered document, or a document of a collection whose
     /// document URI is `uri`.
     pub fn document(&self, uri: &str) -> Option<nimloth_xdm::Node> {
-        if let Some(d) = self.documents.get(uri) {
-            return Some(d.root());
+        if let Some(d) = self.registered(&self.documents, uri) {
+            return Some(d.clone().detached().root());
         }
-        self.collections.values().flatten().find_map(|i| match i {
-            Item::Node(n) if n.document_uri() == Some(uri) => Some(n.clone()),
-            _ => None,
-        })
+        self.members.get(uri).map(|node| node.clone().detached())
     }
 
     /// The raw bytes of a resource: registered text, or a file when file
     /// access is allowed. `None` when the resource is unknown.
     pub fn bytes(&self, uri: &str) -> Option<std::result::Result<Vec<u8>, String>> {
-        if let Some(b) = self.texts.get(uri) {
-            return Some(Ok(b.clone()));
+        if let Some(b) = self.registered(&self.texts, uri) {
+            return Some(Ok(b.bytes()));
         }
         if let Some(open) = self.readers.get(uri) {
             let mut bytes = Vec::new();
@@ -315,14 +460,45 @@ impl Resources {
         None
     }
 
+    /// The same for something whose text takes steps from `budget` afterwards: it is not read any further when there cannot
+    /// be enough of them, or when the work was cancelled. So the input of a host need not have an end.
+    ///
+    /// # Errors
+    ///
+    /// Those of the budget.
+    #[doc(hidden)]
+    pub fn bytes_within(&self, uri: &str, budget: &WorkBudget) -> Result<Option<std::result::Result<Vec<u8>, String>>> {
+        const PIECE: u64 = 1 << 16;
+        let Some(reader) = self.readers.get(uri).filter(|_| self.registered(&self.texts, uri).is_none()) else {
+            return Ok(self.bytes(uri));
+        };
+        let unread = |error: std::io::Error| Ok(Some(Err(format!("cannot read {uri}: {error}"))));
+        let mut input = match reader.open() {
+            Ok(input) => input,
+            Err(error) => return unread(error),
+        };
+        let mut bytes = Vec::new();
+        loop {
+            match (&mut input).take(PIECE).read_to_end(&mut bytes) {
+                Ok(0) => return Ok(Some(Ok(bytes))),
+                Ok(_) => {}
+                Err(error) => return unread(error),
+            }
+            let is_cancelled = budget.cancellation().is_some_and(|token| token.is_cancelled());
+            if is_cancelled || text_cost(bytes.len()) > budget.remaining() {
+                budget.spend(u64::MAX)?;
+            }
+        }
+    }
+
     /// The same resources as for [`Self::bytes`], to be read piece by piece.
     /// `None` also for a registered document.
     pub fn reader(&self, uri: &str) -> Option<std::result::Result<ResourceReader, String>> {
         if self.document(uri).is_some() {
             return None;
         }
-        if let Some(bytes) = self.texts.get(uri) {
-            let bytes: Arc<[u8]> = Arc::from(bytes.as_slice());
+        if let Some(content) = self.registered(&self.texts, uri) {
+            let bytes: Arc<[u8]> = Arc::from(content.bytes());
             let again = move |from| {
                 let mut input = std::io::Cursor::new(Arc::clone(&bytes));
                 input.set_position(from);
@@ -356,20 +532,11 @@ impl Resources {
     /// Parsing takes steps from `budget`.
     pub fn collection(&self, uri: Option<&str>, budget: &WorkBudget) -> Option<Result<Vec<Item>>> {
         if let Some(items) = self.collections.get(&uri.map(str::to_owned)) {
-            return Some(Ok(items.clone()));
+            return Some(Ok(items.iter().cloned().map(Item::detached).collect()));
         }
-        let uri = uri.filter(|u| self.file_access && u.ends_with('/'))?;
-        let dir = file_uri_to_path(uri)?;
-        let entries = std::fs::read_dir(&dir).ok()?;
-        let mut names: Vec<String> = entries
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect();
-        names.sort();
-        let mut items = Vec::with_capacity(names.len());
-        for name in names {
-            let file_uri = format!("{uri}{name}");
+        let (dir, files) = self.directory(uri?)?;
+        let mut items = Vec::with_capacity(files.len());
+        for (name, file_uri) in files {
             let parsed = std::fs::read(format!("{dir}{name}"))
                 .map_err(|e| Error::new("FODC0002", format!("cannot read {name}: {e}")))
                 .and_then(|bytes| {
@@ -387,21 +554,45 @@ impl Resources {
         Some(Ok(items))
     }
 
+    /// The path of a directory and the files in it, by name with their URIs.
+    fn directory(&self, uri: &str) -> Option<(String, Vec<(String, String)>)> {
+        if !self.file_access || !uri.ends_with('/') {
+            return None;
+        }
+        let dir = file_uri_to_path(uri)?;
+        let entries = std::fs::read_dir(&dir).ok()?;
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        let with_uri = |name: String| {
+            let mut file = uri.to_owned();
+            encode_path(&mut file, &name);
+            (name, file)
+        };
+        Some((dir, names.into_iter().map(with_uri).collect()))
+    }
+
     /// A URI collection; collections of documents also serve as URI
-    /// collections (their document URIs).
+    /// collections (their document URIs), and so do directories.
     pub fn uri_collection(&self, uri: Option<&str>) -> Option<Vec<String>> {
         if let Some(u) = self.uri_collections.get(&uri.map(str::to_owned)) {
             return Some(u.clone());
         }
-        self.collections.get(&uri.map(str::to_owned)).map(|items| {
+        let Some(items) = self.collections.get(&uri.map(str::to_owned)) else {
+            return Some(self.directory(uri?)?.1.into_iter().map(|(_, uri)| uri).collect());
+        };
+        Some(
             items
                 .iter()
                 .filter_map(|i| match i {
                     Item::Node(n) => n.document_uri().map(str::to_owned),
                     _ => None,
                 })
-                .collect()
-        })
+                .collect(),
+        )
     }
 
     /// The visible environment variables.
@@ -421,13 +612,19 @@ impl Resources {
 /// `FOUT1190` and `FOUT1200`.
 pub fn decode_text(bytes: &[u8], encoding: Option<&str>, version: XmlVersion) -> Result<String> {
     let text = decode_any(bytes, encoding)?;
-    if let Some(c) = text.chars().find(|c| !version.allows(*c)) {
-        return Err(Error::new(
-            "FOUT1190",
-            format!("the resource contains the non-XML character U+{:04X}", u32::from(c)),
-        ));
-    }
+    check_characters(&text, version)?;
     Ok(text)
+}
+
+/// `FOUT1190` for characters that XML does not have.
+pub(crate) fn check_characters(text: &str, version: XmlVersion) -> Result<()> {
+    match text.chars().find(|c| !version.allows(*c)) {
+        Some(c) => {
+            let message = format!("the resource contains the non-XML character U+{:04X}", u32::from(c));
+            Err(Error::new("FOUT1190", message))
+        }
+        None => Ok(()),
+    }
 }
 
 /// The same with all characters, as JSON can have more of them than XML.

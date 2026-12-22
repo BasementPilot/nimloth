@@ -999,3 +999,24 @@ fn work_beside_others_grows_with_the_input() {
         assert_eq!(value, expected, "{query}");
     }
 }
+
+/// Modules with many declarations: neither the time nor the memory grows with their square.
+#[test]
+fn many_declarations() {
+    let start = std::time::Instant::now();
+    let many = |declare: &dyn Fn(usize) -> String| (0..6_000).map(declare).collect::<String>();
+    let functions = many(&|i| format!("declare function local:f{i}($x) {{ $x + {i} }};\n"));
+    assert_eq!(run(&format!("{functions} local:f5999(1)")).unwrap(), "6000");
+    let variables = many(&|i| format!("declare variable $v{i} := {i};\n"));
+    assert_eq!(run(&format!("{variables} $v5999")).unwrap(), "5999");
+    let namespaces = many(&|i| format!("declare namespace p{i} = 'u{i}';\n"));
+    assert_eq!(run(&format!("{namespaces} namespace-uri-from-QName(xs:QName('p7:a'))")).unwrap(), "u7");
+    for (head, again, code) in [
+        (&functions, "declare function local:f7($y) { 1 };", "XQST0034"),
+        (&variables, "declare variable $v7 := 1;", "XQST0049"),
+        (&namespaces, "declare namespace p7 = 'x';", "XQST0033"),
+    ] {
+        assert!(run(&format!("{head}{again} 1")).unwrap_err().is(code), "{code}");
+    }
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}

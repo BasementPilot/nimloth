@@ -80,30 +80,31 @@ pub fn is_absolute(uri: &str) -> bool {
     split(uri).scheme.is_some()
 }
 
-/// RFC 3986 §5.2.4.
+/// RFC 3986 §5.2.4. The result has the segments that are left, with the slash before each of them.
 fn remove_dot_segments(path: &str) -> String {
-    let mut output: Vec<&str> = Vec::new();
-    let absolute = path.starts_with('/');
-    let mut trailing = false;
-    for segment in path.split('/') {
-        trailing = false;
+    let mut output: Vec<(&str, &str)> = Vec::new();
+    // The first segment of a relative path has no slash, and neither has what follows dots at its start.
+    let mut slash = "";
+    let rest = path.strip_prefix('/').inspect(|_| slash = "/").unwrap_or(path);
+    let mut segments = rest.split('/').peekable();
+    while let Some(segment) = segments.next() {
         match segment {
-            "." => trailing = true,
-            ".." => {
-                output.pop();
-                trailing = true;
+            "." | ".." if slash.is_empty() => {}
+            "." | ".." => {
+                if segment == ".." {
+                    output.pop();
+                }
+                if segments.peek().is_none() {
+                    output.push(("/", ""));
+                }
             }
-            s => output.push(s),
+            s => {
+                output.push((slash, s));
+                slash = "/";
+            }
         }
     }
-    let mut result = output.join("/");
-    if absolute && !result.starts_with('/') {
-        result.insert(0, '/');
-    }
-    if trailing && !result.ends_with('/') {
-        result.push('/');
-    }
-    result
+    output.into_iter().flat_map(|(slash, segment)| [slash, segment]).collect()
 }
 
 /// RFC 3986 §5.2.3.
@@ -160,6 +161,10 @@ pub fn resolve(base: &str, reference: &str) -> Option<String> {
         out.push_str("//");
         out.push_str(a);
     }
+    if authority.is_none() && path.starts_with("//") {
+        // Otherwise the first segment would be read as an authority.
+        out.push_str("/.");
+    }
     out.push_str(&path);
     if let Some(q) = query {
         out.push('?');
@@ -191,14 +196,20 @@ pub fn file_path_to_uri(path: &str) -> String {
     };
     let dotted = rest.split('/').any(|segment| matches!(segment, "." | ".."));
     let path = if dotted { remove_dot_segments(rest) } else { rest.to_owned() };
-    for b in drive.bytes().chain(path.bytes()) {
+    encode_path(&mut out, drive);
+    encode_path(&mut out, &path);
+    out
+}
+
+/// Adds a part of the path of a file to the URI of what is before it.
+pub fn encode_path(uri: &mut String, path: &str) {
+    for b in path.bytes() {
         if b.is_ascii_alphanumeric() || b"/-._~:!$&'()*+,;=@".contains(&b) {
-            out.push(char::from(b));
+            uri.push(char::from(b));
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            uri.push_str(&format!("%{b:02X}"));
         }
     }
-    out
 }
 
 /// The file-system path of a `file:` URI (percent-decoded). Only local

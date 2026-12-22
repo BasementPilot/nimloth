@@ -31,8 +31,8 @@ pub(super) fn register(r: &mut Registrar<'_>) {
 
 fn precision(arg: &Sequence) -> Result<i64> {
     let p = integer_arg(arg)?;
-    // Precisions beyond ±10^4 behave identically for every supported value.
-    Ok(p.clamp(-10_000, 10_000) as i64)
+    // No number has as many digits before or after the point.
+    Ok(p.clamp(-(1 << 40), 1 << 40) as i64)
 }
 
 fn unary(args: &[Sequence], f: impl Fn(&AtomicValue) -> Result<AtomicValue>) -> Result<Sequence> {

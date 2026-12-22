@@ -5,7 +5,8 @@
 //! `f64` is never used to represent decimal values.
 //!
 //! Implementation-defined behaviour (documented in `CONFORMANCE.md`):
-//! * addition, subtraction and multiplication are exact;
+//! * addition, subtraction and multiplication are exact, but products have no more than
+//!   [`Decimal::MAX_SCALE`] fractional digits, rounded half-to-even;
 //! * `div` produces `max(18, scale of either operand)` fractional digits,
 //!   rounded half-to-even;
 //! * values are bounded by the size limit of [`Integer`].
@@ -56,19 +57,30 @@ impl Decimal {
     pub const ZERO: Decimal = Decimal { mantissa: Integer::ZERO, scale: 0 };
     /// Minimum number of fractional digits produced by division.
     pub const DIVISION_SCALE: u32 = 18;
+    /// Maximum number of fractional digits: the powers of ten are integers up to there.
+    pub const MAX_SCALE: u32 = (Integer::MAX_BITS * 3 / 10) as u32;
 
     fn normalized(mut mantissa: Integer, mut scale: u32) -> Decimal {
         if mantissa.is_zero() {
             return Decimal::ZERO;
         }
-        let ten = Integer::from_i128(10);
-        while scale > 0 {
-            match mantissa.checked_divrem(&ten) {
+        // Twice as many zeros each time, and then fewer again: one by one would take the square of their number.
+        let (mut zeros, mut grows) = (1, true);
+        while zeros > 0 {
+            let divided =
+                if zeros <= scale { pow10(zeros).and_then(|power| mantissa.checked_divrem(&power)) } else { None };
+            match divided {
                 Some((q, r)) if r.is_zero() => {
                     mantissa = q;
-                    scale -= 1;
+                    scale -= zeros;
+                    if grows {
+                        zeros *= 2;
+                    }
                 }
-                _ => break,
+                _ => {
+                    grows = false;
+                    zeros /= 2;
+                }
             }
         }
         Decimal { mantissa, scale }
@@ -125,7 +137,8 @@ impl Decimal {
         let mantissa = Integer::parse(&digits)
             .map_err(|too_big| if too_big { DecimalParseError::TooManyDigits } else { DecimalParseError::Invalid })?;
         let scale = u32::try_from(frac_part.len()).map_err(|_| DecimalParseError::TooManyDigits)?;
-        Ok(Decimal::normalized(mantissa, scale))
+        let parsed = Decimal::normalized(mantissa, scale);
+        if parsed.scale > Self::MAX_SCALE { Err(DecimalParseError::TooManyDigits) } else { Ok(parsed) }
     }
 
     /// Parses a decimal literal. With arbitrary precision this is the same
@@ -236,10 +249,11 @@ impl Decimal {
         Some(Decimal::normalized(a.checked_sub(&b)?, s))
     }
 
-    /// Exact multiplication.
+    /// Multiplication, exact up to [`Decimal::MAX_SCALE`] digits. What is smaller becomes zero (F&O §4.2).
     pub fn checked_mul(&self, o: &Decimal) -> Option<Decimal> {
         let m = self.mantissa.checked_mul(&o.mantissa)?;
-        Some(Decimal::normalized(m, self.scale.checked_add(o.scale)?))
+        let product = Decimal::normalized(m, self.scale.checked_add(o.scale)?);
+        product.round(i64::from(Self::MAX_SCALE), RoundingMode::HalfEven)
     }
 
     /// Division rounded half-to-even to `max(18, operand scales)` digits;
@@ -249,7 +263,7 @@ impl Decimal {
             return None;
         }
         let target = Self::DIVISION_SCALE.max(self.scale).max(o.scale);
-        let k = target + o.scale - self.scale;
+        let k = target.checked_add(o.scale)?.checked_sub(self.scale)?;
         let numerator = self.mantissa.checked_mul(&pow10(k)?)?;
         let (q, r) = numerator.checked_divrem(&o.mantissa)?;
         let q = round_quotient(q, &r, &o.mantissa, RoundingMode::HalfEven)?;
@@ -365,9 +379,14 @@ impl Ord for Decimal {
         }
         match Self::align(self, other) {
             Some((a, b, _)) => a.cmp(&b),
-            // Alignment beyond the size limit: compare via strings of equal
-            // sign by integer part length then lexically (rare).
-            None => self.to_f64().partial_cmp(&other.to_f64()).unwrap_or(Ordering::Equal),
+            // Beyond the size limit: the place of the first digit counts, and then the digits.
+            None => {
+                let digits = |d: &Decimal| d.mantissa.to_string().trim_start_matches('-').to_owned();
+                let (a, b) = (digits(self), digits(other));
+                let place = |digits: &str, d: &Decimal| digits.len() as i64 - i64::from(d.scale);
+                let size = place(&a, self).cmp(&place(&b, other)).then_with(|| a.cmp(&b));
+                if sa < 0 { size.reverse() } else { size }
+            }
         }
     }
 }
@@ -450,6 +469,24 @@ mod tests {
         assert!(d("-0.5") > d("-1.2"));
         assert!(d("10") > d("9.999"));
         assert!(d(&"9".repeat(60)) > d(&format!("{}.5", "9".repeat(59))));
+    }
+
+    #[test]
+    fn limits() {
+        // 10 to the power of -(2^n)
+        let tiny = |n: u32| (0..n).fold(d("0.1"), |a, _| a.checked_mul(&a).unwrap());
+        assert!(tiny(17) > tiny(18));
+        assert!(tiny(17).checked_neg().unwrap() < tiny(18).checked_neg().unwrap());
+        assert_eq!(tiny(18).scale(), 1 << 18);
+        assert_eq!(tiny(19), Decimal::ZERO);
+        assert!(d("1").checked_div(&tiny(18)).is_none());
+        let (large, larger) = (d(&format!("1{}.{}1", "0".repeat(300_000), "0".repeat(10_000))), "0".repeat(311_000));
+        let larger = d(&format!("1{larger}"));
+        assert!(large < larger && larger > large);
+        assert!(large.checked_neg().unwrap() > larger.checked_neg().unwrap());
+        let digits = Decimal::MAX_SCALE as usize;
+        assert!(Decimal::parse(&format!("0.{}1", "0".repeat(digits - 1))).is_ok());
+        assert_eq!(Decimal::parse(&format!("0.{}1", "0".repeat(digits))), Err(DecimalParseError::TooManyDigits));
     }
 
     #[test]

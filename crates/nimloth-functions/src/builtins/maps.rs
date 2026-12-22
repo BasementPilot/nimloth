@@ -94,11 +94,10 @@ fn merge(ctx: &dyn FunctionContext, maps: &Sequence, duplicates: Duplicates) -> 
                     Duplicates::UseFirst | Duplicates::UseAny => {}
                     Duplicates::UseLast => out.insert(k.clone(), v.clone()),
                     Duplicates::Combine => {
-                        let mut combined = existing.to_vec();
-                        combined.extend(v.iter().cloned());
+                        let combined = existing.clone().followed_by(v.clone());
                         ctx.limits().check_sequence_length(combined.len())?;
                         ctx.budget().spend_items(combined.len())?;
-                        out.insert(k.clone(), Sequence::from_vec(combined));
+                        out.insert(k.clone(), combined);
                     }
                 },
             }

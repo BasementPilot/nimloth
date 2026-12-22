@@ -612,7 +612,7 @@ pub(crate) fn validate_within(
         Progress::new(Tree { builder, assertions: Vec::new(), constraints: Vec::new(), nillable: Vec::new() });
     let is_entity = |name: &str| document.has_unparsed_entity(name);
     let mut v = Validator { schema, options, budget, is_entity: &is_entity, progress: &mut progress };
-    v.run(document)?;
+    v.run(&document.clone().detached())?;
     // Then the copy is not complete.
     let stopped = v.is_full();
     if options.check_ids {
@@ -1129,21 +1129,20 @@ impl<O: Output> Validator<'_, O> {
         self.progress
             .out
             .started(&Started { schema, source: node, handle, declaration, ty: Some(ty), nilled }, self.budget)?;
+        // Also without content the element has to be valid against its type (cvc-elt.5.2.1).
+        if def.complex().is_some_and(|c| c.is_abstract) {
+            self.report("cvc-type.2", format!("the type {} is abstract", def.xdm.describe()), node);
+        }
         let expect = match &def.kind {
             _ if nilled => Expect::Nil,
             TypeKind::Simple(_) => Expect::Text(Arc::clone(&def.xdm)),
-            TypeKind::Complex(c) => {
-                if c.is_abstract {
-                    self.report("cvc-type.2", format!("the type {} is abstract", def.xdm.describe()), node);
+            TypeKind::Complex(c) => match &c.content {
+                ContentType::Empty => Expect::Nothing,
+                ContentType::Simple(id) => Expect::Text(Arc::clone(&schema.type_def(*id).xdm)),
+                ContentType::Complex { mixed, .. } => {
+                    Expect::Elements { mixed: *mixed, state: c.model.as_ref().map(|m| m.start()) }
                 }
-                match &c.content {
-                    ContentType::Empty => Expect::Nothing,
-                    ContentType::Simple(id) => Expect::Text(Arc::clone(&schema.type_def(*id).xdm)),
-                    ContentType::Complex { mixed, .. } => {
-                        Expect::Elements { mixed: *mixed, state: c.model.as_ref().map(|m| m.start()) }
-                    }
-                }
-            }
+            },
         };
         Ok(Frame {
             source: node.clone(),
@@ -1296,7 +1295,13 @@ impl<O: Output> Validator<'_, O> {
         let is_empty = !has_elements && !has_text;
         let mut content: Option<Vec<AtomicValue>> = None;
         match expect {
-            Expect::Anything | Expect::Nothing | Expect::Nil => {}
+            Expect::Anything | Expect::Nil => {}
+            Expect::Nothing => {
+                if constraint.is_some() {
+                    let message = "the type given by xsi:type has no content, so no default value";
+                    self.report("cvc-elt.5.1.1", message, &node);
+                }
+            }
             Expect::Text(ty) => {
                 let default = constraint.filter(|_| is_empty);
                 let resolve = |p: Option<&str>| match default {
@@ -1325,7 +1330,8 @@ impl<O: Output> Validator<'_, O> {
                                 || (unspecified
                                     && ty.parse(&v.text, &context).is_ok_and(|w| values_key(&w) == values_key(&values)))
                         };
-                        if let Some(v) = constraint.filter(|v| v.fixed && !equals(v)) {
+                        // Empty elements get the fixed value, which only has to be valid (clause 5.1).
+                        if let Some(v) = constraint.filter(|v| v.fixed && default.is_none() && !equals(v)) {
                             let message = format!("the element must have the value '{}'", v.text);
                             self.report("cvc-elt.5.2.2", message, &node);
                         } else if let Some(d) = default.filter(|d| !d.equals(&values)) {
@@ -1370,7 +1376,7 @@ impl<O: Output> Validator<'_, O> {
                     if mixed {
                         self.progress.out.text(&v.text);
                     } else {
-                        let message = "the default value does not fit the type given by xsi:type";
+                        let message = "the default value does not fit the type of the element";
                         self.report("cvc-elt.5.1.1", message, &node);
                     }
                 }

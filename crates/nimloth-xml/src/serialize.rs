@@ -18,17 +18,25 @@ use crate::output::{OutputParams, node_markup};
 pub fn serialize_node(node: &Node) -> String {
     let mut out = String::new();
     match node.kind() {
-        NodeKind::Attribute => {
-            let name = node.name().map(|n| n.lexical()).unwrap_or_default();
-            out.push_str(&name);
+        NodeKind::Attribute | NodeKind::Namespace => {
+            out.push_str(&written_name(node));
             out.push_str("=\"");
             escape_attribute(&node.string_value(), &mut out);
             out.push('"');
         }
-        NodeKind::Namespace => out.push_str(&node.string_value()),
         _ => write_node(node, true, &mut out),
     }
     out
+}
+
+/// The name of an attribute, or what declares a namespace node: `xmlns:prefix`.
+pub(crate) fn written_name(node: &Node) -> String {
+    let name = node.name().map(|n| n.lexical()).unwrap_or_default();
+    match node.kind() {
+        NodeKind::Namespace if name.is_empty() => "xmlns".to_owned(),
+        NodeKind::Namespace => format!("xmlns:{name}"),
+        _ => name.to_string(),
+    }
 }
 
 /// A pending serialization step. The traversal uses an explicit stack so

@@ -150,6 +150,11 @@ fn schema_element(name: &str) -> Option<(Vec<&'static str>, Vec<&'static str>)> 
 }
 
 /// The functions that a document can call without declaring them.
+/// Whether there is nothing between the first parentheses in what is shown about a function.
+fn has_no_parameters(detail: &str) -> bool {
+    detail.split_once('(').is_some_and(|(_, rest)| rest.trim_start().starts_with(')'))
+}
+
 fn built_in(language: Language) -> Vec<FunctionSignature> {
     if language == Language::Xslt { vocabulary::functions() } else { editor::functions() }
 }
@@ -379,7 +384,7 @@ impl Proposals<'_> {
         let kind = definition.kind.completion();
         match definition.kind {
             Kind::Variable => self.add(&format!("${name}"), format!("${name}"), kind, &definition.detail),
-            Kind::Function => self.function(name, kind, &definition.detail, definition.detail.contains("()")),
+            Kind::Function => self.function(name, kind, &definition.detail, has_no_parameters(&definition.detail)),
             _ => self.add(name, name.to_owned(), kind, &definition.detail),
         }
     }

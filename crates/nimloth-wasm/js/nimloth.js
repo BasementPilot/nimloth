@@ -63,6 +63,8 @@ export class XdmArray {
   }
 }
 
+const LOST = "the object is lost, as the instance had to start again after a crash";
+
 /** Something that the module knows by a number, until it is freed. */
 class Handle {
   constructor(instance, number) {
@@ -76,7 +78,7 @@ class Handle {
     if (this.instance !== instance) throw wrong("the object belongs to another instance of Nimloth");
     if (this.number === null) throw wrong("the object has been freed");
     if (this.epoch !== instance.epoch) {
-      throw wrong("the object is lost, as the instance had to start again after a crash");
+      throw wrong(LOST);
     }
     return this.number;
   }
@@ -544,7 +546,8 @@ class Instance {
   call(request, report = this.#handlers, host = null) {
     try {
       this.#begin();
-      return this.#finish(this.#send(request, host && ((message) => host.answer(message))), report, host);
+      const response = this.#send(request, host && ((message) => host.answer(message)));
+      return this.#finish(response, report, host, request.do);
     } catch (error) {
       if (host === null) throw error;
       const cause = explained(error, host);
@@ -556,7 +559,8 @@ class Instance {
   async callLater(host, request, report = this.#handlers) {
     try {
       this.#begin();
-      return this.#finish(await this.#sendLater(request, (message) => host.answerLater(message)), report, host);
+      const response = await this.#sendLater(request, (message) => host.answerLater(message));
+      return this.#finish(response, report, host, request.do);
     } catch (error) {
       const cause = explained(error, host);
       await Promise.all(host.abandon(cause));
@@ -574,7 +578,7 @@ class Instance {
     }
   }
 
-  #finish(response, report, host) {
+  #finish(response, report, host, what) {
     const scope = response.scope === undefined ? null : new Handle(this, response.scope);
     response.scope = scope;
     response.messages = (response.messages ?? []).map((message) => ({
@@ -584,10 +588,19 @@ class Instance {
       terminate: message.terminate,
     }));
     response.warnings ??= [];
-    for (const { value, label } of response.trace ?? []) report.onTrace?.(this.items(value, scope), label);
-    for (const message of response.messages) report.onMessage?.(message);
-    for (const warning of response.warnings) report.onWarning?.(warning);
+    // Handlers can use the instance, also so that it has to start again.
+    const { epoch } = this;
+    try {
+      for (const { value, label } of response.trace ?? []) report.onTrace?.(this.items(value, scope), label);
+      for (const message of response.messages) report.onMessage?.(message);
+      for (const warning of response.warnings) report.onWarning?.(warning);
+    } catch (error) {
+      // Nobody gets the results.
+      this.#garbage.push(...numbersOf(what, response.ok).map((number) => ({ number, epoch })));
+      throw error;
+    }
     if (response.error !== undefined) throw this.#error(response.error, response, host?.failures);
+    if (epoch !== this.epoch) throw wrong(LOST);
     return response;
   }
 
@@ -858,6 +871,14 @@ function held(value, type, key, instance) {
   return Held.numberOf(value, instance);
 }
 
+/** What a response to a request with handlers says the module has to keep. */
+function numbersOf(what, ok) {
+  if (ok === undefined || ok === null) return [];
+  if (what === "execute" || what === "stylesheet") return [ok];
+  if (what !== "transform") return [];
+  return [ok.principal, ...(ok.secondary ?? [])].map((tree) => tree?.number).filter(Number.isInteger);
+}
+
 function isPlain(value) {
   if (value === null || typeof value !== "object") return false;
   const prototype = Object.getPrototypeOf(value);
@@ -879,10 +900,15 @@ function object(values, change) {
 
 /** A Date as `xs:dateTime` in a timezone, which is UTC by default. */
 function dateTime(date, timezone = 0) {
-  const minutes = Number.isInteger(timezone) ? timezone : 0;
-  const local = new Date(date.getTime() + minutes * 60000);
+  let minutes = Number.isInteger(timezone) ? timezone : 0;
+  let local = new Date(date.getTime() + minutes * 60000);
+  if (Number.isNaN(local.getTime())) {
+    // At the ends of what a Date can be, the local time can be out of range.
+    [local, minutes] = [date, 0];
+  }
   if (Number.isNaN(local.getTime())) throw wrong("a date is not valid");
-  const text = local.toISOString().replace("+", "");
+  // Other years than those of four digits have a sign and six.
+  const text = local.toISOString().replace(/^([+-])0{0,2}(?=\d{4,6}-)/, (_, sign) => (sign === "-" ? "-" : ""));
   if (minutes === 0) return text;
   const two = (number) => String(Math.floor(number)).padStart(2, "0");
   return text.replace("Z", `${minutes < 0 ? "-" : "+"}${two(Math.abs(minutes) / 60)}:${two(Math.abs(minutes) % 60)}`);
@@ -924,6 +950,7 @@ const XSLT = {
     "initialFunction",
     "arguments",
     "outputUri",
+    "htmlVersion",
     "buildTree",
     "assertions",
     "profile",
@@ -1012,8 +1039,10 @@ export class Nimloth {
     if (schema !== null) held(schema, Schema, "schema", instance);
     const programs = Array.isArray(rules) ? rules : [rules];
     for (const program of programs) held(program, Schematron, "rules", instance);
-    const marks = Array.isArray(hints) ? hints : [hints];
-    const marked = ({ role, severity, flags }) => marks.some((mark) => [role, severity, ...flags].includes(mark));
+    // As in Rust, the case of letters does not matter.
+    const word = (text) => text?.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+    const marks = new Set((Array.isArray(hints) ? hints : [hints]).map(word));
+    const marked = ({ role, severity, flags }) => [role, severity, ...flags].some((text) => text && marks.has(word(text)));
     // All of them look at the same document.
     const node = document instanceof Node ? document : this.parse(document);
     const problems = [];

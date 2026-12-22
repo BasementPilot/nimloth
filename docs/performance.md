@@ -30,6 +30,24 @@ The `//` rewrite is responsible for most of the gain; `[1]` after a path
 step (`//book[author = 'Author 7'][1]`) still uses the child-axis expansion
 because the positional predicate makes the rewrite invalid.
 
+## Threads with the same document (2026-12-22)
+
+`cargo run --release -p nimloth-bench -- threads` does the same work in up to 16 threads, with one document for all of them and with one for
+each. Before, all of them changed one counter for every node (ADR 0038). Runs a second with 16 threads and 5,000 orders (490 KB), two
+measurements each, on a machine with 16 logical processors:
+
+| Work | One document, before | One document, now | One for each, now |
+|---|---|---|---|
+| `count(/orders/order)` | 2,559 / 2,513 | 34,168 / 27,411 | 32,196 / 26,755 |
+| `count(//item)` | 10,027 / 10,255 | 72,776 / 70,843 | 73,561 / 68,842 |
+| `count(//order/@id)` | 1,684 / 1,795 | 15,108 / 13,718 | 14,600 / 13,474 |
+| `sum(//item)` | 3,298 / 3,672 | 5,867 / 5,883 | 6,215 / 5,693 |
+| `count(//order[@day = '7']/customer)` | 1,175 / 1,211 | 4,427 / 4,302 | 4,374 / 4,467 |
+| XML Schema: assess | 126 / 126 | 280 / 245 | 280 / 255 |
+
+XQuery with groups and a copy with XSLT varied by a factor of two between runs, before and after, so nothing can be said about them. One thread alone is
+as fast as before within the variation of the measurement.
+
 ## Stylesheets (0.3.0, 2026-12-19)
 
 `cargo run --release -p nimloth-bench -- xslt` runs eight stylesheets on 20,000 orders (2 MB) that are parsed before, with
@@ -174,6 +192,11 @@ Template rules for the same name that differ in a condition were tried one after
 
 Of 110 kinds of expressions, two still grow faster than the input, both with strings: `substring($s, $i, 1)` for every `$i` (6 ms for 4,000
 rows, 59 ms for 16,000), and a string that gets longer piece by piece with `concat` (4 and 28 ms).
+
+One kind that was not among them grows as well: predicates that only ask for nodes beside others, such as `/a/b[following-sibling::b]` with
+many `b`. All these nodes are looked at, although the first one is enough. `[exists(following-sibling::b)]` stops there. Stopping always would
+change the number of steps, which stays the same within a minor version. The same holds for accumulators whose value is a sequence that gets longer
+with each node: the value is kept for every node, so that each step copies it. A parameter of `xsl:iterate` or a map does not have this problem.
 
 A program of a release is built with `--profile dist`, which optimizes over the borders of all crates. The stylesheets above
 take 3 to 10% less time with it than with `--release`.

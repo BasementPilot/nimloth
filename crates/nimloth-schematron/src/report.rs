@@ -1,7 +1,8 @@
 //! What a validation found, and the report in SVRL.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth_xdm::node::construct::{Tree, XSLT};
 use nimloth_xdm::{Document, Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, chars, namespaces};
@@ -117,6 +118,7 @@ pub struct Finding {
     pattern: Arc<PatternInfo>,
     rule: Rule,
     node: Node,
+    positions: Arc<Positions>,
     content: Node,
     role: Option<String>,
     flags: Vec<String>,
@@ -180,7 +182,7 @@ impl Finding {
 
     /// The place of the node as an XPath expression.
     pub fn location(&self) -> String {
-        path_of(&self.node)
+        path_of(&self.node, &self.positions)
     }
 
     /// The line of the node, if the document was parsed with line numbers.
@@ -229,16 +231,36 @@ impl fmt::Display for Finding {
     }
 }
 
+type Identity = (u64, u32, u32);
+
+/// The positions of the children of nodes among those of the same kind and name. All findings of a report
+/// share them: counting for each finding again would take the square of the number of children.
+#[derive(Debug, Default)]
+struct Positions(Mutex<HashMap<Identity, HashMap<Identity, usize>>>);
+
+impl Positions {
+    fn of(&self, node: &Node, parent: &Node) -> usize {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let children = known.entry(parent.identity()).or_insert_with(|| {
+            let mut counts: HashMap<(NodeKind, Option<QName>), usize> = HashMap::new();
+            let number = |child: Node| {
+                let count = counts.entry((child.kind(), child.name().cloned())).or_default();
+                *count += 1;
+                (child.identity(), *count)
+            };
+            parent.children().map(number).collect()
+        });
+        children.get(&node.identity()).copied().unwrap_or(1)
+    }
+}
+
 /// The path of a node, as `fn:path` gives it.
-fn path_of(node: &Node) -> String {
+fn path_of(node: &Node, positions: &Positions) -> String {
     let mut steps = Vec::new();
     let mut current = node.clone();
     while let Some(parent) = current.parent() {
         let name = |q: &QName| format!("Q{{{}}}{}", q.namespace().unwrap_or_default(), q.local_name());
-        let position = || {
-            let same = |n: &Node| n.kind() == current.kind() && n.name() == current.name();
-            1 + parent.children().take_while(|n| *n != current).filter(same).count()
-        };
+        let position = || positions.of(&current, &parent);
         steps.push(match (current.kind(), current.name()) {
             (NodeKind::Element, Some(q)) => format!("/{}[{}]", name(q), position()),
             (NodeKind::Attribute, Some(q)) if q.namespace().is_some() => format!("/@{}", name(q)),
@@ -276,6 +298,7 @@ pub struct Report {
     header: Arc<Header>,
     events: Vec<Event>,
     findings: Vec<Finding>,
+    positions: Arc<Positions>,
     fired: usize,
     profile: Option<Profile>,
 }
@@ -308,7 +331,7 @@ impl Parts<'_> {
 
 impl Report {
     pub(crate) fn new(header: Arc<Header>) -> Self {
-        Self { header, events: Vec::new(), findings: Vec::new(), fired: 0, profile: None }
+        Self { header, events: Vec::new(), findings: Vec::new(), positions: Arc::default(), fired: 0, profile: None }
     }
 
     /// Adds where the time for a pattern went. Parts of the stylesheet that are not in the schema are left out.
@@ -350,7 +373,7 @@ impl Report {
                 Some(Output::Found(data)) => {
                     let rule = rule.as_ref().ok_or_else(unexpected)?;
                     self.events.push(Event::Found(self.findings.len()));
-                    self.findings.push(Self::finding(data, pattern, rule, node, parts).ok_or_else(unexpected)?);
+                    self.findings.push(self.finding(data, pattern, rule, node, parts).ok_or_else(unexpected)?);
                 }
                 None => return Err(unexpected()),
             }
@@ -359,6 +382,7 @@ impl Report {
     }
 
     fn finding(
+        &self,
         data: &Arc<CheckOutput>,
         pattern: &Arc<PatternInfo>,
         rule: &Rule,
@@ -380,6 +404,7 @@ impl Report {
             pattern: Arc::clone(pattern),
             rule: rule.clone(),
             node: node.clone(),
+            positions: Arc::clone(&self.positions),
             content,
             role,
             flags,

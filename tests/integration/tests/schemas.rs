@@ -374,3 +374,67 @@ fn one_report_for_a_schema_and_rules() {
     assert_eq!(report.problems()[0].code(), Some("cvc-datatype-valid"));
     assert!(validator.rules_always(true).run(&number("<n>x</n>")).unwrap_err().is("FORG0001"));
 }
+
+/// Documents of a resolver need not have a URI: parts of them are found all the same, and read once.
+#[test]
+fn resolvers_that_parse_without_a_uri() {
+    use std::sync::{Arc, Mutex};
+    let schema =
+        |content: &str| format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>{content}</xs:schema>");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    // A base URI alone is not enough to know the documents again.
+    let has_base = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (list, with_base) = (Arc::clone(&asked), Arc::clone(&has_base));
+    let resolver = move |uri: &str| {
+        list.lock().unwrap().push(uri.to_owned());
+        let content = match uri {
+            "http://h/sub/b.xsd" => "<xs:include schemaLocation='c.xsd'/><xs:element name='b' type='c'/>",
+            // This also leads back.
+            "http://h/sub/c.xsd" => {
+                "<xs:include schemaLocation='../sub/b.xsd'/><xs:simpleType name='c'><xs:restriction base='xs:int'/></xs:simpleType>"
+            }
+            _ => return None,
+        };
+        let base = with_base.load(std::sync::atomic::Ordering::Relaxed).then(|| uri.to_owned());
+        Some(Document::parse_with(&schema(content), &nimloth::ParseOptions::default().base_uri(base)))
+    };
+    let options = nimloth::ParseOptions::default().document_uri("http://h/a.xsd".to_owned());
+    let main = Document::parse_with(&schema("<xs:include schemaLocation='sub/b.xsd'/>"), &options).unwrap();
+    for base in [false, true] {
+        has_base.store(base, std::sync::atomic::Ordering::Relaxed);
+        let schema = Schema::builder().schema(&main).resolver(resolver.clone()).build().unwrap();
+        assert!(schema.validate(&Document::parse("<b>1</b>").unwrap()).is_ok());
+        assert!(schema.validate(&Document::parse("<b>x</b>").unwrap()).is_err());
+        let asked = std::mem::take(&mut *asked.lock().unwrap());
+        assert_eq!(asked, ["http://h/sub/b.xsd", "http://h/sub/c.xsd", "http://h/sub/b.xsd"], "{base}");
+    }
+}
+
+/// The same document can come in several ways, and `xml:base` is relative to where it is from.
+#[test]
+fn documents_without_a_uri_that_come_twice() {
+    let schema = |content: &str| {
+        let text = format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>{content}</xs:schema>");
+        Document::parse(&text)
+    };
+    let resolver = move |uri: &str| {
+        let content = match uri {
+            "http://h/a.xsd" => "<xs:simpleType name='u'><xs:restriction base='xs:int'/></xs:simpleType>",
+            "http://h/b.xsd" => {
+                "<xs:include schemaLocation='a.xsd'/><xs:simpleType name='v'><xs:restriction base='u'/></xs:simpleType>"
+            }
+            "http://h/c.xsd" => "<xs:include xml:base='s/' schemaLocation='d.xsd'/><xs:element name='e' type='d'/>",
+            "http://h/s/d.xsd" => "<xs:simpleType name='d'><xs:restriction base='u'/></xs:simpleType>",
+            _ => return None,
+        };
+        Some(schema(content))
+    };
+    let main = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:include schemaLocation='a.xsd'/>
+        <xs:override schemaLocation='b.xsd'><xs:simpleType name='v'><xs:restriction base='xs:string'/></xs:simpleType>
+        </xs:override><xs:include schemaLocation='c.xsd'/></xs:schema>";
+    let options = nimloth::ParseOptions::default().document_uri("http://h/main.xsd".to_owned());
+    let main = Document::parse_with(main, &options).unwrap();
+    let schema = Schema::builder().schema(&main).resolver(resolver).build().unwrap();
+    assert!(schema.validate(&Document::parse("<e>1</e>").unwrap()).is_ok());
+    assert!(schema.validate(&Document::parse("<e>x</e>").unwrap()).is_err());
+}

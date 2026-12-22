@@ -428,10 +428,12 @@ impl<'a> Evaluator<'a> {
         Ok(match &head.kind {
             IrKind::ContextItem => focus.and_then(|f| f.item.as_node()).cloned(),
             IrKind::Root => focus.and_then(|f| f.item.as_node()).map(Node::root),
-            IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => match self.eval(head, focus)?.as_slice() {
-                [Item::Node(node)] => Some(node.clone()),
-                _ => None,
-            },
+            IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => {
+                let value = self.eval(head, focus)?;
+                // The items of a longer one may not be in one place yet.
+                let only = if value.len() == 1 { value.first() } else { None };
+                only.and_then(Item::as_node).cloned()
+            }
             _ => None,
         })
     }

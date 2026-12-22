@@ -167,9 +167,8 @@ impl Validation {
         self.inner.is_valid()
     }
 
-    /// What is wrong with the document. Violations of identity constraints
-    /// and assertions are only looked for in documents that are valid
-    /// otherwise.
+    /// What is wrong with the document, also with identity constraints and
+    /// assertions. What depends on a part that is not valid is not reported.
     pub fn violations(&self) -> &[Violation] {
         self.inner.violations()
     }

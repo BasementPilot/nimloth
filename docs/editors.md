@@ -19,6 +19,7 @@ Type errors that only count when an expression is evaluated are warnings, as are
 The server reads the folders that are open in the editor, and what their files refer to. A module that another stylesheet includes is
 checked as a part of it, so that variables from elsewhere are known; if several include it, one that is open in the editor comes first.
 Packages of XSLT are found in the same folders. What you have changed but not saved counts for all documents.
+Files of more than 4 MiB are not read for this: errors in such a module are shown in the document that includes it.
 
 It never writes files and never uses the network: schemas that are only on the web have to be in a file.
 

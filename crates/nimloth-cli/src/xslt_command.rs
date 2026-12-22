@@ -1,17 +1,19 @@
 //! `nimloth xslt`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth::xslt::{Outcome, Profile, Results, Stylesheet, TransformFunction, Transformation};
-use nimloth::{AtomicValue, Error, EvaluationLimits, Item, NimlothCode, QName, Result, Sequence, XmlVersion, uri};
+use nimloth::{
+    AtomicValue, Error, ErrorCategory, EvaluationLimits, Item, NimlothCode, QName, Result, Sequence, XmlVersion, uri,
+};
 
 use crate::Status;
 use crate::args::{Parsed, Spec, parse};
-use crate::input::{load, load_schema, options, warn_skipped, working_directory};
-use crate::xpath_command::{parse_steps, parse_version, report, set_language, trace};
+use crate::input::{load, load_schema, name_and_value, options, reads_input_twice, warn_skipped, working_directory};
+use crate::xpath_command::{parse_steps, parse_version, report, report_input, set_language, trace};
 
 pub(crate) const HELP: &str = "\
 Transform a document with an XSLT 3.0 stylesheet.
@@ -113,6 +115,8 @@ const SPECS: &[Spec] = &[
 pub(crate) enum Failure {
     Usage(String),
     Error(Error),
+    /// The document to work on cannot be read.
+    Input(Error),
 }
 
 impl From<Error> for Failure {
@@ -163,7 +167,7 @@ impl<'a> Given<'a> {
 }
 
 pub(crate) fn pair<'a>(option: &str, text: &'a str) -> std::result::Result<(&'a str, &'a str), Failure> {
-    text.split_once('=').ok_or_else(|| Failure::Usage(format!("{option} expects NAME=VALUE, got '{text}'")))
+    name_and_value(text).ok_or_else(|| Failure::Usage(format!("{option} expects NAME=VALUE, got '{text}'")))
 }
 
 /// The file of a result of `xsl:result-document`, which must be in the
@@ -172,7 +176,44 @@ fn place(uri: &str, directory: &Path) -> std::result::Result<PathBuf, String> {
     let path = uri::file_uri_to_path(uri).map(PathBuf::from).filter(|path| {
         path.starts_with(directory) && !path.components().any(|part| matches!(part, Component::ParentDir))
     });
-    path.ok_or_else(|| format!("the result {uri} is not in the directory of the principal result"))
+    let path = path.ok_or_else(|| format!("the result {uri} is not in the directory of the principal result"))?;
+    let mut names = path.strip_prefix(directory).unwrap_or(&path).components();
+    if cfg!(windows) && names.any(|name| is_special_on_windows(&name.as_os_str().to_string_lossy())) {
+        return Err(format!("the result {uri} has a name that files cannot have"));
+    }
+    Ok(path)
+}
+
+/// Whether a name stands for a device, or for another file than the one with this name.
+fn is_special_on_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| "0123456789¹²³".contains(c)))
+    };
+    let is_device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$");
+    is_device || numbered("com") || numbered("lpt") || name.ends_with(['.', ' ']) || name.contains(':')
+}
+
+/// The files that results have been written to.
+#[derive(Default)]
+struct Written(HashSet<PathBuf>);
+
+impl Written {
+    /// Two results must not have the same file (`XTDE1490`). Where capital letters make no difference to files,
+    /// their URIs can differ.
+    fn add(&mut self, path: &Path) -> Result<()> {
+        // Paths are equal whatever is between their parts.
+        let same = if cfg!(any(windows, target_os = "macos")) {
+            PathBuf::from(path.to_string_lossy().to_lowercase())
+        } else {
+            path.to_owned()
+        };
+        match self.0.insert(same) {
+            true => Ok(()),
+            false => Err(Error::new("XTDE1490", format!("two results would be written to {}", path.display()))),
+        }
+    }
 }
 
 fn without_output(uri: &str) -> String {
@@ -181,7 +222,12 @@ fn without_output(uri: &str) -> String {
 
 /// Opens the file for a result that is written while it is made. `principal` is
 /// the URI of the principal result.
-fn open(uri: Option<&str>, principal: Option<&str>, output: Option<&Path>) -> std::io::Result<Box<dyn Write>> {
+fn open(
+    uri: Option<&str>,
+    principal: Option<&str>,
+    output: Option<&Path>,
+    written: &Mutex<Written>,
+) -> std::io::Result<Box<dyn Write>> {
     let path = match (uri, output) {
         (uri, None) if uri == principal => return Ok(Box::new(BufWriter::new(std::io::stdout()))),
         (uri, None) => return Err(std::io::Error::other(without_output(uri.unwrap_or_default()))),
@@ -190,6 +236,7 @@ fn open(uri: Option<&str>, principal: Option<&str>, output: Option<&Path>) -> st
             place(uri.unwrap_or_default(), output.parent().unwrap_or(output)).map_err(std::io::Error::other)?
         }
     };
+    written.lock().unwrap_or_else(PoisonError::into_inner).add(&path).map_err(std::io::Error::other)?;
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory)?;
     }
@@ -224,6 +271,8 @@ fn deliver(results: &Results, output: Option<&Path>, stdout: &mut dyn Write) -> 
         let path = place(result.uri().unwrap_or_default(), directory);
         files.push((path.map_err(|e| Error::nimloth(NimlothCode::Resource, e))?, result.to_bytes()?));
     }
+    let mut written = Written::default();
+    files.iter().try_for_each(|(path, _)| written.add(path))?;
     files.iter().try_for_each(|(path, bytes)| write(path, bytes))
 }
 
@@ -294,6 +343,11 @@ fn transform(
             Some(uri)
         }
         Some(path) => {
+            // The document to work on is no resource of the stylesheet.
+            let input = std::fs::File::open(path);
+            input.map_err(|e| {
+                Failure::Input(Error::nimloth(NimlothCode::Resource, format!("cannot read {path}: {e}")))
+            })?;
             let absolute = std::path::absolute(path).unwrap_or_else(|_| path.into());
             Some(uri::file_path_to_uri(&absolute.display().to_string()))
         }
@@ -330,7 +384,7 @@ fn transform(
     if let Some(uri) = &source_uri {
         run = run.source_uri(uri);
     } else if let Some(path) = source {
-        let mut document = load(path, &parsing)?;
+        let mut document = load(path, &parsing).map_err(Failure::Input)?;
         warn_skipped(&document, stderr);
         let schemas: Vec<&str> = given.all("--schema").collect();
         if !schemas.is_empty() {
@@ -355,12 +409,17 @@ fn transform(
     }
     if streams {
         let output = output.clone();
-        run = run.write_results(move |uri| open(uri, target.as_deref(), output.as_deref()));
+        let written = Mutex::new(Written::default());
+        run = run.write_results(move |uri| open(uri, target.as_deref(), output.as_deref(), &written));
     }
     let outcome = run.text_results(true).run();
     tell(&outcome, stderr);
     let in_memory = streams && outcome.streamed_documents() == 0;
-    let results = outcome.into_result()?;
+    let results = outcome.into_result().map_err(|error| {
+        // Only documents still have something here that is not supported, such as entities that are not loaded.
+        let is_input = streams && error.category() == ErrorCategory::Unsupported;
+        if is_input { Failure::Input(error) } else { Failure::Error(error) }
+    })?;
     if in_memory {
         let reason = "the stylesheet or the options do not permit to process it while it is read";
         let _ = writeln!(stderr, "warning: the document was read into memory: {reason}");
@@ -409,19 +468,23 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         let _ = writeln!(stdout, "{HELP}");
         return Status::Success;
     }
+    if let Some(message) = crate::input::misused(&parsed) {
+        return usage_error(stderr, message);
+    }
     let (stylesheet, source) = match parsed.positionals.as_slice() {
         [stylesheet] => (stylesheet, None),
-        [stylesheet, source] if stylesheet == "-" && source == "-" => {
-            return usage_error(stderr, "standard input can only be read once");
-        }
         [stylesheet, source] => (stylesheet, Some(source.as_str())),
         [] => return usage_error(stderr, "missing stylesheet"),
         _ => return usage_error(stderr, "too many arguments"),
     };
+    if reads_input_twice(&parsed, &source.into_iter().chain([stylesheet.as_str()]).collect::<Vec<_>>()) {
+        return usage_error(stderr, "standard input can only be read once");
+    }
     let result = Given::new(&parsed).and_then(|given| transform(&given, stylesheet, source, stdout, stderr));
     match result {
         Ok(()) => Status::Success,
         Err(Failure::Usage(message)) => usage_error(stderr, &message),
         Err(Failure::Error(e)) => report(stderr, &e),
+        Err(Failure::Input(e)) => report_input(stderr, &e),
     }
 }

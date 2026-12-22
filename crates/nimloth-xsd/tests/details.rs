@@ -5,6 +5,7 @@ mod common;
 
 use common::{bad, doc, no, ok, schema, wrap_t};
 use nimloth_xdm::{AtomicValue, Document, Node};
+use nimloth_xml::{ParseOptions, parse_str};
 use nimloth_xsd::{Schema, ValidationOptions};
 
 const XSI: &str = "xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns:xs='http://www.w3.org/2001/XMLSchema'";
@@ -52,6 +53,17 @@ fn nil_details() {
     assert_eq!(first(&d.root()).string_value(), "");
     let d = ok(&s, "<d><!-- still empty --></d>");
     assert_eq!(first(&d.root()).string_value(), "3");
+    // The type of an element without content must not be abstract either.
+    let s = schema(
+        "<xs:complexType name='A' abstract='true'><xs:sequence/></xs:complexType>
+         <xs:complexType name='B'><xs:complexContent><xs:extension base='A'/></xs:complexContent></xs:complexType>
+         <xs:element name='a' type='A' nillable='true'/><xs:element name='b' type='xs:anyType' nillable='true'/>",
+    );
+    for nil in ["", "xsi:nil='true'"] {
+        no(&s, &format!("<a {XSI} {nil}/>"), "cvc-type.2");
+        ok(&s, &format!("<a {XSI} {nil} xsi:type='B'/>"));
+        no(&s, &format!("<b {XSI} {nil} xsi:type='A'/>"), "cvc-type.2");
+    }
 }
 
 #[test]
@@ -421,4 +433,129 @@ fn default_qnames_in_other_namespaces() {
     let instance = "xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='q'";
     no(&s, &format!("<a {instance}/>"), "cvc-datatype-valid");
     no(&s, &format!("<a {instance} xmlns:p='urn:other'/>"), "cvc-datatype-valid");
+}
+
+/// A nilled element has no value, but a field must not select it together with another one.
+#[test]
+fn fields_that_select_nilled_elements() {
+    let s = schema(
+        "<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='i' maxOccurs='9'><xs:complexType><xs:sequence>
+           <xs:element name='a' type='xs:int' nillable='true' maxOccurs='3'/></xs:sequence></xs:complexType></xs:element>
+         </xs:sequence></xs:complexType>
+         <xs:unique name='u'><xs:selector xpath='i'/><xs:field xpath='a'/></xs:unique></xs:element>",
+    );
+    let nil = "<a xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='true'/>";
+    for (content, is_valid) in [
+        (format!("{nil}<a>1</a>"), false),
+        (format!("<a>1</a>{nil}"), false),
+        (format!("{nil}{nil}"), false),
+        (nil.to_owned(), true),
+        ("<a>1</a>".to_owned(), true),
+    ] {
+        let document = format!("<r><i>{content}</i></r>");
+        if is_valid {
+            ok(&s, &document);
+        } else {
+            no(&s, &document, "cvc-identity-constraint.3");
+        }
+    }
+}
+
+/// §3.3.4.3, clause 5.1: the value of an empty element comes from the declaration and has only to be valid.
+#[test]
+fn values_of_declarations_for_other_types() {
+    let xsi = "xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns:xs='http://www.w3.org/2001/XMLSchema'";
+    let s = schema("<xs:element name='e' fixed='1'/>");
+    ok(&s, &format!("<e {xsi} xsi:type='xs:int'/>"));
+    ok(&s, &format!("<e {xsi} xsi:type='xs:string'>1</e>"));
+    no(&s, &format!("<e {xsi} xsi:type='xs:int'>2</e>"), "cvc-elt.5.2.2");
+    no(&s, &format!("<e {xsi} xsi:type='xs:date'/>"), "cvc-");
+
+    for constraint in ["default", "fixed"] {
+        let s = schema(&format!(
+            "<xs:element name='e' type='M' {constraint}='abc'/>
+             <xs:complexType name='M' mixed='true'><xs:sequence><xs:element name='x' minOccurs='0'/></xs:sequence></xs:complexType>
+             <xs:complexType name='E'><xs:complexContent><xs:restriction base='M'/></xs:complexContent></xs:complexType>"
+        ));
+        no(&s, &format!("<e {xsi} xsi:type='E'/>"), "cvc-elt.5.1.1");
+        assert_eq!(ok(&s, "<e/>").root().string_value(), "abc");
+    }
+}
+
+#[test]
+fn schema_locations_can_be_empty() {
+    let s = schema("<xs:element name='e'/>");
+    for value in ["", "  ", "urn:a a.xsd"] {
+        ok(&s, &format!("<e xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:schemaLocation='{value}'/>"));
+    }
+}
+
+/// Two types with `all` groups of 20 elements, the second a restriction of the first.
+fn large_groups(base: &str, own: &str) -> String {
+    let group = |special: &str| {
+        let others: String =
+            (1..20).map(|i| format!("<xs:element name='e{i}' type='xs:string' minOccurs='0'/>")).collect();
+        format!("<xs:all>{special}{others}</xs:all>")
+    };
+    format!(
+        "<xs:element name='h' type='xs:string' abstract='true'/><xs:element name='h1' substitutionGroup='h' type='xs:token'/>
+         <xs:element name='h2' substitutionGroup='h' type='xs:token'/>
+         <xs:complexType name='b'>{}</xs:complexType>
+         <xs:complexType name='o'><xs:complexContent><xs:restriction base='b'>{}</xs:restriction></xs:complexContent></xs:complexType>
+         <xs:element name='r' type='o'/>",
+        group(base),
+        group(own)
+    )
+}
+
+#[test]
+fn restrictions_of_large_all_groups() {
+    let element = |name: &str, ty: &str, min: u32, max: &str| {
+        format!("<xs:element name='{name}' type='xs:{ty}' minOccurs='{min}' maxOccurs='{max}'/>")
+    };
+    let head = |min: u32, max: u32| format!("<xs:element ref='h' minOccurs='{min}' maxOccurs='{max}'/>");
+    let any = "<xs:any namespace='urn:x' minOccurs='0'/>";
+    for (base, own, content) in [
+        (element("x", "string", 0, "3"), element("x", "token", 1, "2"), "<e1/><x/>"),
+        (element("x", "string", 0, "unbounded"), element("x", "string", 0, "unbounded"), "<e1/>"),
+        (element("x", "string", 0, "1"), String::new(), "<e1/>"),
+        (head(1, 3), head(2, 2), "<h1/><e1/><h2/>"),
+        (
+            head(1, 3),
+            "<xs:element ref='h1'/><xs:element ref='h2' minOccurs='0' maxOccurs='2'/>".to_owned(),
+            "<h1/><e1/>",
+        ),
+        (format!("{}{any}", element("x", "string", 0, "3")), element("x", "string", 0, "1"), "<e1/>"),
+    ] {
+        ok(&schema(&large_groups(&base, &own)), &format!("<r>{content}</r>"));
+    }
+    for (base, own) in [
+        (element("x", "string", 0, "2"), element("x", "string", 0, "3")),
+        (element("x", "string", 0, "2"), element("x", "string", 0, "unbounded")),
+        (element("x", "string", 1, "1"), element("x", "string", 0, "1")),
+        (element("x", "string", 1, "1"), String::new()),
+        (String::new(), element("x", "string", 0, "1")),
+        (head(1, 2), "<xs:element ref='h1'/><xs:element ref='h2' minOccurs='0' maxOccurs='2'/>".to_owned()),
+        (head(1, 3), "<xs:element ref='h1' minOccurs='0'/><xs:element ref='h2' minOccurs='0'/>".to_owned()),
+    ] {
+        bad(&large_groups(&base, &own), "cos-content-act-restrict");
+    }
+    // The declarations are compared as well.
+    let own = element("x", "string", 0, "1").replace("name=", "nillable='true' name=");
+    bad(&large_groups(&element("x", "string", 0, "1"), &own), "cos-content-act-restrict");
+    let own = element("x", "string", 0, "1");
+    bad(&large_groups(&element("x", "token", 0, "1"), &own), "derivation-ok-restriction.4");
+}
+
+#[test]
+fn places_in_schemas_with_conditions() {
+    // Conditions are resolved in a copy, which has to know where its parts are from.
+    let text = common::wrap("\n<xs:element name='a' vc:minVersion='1.0'/>\n\n<xs:element name='b' type='none'/>");
+    let options = ParseOptions::default().line_numbers(true);
+    let error = |text: &str| {
+        let document = parse_str(text, &options).unwrap();
+        Schema::builder().schema(&document).build().err().unwrap()
+    };
+    let (found, other) = (error(&text), error(&text.replace(" vc:minVersion='1.0'", "")));
+    assert_eq!(format!("{found:?}"), format!("{other:?}"));
 }

@@ -3,7 +3,9 @@
 
 use std::cmp::Ordering;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::types::{SequenceType, is_subtype};
 use nimloth_xdm::{QName, Result};
 
@@ -120,8 +122,8 @@ impl Compiler<'_, '_> {
         let mut out = Vec::new();
         for elem in elems {
             check(&elem)?;
-            let name = elem.required("name")?.trim().to_owned();
-            let wanted = elem.attr("package-version").unwrap_or("*").trim();
+            let name = elem.required("name")?.trim_matches(is_xml_whitespace).to_owned();
+            let wanted = elem.attr("package-version").unwrap_or("*").trim_matches(is_xml_whitespace);
             let found = find_package(self.shared.available, &name, wanted, self.shared.lowest_packages);
             let found = found.map_err(|m| elem.error("XTSE0020", m))?;
             let Some(element) = found else {
@@ -130,6 +132,10 @@ impl Compiler<'_, '_> {
             if self.shared.open.contains(&name) {
                 return Err(elem.error("XTSE3005", format!("the package '{name}' depends on itself")));
             }
+            // It is compiled for each use, and so are those that it uses.
+            const COMPILATION: usize = 1_000;
+            let size = element.document().node_count();
+            self.shared.budget.spend_items(size.saturating_mul(16).saturating_add(COMPILATION))?;
             self.shared.open.push(name);
             let package = compile(self.shared, &element);
             self.shared.open.pop();
@@ -240,10 +246,11 @@ impl Compiler<'_, '_> {
     }
 
     fn selector(&self, elem: &Rc<Elem>) -> Result<Selector> {
-        let kind = elem.required("component")?.trim();
+        let kind = elem.required("component")?.trim_matches(is_xml_whitespace);
         let mut tokens = Vec::new();
         for token in elem.required("names")?.split_ascii_whitespace() {
-            let parsed = match token.rsplit_once('#') {
+            // A URI can have the sign as well.
+            let parsed = match token.rsplit_once('#').filter(|(_, arity)| !arity.contains('}')) {
                 Some((name, arity)) if kind == "function" => {
                     let arity = arity.parse().map_err(|_| elem.error("XTSE0020", format!("'{token}' is no name")))?;
                     Token::Function(elem.qname(name)?, arity)
@@ -361,6 +368,8 @@ impl Compiler<'_, '_> {
                         selector.kind.is_none_or(|k| k == c.kind)
                             && token.matches(c)
                             && c.visibility != Visibility::Hidden
+                            // §3.5.3.2: no element matches a parameter.
+                            && !self.is_component_param(c)
                     };
                     let Some(component) = components.iter().find(matching) else {
                         let message = format!("the used package has no component '{text}'");
@@ -388,13 +397,17 @@ impl Compiler<'_, '_> {
                     let message = format!("there are two used components '{}'", component.name.lexical());
                     return Err(elem.error("XTSE3050", message));
                 }
-                if component.kind == VARIABLE && self.is_param(component.symbol) {
+                if self.is_component_param(&component) {
                     self.params.insert(component.symbol);
                 }
                 self.insert(&Component { visibility, ..component });
             }
         }
         Ok(overrides)
+    }
+
+    fn is_component_param(&self, component: &Component) -> bool {
+        component.kind == VARIABLE && self.is_param(component.symbol)
     }
 
     fn is_param(&self, symbol: usize) -> bool {
@@ -408,6 +421,9 @@ impl Compiler<'_, '_> {
         let used = component.visibility;
         if matches!(used, V::Private | V::Hidden) {
             return Ok(V::Hidden);
+        }
+        if self.is_component_param(component) {
+            return Ok(V::Public);
         }
         let mut best: Option<(u8, V)> = None;
         for selector in selectors {
@@ -432,7 +448,6 @@ impl Compiler<'_, '_> {
         }
         Ok(match best {
             Some((_, visibility)) => visibility,
-            None if component.kind == VARIABLE && self.is_param(component.symbol) => V::Public,
             None if used == V::Abstract => V::Hidden,
             None => V::Private,
         })
@@ -550,19 +565,23 @@ impl Compiler<'_, '_> {
 
     /// Compiles the components in `xsl:override` (§3.5.3.3).
     pub(super) fn compile_overrides(&mut self, overrides: &[Override]) -> Result<()> {
+        // The library is complete, but for the original function.
+        let complete = Arc::clone(&self.package.library);
         for o in overrides {
             let elem = &o.elem;
             if o.kind != MODE {
                 self.original = Some(o.original());
-                self.build_library()?;
+            }
+            if o.kind == FUNCTION && !o.is_abstract {
+                self.with_original(&complete, o.original)?;
             }
             self.in_override = true;
             let compiled = self.override_body(o);
             self.in_override = false;
             self.original = None;
+            self.package.library = Arc::clone(&complete);
             compiled?;
             if o.kind != MODE {
-                self.build_library()?;
                 self.compatible(o).map_err(|message| elem.error("XTSE3070", message))?;
             }
         }
@@ -621,9 +640,6 @@ impl Compiler<'_, '_> {
                 if !same(&new.value.ty, &old.value.ty) {
                     return Err("the type differs from that of the original variable".to_owned());
                 }
-                if old.required && new.is_param && !new.required {
-                    return Err("the original parameter is required".to_owned());
-                }
             }
             FUNCTION => {
                 let Some((new, old)) = pair(&program.function_symbols, &program.functions, o) else { return Ok(()) };
@@ -657,8 +673,11 @@ impl Compiler<'_, '_> {
                     }
                 }
                 for param in old.params.iter().filter(|p| p.tunnel) {
-                    let found = new.params.iter().find(|p| p.name == param.name && p.tunnel);
-                    if found.is_some_and(|p| !same(&p.ty, &param.ty)) {
+                    let Some(found) = new.params.iter().find(|p| p.name == param.name) else { continue };
+                    if !found.tunnel {
+                        return Err(format!("${} has to stay a tunnel parameter", param.name.lexical()));
+                    }
+                    if !same(&found.ty, &param.ty) {
                         return Err(format!("the tunnel parameter ${} has another type", param.name.lexical()));
                     }
                 }
@@ -714,19 +733,28 @@ pub(crate) fn check_executable(package: &Package) -> Result<()> {
 /// A version of a package (§3.5.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Version {
-    numbers: Vec<u64>,
+    numbers: Vec<Number>,
     name: Option<String>,
+}
+
+/// An integer of any size: how many digits it has, and the digits. This is also the order.
+type Number = (usize, String);
+
+fn number(text: &str) -> Option<Number> {
+    let digits = text.trim_start_matches('0');
+    let is_number = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| (digits.len(), digits.to_owned()))
 }
 
 impl Version {
     pub fn parse(text: &str) -> Option<Self> {
-        let (numbers, name) = match text.trim().split_once('-') {
+        let (numbers, name) = match text.trim_matches(is_xml_whitespace).split_once('-') {
             Some((numbers, name)) if nimloth_xdm::chars::is_ncname(name) => (numbers, Some(name.to_owned())),
             Some(_) => return None,
-            None => (text.trim(), None),
+            None => (text.trim_matches(is_xml_whitespace), None),
         };
-        let mut numbers: Vec<u64> = numbers.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
-        while numbers.len() > 1 && numbers.last() == Some(&0) {
+        let mut numbers: Vec<Number> = numbers.split('.').map(number).collect::<Option<_>>()?;
+        while numbers.len() > 1 && numbers.last().is_some_and(|(digits, _)| *digits == 0) {
             numbers.pop();
         }
         Some(Self { numbers, name })
@@ -771,12 +799,14 @@ enum VersionRange {
     Any,
     Exactly(Version),
     Prefix(Version),
-    Between(Option<Version>, Option<Version>),
+    /// The end is a version or a prefix.
+    Between(Option<Version>, Option<Box<VersionRange>>),
 }
 
 impl VersionRange {
     fn parse_all(text: &str) -> Option<Vec<Self>> {
-        text.split(',').map(|r| Self::parse(r.trim())).collect()
+        let parts = text.split(',').map(|r| r.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
+        parts.map(|r| Self::parse(&r)).collect()
     }
 
     fn parse(text: &str) -> Option<Self> {
@@ -784,17 +814,26 @@ impl VersionRange {
             return Some(VersionRange::Any);
         }
         if let Some(to) = text.strip_prefix("to ") {
-            return Some(VersionRange::Between(None, Some(Version::parse(to)?)));
+            return Some(VersionRange::Between(None, Some(Box::new(Self::end(to)?))));
         }
         if let Some((from, to)) = text.split_once(" to ") {
-            return Some(VersionRange::Between(Some(Version::parse(from)?), Some(Version::parse(to)?)));
+            return Some(VersionRange::Between(Some(Version::parse(from)?), Some(Box::new(Self::end(to)?))));
         }
         if let Some(from) = text.strip_suffix('+') {
             return Some(VersionRange::Between(Some(Version::parse(from)?), None));
         }
+        Self::end(text)
+    }
+
+    /// A version or a prefix, which can also be the end of a range.
+    fn end(text: &str) -> Option<Self> {
         if let Some(prefix) = text.strip_suffix(".*") {
+            // Nothing can follow a name, so that this is only the version itself (§3.5.2).
+            if prefix.contains('-') {
+                return Version::parse(prefix).map(VersionRange::Exactly);
+            }
             // Zeros at the end count here.
-            let numbers = prefix.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+            let numbers = prefix.split('.').map(number).collect::<Option<_>>()?;
             return Some(VersionRange::Prefix(Version { numbers, name: None }));
         }
         Version::parse(text).map(VersionRange::Exactly)
@@ -806,12 +845,18 @@ impl VersionRange {
             VersionRange::Exactly(v) => v == version,
             VersionRange::Prefix(prefix) => {
                 let mut numbers = version.numbers.clone();
-                numbers.resize(numbers.len().max(prefix.numbers.len()), 0);
+                numbers.resize(numbers.len().max(prefix.numbers.len()), Number::default());
                 numbers.starts_with(&prefix.numbers)
             }
             VersionRange::Between(from, to) => {
                 let above = from.as_ref().is_none_or(|v| version.compare(v) != Ordering::Less);
-                let below = to.as_ref().is_none_or(|v| version.compare(v) != Ordering::Greater);
+                let below = match to.as_deref() {
+                    Some(end @ VersionRange::Prefix(prefix)) => {
+                        version.compare(prefix) == Ordering::Less || end.contains(version)
+                    }
+                    Some(VersionRange::Exactly(end)) => version.compare(end) != Ordering::Greater,
+                    _ => true,
+                };
                 above && below
             }
         }
@@ -844,5 +889,12 @@ mod tests {
         assert!(contains("2.0+", "2.1") && !contains("2.0+", "2.0-beta") && !contains("2.0+", "1.9"));
         assert!(contains("to 2.0", "1.0") && contains("1.0 to 2.0", "1.5") && !contains("1.0 to 2.0", "2.1"));
         assert!(contains("1.0, 3.*", "3.5") && !contains("1.0, 3.*", "2"));
+        assert!(contains("to 2.*", "2.0.1") && contains("to 2.*", "1.9") && !contains("to 2.*", "3"));
+        assert!(contains("1.0  to\n2.*", "2.7") && !contains("1.0 to 2.*", "0.9"));
+        assert!(contains("3.3-beta.*", "3.3-beta") && !contains("3.3-beta.*", "3.3-beta12"));
+        assert!(!contains("3.3-beta.*", "3.3-beta.5") && contains("2.0-beta.*, 2.0.1", "2.0.1"));
+        assert!(contains("20261222123456789012345+", "20261222123456789012346"));
+        assert!(!contains("20261222123456789012345+", "3") && contains("007", "7"));
+        assert!(VersionRange::parse_all("+1").is_none() && VersionRange::parse_all("to *").is_none());
     }
 }

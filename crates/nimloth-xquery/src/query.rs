@@ -515,8 +515,8 @@ impl<'q> Execution<'q> {
         let rt = Runtime::new(Setup {
             program: Arc::clone(&self.query.program),
             xpath,
-            variables: self.variables.clone(),
-            context_item: self.context_item.clone(),
+            variables: self.variables.iter().map(|(name, value)| (name.clone(), value.clone().detached())).collect(),
+            context_item: self.context_item.clone().map(Item::detached),
             loader: Arc::clone(&self.query.loader),
         });
         rt.check_given()?;

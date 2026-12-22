@@ -1,5 +1,6 @@
 //! Removing whitespace and types from source documents (§4.4).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use nimloth_xdm::chars::is_xml_whitespace;
@@ -128,7 +129,11 @@ fn copy_element(
         builder.annotate(handle, &ty, node.is_nilled());
     }
     if node.is_id() {
-        builder.mark_id(handle, outer.map_or(handle, |o| o.handle), node.string_value().trim());
+        builder.mark_id(
+            handle,
+            outer.map_or(handle, |o| o.handle),
+            node.string_value().trim_matches(is_xml_whitespace),
+        );
     }
     if node.is_idrefs() {
         builder.mark_idrefs(handle);
@@ -143,7 +148,7 @@ fn copy_element(
             builder.annotate(place, &ty, false);
         }
         if attribute.is_id() {
-            builder.mark_id(place, handle, value.trim());
+            builder.mark_id(place, handle, value.trim_matches(is_xml_whitespace));
         }
         if attribute.is_idrefs() {
             builder.mark_idrefs(place);
@@ -271,11 +276,7 @@ pub(crate) fn counterpart(node: &Node, copy: &Node) -> Option<Node> {
     let mut place = copy.clone();
     for step in path.into_iter().rev() {
         place = match step.kind() {
-            NodeKind::Attribute => {
-                let name = step.name()?;
-                place.attribute(name.namespace(), name.local_name())?
-            }
-            NodeKind::Namespace => place.axis(Axis::Namespace).find(|n| n.name() == step.name())?,
+            NodeKind::Attribute | NodeKind::Namespace => same_on(&step, &place)?,
             kind => {
                 // Whitespace is the only thing that is missing. A text node
                 // of whitespace that is still there comes after the same
@@ -295,6 +296,48 @@ pub(crate) fn counterpart(node: &Node, copy: &Node) -> Option<Node> {
         };
     }
     Some(place)
+}
+
+/// The same as [`counterpart`] for many nodes of a tree.
+pub(crate) struct Counterparts(HashMap<(u64, u32, u32), Node>);
+
+impl Counterparts {
+    pub fn new(root: &Node, copy: &Node, budget: &WorkBudget) -> Result<Self> {
+        let mut found = HashMap::new();
+        let mut open = vec![(root.clone(), copy.clone())];
+        while let Some((node, copy)) = open.pop() {
+            let mut copies = copy.children().peekable();
+            for child in node.children() {
+                budget.spend(1)?;
+                let is_blank = |n: &Node| n.kind() == NodeKind::Text && is_blank(n);
+                let removed = is_blank(&child) && !copies.peek().is_some_and(is_blank);
+                if let Some(copy) = copies.next_if(|_| !removed) {
+                    open.push((child, copy));
+                }
+            }
+            found.insert(node.identity(), copy);
+        }
+        Ok(Self(found))
+    }
+
+    pub fn get(&self, node: &Node) -> Option<Node> {
+        match node.kind() {
+            NodeKind::Attribute | NodeKind::Namespace => {
+                let element = self.0.get(&node.parent()?.identity())?;
+                same_on(node, element)
+            }
+            _ => self.0.get(&node.identity()).cloned(),
+        }
+    }
+}
+
+/// The attribute or namespace node of `element` that is like `node`.
+fn same_on(node: &Node, element: &Node) -> Option<Node> {
+    if node.kind() == NodeKind::Namespace {
+        return element.axis(Axis::Namespace).find(|n| n.name() == node.name());
+    }
+    let name = node.name()?;
+    element.attribute(name.namespace(), name.local_name())
 }
 
 fn is_blank(node: &Node) -> bool {

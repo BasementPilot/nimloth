@@ -28,8 +28,8 @@ options and no declarations.
   An index leaves out the items that do not satisfy the hint. Without one the hint is true for all.
 - `$s[$i]`, `$s[1]` and `$s[position() > n]` go to the place.
 - `count(preceding-sibling::a)` continues from the sibling that was asked last.
-- Patterns with positions (`crates/nimloth-xslt/src/run/pattern.rs`) remember the siblings of the last
-  8 steps.
+- Patterns with positions (`crates/nimloth-xslt/src/run/pattern.rs`) remember what the last steps
+  selected: at least 8 of them, all for a few places, and as many as there is room for.
 
 The result has to be that of the plain evaluation, with the errors:
 

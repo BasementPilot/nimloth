@@ -318,8 +318,12 @@ fn inclusions() {
     assert_eq!(files.run("xpath --entities parts --xinclude string(/) -", &fallback).1.trim(), "none");
     let (status, _, error) = files.run("xpath --entities parts --xinclude string(/) -", &xi("", ""));
     assert!(status != 0 && error.contains("NMLT0009"), "{error}");
-    let (status, _, error) = files.run("xpath --xinclude 1", "");
-    assert!(status != 0 && error.contains("--entities"), "{error}");
+    for arguments in
+        ["xpath --xinclude 1", "xquery --xinclude -q 1", "xslt --xinclude a.xsl", "validate --xinclude i.xml"]
+    {
+        let (status, _, error) = files.run(arguments, "");
+        assert!(status == 2 && error.contains("--entities"), "{arguments}: {status} {error}");
+    }
 }
 
 #[test]
@@ -378,4 +382,127 @@ fn rules_in_schematron() {
     for usage in ["--phase few -s s.xsd ok.xml", "--schematron r.sch --svrl x", "--schematron r.sch --dtd ok.xml"] {
         assert_eq!(run(usage).0, 2, "{usage}");
     }
+}
+
+/// The markup of nodes can have references to what the encoding lacks.
+#[test]
+fn encodings_of_attributes_and_text() {
+    let files = Files::new("cli-encodings-of-nodes");
+    let input = "<r xmlns:p='\u{FC}' a='\u{FC}'>\u{A0}<!--c--></r>";
+    for (path, expected) in [
+        ("/r/@a", "a=\"&#xFC;\"\n"),
+        ("/r/text()", "&#xA0;\n"),
+        ("/r/namespace::p", "xmlns:p=\"&#xFC;\"\n"),
+        ("/r/comment()", "<!--c-->\n"),
+    ] {
+        let (status, out, error) = files.run(&format!("xpath --encoding US-ASCII {path} -"), input);
+        assert_eq!((status, out.as_str()), (0, expected), "{path}: {error}");
+    }
+}
+
+/// Whatever is wrong with the document to work on, it is an error of the input.
+#[test]
+fn documents_that_cannot_be_read() {
+    let files = Files::new("cli-unreadable");
+    let deep = format!("{}{}", "<a>".repeat(5000), "</a>".repeat(5000));
+    for input in ["<!DOCTYPE a SYSTEM 'x.dtd'><a>&b;</a>", "<?xml version='1.0' encoding='nix'?><a/>", &deep, "<a>"] {
+        assert_eq!(files.run("xpath / -", input).0, 3, "{}", &input[..20.min(input.len())]);
+        assert_eq!(files.run("xquery --query . -", input).0, 3);
+    }
+    assert_eq!(files.run("xpath error() -", "<a/>").0, 1);
+}
+
+/// Locations are relative to the document that has them, wherever the program runs.
+#[test]
+fn locations_in_other_directories() {
+    let files = Files::new("cli-locations-below");
+    let write = |name: &str, text: &str| std::fs::write(files.0.join(name), text).unwrap();
+    let schema =
+        |content: &str| format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>{content}</xs:schema>");
+    write(
+        "sub/d.xml",
+        "<w xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='w.xsd'>1</w>",
+    );
+    write("sub/w.xsd", &schema("<xs:include schemaLocation='x.xsd'/><xs:element name='w' type='own'/>"));
+    write("sub/x.xsd", &schema("<xs:simpleType name='own'><xs:restriction base='xs:int'/></xs:simpleType>"));
+    // Must not be used in its place.
+    write("w.xsd", &schema("<xs:element name='w' type='xs:date'/>"));
+    let run = |arguments: &str| files.run(&format!("validate {arguments}"), "");
+    assert_eq!(run("--use-locations sub/d.xml"), (0, "sub/d.xml: valid\n".into(), String::new()));
+    assert_eq!(run("-s sub/w.xsd --use-locations sub/d.xml"), (0, "sub/d.xml: valid\n".into(), String::new()));
+}
+
+#[test]
+fn standard_input_as_a_schema() {
+    let files = Files::new("cli-schema-input");
+    let schema = std::fs::read_to_string(files.0.join("t.xsd")).unwrap();
+    let (status, out, error) = files.run("xpath -s - 1", &schema);
+    assert_eq!((status, out.as_str()), (0, "1\n"), "{error}");
+    let (status, out, error) = files.run("xquery -s - -q 1 ok.xml", &schema);
+    assert!(status == 3 && out.is_empty() && error.contains("cvc-elt.1"), "{status} {out}{error}");
+    let (status, out, error) = files.run("xquery -s - -q 1", &schema);
+    assert_eq!((status, out.as_str()), (0, "1"), "{error}");
+    for twice in
+        ["xpath -s - 1 -", "xquery -s - -q 1 -", "xquery -m urn:m=- -", "xslt -s - a.xsl -", "xslt --package - -"]
+    {
+        let (status, _, error) = files.run(twice, &schema);
+        assert!(status == 2 && error.contains("only be read once"), "{twice}: {status} {error}");
+    }
+}
+
+/// The URIs of names can have the character that ends names.
+#[test]
+fn values_for_names_with_uris() {
+    let files = Files::new("cli-names");
+    assert_eq!(files.run("xpath -v Q{http://x?a=b}n=1=2 $Q{http://x?a=b}n", "").1, "1=2\n");
+    let query = "declare\tvariable\t$Q{http://x?a=b}n\texternal;$Q{http://x?a=b}n";
+    assert_eq!(files.run(&format!("xquery -v Q{{http://x?a=b}}n=1=2 -q {query}"), "").1, "1=2");
+    assert_eq!(files.run("xpath -v Q{x=1 1", "").0, 2);
+}
+
+/// Output that gets lost is an error, also the last line.
+#[test]
+fn output_that_cannot_be_written() {
+    let files = Files::new("cli-lost");
+    let sheet = "<o xsl:version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>1</o>";
+    std::fs::write(files.0.join("a.xsl"), sheet).unwrap();
+    for arguments in
+        ["xpath 1", "xpath 1+1 ok.xml", "xquery -q 1", "xslt a.xsl ok.xml", "validate -s s.xsd ok.xml", "--version"]
+    {
+        // This cannot be written to.
+        let closed = std::fs::File::open(files.0.join("ok.xml")).unwrap();
+        let mut program = Command::new(env!("CARGO_BIN_EXE_nimloth"));
+        let output = program.args(arguments.split(' ')).current_dir(&files.0).stdout(closed).output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(3), "{arguments}: {error}");
+        assert!(error.contains("cannot write"), "{arguments}: {error}");
+    }
+}
+
+/// `--max-errors` is also for the findings of rules. What is not shown counts all the same.
+#[test]
+fn many_findings() {
+    let files = Files::new("cli-many-findings");
+    let rules = "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><pattern>\
+                 <rule context='n'><assert test='false()'>no</assert></rule></pattern></schema>";
+    std::fs::write(files.0.join("r.sch"), rules).unwrap();
+    std::fs::write(files.0.join("many.xml"), format!("<r>{}</r>", "<n/>".repeat(300))).unwrap();
+    for (option, shown) in [("", 100), (" --max-errors 5", 5), (" --max-errors 300", 300)] {
+        let (status, output, error) = files.run(&format!("validate --schematron r.sch{option} many.xml"), "");
+        assert_eq!((status, output.lines().count()), (1, shown), "{error}");
+        assert_eq!(error.contains(&format!("{} more", 300 - shown)), shown < 300, "{error}");
+    }
+}
+
+/// An argument that is not Unicode is an error, not a panic.
+#[test]
+#[cfg(any(unix, windows))]
+fn arguments_that_are_not_unicode() {
+    #[cfg(windows)]
+    let name: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xD800]);
+    #[cfg(unix)]
+    let name: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![0x61, 0xFF]);
+    let output = Command::new(env!("CARGO_BIN_EXE_nimloth")).arg("validate").arg(name).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not valid Unicode"));
 }

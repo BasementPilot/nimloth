@@ -3,7 +3,7 @@
 //! It yields arrays: the number of an [`Output`], a node, and then documents
 //! with what depends on the node, in the order in which [`Output`] lists it.
 
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -100,10 +100,11 @@ pub(crate) fn make(model: &Model, phase: Option<&Phase>, set: &RuleSet) -> Resul
 pub(crate) fn choose<'m>(model: &Model, phases: impl Iterator<Item = (usize, &'m Expression)>) -> Result<Document> {
     let mut sheet = Sheet::new(model)?;
     sheet.root(model)?;
+    sheet.hidden = Hidden::new(model, &[&model.lets]);
     for declaration in &model.foreign {
         sheet.copy(declaration, &declaration.node, 0)?;
     }
-    sheet.globals([&model.lets, &[], &[]])?;
+    sheet.globals(&[&model.lets])?;
     sheet.open("template", &[("match", "."), ("mode", &own("start"))], None)?;
     sheet.open("choose", &[], None)?;
     for (number, when) in phases {
@@ -117,6 +118,74 @@ pub(crate) fn choose<'m>(model: &Model, phases: impl Iterator<Item = (usize, &'m
     sheet.builder.finish()
 }
 
+/// The names of variables that are declared more than once, with the numbers of their declarations. The last
+/// one hides the others.
+#[derive(Default)]
+struct Hidden {
+    places: BTreeMap<String, Vec<usize>>,
+    /// The prefixes of the schema.
+    namespaces: Vec<(String, String)>,
+}
+
+impl Hidden {
+    fn new(model: &Model, levels: &[&[Let]]) -> Self {
+        let mut hidden = Self { places: BTreeMap::new(), namespaces: model.namespaces.clone() };
+        let mut places: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (index, variable) in levels.iter().flat_map(|lets| lets.iter()).enumerate() {
+            places.entry(hidden.usual(&variable.name)).or_default().push(index);
+        }
+        places.retain(|_, places| places.len() > 1);
+        hidden.places = places;
+        hidden
+    }
+
+    /// The name with the first of the prefixes for its namespace.
+    fn usual(&self, name: &str) -> String {
+        let usual = name.split_once(':').and_then(|(prefix, local)| {
+            let (_, uri) = self.namespaces.iter().find(|(p, _)| p == prefix)?;
+            let (first, _) = self.namespaces.iter().find(|(_, u)| u == uri)?;
+            Some(format!("{first}:{local}"))
+        });
+        usual.unwrap_or_else(|| name.to_owned())
+    }
+
+    fn own(index: usize) -> String {
+        own(&format!("hidden{index}"))
+    }
+
+    /// The name of a variable in the stylesheet if it is hidden.
+    fn name(&self, name: &str, index: usize) -> Option<String> {
+        self.places.get(&self.usual(name)).filter(|places| places.last() != Some(&index)).map(|_| Self::own(index))
+    }
+
+    /// What names mean in the value of a variable, as the stylesheet says it: the last declaration before, or
+    /// else the next one. No variable is in the scope of its own value.
+    fn seen_by(&self, index: usize) -> String {
+        self.listed(|places| {
+            let before = places.iter().rev().find(|place| **place < index);
+            let meant = *before.or_else(|| places.iter().find(|place| **place >= index))?;
+            Some(if meant == index { None } else { Some(meant) })
+        })
+    }
+
+    /// The same for what comes after so many declarations and does not see the others.
+    fn seen_after(&self, count: usize) -> String {
+        self.listed(|places| places.iter().rev().find(|place| **place < count).map(|place| Some(*place)))
+    }
+
+    fn listed(&self, meant: impl Fn(&[usize]) -> Option<Option<usize>>) -> String {
+        let mut list = Vec::new();
+        for (name, places) in &self.places {
+            match meant(places) {
+                Some(None) => list.push(format!("{name} -")),
+                Some(Some(place)) if Some(&place) != places.last() => list.push(format!("{name} {}", Self::own(place))),
+                _ => {}
+            }
+        }
+        list.join(" ")
+    }
+}
+
 struct Sheet {
     builder: DocumentBuilder,
     module: Option<String>,
@@ -125,6 +194,9 @@ struct Sheet {
     outputs: Vec<Output>,
     /// The number of the next variable for a part of an array.
     next: usize,
+    hidden: Hidden,
+    /// Which variables the declaration of another language sees that is copied next.
+    outside: String,
 }
 
 impl Sheet {
@@ -139,7 +211,8 @@ impl Sheet {
             builder.set_base_uri(uri);
         }
         let version = model.binding.version();
-        Ok(Self { builder, module, base, version, outputs: vec![Output::Active], next: 0 })
+        let (outputs, hidden) = (vec![Output::Active], Hidden::default());
+        Ok(Self { builder, module, base, version, outputs, next: 0, hidden, outside: String::new() })
     }
 
     /// Starts the stylesheet.
@@ -206,12 +279,21 @@ impl Sheet {
 
     fn stylesheet(&mut self, model: &Model, phase: Option<&Phase>, set: &RuleSet) -> Result<()> {
         self.root(model)?;
-        for declaration in model.foreign.iter().chain(&set.foreign) {
+        let phase_lets = phase.map(|p| p.lets.as_slice()).unwrap_or_default();
+        let levels = [model.lets.as_slice(), phase_lets, &set.lets];
+        self.hidden = Hidden::new(model, &levels);
+        // Functions and keys of the schema do not see the variables of a pattern that hide its own.
+        for declaration in &model.foreign {
+            self.outside = self.hidden.seen_after(model.lets.len());
             self.copy(declaration, &declaration.node, 0)?;
         }
-        let phase_lets = phase.map(|p| p.lets.as_slice()).unwrap_or_default();
-        self.globals([&model.lets, phase_lets, &set.lets])?;
-        self.start(phase.and_then(|p| p.from.as_ref()), set)?;
+        self.outside.clear();
+        for declaration in &set.foreign {
+            self.copy(declaration, &declaration.node, 0)?;
+        }
+        self.globals(&levels)?;
+        let seen = self.hidden.seen_after(model.lets.len() + phase_lets.len());
+        self.start(phase.and_then(|p| p.from.as_ref()).map(|from| (from, seen.as_str())), set)?;
         let count = set.rules.len();
         for (index, rule) in set.rules.iter().enumerate() {
             // The first rule that matches a node counts, in a group all of them.
@@ -225,29 +307,20 @@ impl Sheet {
         own(&format!("rules{}", if set.is_group { rule } else { 0 }))
     }
 
-    /// The variables that all rules see. Those of the pattern come before those
-    /// of the phase, and these before those of the schema.
-    fn globals(&mut self, levels: [&[Let]; 3]) -> Result<()> {
-        let all = || levels.iter().flat_map(|lets| lets.iter());
-        let names: HashSet<&str> = all().map(|l| l.name.as_str()).collect();
-        if names.len() == all().count() {
-            return all().try_for_each(|variable| self.declaration(variable));
-        }
-        // Declarations of a stylesheet cannot hide each other, variables in
-        // a template can.
-        let variables = own("variables");
-        self.open("variable", &[("name", &variables), ("as", "map(*)")], None)?;
-        all().try_for_each(|variable| self.declaration(variable))?;
-        self.open("map", &[], None)?;
-        let mut names: Vec<&str> = names.into_iter().collect();
-        names.sort_unstable();
-        for name in &names {
-            self.empty("map-entry", &[("key", &format!("'{name}'")), ("select", &format!("${name}"))])?;
-        }
-        self.close()?;
-        self.close()?;
-        for name in names {
-            self.empty("variable", &[("name", name), ("select", &format!("${variables}('{name}')"))])?;
+    /// The variables that all rules see. Those of the pattern hide those of the phase with the same name,
+    /// and these those of the schema.
+    ///
+    /// Declarations of a stylesheet cannot hide each other. So those that are hidden have names of their own,
+    /// and where they are meant, the stylesheet says so.
+    fn globals(&mut self, levels: &[&[Let]]) -> Result<()> {
+        for (index, variable) in levels.iter().flat_map(|lets| lets.iter()).enumerate() {
+            let hidden = self.hidden.name(&variable.name, index);
+            let name = hidden.unwrap_or_else(|| variable.name.clone());
+            let mut attributes = vec![("version", self.version), ("name", name.as_str())];
+            attributes.extend(variable.ty.as_deref().map(|ty| ("as", ty)));
+            attributes.extend(variable.value.as_deref().map(|value| ("select", value)));
+            let meant = self.hidden.seen_by(index);
+            self.declaration_with(variable, &attributes, &meant)?;
         }
         Ok(())
     }
@@ -256,15 +329,28 @@ impl Sheet {
         let mut attributes = vec![("version", self.version), ("name", variable.name.as_str())];
         attributes.extend(variable.ty.as_deref().map(|ty| ("as", ty)));
         attributes.extend(variable.value.as_deref().map(|value| ("select", value)));
-        self.open("variable", &attributes, Some(&variable.elem.node))?;
+        self.declaration_with(variable, &attributes, "")
+    }
+
+    fn declaration_with(&mut self, variable: &Let, attributes: &[(&str, &str)], meant: &str) -> Result<()> {
+        self.open("variable", attributes, Some(&variable.elem.node))?;
+        self.meant(meant)?;
         if variable.value.is_none() {
             self.copy_children(&variable.elem, &variable.elem.node, 0)?;
         }
         self.close()
     }
 
+    /// Says which variables the names in the element mean that was started last.
+    fn meant(&mut self, variables: &str) -> Result<()> {
+        if variables.is_empty() {
+            return Ok(());
+        }
+        self.builder.attribute(QName::new(Some(nimloth_xslt::ORIGIN), "variables"), variables)
+    }
+
     /// The template that applies the rules to all nodes.
-    fn start(&mut self, from: Option<&Expression>, set: &RuleSet) -> Result<()> {
+    fn start(&mut self, from: Option<(&Expression, &str)>, set: &RuleSet) -> Result<()> {
         self.open("template", &[("match", "."), ("mode", &own("start"))], None)?;
         if let Some(documents) = &set.documents {
             let name = own("documents");
@@ -273,9 +359,12 @@ impl Sheet {
         }
         self.empty("sequence", &[("select", "[0, .]")])?;
         let mut select = String::new();
-        if let Some(from) = from {
+        if let Some((from, seen)) = from {
             let name = own("from");
-            self.variable(&name, from)?;
+            self.open_with("variable", "select", from)?;
+            self.builder.attribute(QName::local("name"), &name)?;
+            self.meant(seen)?;
+            self.close()?;
             select = format!("${name}/");
         }
         select.push_str("descendant-or-self::node()/(. | @*)");
@@ -483,6 +572,8 @@ impl Sheet {
         let is_xslt = name.namespace() == Some(XSL);
         if is_xslt {
             self.place(node)?;
+            let seen = std::mem::take(&mut self.outside);
+            self.meant(&seen)?;
         }
         if depth == 0 && is_xslt && node.attribute(None, "version").is_none() {
             self.builder.attribute(QName::local("version"), self.version)?;

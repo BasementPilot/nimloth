@@ -7,6 +7,7 @@ use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence, Wo
 use super::Registrar;
 use super::util::{Collation, atomic_equal, collation, double_arg, integer_arg, opt_atomic, round_half_up};
 use crate::context::FunctionContext;
+use crate::grouping::Numbers;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("empty", &["item()*"], "xs:boolean", |_, a| Ok(Sequence::from(a[0].is_empty())));
@@ -51,7 +52,7 @@ pub(super) fn register(r: &mut Registrar<'_>) {
 fn fn_insert_before(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let position = integer_arg(&a[1])?;
     let target = a[0].as_slice();
-    let index = usize::try_from(position.saturating_sub(1)).unwrap_or(0).min(target.len());
+    let index = position.saturating_sub(1).clamp(0, target.len() as i128) as usize;
     let mut out = Vec::with_capacity(target.len() + a[2].len());
     out.extend_from_slice(&target[..index]);
     out.extend(a[2].iter().cloned());
@@ -61,6 +62,14 @@ fn fn_insert_before(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
 
 fn fn_remove(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let position = integer_arg(&a[1])?;
+    let length = a[0].len();
+    // The rest can share the memory, which recursive functions need.
+    match usize::try_from(position) {
+        Ok(1) => return Ok(a[0].slice(1, usize::MAX)),
+        Ok(last) if last == length && length > 0 => return Ok(a[0].slice(0, length - 1)),
+        Ok(inside) if (1..length).contains(&inside) => {}
+        _ => return Ok(a[0].clone()),
+    }
     Ok(a[0].iter().enumerate().filter(|(i, _)| (*i as i128) + 1 != position).map(|(_, item)| item.clone()).collect())
 }
 
@@ -93,14 +102,11 @@ pub(super) fn positions(start: f64, end: f64) -> (usize, usize) {
     ((start - 1.0).max(0.0) as usize, (end - 1.0).max(0.0) as usize)
 }
 
-/// A hash key consistent with [`values_equal_for_grouping`]: values that
+/// A hash key consistent with `values_equal_for_grouping`: values that
 /// are equal always get the same key, so only values sharing a key need the
-/// exact comparison. Numbers are keyed by their value rounded to `f32`:
-/// numeric equality may promote to xs:float (e.g. decimal 1.2 equals
-/// float 1.2), and any values equal under some promotion are equal as `f32`.
+/// exact comparison. Numbers have an index of their own.
 #[derive(PartialEq, Eq, Hash)]
 enum GroupKey {
-    Number(u32),
     Text(String),
     Boolean(bool),
     Name(Option<String>, String),
@@ -109,16 +115,6 @@ enum GroupKey {
 fn group_key(v: &AtomicValue, tz: i16, c: &Collation) -> GroupKey {
     if let (Some(s), false) = (v.as_str(), *c == Collation::Codepoint) {
         return GroupKey::Text(c.key(s).into_owned());
-    }
-    if let Some(f) = v.to_f64() {
-        let f = if f.is_nan() {
-            f64::NAN
-        } else if f == 0.0 {
-            0.0
-        } else {
-            f
-        };
-        return GroupKey::Number((f as f32).to_bits());
     }
     match v.plain() {
         AtomicValue::Boolean(b) => GroupKey::Boolean(*b),
@@ -136,9 +132,20 @@ fn fn_distinct_values(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<S
     let c = collation(ctx, a.get(1))?;
     let tz = ctx.implicit_timezone();
     let mut buckets: std::collections::HashMap<GroupKey, Vec<usize>> = std::collections::HashMap::new();
+    let mut numbers = Numbers::default();
     let mut kept: Vec<AtomicValue> = Vec::new();
     for item in a[0].iter() {
         if let Item::Atomic(v) = item {
+            if v.is_numeric() {
+                match numbers.find(v) {
+                    Some(_) => ctx.budget().spend(1)?,
+                    None => {
+                        numbers.insert(v, kept.len() as u32);
+                        kept.push(v.clone());
+                    }
+                }
+                continue;
+            }
             c.charge(v.as_str().map_or(0, str::len), ctx.budget())?;
             let bucket = buckets.entry(group_key(v, tz, &c)).or_default();
             ctx.budget().spend_items(bucket.len())?;

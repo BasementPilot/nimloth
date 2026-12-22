@@ -6,6 +6,7 @@
 
 use nimloth_xdm::atomic::DateTime;
 use nimloth_xdm::atomic::days_from_civil;
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{Error, Result};
 
 use crate::languages::{self, Language, Name};
@@ -418,9 +419,12 @@ fn format_fraction(fraction: &str, marker: &Marker, presentation: &str) -> Resul
     }
     let zero = pattern.as_ref().map_or('0', |p| p.zero);
     let mut out = String::new();
+    let mut separators = pattern.iter().flat_map(|p| &p.separators).peekable();
     for (i, d) in digits.chars().enumerate() {
-        if let Some((_, sep)) = pattern.as_ref().and_then(|p| p.separators.iter().find(|(pos, _)| *pos == i && i > 0)) {
-            out.push(*sep);
+        // The first one counts of those at the same place.
+        while separators.next_if(|(place, _)| *place < i).is_some() {}
+        if let Some((_, separator)) = separators.next_if(|(place, _)| *place == i && i > 0) {
+            out.push(*separator);
         }
         out.push(char::from_u32(u32::from(zero) + d.to_digit(10).unwrap_or(0)).unwrap_or(d));
     }
@@ -463,9 +467,8 @@ fn format_number(n: i64, marker: &Marker, presentation: &str, language: &'static
     };
     if !matches!(numbering, Numbering::Decimal(_)) {
         if let Some(min) = marker.min_width {
-            while out.chars().count() < min {
-                out.push(' ');
-            }
+            let missing = min.saturating_sub(out.chars().count());
+            out.extend(std::iter::repeat_n(' ', missing));
         }
     }
     if negative {
@@ -523,7 +526,7 @@ fn format_component(marker: &Marker, value: &DateTime, kind: Kind, zone: Option<
 /// have it.
 fn find_calendar(calendar: &str) -> Result<Option<Calendar>> {
     use nimloth_xdm::chars::is_ncname;
-    let c = calendar.trim();
+    let c = calendar.trim_matches(is_xml_whitespace);
     if c.is_empty() {
         return Ok(Some(Calendar::Gregorian));
     }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{Error, Origin, QName, Result, namespaces};
 
@@ -32,7 +33,7 @@ impl Compiler<'_, '_> {
         let mut ended = false;
         for (i, child) in children.iter().enumerate() {
             let part = match child {
-                Child::Text(text) => Conditional::Always(self.text(elem, unit, text)?),
+                Child::Text(text) => Conditional::Always(vec![self.text(elem, unit, text)?]),
                 Child::Elem(child) => {
                     match child.xsl() {
                         Some("fallback") => {
@@ -58,12 +59,10 @@ impl Compiler<'_, '_> {
                         _ => {}
                     }
                     unit.tail = tail && Some(i) == last;
-                    if !conditional {
-                        parts.push(Conditional::Always(Instr::At(self.origin(child))));
-                    }
+                    let place = Instr::At(self.origin(child));
                     let before = unit.locals.len();
                     match self.instruction(child, unit) {
-                        Ok(instruction) => Conditional::Always(instruction),
+                        Ok(instruction) => Conditional::Always(vec![place, instruction]),
                         Err(e) => {
                             self.tolerate(e)?;
                             unit.locals.truncate(before);
@@ -89,9 +88,9 @@ impl Compiler<'_, '_> {
         }
         Ok(parts
             .into_iter()
-            .filter_map(|p| match p {
-                Conditional::Always(instruction) => Some(instruction),
-                _ => None,
+            .flat_map(|p| match p {
+                Conditional::Always(instructions) => instructions,
+                _ => Vec::new(),
             })
             .collect())
     }
@@ -230,7 +229,7 @@ impl Compiler<'_, '_> {
             other => other,
         };
         if let Some(Avt::Fixed(ty)) = &self.optional_avt(elem, unit, "data-type")? {
-            let known = matches!(ty.trim(), "text" | "number");
+            let known = matches!(ty.trim_matches(is_xml_whitespace), "text" | "number");
             if !known && !ty.contains(':') && !ty.contains('{') {
                 return Err(elem.error("XTSE0020", format!("'{ty}' is not a data type")));
             }
@@ -400,8 +399,8 @@ impl Compiler<'_, '_> {
                 Ok(Instr::CopyOf(Box::new(copy)))
             }
             "apply-templates" => {
-                let mode = match elem.attr("mode").map(str::trim) {
-                    Some("#current") => ModeRef::Current,
+                let mode = match elem.attr("mode").map(|m| m.trim_matches(is_xml_whitespace)) {
+                    Some("#current") => ModeRef::Current(self.index),
                     Some("#unnamed") => ModeRef::Named(self.mode(elem, None)?),
                     None | Some("#default") => ModeRef::Named(self.mode(elem, elem.scope.default_mode.clone())?),
                     Some(name) => ModeRef::Named(self.mode(elem, Some(elem.scope.qname(name, "XTSE0020")?))?),
@@ -874,7 +873,7 @@ impl Compiler<'_, '_> {
                 action = Some(self.focused(|c| c.constructor(child, unit, 0))?);
                 continue;
             }
-            let name: Option<Arc<str>> = child.attr("name").map(|n| Arc::from(n.trim()));
+            let name: Option<Arc<str>> = child.attr("name").map(|n| Arc::from(n.trim_matches(is_xml_whitespace)));
             if name.is_some() && sources.iter().any(|s| s.name == name) {
                 return Err(child.error("XTSE3190", "there are two sources with this name"));
             }
@@ -915,6 +914,7 @@ impl Compiler<'_, '_> {
                 accumulators: self.accumulator_list(child, child.attr("use-accumulators").unwrap_or_default())?,
                 keys,
                 base: self.base(child),
+                package: self.index,
             });
         }
         let Some((action, size)) = action.filter(|_| !sources.is_empty()) else {
@@ -958,7 +958,7 @@ impl Compiler<'_, '_> {
             let name = if attribute.namespace().is_some() {
                 let (prefix, uri) = self.alias(attribute.prefix(), attribute.namespace());
                 // An attribute in a namespace needs a prefix.
-                let prefix = prefix.or_else(|| attribute.prefix().map(str::to_owned));
+                let prefix = prefix.or_else(|| attribute.prefix().filter(|_| uri.is_some()).map(str::to_owned));
                 QName::with_prefix(prefix.as_deref(), uri.as_deref(), attribute.local_name())
             } else {
                 attribute.clone()

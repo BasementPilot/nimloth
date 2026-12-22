@@ -1,5 +1,6 @@
 //! Compilation of the expressions that only XQuery has.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use nimloth_functions::Collation;
@@ -16,6 +17,9 @@ use crate::ast::query::{
 };
 use crate::ast::{Expr, NodeTest};
 use crate::eval::StaticPart;
+
+/// More namespaces around a constructor take steps of their own.
+pub(crate) const MANY_NAMESPACES: usize = 64;
 
 /// A compiled expression of XQuery.
 #[derive(Debug)]
@@ -375,9 +379,13 @@ impl Compiler<'_> {
     ) -> Result<QueryIr> {
         let name = self.constructor_name(name)?;
         let before = self.declared.len();
+        if self.declared.len() > MANY_NAMESPACES {
+            self.budget.spend_items(self.declared.len())?;
+        }
         let mut offered: Vec<Namespace> = Vec::new();
+        let mut known: HashSet<&Option<Arc<str>>> = namespaces.iter().map(|(p, _)| p).collect();
         for (prefix, uri) in self.declared.iter().rev() {
-            if !offered.iter().chain(namespaces).any(|(p, _)| p == prefix) {
+            if known.insert(prefix) {
                 offered.push((prefix.clone(), Arc::clone(uri)));
             }
         }

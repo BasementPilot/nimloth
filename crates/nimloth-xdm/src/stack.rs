@@ -76,16 +76,60 @@ thread_local! {
     /// How many programs are running inside each other.
     #[allow(clippy::missing_const_for_thread_local, reason = "it is const")]
     static PROGRAMS: Cell<usize> = const { Cell::new(0) };
+    /// The size of the stack that waits for the next program, see [`one_after_another`].
+    #[allow(clippy::missing_const_for_thread_local, reason = "it is const")]
+    static READY: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Gives a cell of the thread its value back, also if a host catches a panic in what it calls.
+struct Restore<T: Copy + 'static>(&'static std::thread::LocalKey<Cell<T>>, T);
+
+impl<T: Copy> Drop for Restore<T> {
+    fn drop(&mut self) {
+        let _ = self.0.try_with(|cell| cell.set(self.1));
+    }
 }
 
 /// Runs `work`, and all programs that it starts, on the current stack. They
 /// may use `bytes` of it together. This is for platforms without threads, such as
 /// WebAssembly, and for hosts that do not want any.
 pub fn on_this_stack<T>(bytes: usize, work: impl FnOnce() -> T) -> T {
-    let before = SHARED.replace(Some((current_position(), bytes)));
-    let result = work();
-    SHARED.set(before);
-    result
+    let _restore = Restore(&SHARED, SHARED.replace(Some((current_position(), bytes))));
+    work()
+}
+
+/// Runs `work`, which starts many programs, with a stack for them: each has all of it, but it is made only once. The
+/// programs that these start have their own.
+///
+/// # Errors
+///
+/// `nmlt:NMLT0004` if the thread fails.
+pub fn one_after_another<T: Send>(limit: usize, work: impl FnOnce() -> T + Send) -> Result<T> {
+    let limit = limit.min(PROGRAM_STACK);
+    if SHARED.get().is_some() || READY.get().is_some() {
+        return Ok(work());
+    }
+    let failed = || Error::nimloth(NimlothCode::Resource, "the thread of the program failed");
+    let programs = PROGRAMS.get();
+    let work = std::sync::Mutex::new(Some(work));
+    let take = || work.lock().ok().and_then(|mut work| work.take());
+    let result = std::thread::scope(|scope| {
+        let builder = std::thread::Builder::new().name("nimloth".to_owned()).stack_size(limit + RESERVE);
+        let run = || {
+            PROGRAMS.set(programs);
+            READY.set(Some(limit));
+            take().map(|work| work())
+        };
+        match builder.spawn_scoped(scope, run) {
+            Ok(thread) => thread.join().map_err(|_| failed()),
+            Err(_) => Ok(None),
+        }
+    })?;
+    match result {
+        Some(result) => Ok(result),
+        // Without threads, each program does what it can.
+        None => Ok(take().ok_or_else(failed)?()),
+    }
 }
 
 /// Runs `work` with a stack of its own, or on the current one within
@@ -105,13 +149,15 @@ pub fn with_stack<T: Send>(limit: usize, work: impl FnOnce(usize) -> T + Send) -
         return Err(Error::limit_of(LimitKind::Depth, message));
     }
     let work = move |stack| {
-        let before = PROGRAMS.replace(depth);
-        let result = work(stack);
-        PROGRAMS.set(before);
-        result
+        let _restore = Restore(&PROGRAMS, PROGRAMS.replace(depth));
+        work(stack)
     };
     if let Some((_, bytes)) = SHARED.get() {
         return Ok(work(limit.min(bytes)));
+    }
+    if READY.get().is_some_and(|size| limit <= size) {
+        let _restore = Restore(&READY, READY.replace(None));
+        return Ok(work(limit));
     }
     let failed = || Error::nimloth(NimlothCode::Resource, "the thread of the program failed");
     let work = std::sync::Mutex::new(Some(work));
@@ -166,6 +212,34 @@ mod tests {
         assert_eq!(nest(0).unwrap(), MAX_PROGRAMS);
         let given = if cfg!(target_family = "wasm") { DEFAULT_STACK_BUDGET } else { 1 << 20 };
         assert_eq!(with_stack(1 << 20, |stack| stack).unwrap(), given);
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs threads")]
+    fn programs_one_after_another() {
+        let thread = |_| std::thread::current().id();
+        let here = std::thread::current().id();
+        let (first, second, inner, large) = one_after_another(1 << 20, || {
+            let inner = with_stack(1 << 20, |_| with_stack(1 << 20, thread)).unwrap().unwrap();
+            let [first, second] = [1 << 20, 1 << 19].map(|size| with_stack(size, thread).unwrap());
+            (first, second, inner, with_stack(1 << 21, thread).unwrap())
+        })
+        .unwrap();
+        assert_eq!(first, second);
+        assert!([inner, large, here].iter().all(|other| *other != first));
+        // Each has the whole stack.
+        let depth = |stack| recurse(&StackGuard::new(stack), 0);
+        let alone = with_stack(1 << 20, depth).unwrap();
+        let both = one_after_another(1 << 20, || [0; 2].map(|_| with_stack(1 << 20, depth).unwrap())).unwrap();
+        assert_eq!(both, [alone; 2]);
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "panics are not caught there")]
+    fn panics_that_a_host_catches() {
+        let caught = std::panic::catch_unwind(|| on_this_stack(1024, || with_stack(1024, |_| panic!("a host"))));
+        assert!(caught.is_err());
+        assert!(SHARED.get().is_none() && PROGRAMS.get() == 0);
     }
 
     #[test]

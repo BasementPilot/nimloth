@@ -11,7 +11,7 @@ use nimloth_xdm::{Location, Result, Span};
 use super::content::RawAttribute;
 use super::content_model::{Content, Position};
 use super::cursor::{Cursor, Origin};
-use super::{AttributeDeclaration, AttributeKind, EntityContent, Parser, Presence};
+use super::{AttributeDeclaration, AttributeKind, AttributeList, EntityContent, Parser, Presence};
 
 /// A violation of a validity constraint of XML.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -308,7 +308,7 @@ impl Parser<'_> {
     /// Whether an attribute with such a type is declared for an element. The
     /// last ones come first, so that many questions do not take long.
     fn has_attribute_of(&self, element: &str, kind: fn(&AttributeKind) -> bool) -> bool {
-        self.s.attributes.get(element).is_some_and(|declared| declared.iter().rev().any(|a| kind(&a.kind)))
+        self.s.attributes.get(element).is_some_and(|declared| declared.all.iter().rev().any(|a| kind(&a.kind)))
     }
 
     /// Checks what needs the whole DTD.
@@ -437,14 +437,13 @@ impl Parser<'_> {
             return Ok(());
         }
         let is_known = self.s.validity.as_ref().is_some_and(|v| v.element_names.contains_key(element));
-        let declared: &[AttributeDeclaration] = self.s.attributes.get(element).map_or(&[], Vec::as_slice);
-        let by_name: HashMap<&str, &AttributeDeclaration> = declared.iter().map(|d| (d.name.as_str(), d)).collect();
-        self.budget.spend_items(declared.len() + attributes.len())?;
+        let declared = self.s.attributes.get(element);
+        self.budget.spend_items(declared.map_or(0, |d| d.needed.len()) + attributes.len())?;
         let mut found: Vec<(&'static str, String)> = Vec::new();
         let mut ids: Vec<String> = Vec::new();
         let mut references: Vec<String> = Vec::new();
         for (i, (name, value)) in attributes.iter().enumerate() {
-            let Some(declaration) = by_name.get(&**name) else {
+            let Some(declaration) = declared.and_then(|d| d.get(name)) else {
                 // There is nothing to say if the element type is not
                 // declared either.
                 if is_known {
@@ -495,7 +494,8 @@ impl Parser<'_> {
             }
         }
         let present: HashSet<&str> = attributes.iter().map(|(n, _)| &**n).collect();
-        for declaration in declared.iter().filter(|d| matches!(d.presence, Presence::Required)) {
+        let needed = declared.into_iter().flat_map(AttributeList::needed);
+        for declaration in needed.filter(|d| matches!(d.presence, Presence::Required)) {
             if !present.contains(declaration.name.as_str()) {
                 let message = format!("<{element}> has no attribute '{}'", declaration.name);
                 found.push(("Required Attribute", message));

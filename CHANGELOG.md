@@ -4,6 +4,70 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+### Changed
+
+- Threads that use the same document no longer wait for each other. With 16 threads, expressions on a shared document run 2 to 13 times
+  as often in a second as before, and validation against XML Schema twice as often.
+
+### Added
+
+- `Resources::add_string`: a file whose text is already decoded, so that no encoding matters. `Resources::remove` forgets a document, text or reader.
+
+### Fixed
+
+A search for bugs in all parts. The results of these were wrong:
+
+- XQuery: the declared type of a result counts also if a function without one ends with the call (`local:f` calls `local:g` as
+  its last step). Before, the value came out unconverted and unchecked.
+- References such as `compare#2` and calls with `?` keep the default collation, base URI and namespaces of the place where they are written,
+  also when another module calls them. Functions passed as an argument have the signature that the parameter asks for.
+- Dates and times: fractions of a second just before a full minute, times plus whole days, many digits in `fn:parse-ietf-date`. A
+  current time without a time zone gets the implicit one.
+- Numbers: decimals become `xs:float` in one step, `fn:round` and `fn:subsequence` just below a half, comparisons of ranges with one
+  number, grouping of numbers that are almost equal. Decimals have at most the documented number of fractional digits; results
+  that are smaller become 0.
+- Regular expressions: empty groups before others in `fn:analyze-string`. JSON: escaped keys in `fn:xml-to-json`, white space that only
+  Unicode knows.
+- Serialization: white space with `indent`, carriage returns in CDATA sections, separators between items, namespace nodes.
+- XSLT: `xsl:break` and `xsl:next-iteration` beside `xsl:on-empty`, errors of global variables in `xsl:try`, patterns with
+  `descendant-or-self::` for attributes, `xsl:merge` and `xsl:evaluate` in packages, `new-each-time` together with `cache`,
+  positions in filtered patterns, arrays with the built-in rules. Patterns with `intersect`, `except`, positions or paths from the root in
+  parentheses match what the same expression selects, also below elements without a document node, and if a path in the middle of them starts at the root: `y/(//c) except z`.
+  Package versions such as `2.0-beta.*` are valid in ranges.
+- XSLT: two attributes with the same prefix and different namespaces could come out as one namespace or as XML that is not well-formed.
+- XSLT: `current-grouping-key()` and `current-merge-key()` of untyped values are strings. Static expressions have neither the default collation
+  nor the backwards compatibility of the stylesheet. Sort keys are in the unnamed mode, and attribute sets do not see a merge group.
+  `xsl:accept` leaves parameters alone, and overriding parameters need not be required.
+- Results in parts with `doctype-system` or `standalone` raise `SEPM0004` for text beside the element, instead of writing it.
+- Positions beyond 2^53 and, in WebAssembly, beyond 2^32: `(1 to 5000000000)[5000000000]`.
+- XML Schema: identity constraints with `xsi:nil`, fixed and default values of empty elements, an empty `xsi:schemaLocation`. Restrictions of
+  `xs:all` groups with more than about 12 elements are no longer "too complex". Schemas with `vc:` attributes keep lines and base URIs.
+  Violations in a document that is validated while it is read have the path of the element for references, too.
+  Documents from a resolver that have no URI can include each other in a circle, come twice, and have `xml:base`.
+- Schematron: variables that hide others. Which one a name means is decided where it is written.
+- XML: `fn:parse-xml-fragment` checks the text declaration. Collections of a directory have valid URIs, and
+  `fn:uri-collection` knows directories. Collections that are replaced do not bring back documents that were removed.
+- XML Schema: elements with `xsi:nil` whose type is abstract are not valid. `xs:override` replaces what is in an `xs:redefine`, and does not reach
+  the document that is redefined. Schematron: a variable that is declared twice with two prefixes for one namespace is an error.
+- Type tests of functions such as `concat#2000000000` and of partial applications in many levels ended the program.
+- Memory: functions that programs pass to each other no longer keep them in memory for good. Rules of Schematron do not start
+  a thread for each pattern.
+- Input of a host that has no end is given up when the steps are used up or the work is cancelled. A panic of a host function that the host
+  catches does not leave the thread with less stack.
+- The program `nimloth`: files that cannot be read are the exit code 3 everywhere. On Windows, a copy of the input with the same
+  times is not taken for the input.
+- XSLT: `start-at="+5"` is an error.
+- Language server: packages that an included module uses are found. `DOCTYPE` with quotes and comments, lone carriage returns, requests that are not valid. Changed schemas and packages
+  count for the stylesheets and queries that use them, documents can be closed together or renamed, files of more than 4 MiB say so,
+  definitions of variables stay in their function, and undefined names in schemas are marked once and in the right place.
+- JavaScript: the option `htmlVersion` of `transform`, dates beyond the year 9999, files given as strings that name another encoding, views of
+  any type as one piece of a stream. Results are freed if a handler such as `onMessage` throws.
+
+These took time with the square of the input, or steps that nobody counted: names of attributes, `fn:remove` and `array:remove` at the ends,
+`map:merge` with `combine`, groups of near numbers, long pictures, `xsl:number` with many names, constructors with many namespaces, string
+constructors with many parts, queries with many functions or variables (whose memory grew in the same way), many static variables, packages
+that are used again and again, patterns with several `//`, and values with a type that grow by one item at a time.
+
 ## [0.4.0] - 2026-12-20
 
 Validation in practice: XML Schema and Schematron in one call with one report, violations while a document is read, profiles that show what takes

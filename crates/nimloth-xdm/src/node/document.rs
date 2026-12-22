@@ -210,9 +210,40 @@ pub(crate) fn next_streamed_id() -> u64 {
 }
 
 /// An immutable tree of nodes. Cloning is cheap (reference counted).
+///
+/// Threads that use the same tree should each start from [`Document::detached`]: every handle of a node counts.
 #[derive(Clone)]
 pub struct Document {
-    pub(crate) data: Arc<DocumentData>,
+    pub(crate) data: Shared,
+}
+
+/// The data of a tree behind two counters (ADR 0038). Handles of nodes only change the outer one, so
+/// that evaluations with an outer one each do not write to the same memory.
+#[derive(Clone)]
+pub(crate) struct Shared(Arc<Counted>);
+
+/// Aligned, so that no two counters are in the same cache line, or in two that are loaded together.
+#[repr(align(128))]
+struct Counted(Arc<DocumentData>);
+
+impl Shared {
+    fn new(data: Arc<DocumentData>) -> Self {
+        Self(Arc::new(Counted(data)))
+    }
+
+    /// The number of handles with this counter.
+    pub fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+}
+
+impl std::ops::Deref for Shared {
+    type Target = DocumentData;
+
+    #[inline]
+    fn deref(&self) -> &DocumentData {
+        &self.0.0
+    }
 }
 
 /// Tells whether a [`Document`] still exists, without keeping it.
@@ -234,11 +265,24 @@ impl Document {
 
     /// A reference that does not keep the document.
     pub fn downgrade(&self) -> WeakDocument {
-        WeakDocument(Arc::downgrade(&self.data))
+        WeakDocument(Arc::downgrade(&self.data.0.0))
     }
 
     pub(crate) fn from_data(data: DocumentData) -> Self {
-        Self { data: Arc::new(data) }
+        Self { data: Shared::new(Arc::new(data)) }
+    }
+
+    /// The same tree with a counter of its own for the handles of its nodes. Evaluations start with
+    /// it, so that threads with the same document do not wait for each other.
+    ///
+    /// Parts of a document that is being read stay as they are: there, the number of handles decides
+    /// what is kept.
+    #[must_use]
+    pub fn detached(self) -> Self {
+        if self.data.part.is_some() {
+            return self;
+        }
+        Self { data: Shared::new(Arc::clone(&self.data.0.0)) }
     }
 
     /// The root node of the tree (a document node for parsed documents).
@@ -335,7 +379,7 @@ impl Document {
     /// Whether two handles refer to the same tree.
     pub fn ptr_eq(&self, other: &Document) -> bool {
         // Two parts of a streamed document are the same tree without and with its content.
-        Arc::ptr_eq(&self.data, &other.data) || self.data.id == other.data.id
+        self.data.id == other.data.id
     }
 }
 

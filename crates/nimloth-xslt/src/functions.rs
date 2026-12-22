@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use nimloth_functions::{FunctionContext, FunctionDefinition, FunctionLibrary, FunctionSignature, parse_sequence_type};
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::chars::trim_xml_whitespace;
 use nimloth_xdm::node::Axis;
 use nimloth_xdm::{
@@ -273,7 +274,7 @@ fn name(ctx: &dyn FunctionContext, args: &[Sequence], code: &str, default: Optio
         "xml" => Some(namespaces::XML.to_owned()),
         _ => ctx.resolve_prefix(prefix).map(str::to_owned),
     })?;
-    if name.namespace().is_none() && !text.trim().starts_with("Q{") {
+    if name.namespace().is_none() && !text.trim_matches(is_xml_whitespace).starts_with("Q{") {
         return Ok(QName::new(default, name.local_name()));
     }
     Ok(name)
@@ -327,9 +328,13 @@ fn function_available(ctx: Context<'_>, args: &[Sequence]) -> Result<Sequence> {
     let found = match number(args, 1) {
         Some(arity) => arity >= 0.0 && ctx.lookup_function(&name, arity as usize)?.is_some(),
         None => {
-            // No function of the library needs more arguments than these.
+            // No function of the library needs more arguments than these, but others can.
+            let most = runtime(ctx).map_or(0, |rt| {
+                let own = rt.program.functions.iter().map(|f| f.params.len());
+                own.chain(rt.program.extensions.iter().map(|f| f.signature().params.len())).max().unwrap_or(0)
+            });
             let mut found = false;
-            for arity in 0..=20 {
+            for arity in 0..=most.max(20) {
                 found = found || ctx.lookup_function(&name, arity)?.is_some();
             }
             found
@@ -369,7 +374,8 @@ fn read(ctx: Context<'_>, href: &str, base: Option<&str>) -> Result<Option<Node>
             let resources = ctx.resources().cloned().unwrap_or_default();
             let node = crate::loader::read_document(&resources, &absolute, ctx.budget())?;
             ctx.cache_document(&absolute, node.clone());
-            node
+            // Where evaluations share documents, another one can have been faster.
+            ctx.cached_document(&absolute).unwrap_or(node)
         }
     };
     let node = ctx.prepare_document(node)?;

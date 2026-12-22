@@ -1,5 +1,6 @@
 //! Reading the structure of XML that is being written, and so is often not well-formed.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// An attribute in a start tag.
@@ -56,11 +57,46 @@ fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+/// The length of a document type declaration at the start of a text. Comments, processing instructions and
+/// strings in its internal subset can have brackets.
+fn end_of_doctype(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let after = |i: usize, end: &str| text.get(i..)?.find(end).map(|found| i + found + end.len());
+    let mut pos = "<!".len();
+    let mut in_subset = false;
+    // Whether this is between `<` and `>`, where strings can be.
+    let mut in_markup = true;
+    while let Some(byte) = bytes.get(pos) {
+        let rest = bytes.get(pos..).unwrap_or_default();
+        pos = match byte {
+            b'<' if rest.starts_with(b"<!--") => after(pos + 4, "-->")?,
+            b'<' if rest.starts_with(b"<?") => after(pos, "?>")?,
+            b'"' if in_markup => after(pos + 1, "\"")?,
+            b'\'' if in_markup => after(pos + 1, "'")?,
+            b'>' if !in_subset => return Some(pos + 1),
+            _ => {
+                match byte {
+                    b'<' => in_markup = true,
+                    b'>' => in_markup = false,
+                    b'[' if !in_subset => (in_subset, in_markup) = (true, false),
+                    b']' if !in_markup => (in_subset, in_markup) = (false, true),
+                    _ => {}
+                }
+                pos + 1
+            }
+        };
+    }
+    None
+}
+
 impl Scan {
     pub fn new(text: &str) -> Scan {
         let mut scan = Scan { text: text.to_owned(), ..Scan::default() };
         let bytes = text.as_bytes();
         let mut open: Vec<usize> = Vec::new();
+        // How many elements of each name are open, as most end tags without one would be looked for in all of them.
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        let mut had_doctype = false;
         let mut pos = 0;
         while let Some(found) = text.get(pos..).and_then(|rest| rest.find('<')) {
             let start = pos + found;
@@ -77,10 +113,19 @@ impl Scan {
                 scan.others.push(start..pos);
             } else if rest.starts_with("<!") {
                 // The internal subset of a DTD is in brackets.
-                let bracket = rest.find('[').filter(|b| rest.find('>').is_some_and(|e| b < &e));
-                pos = match bracket {
-                    Some(_) => until("]>").max(start + 2),
-                    None => until(">"),
+                let bracket = rest.find('>').and_then(|end| rest.get(..end)?.find('['));
+                // There is no more than one, and the search for its end can go through the whole text.
+                let end = if !had_doctype && rest.starts_with("<!DOCTYPE") {
+                    had_doctype = true;
+                    end_of_doctype(rest)
+                } else {
+                    None
+                };
+                pos = match (end, bracket) {
+                    (Some(length), _) => start + length,
+                    // It is not complete.
+                    (None, Some(_)) => until("]>").max(start + 2),
+                    (None, None) => until(">"),
                 };
                 scan.others.push(start..pos);
             } else if rest.starts_with("</") {
@@ -89,12 +134,15 @@ impl Scan {
                 let close = text.get(end..).map_or(end, |r| end + r.len() - r.trim_start().len());
                 pos = if bytes.get(close) == Some(&b'>') { close + 1 } else { end };
                 // Elements that are not closed end with those around them.
-                let matching = open.iter().rposition(|i| scan.name(*i) == name);
+                let is_open = names.get(name).is_some_and(|count| *count > 0);
+                let matching = if is_open { open.iter().rposition(|i| scan.name(*i) == name) } else { None };
                 let index = matching.and_then(|i| open.get(i).copied()).or(open.last().copied());
                 scan.ends.extend(index.map(|i| (start + 2..end, i)));
                 if let Some(depth) = matching {
                     for (i, index) in open.drain(depth..).enumerate() {
                         if let Some(element) = scan.elements.get_mut(index) {
+                            let name = text.get(element.name.clone()).unwrap_or_default();
+                            names.entry(name).and_modify(|count| *count -= 1);
                             element.end = if i == 0 { pos } else { start };
                         }
                     }
@@ -103,6 +151,7 @@ impl Scan {
                 let (element, is_empty) = tag(text, start, open.last().copied());
                 pos = element.content;
                 if !is_empty {
+                    *names.entry(text.get(element.name.clone()).unwrap_or_default()).or_default() += 1;
                     open.push(scan.elements.len());
                 }
                 scan.elements.push(element);

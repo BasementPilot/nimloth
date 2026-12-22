@@ -52,6 +52,10 @@ impl<'a> FunctionCall<'a> {
 
 /// Answers the calls of declared functions during one evaluation. Every closure
 /// that takes a [`FunctionCall`] is one, and it can borrow data of the caller.
+///
+/// A function runs on the stack of the evaluation, which may be used up to its limit
+/// already. One that starts other evaluations or needs much of the stack itself should do
+/// that in a thread of its own.
 pub trait FunctionHost {
     /// The result of a call. It must be the same whenever the arguments are the
     /// same during an evaluation: a function may be called more or less often,

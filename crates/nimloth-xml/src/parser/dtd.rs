@@ -526,7 +526,7 @@ impl Parser<'_> {
                 let external = self.s.place.external_markup;
                 let declaration = AttributeDeclaration { name, kind, presence, external };
                 self.check_attribute_declaration(c, &element, &declaration);
-                self.s.attributes.entry(element.clone()).or_default().push(declaration);
+                self.s.attributes.entry(element.clone()).or_default().add(declaration);
             }
         }
     }

@@ -2,7 +2,7 @@
 //! (§5.7) and XQuery 3.1 (§3.9) do: namespaces are added where names need
 //! them, and copied nodes keep theirs. [`Rules`] has what differs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -81,6 +81,8 @@ struct Start {
     /// Those that it has unless it uses their prefixes otherwise.
     offered: Vec<(Option<Arc<str>>, Arc<str>)>,
     attributes: Vec<NewAttribute>,
+    /// Where they are by name, if there are many.
+    places: HashMap<QName, usize>,
     /// Whether children have the namespaces of this element.
     inherit: bool,
     /// Whether what is copied into it loses its type.
@@ -95,6 +97,24 @@ struct Start {
     /// What the element is as a whole, if it is a copy.
     id: Option<String>,
     idrefs: bool,
+}
+
+impl Start {
+    /// Where the attribute with a name is. This must be asked before each one is added.
+    fn place_of(&mut self, name: &QName) -> Option<usize> {
+        /// Up to so many are searched one by one.
+        const FEW: usize = 16;
+        let count = self.attributes.len();
+        if count <= FEW {
+            return self.attributes.iter().position(|a| a.name == *name);
+        }
+        for place in self.places.len()..count {
+            if let Some(attribute) = self.attributes.get(place) {
+                self.places.insert(attribute.name.clone(), place);
+            }
+        }
+        self.places.get(name).copied()
+    }
 }
 
 /// The namespaces around a new element that it has as well.
@@ -508,10 +528,11 @@ impl Tree {
                     || SchemaType::builtin("IDREFS").is_some_and(|t| is(&t)));
         let ty = if start.strip { None } else { ty };
         let new = NewAttribute { name: name.clone(), value: Box::from(value), ty, id, idrefs };
-        if let (Some(code), true) = (self.rules.duplicate, start.attributes.iter().any(|a| a.name == *name)) {
+        let existing = start.place_of(name);
+        if let (Some(code), Some(_)) = (self.rules.duplicate, existing) {
             return Err(Error::new(code, format!("there are two attributes '{}'", name.lexical())));
         }
-        match start.attributes.iter_mut().find(|a| a.name == *name) {
+        match existing.and_then(|place| start.attributes.get_mut(place)) {
             Some(existing) => *existing = new,
             None => start.attributes.push(new),
         }
@@ -555,8 +576,19 @@ impl Tree {
 
     /// Adds the namespaces that are in scope for a node to the element that was
     /// started last.
-    pub fn scope_of(&mut self, node: &Node) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Tree::namespace`], and exceeded limits.
+    pub fn scope_of(&mut self, node: &Node, budget: &WorkBudget) -> Result<()> {
+        /// Usually there are less than this, and the step for the element is enough.
+        const PER_STEP: usize = 16;
+        let mut count = 0usize;
         for (prefix, uri) in node.visible_namespaces() {
+            count += 1;
+            if count % PER_STEP == 0 {
+                budget.spend(1)?;
+            }
             self.namespace(prefix, uri)?;
         }
         Ok(())
@@ -620,6 +652,7 @@ impl Tree {
             namespaces: Bindings::new(),
             offered: Vec::new(),
             attributes: std::mem::take(&mut self.spare),
+            places: HashMap::new(),
             inherit,
             strip: false,
             inherits,
@@ -709,17 +742,18 @@ impl Tree {
             Inherits::Nothing => Rc::new(Bindings::new()),
             Inherits::Outer(scope) => Rc::clone(scope),
         };
-        let mut given: Vec<Option<Arc<str>>> = start.namespaces.keys().cloned().collect();
-        let name = fix_name(&start.name, &mut start.namespaces, None);
+        let mut given: BTreeSet<Option<Arc<str>>> = start.namespaces.keys().cloned().collect();
+        let name = Prefixes::new(None).fix_name(&start.name, &mut start.namespaces);
         for (prefix, uri) in std::mem::take(&mut start.offered) {
             if start.namespaces.get(&prefix).is_none_or(|bound| *bound == uri) {
-                given.push(prefix.clone());
+                given.insert(prefix.clone());
             }
             start.namespaces.entry(prefix).or_insert(uri);
         }
         let mut attributes = std::mem::take(&mut start.attributes);
+        let mut prefixes = Prefixes::new(Some(&*inherited));
         for attribute in &mut attributes {
-            attribute.name = fix_attribute(&attribute.name, &mut start.namespaces, Some(&*inherited));
+            attribute.name = prefixes.fix_attribute(&attribute.name, &mut start.namespaces);
         }
         // What is not the same as around the element.
         let mut declarations: Vec<(Option<Arc<str>>, Arc<str>)> = Vec::new();
@@ -951,7 +985,7 @@ impl Tree {
         self.start_typed(name, (mode.inherit, inherits), ty, typed && node.is_nilled())?;
         if mode.namespaces {
             if is_top {
-                self.scope_of(node)?;
+                self.scope_of(node, budget)?;
             } else if mode.inherit {
                 for (prefix, uri) in node.namespace_declarations() {
                     if let Some(start) = &mut self.start {
@@ -959,7 +993,7 @@ impl Tree {
                     }
                 }
             } else {
-                self.scope_of(node)?;
+                self.scope_of(node, budget)?;
             }
         }
         for attribute in node.attributes() {
@@ -1070,73 +1104,115 @@ fn binding<'a>(scope: &'a Bindings, prefix: Option<&str>) -> Option<(&'a Option<
     scope.iter().find(|(p, _)| p.as_deref() == prefix)
 }
 
-/// Binds the prefix of an element name. If another namespace already has
-/// the prefix, the element gets a new one.
-fn fix_name(name: &QName, namespaces: &mut Bindings, around: Option<&Bindings>) -> QName {
-    let Some(uri) = name.namespace() else {
-        // No default namespace applies to the element.
-        namespaces.insert(None, Arc::from(""));
-        return QName::local(name.local_name());
-    };
-    if uri == XML {
-        return QName::with_prefix(Some("xml"), Some(uri), name.local_name());
-    }
-    let prefix: Option<Arc<str>> = name.prefix().map(Arc::from);
-    match namespaces.get(&prefix) {
-        None => {
-            namespaces.insert(prefix, Arc::from(uri));
-            name.clone()
-        }
-        Some(existing) if **existing == *uri => name.clone(),
-        Some(_) => {
-            let prefix = free_prefix(name.prefix(), uri, namespaces, around);
-            QName::with_prefix(Some(&prefix), Some(uri), name.local_name())
-        }
-    }
+/// Finds prefixes for names in the start tag of an element.
+struct Prefixes<'a> {
+    /// The namespaces around the element.
+    around: Option<&'a Bindings>,
+    /// The first prefix for each namespace, once a name needs another one than its own: those of the element
+    /// and those around it.
+    known: Option<[HashMap<Arc<str>, Arc<str>>; 2]>,
+    /// The next number for prefixes that begin with a text.
+    next: HashMap<String, usize>,
 }
 
-/// Binds the prefix of an attribute name.
-fn fix_attribute(name: &QName, namespaces: &mut Bindings, around: Option<&Bindings>) -> QName {
-    let Some(uri) = name.namespace() else { return name.clone() };
-    if uri == XML {
-        return QName::with_prefix(Some("xml"), Some(uri), name.local_name());
+impl<'a> Prefixes<'a> {
+    fn new(around: Option<&'a Bindings>) -> Self {
+        Self { around, known: None, next: HashMap::new() }
     }
-    if let Some(prefix) = name.prefix() {
-        let key: Option<Arc<str>> = Some(Arc::from(prefix));
-        match namespaces.get(&key) {
-            None => {
-                namespaces.insert(key, Arc::from(uri));
-                return name.clone();
+
+    fn bind(&mut self, namespaces: &mut Bindings, prefix: Option<Arc<str>>, uri: &str) {
+        let uri: Arc<str> = Arc::from(uri);
+        if let (Some([own, _]), Some(prefix)) = (&mut self.known, &prefix) {
+            let first = own.entry(Arc::clone(&uri)).or_insert_with(|| Arc::clone(prefix));
+            if *prefix < *first {
+                *first = Arc::clone(prefix);
             }
-            Some(existing) if **existing == *uri => return name.clone(),
-            Some(_) => {}
         }
+        namespaces.insert(prefix, uri);
     }
-    let prefix = free_prefix(name.prefix(), uri, namespaces, around);
-    QName::with_prefix(Some(&prefix), Some(uri), name.local_name())
-}
 
-/// A prefix for `uri`: one that is already bound to it or a new one.
-fn free_prefix(wanted: Option<&str>, uri: &str, namespaces: &mut Bindings, around: Option<&Bindings>) -> String {
-    let known =
-        |bindings: &Bindings| bindings.iter().find(|(p, u)| p.is_some() && ***u == *uri).and_then(|(p, _)| p.clone());
-    if let Some(prefix) = known(namespaces) {
-        return prefix.to_string();
-    }
-    if let Some(prefix) = around.and_then(known).filter(|p| !namespaces.contains_key(&Some(Arc::clone(p)))) {
-        return prefix.to_string();
-    }
-    let stem = wanted.unwrap_or("ns");
-    let mut i = 0usize;
-    loop {
-        let candidate = format!("{stem}{}{i}", if wanted.is_some() { "_" } else { "" });
-        let key: Option<Arc<str>> = Some(Arc::from(candidate.as_str()));
-        let taken = namespaces.contains_key(&key) || around.is_some_and(|a| a.contains_key(&key));
-        if !taken {
-            namespaces.insert(key, Arc::from(uri));
-            return candidate;
+    /// Binds the prefix of an element name. If another namespace already has
+    /// the prefix, the element gets a new one.
+    fn fix_name(&mut self, name: &QName, namespaces: &mut Bindings) -> QName {
+        let Some(uri) = name.namespace() else {
+            // No default namespace applies to the element.
+            namespaces.insert(None, Arc::from(""));
+            return QName::local(name.local_name());
+        };
+        if uri == XML {
+            return QName::with_prefix(Some("xml"), Some(uri), name.local_name());
         }
-        i += 1;
+        let prefix: Option<Arc<str>> = name.prefix().map(Arc::from);
+        match namespaces.get(&prefix) {
+            None => {
+                self.bind(namespaces, prefix, uri);
+                name.clone()
+            }
+            Some(existing) if **existing == *uri => name.clone(),
+            Some(_) => {
+                let prefix = self.free(name.prefix(), uri, namespaces);
+                QName::with_prefix(Some(&prefix), Some(uri), name.local_name())
+            }
+        }
+    }
+
+    /// Binds the prefix of an attribute name.
+    fn fix_attribute(&mut self, name: &QName, namespaces: &mut Bindings) -> QName {
+        let Some(uri) = name.namespace() else { return name.clone() };
+        if uri == XML {
+            return QName::with_prefix(Some("xml"), Some(uri), name.local_name());
+        }
+        if let Some(prefix) = name.prefix() {
+            let key: Option<Arc<str>> = Some(Arc::from(prefix));
+            match namespaces.get(&key) {
+                None => {
+                    self.bind(namespaces, key, uri);
+                    return name.clone();
+                }
+                Some(existing) if **existing == *uri => return name.clone(),
+                Some(_) => {}
+            }
+        }
+        let prefix = self.free(name.prefix(), uri, namespaces);
+        QName::with_prefix(Some(&prefix), Some(uri), name.local_name())
+    }
+
+    /// A prefix for `uri`: one that is already bound to it or a new one.
+    fn free(&mut self, wanted: Option<&str>, uri: &str, namespaces: &mut Bindings) -> String {
+        let around = self.around;
+        let [own, outer] = self.known.get_or_insert_with(|| {
+            let by_uri = |bindings: &Bindings| {
+                let mut known = HashMap::new();
+                for (prefix, uri) in bindings {
+                    if let Some(prefix) = prefix {
+                        known.entry(Arc::clone(uri)).or_insert_with(|| Arc::clone(prefix));
+                    }
+                }
+                known
+            };
+            [by_uri(namespaces), around.map(by_uri).unwrap_or_default()]
+        });
+        if let Some(prefix) = own.get(uri) {
+            return prefix.to_string();
+        }
+        if let Some(prefix) = outer.get(uri).filter(|p| !namespaces.contains_key(&Some(Arc::clone(p)))).cloned() {
+            // From now on it cannot get another namespace here.
+            self.bind(namespaces, Some(Arc::clone(&prefix)), uri);
+            return prefix.to_string();
+        }
+        let stem = wanted.map_or_else(|| "ns".to_owned(), |wanted| format!("{wanted}_"));
+        // Those before were taken, and still are.
+        let mut number = self.next.get(&stem).copied().unwrap_or_default();
+        loop {
+            let candidate = format!("{stem}{number}");
+            let key: Option<Arc<str>> = Some(Arc::from(candidate.as_str()));
+            number += 1;
+            if !namespaces.contains_key(&key) && !around.is_some_and(|a| a.contains_key(&key)) {
+                self.next.insert(stem, number);
+                self.bind(namespaces, key, uri);
+                return candidate;
+            }
+        }
     }
 }
 

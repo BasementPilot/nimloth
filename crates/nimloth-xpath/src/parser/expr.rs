@@ -348,8 +348,10 @@ impl Parser<'_> {
         let mut grown = 0;
         let is_signed = self.at_sym(Sym::Minus) || self.at_sym(Sym::Plus);
         let signs = if is_signed { self.signs(&mut grown)? } else { Vec::new() };
-        let mut expr = if self.query && self.at_value_expr() { self.value_expr()? } else { self.path_expr()? };
-        if self.at_sym(Sym::Bang) {
+        // ValueExpr ::= ValidateExpr | ExtensionExpr | SimpleMapExpr
+        let is_value = self.query && self.at_value_expr();
+        let mut expr = if is_value { self.value_expr()? } else { self.path_expr()? };
+        if !is_value && self.at_sym(Sym::Bang) {
             expr = self.simple_maps(expr, &mut grown)?;
         }
         if is_signed {

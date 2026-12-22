@@ -154,7 +154,7 @@ impl DynamicContext {
     }
 
     /// Fixes the current date and time. By default the system clock is read once
-    /// for each evaluation, if something needs the time.
+    /// for each evaluation, if something needs the time. A value without a timezone gets the implicit one.
     pub fn set_current_date_time(&mut self, value: Option<DateTime>) {
         self.clock = value.map(Clock::fixed);
     }
@@ -166,7 +166,8 @@ impl DynamicContext {
 
     /// The clock for an evaluation that starts now.
     fn start_clock(&self) -> Clock {
-        self.clock.clone().unwrap_or_else(|| Clock::system(self.implicit_timezone))
+        let clock = self.clock.clone().unwrap_or_else(|| Clock::system(self.implicit_timezone));
+        clock.in_timezone(self.implicit_timezone)
     }
 }
 
@@ -311,24 +312,39 @@ impl PreparedContext {
     ) -> Result<CompiledExpression> {
         finish(ast, source, self, budget, scope)
     }
+
+    /// The same for one of many parts of a text, which all share it.
+    ///
+    /// # Errors
+    ///
+    /// Static errors and type errors.
+    pub fn compile_part(
+        &self,
+        ast: &Expr,
+        source: &Arc<str>,
+        budget: &WorkBudget,
+        scope: &dyn Fn(&QName) -> bool,
+    ) -> Result<CompiledExpression> {
+        finish(ast, Arc::clone(source), self, budget, scope)
+    }
 }
 
 fn finish(
     ast: &Expr,
-    source: &str,
+    source: impl Into<Arc<str>> + AsRef<str>,
     prepared: &PreparedContext,
     budget: &WorkBudget,
     scope: &Scope<'_>,
 ) -> Result<CompiledExpression> {
     let context = &prepared.context;
     let result = compile::compile(ast, context, &prepared.stat, budget, scope);
-    let compiled = result.map_err(|e| e.locate(source))?;
+    let compiled = result.map_err(|e| e.locate(source.as_ref()))?;
     Ok(CompiledExpression {
         is_short: short::is_short(&compiled.ir),
         ir: compiled.ir,
         slots: compiled.slots,
         externals: compiled.externals,
-        source: Arc::from(source),
+        source: source.into(),
         stat: Arc::clone(&prepared.stat),
         context_item_type: context.context_item_type().cloned().map(SequenceType::one),
     })
@@ -424,7 +440,7 @@ impl CompiledExpression {
         let mut externals = Vec::with_capacity(self.externals.len());
         for name in &self.externals {
             match context.variables.get(name) {
-                Some(v) => externals.push(v.clone()),
+                Some(v) => externals.push(v.clone().detached()),
                 None => {
                     return Err(Error::new(
                         "XPDY0002",
@@ -447,10 +463,11 @@ impl CompiledExpression {
             documents: &Documents::default(),
             host: None,
         };
-        let focus = context.context_item.clone().map(|item| Focus { item, position: 1, size: 1 });
+        let item = context.context_item.clone().map(Item::detached);
+        let focus = item.clone().map(|item| Focus { item, position: 1, size: 1 });
         let guard = StackGuard::new(env.limits.max_stack_bytes);
         let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, guard);
-        evaluator.initial = context.context_item.clone();
+        evaluator.initial = item;
         evaluator.eval(&self.ir, focus.as_ref()).map_err(|e| e.locate(&self.source))
     }
 
@@ -590,8 +607,9 @@ impl CompiledExpression {
             evaluator.visit_joined(&self.ir, focus, &mut |ev, item, join| match visit(item, ev.passing, join) {
                 Ok(stop) => Ok(stop),
                 Err(e) => {
-                    outer = Some(e);
-                    Ok(true)
+                    // Others that share the content have to know that this is not just the end.
+                    outer = Some(e.clone());
+                    Err(e)
                 }
             });
         match outer {

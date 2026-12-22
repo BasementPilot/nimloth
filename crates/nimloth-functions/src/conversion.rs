@@ -20,6 +20,27 @@ pub fn convert_argument(
     limits: &EvaluationLimits,
     budget: &WorkBudget,
 ) -> Result<Sequence> {
+    convert_value(value, expected, limits, budget, false)
+}
+
+/// The same for a built-in function. It only calls the functions it gets, with items of the
+/// expected type, so that nobody sees whether one that fits anyway has the expected signature.
+pub fn convert_builtin_argument(
+    value: Sequence,
+    expected: &SequenceType,
+    limits: &EvaluationLimits,
+    budget: &WorkBudget,
+) -> Result<Sequence> {
+    convert_value(value, expected, limits, budget, true)
+}
+
+fn convert_value(
+    value: Sequence,
+    expected: &SequenceType,
+    limits: &EvaluationLimits,
+    budget: &WorkBudget,
+    keeps_functions: bool,
+) -> Result<Sequence> {
     // Most arguments have the type already. These are the steps of the general way.
     // Other long sequences are not looked at: they may not be in one place yet.
     let first = if value.len() == 1 { value.first() } else { None };
@@ -42,7 +63,7 @@ pub fn convert_argument(
                 }
                 _ => false,
             };
-            if value.len() > 1 && value.iter().all(fits) {
+            if value.len() > 1 && value.all_pass(1 + target as u32, &mut { fits }) {
                 budget.spend_items(value.len())?;
                 limits.check_sequence_length(value.len())?;
                 return if expected.occurrence.allows(value.len()) {
@@ -64,6 +85,14 @@ pub fn convert_argument(
             }
             Sequence::from_vec(out)
         }
+        Some(numeric @ ItemType::Numeric)
+            if value.len() > 1 && value.all_pass(CHEAP_NUMBERS, &mut |item| is_cheap_number(numeric, item)) =>
+        {
+            // The steps of the general way.
+            budget.spend_items(value.len())?;
+            limits.check_sequence_length(value.len())?;
+            value
+        }
         Some(ItemType::Numeric) => atomize(&value)?.convert(|a| match a {
             AtomicValue::UntypedAtomic(s) => nimloth_xdm::atomic::cast_from_str(&s, AtomicType::Double),
             other => Ok(other),
@@ -74,7 +103,7 @@ pub fn convert_argument(
         Some(ItemType::TypedFunction(test)) => {
             let mut out = Vec::with_capacity(value.len());
             for item in value.iter() {
-                out.push(coerce_function(item, test)?);
+                out.push(coerce_function(item, test, keeps_functions)?);
             }
             Sequence::from_vec(out)
         }
@@ -83,8 +112,18 @@ pub fn convert_argument(
     if expected.matches_within(&converted, budget)? { Ok(converted) } else { Err(type_mismatch(&converted, expected)) }
 }
 
-/// Function coercion of one item to a typed function test.
-fn coerce_function(item: &Item, test: &FunctionTest) -> Result<Item> {
+/// The number of [`is_cheap_number`] for [`Sequence::all_pass`], other than those of [`AtomicType`] and
+/// [`ItemType::number`].
+const CHEAP_NUMBERS: u32 = 1 << 12;
+
+/// Whether an item is a number that costs a single step.
+fn is_cheap_number(numeric: &ItemType, item: &Item) -> bool {
+    numeric.matches(item) && matches!(item, Item::Atomic(a) if atomic_cost(a) == 0)
+}
+
+/// Function coercion of one item to a typed function test. The result has exactly that signature,
+/// unless `keeps_functions` says that one which fits is enough.
+fn coerce_function(item: &Item, test: &FunctionTest, keeps_functions: bool) -> Result<Item> {
     let arity = match item {
         Item::Function(f) => f.arity(),
         Item::Map(_) | Item::Array(_) => 1,
@@ -98,7 +137,14 @@ fn coerce_function(item: &Item, test: &FunctionTest) -> Result<Item> {
             format!("expected a function of arity {}, got {}", test.params.len(), item.describe()),
         ));
     }
-    if ItemType::TypedFunction(Box::new(test.clone())).matches(item) {
+    let same = |f: &dyn FunctionItem| f.return_type() == test.result && f.parameter_types() == test.params;
+    let fits = match item {
+        Item::Function(f) if !keeps_functions => same(&**f),
+        // Maps and arrays become functions as well (§3.1.5.3).
+        Item::Map(_) | Item::Array(_) if !keeps_functions => false,
+        _ => ItemType::TypedFunction(Box::new(test.clone())).matches(item),
+    };
+    if fits {
         return Ok(item.clone());
     }
     Ok(Item::Function(Arc::new(CoercedFunction { inner: item.clone(), test: test.clone() })))
@@ -122,6 +168,10 @@ impl Drop for CoercedFunction {
 }
 
 impl FunctionItem for CoercedFunction {
+    fn held_items(&self) -> Vec<&Item> {
+        vec![&self.inner]
+    }
+
     fn detach_items(&mut self) -> Vec<Item> {
         vec![std::mem::replace(&mut self.inner, Item::Atomic(AtomicValue::Boolean(false)))]
     }

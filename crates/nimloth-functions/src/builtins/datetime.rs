@@ -428,7 +428,9 @@ impl IetfParser<'_> {
             let start = self.pos;
             self.digits(2, 2)?;
             if self.eat(b'.') {
-                self.digits(1, usize::MAX)?;
+                // There may be more of them than fit into a number.
+                self.digits(1, 1)?;
+                while self.digits(1, 1).is_some() {}
             }
             seconds = Decimal::parse(std::str::from_utf8(&self.s[start..self.pos]).ok()?).ok()?;
         }

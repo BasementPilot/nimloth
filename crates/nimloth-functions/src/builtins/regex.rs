@@ -224,7 +224,8 @@ fn emit_groups(b: &mut DocumentBuilder, regex: &Regex, input: &[char], m: &Captu
     let (ms, me) = m.span();
     let mut groups: Vec<(usize, usize, usize)> =
         (1..=regex.groups()).filter_map(|g| m.group(g).map(|(s, e)| (g, s, e))).collect();
-    groups.sort_by(|x, y| x.1.cmp(&y.1).then(y.2.cmp(&x.2)).then(x.0.cmp(&y.0)));
+    // Of groups that start at the same place, the outer ones and the empty ones before have the lower numbers.
+    groups.sort_by_key(|(g, start, _)| (*start, *g));
     let is_ancestor = |a: usize, mut g: usize| {
         while let Some(p) = regex.parent(g) {
             if p == a {

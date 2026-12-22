@@ -26,7 +26,7 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("array:subarray", &["array(*)", "xs:integer"], "array(*)", |ctx, a| {
         let array = shared_array(ctx, &a[0])?;
         let start = integer_arg(&a[1])?;
-        let length = array.len() as i128 - start + 1;
+        let length = (array.len() as i128 + 1).saturating_sub(start);
         subarray(array, start, length)
     });
     r.add("array:subarray", &["array(*)", "xs:integer", "xs:integer"], "array(*)", |ctx, a| {
@@ -41,6 +41,11 @@ pub(super) fn register(r: &mut Registrar<'_>) {
                 _ => 0,
             };
             remove.insert(index(array, position)?);
+        }
+        // What is left can share the memory if it is in one piece.
+        let last = array.len().saturating_sub(1);
+        if remove.len() == 1 && (remove.contains(&0) || remove.contains(&last)) {
+            return Ok(one_array(array.slice(usize::from(remove.contains(&0)), last)));
         }
         let members =
             array.members().iter().enumerate().filter(|(i, _)| !remove.contains(i)).map(|(_, m)| m.clone()).collect();
@@ -204,8 +209,8 @@ fn subarray(array: &XdmArray, start: i128, length: i128) -> Result<Sequence> {
     if start < 1 || start > array.len() as i128 + 1 {
         return Err(out_of_bounds(start, array.len()));
     }
-    if start + length > array.len() as i128 + 1 {
-        return Err(out_of_bounds(start + length - 1, array.len()));
+    if length > array.len() as i128 + 1 - start {
+        return Err(out_of_bounds((start - 1).saturating_add(length), array.len()));
     }
     let from = (start - 1) as usize;
     Ok(one_array(array.slice(from, length as usize)))

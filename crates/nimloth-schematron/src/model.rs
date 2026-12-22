@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{Error, Node, NodeKind, Result, chars, namespaces};
 
 use crate::load::{Elem, Loader, Parameters, invalid, place};
@@ -21,7 +22,7 @@ pub(crate) enum Binding {
 
 impl Binding {
     fn new(name: Option<&str>) -> Result<Self> {
-        Ok(match name.map(|n| n.trim().to_ascii_lowercase()).as_deref() {
+        Ok(match name.map(|n| n.trim_matches(is_xml_whitespace).to_ascii_lowercase()).as_deref() {
             None | Some("xslt" | "xslt1" | "xpath" | "xpath1") => Self::Xslt1,
             Some("xslt2" | "xpath2") => Self::Xslt2,
             Some("xslt3" | "xpath3" | "xpath31") => Self::Xslt3,
@@ -64,8 +65,11 @@ pub(crate) enum Label {
 impl Label {
     fn of(elem: &Elem, name: &str) -> Self {
         match elem.expression(name) {
-            Some(text) if text.trim().strip_prefix('$').is_some_and(chars::is_qname) => {
-                Self::Variable(Expression { text: text.trim().to_owned(), node: elem.node.clone() })
+            Some(text) if text.trim_matches(is_xml_whitespace).strip_prefix('$').is_some_and(chars::is_qname) => {
+                Self::Variable(Expression {
+                    text: text.trim_matches(is_xml_whitespace).to_owned(),
+                    node: elem.node.clone(),
+                })
             }
             other => Self::Fixed(other),
         }
@@ -197,6 +201,8 @@ struct Shared {
 struct Reader {
     loader: Loader,
     shared: Shared,
+    /// The prefixes of the schema.
+    namespaces: Vec<(String, String)>,
     warnings: Vec<String>,
 }
 
@@ -205,7 +211,7 @@ fn title_of(elem: &Elem) -> String {
 }
 
 fn is_abstract(elem: &Elem) -> bool {
-    elem.attribute("abstract").is_some_and(|a| matches!(a.trim(), "true" | "1"))
+    elem.attribute("abstract").is_some_and(|a| matches!(a.trim_matches(is_xml_whitespace), "true" | "1"))
 }
 
 /// Adds something with an ID that nothing else has.
@@ -256,7 +262,7 @@ impl Model {
             Some("library") => return Err(schema.invalid("a <library> is for other schemas, not for documents")),
             _ => return Err(schema.invalid(format!("<{}> is not a schema of ISO Schematron", schema.shown()))),
         }
-        let mut reader = Reader { loader, shared: Shared::default(), warnings: Vec::new() };
+        let mut reader = Reader { loader, shared: Shared::default(), namespaces: Vec::new(), warnings: Vec::new() };
         reader.check_attributes(&schema);
         reader.schema(&schema)
     }
@@ -329,7 +335,8 @@ impl Reader {
                 None => Self::foreign(child, &mut model.foreign)?,
             }
         }
-        Self::check_variables(&model.lets)?;
+        self.namespaces.clone_from(&model.namespaces);
+        self.check_variables(&model.lets)?;
         self.phases(&phases, &sets, &mut model)?;
         for set in &sets {
             let set = self.rule_set(set)?;
@@ -377,8 +384,8 @@ impl Reader {
     }
 
     fn namespace(elem: &Elem, into: &mut Vec<(String, String)>) -> Result<()> {
-        let prefix = elem.required("prefix")?.trim().to_owned();
-        let uri = elem.required("uri")?.trim().to_owned();
+        let prefix = elem.required("prefix")?.trim_matches(is_xml_whitespace).to_owned();
+        let uri = elem.required("uri")?.trim_matches(is_xml_whitespace).to_owned();
         let is_xml = prefix == "xml";
         if !chars::is_ncname(&prefix) || prefix == "xmlns" || uri.is_empty() || is_xml != (uri == namespaces::XML) {
             return Err(elem.invalid(format!("'{prefix}' cannot be a prefix for '{uri}'")));
@@ -411,7 +418,7 @@ impl Reader {
     }
 
     fn variable(elem: &Elem) -> Result<Let> {
-        let name = elem.required("name")?.trim().to_owned();
+        let name = elem.required("name")?.trim_matches(is_xml_whitespace).to_owned();
         if !chars::is_qname(&name) {
             return Err(elem.invalid(format!("'{name}' is not a name for a variable")));
         }
@@ -423,10 +430,19 @@ impl Reader {
         Ok(Let { name, ty: elem.attribute("as"), value, elem: elem.clone() })
     }
 
+    /// The namespace and the local name: several prefixes can stand for one namespace.
+    fn expanded<'n>(&self, name: &'n str) -> (Option<String>, &'n str) {
+        let expanded = name.split_once(':').and_then(|(prefix, local)| {
+            let (_, uri) = self.namespaces.iter().find(|(known, _)| known == prefix)?;
+            Some((Some(uri.clone()), local))
+        });
+        expanded.unwrap_or((None, name))
+    }
+
     /// Names must be unique among those that are declared next to each other.
-    fn check_variables(lets: &[Let]) -> Result<()> {
+    fn check_variables(&self, lets: &[Let]) -> Result<()> {
         let mut names = HashSet::new();
-        match lets.iter().find(|l| !names.insert(l.name.as_str())) {
+        match lets.iter().find(|l| !names.insert(self.expanded(&l.name))) {
             Some(twice) => Err(twice.elem.invalid(format!("the variable '{}' is declared twice", twice.name))),
             None => Ok(()),
         }
@@ -438,13 +454,15 @@ impl Reader {
         let mut phase = Phase { id: elem.required("id")?, from, when, lets: Vec::new(), active: Vec::new() };
         for child in self.children(elem)? {
             match child.name() {
-                Some("active") => phase.active.push((child.required("pattern")?.trim().to_owned(), child.node)),
+                Some("active") => phase
+                    .active
+                    .push((child.required("pattern")?.trim_matches(is_xml_whitespace).to_owned(), child.node)),
                 Some("let") => phase.lets.push(Self::variable(&child)?),
                 Some("p" | "title") | None => {}
                 Some(_) => return Err(Self::misplaced(&child, elem)),
             }
         }
-        Self::check_variables(&phase.lets)?;
+        self.check_variables(&phase.lets)?;
         Ok(phase)
     }
 
@@ -519,7 +537,7 @@ impl Reader {
     fn parameters(&mut self, children: &[Elem]) -> Result<Vec<(String, Option<String>)>> {
         let mut out: Vec<(String, Option<String>)> = Vec::new();
         for child in children.iter().filter(|c| c.name() == Some("param")) {
-            let name = child.required("name")?.trim().to_owned();
+            let name = child.required("name")?.trim_matches(is_xml_whitespace).to_owned();
             let value = child.attribute("value");
             match out.iter_mut().find(|(known, _)| *known == name) {
                 Some(known) => {
@@ -535,7 +553,7 @@ impl Reader {
 
     fn rule_set(&mut self, elem: &Elem) -> Result<RuleSet> {
         let Some(is_a) = elem.attribute("is-a") else { return self.rules_of(elem, elem) };
-        let is_a = is_a.trim();
+        let is_a = is_a.trim_matches(is_xml_whitespace);
         let template = self.shared.abstracts.get(is_a).filter(|t| t.name() == elem.name()).cloned();
         let template = template.ok_or_else(|| elem.invalid(format!("there is no abstract pattern '{is_a}'")))?;
         let own = self.children(elem)?;
@@ -601,7 +619,7 @@ impl Reader {
                 None => Self::foreign(child, &mut set.foreign)?,
             }
         }
-        Self::check_variables(&set.lets)?;
+        self.check_variables(&set.lets)?;
         Ok(set)
     }
 
@@ -629,7 +647,8 @@ impl Reader {
             match child.name() {
                 Some("let") => {
                     let variable = Self::variable(&child)?;
-                    if !names.insert(variable.name.clone()) {
+                    let (namespace, local) = self.expanded(&variable.name);
+                    if !names.insert((namespace, local.to_owned())) {
                         return Err(child.invalid(format!("the variable '{}' is declared twice", variable.name)));
                     }
                     parts.push(RulePart::Let(variable));
@@ -640,7 +659,7 @@ impl Reader {
                 }
                 Some("extends") => {
                     let id = child.required("rule")?;
-                    let id = id.trim();
+                    let id = id.trim_matches(is_xml_whitespace);
                     let found = local.get(id).or_else(|| self.shared.rules.get(id)).map(|rule| rule.node.clone());
                     let found = found.ok_or_else(|| child.invalid(format!("there is no abstract rule '{id}' here")))?;
                     let rule = child.follow(format!("the rule '{id}'"), found)?;

@@ -98,6 +98,8 @@ const TEMPLATES: &[Rule] = &[
     ("11.10 select or content", "<xsl:sequence select='1'>a</xsl:sequence>", "!XTSE3185"),
     ("12.1 start-at", "<xsl:number value='1, 2' start-at='{\"-1 x\"}'/>", "!XTDE0030"),
     ("12.1 start-at", "<xsl:number value='1, 2' format='1.1' start-at='-1 5'/>", "-1.6"),
+    ("12.1 start-at", "<xsl:number value='1, 2' start-at='{\"1 +5\"}'/>", "!XTDE0030"),
+    ("12.1 start-at", "<xsl:number value='1, 2' start-at='+5'/>", "!XTSE0020"),
     ("12.4 unknown tokens", "<xsl:number value='5' format='\u{20ac}'/>", "\u{20ac}5\u{20ac}"),
     ("12.4 at least 1000", "<xsl:number value='1000' format='I'/> <xsl:number value='1000' format='a'/>", "Mall"),
     ("12.4 outside the range", "<xsl:number value='0' format='a'/><xsl:number value='0' format='I'/>", "00"),

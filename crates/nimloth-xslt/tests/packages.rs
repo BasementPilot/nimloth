@@ -371,3 +371,183 @@ fn packages_that_cannot_be_used() {
 fn compile_package(text: &str) -> Result<Stylesheet> {
     Stylesheet::builder().compile(&document("main.xsl", text).root())
 }
+
+/// Documents were read with the rules for whitespace of the package that is run.
+#[test]
+fn whitespace_in_documents_that_packages_read() {
+    let read = "<xsl:merge><xsl:merge-source for-each-source='\"d.xml\"' select='.'><xsl:merge-key select='1'/></xsl:merge-source>
+                <xsl:merge-action><xsl:value-of select='count(d/node())'/></xsl:merge-action></xsl:merge>";
+    let used = format!(
+        "<xsl:strip-space elements='*'/><xsl:template name='m' visibility='public'>{read}</xsl:template>
+         <xsl:function name='f:doc' visibility='public'><xsl:sequence select='count(doc(\"d.xml\")/d/node())'/></xsl:function>
+         <xsl:function name='f:evaluate' visibility='public'>
+         <xsl:evaluate xpath='\"count(doc(&quot;&quot;d.xml&quot;&quot;)/d/node())\"'/></xsl:function>"
+    );
+    let resources = files(&[("d.xml", "<d> <a/> </d>")]);
+    let main = |content: &str| {
+        let package = package("urn:u", "", &used);
+        let builder = Stylesheet::builder().package(document("u.xsl", &package).root());
+        let main = format!("<xsl:use-package name='urn:u'/><xsl:template match='/'>{content}</xsl:template>");
+        let sheet = compile_with(builder, &main).unwrap();
+        let run = Transformation::new(&sheet).source(document("in.xml", "<r/>").root()).resources(resources.clone());
+        run.run().into_result().unwrap().principal().serialize().unwrap()
+    };
+    assert_eq!(main("<xsl:call-template name='m'/>"), "1");
+    assert_eq!(main("{f:evaluate()}"), "1");
+    assert_eq!(main("{f:doc()}"), "1");
+}
+
+#[test]
+fn ranges_that_end_with_a_prefix() {
+    let packages = |version: &str| {
+        let version = format!("package-version='{version}'");
+        [package("urn:p", &version, "<xsl:function name='f:v' visibility='public'>found</xsl:function>")]
+    };
+    let main = |range: &str| {
+        format!(
+            "<xsl:use-package name='urn:p' package-version='{range}'/><xsl:template match='/'>{{f:v()}}</xsl:template>"
+        )
+    };
+    for (version, range) in [
+        ("2.0.1", "to 2.*"),
+        ("2.0.1", "1.0 to 2.*"),
+        ("1", "1 to 1.0.*"),
+        ("20261222123456789012345", "20261222123456789012344+"),
+    ] {
+        assert_eq!(using(&packages(version), &main(range)).unwrap(), "found", "{version} in {range}");
+    }
+    using_fails(&packages("3.0"), &main("to 2.*"), "XTSE3000");
+    using_fails(&packages("1"), &main("1 to *"), "XTSE0020");
+}
+
+#[test]
+fn rules_and_modes_of_other_packages() {
+    let library = package(
+        "urn:p",
+        "",
+        "<xsl:mode name='m' visibility='public'/><xsl:template match='r' mode='m'>lib</xsl:template>
+         <xsl:mode/><xsl:template match='r'>unnamed of lib</xsl:template>
+         <xsl:function name='f:current' visibility='public'><xsl:param name='n'/>
+           <xsl:apply-templates select='$n' mode='#current'/></xsl:function>",
+    );
+    let used = "<xsl:use-package name='urn:p'/>";
+    let rule = "<xsl:template match='r' DEFAULT>main</xsl:template>";
+    let packages = [library];
+    // Rules without the attribute are added to the default mode as well.
+    using_fails(&packages, &format!("{used}{}", rule.replace("DEFAULT", "default-mode='m'")), "XTSE3050");
+    using_fails(
+        &packages,
+        &format!("{used}{}", rule.replace("DEFAULT", "mode='#default' default-mode='m'")),
+        "XTSE3050",
+    );
+    let main = format!("{used}<xsl:template match='/'>{{f:current(r)}}</xsl:template>{}", rule.replace("DEFAULT", ""));
+    assert_eq!(using(&packages, &main).unwrap(), "unnamed of lib");
+}
+
+#[test]
+fn overriding_rules_in_typed_modes() {
+    let schema = "<xsl:import-schema><xs:schema><xs:element name='a' type='xs:integer'/>
+        <xs:element name='c' type='xs:integer' substitutionGroup='a'/></xs:schema></xsl:import-schema>";
+    let library = |typed: &str| {
+        [package(
+            "urn:p",
+            "",
+            &format!(
+                "{schema}<xsl:mode name='m' visibility='public' typed='{typed}'/>
+                 <xsl:template match='a' mode='m'>lib</xsl:template>"
+            ),
+        )]
+    };
+    let main = |name: &str| {
+        format!(
+            "{schema}<xsl:use-package name='urn:p'><xsl:override><xsl:template match='{name}' mode='m'>main</xsl:template>
+             </xsl:override></xsl:use-package><xsl:template match='/'><xsl:variable name='c' as='element()'>
+             <c xsl:validation='strict'>1</c></xsl:variable><xsl:apply-templates select='$c' mode='m'/></xsl:template>"
+        )
+    };
+    assert_eq!(using(&library("strict"), &main("a")).unwrap(), "main");
+    assert_eq!(using(&library("lax"), &main("a")).unwrap(), "main");
+    assert_eq!(using(&library("lax"), &main("zzz")).unwrap(), "lib");
+    using_fails(&library("strict"), &main("zzz"), "XTSE3105");
+}
+
+#[test]
+fn many_overriding_functions() {
+    let functions = |visibility: &str, body: &str| {
+        (0..1500)
+            .map(|i| {
+                format!(
+                    "<xsl:function name='f:f{i}' visibility='{visibility}'><xsl:param name='x'/>{body}</xsl:function>"
+                )
+            })
+            .collect::<String>()
+    };
+    let library = [package("urn:p", "", &functions("public", "<xsl:sequence select='$x + 1'/>"))];
+    let start = std::time::Instant::now();
+    let own = functions("public", "<xsl:sequence select='2 * xsl:original($x)'/>");
+    let main = format!(
+        "<xsl:use-package name='urn:p'><xsl:override>{own}</xsl:override></xsl:use-package>
+         <xsl:template match='/'>{{f:f0(1), f:f1499(2)}}</xsl:template>"
+    );
+    assert_eq!(using(&library, &main).unwrap(), "4 6");
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    let outside = "<xsl:use-package name='urn:p'><xsl:override><xsl:function name='f:f1' visibility='public'>
+        <xsl:param name='x'/><xsl:sequence select='xsl:original($x)'/></xsl:function></xsl:override></xsl:use-package>
+        <xsl:template match='/'>{xsl:original(1)}</xsl:template>";
+    using_fails(&library, outside, "XPST0017");
+}
+
+/// The URI of a name can have the sign that divides names and arities.
+#[test]
+fn names_of_components_with_signs_in_their_uris() {
+    let library = [package(
+        "urn:p",
+        "",
+        "<xsl:function name='Q{http://x#}g'>7</xsl:function>
+         <xsl:function name='Q{http://x#}h'><xsl:param name='a'/>8</xsl:function>
+         <xsl:expose component='function' names='Q{http://x#}*' visibility='private'/>
+         <xsl:expose component='function' names='Q{http://x#}g#0 Q{http://x#}h#1' visibility='public'/>",
+    )];
+    let main = "<xsl:use-package name='urn:p'/><xsl:template match='/'><xsl:sequence select='Q{http://x#}g(), Q{http://x#}h(1)'/></xsl:template>";
+    assert_eq!(using(&library, main).unwrap(), "78");
+}
+
+/// §3.5.3.2 and §3.5.3.3 for parameters.
+#[test]
+fn parameters_of_packages() {
+    let library = |content: &str| [package("urn:p", "", content)];
+    let main = |children: &str, value: &str| {
+        format!(
+            "<xsl:use-package name='urn:p'>{children}</xsl:use-package><xsl:template match='/'>{value}</xsl:template>"
+        )
+    };
+    let param = library("<xsl:param name='p' select='1'/>");
+    let accept = |names: &str, visibility: &str| {
+        format!("<xsl:accept component='variable' names='{names}' visibility='{visibility}'/>")
+    };
+    assert_eq!(using(&param, &main(&accept("*", "hidden"), "{$p}")).unwrap(), "1");
+    using_fails(&param, &main(&accept("p", "private"), ""), "XTSE3030");
+    let required = library("<xsl:param name='p' required='yes'/>");
+    let change = |content: &str| format!("<xsl:override>{content}</xsl:override>");
+    assert_eq!(using(&required, &main(&change("<xsl:param name='p' select='5'/>"), "{$p}")).unwrap(), "5");
+    let tunnel = "<xsl:template name='t' visibility='public'><xsl:param name='x' tunnel='yes'/></xsl:template>";
+    let other = change(&tunnel.replace(" visibility='public'", "").replace(" tunnel='yes'", ""));
+    using_fails(&library(tunnel), &main(&other, ""), "XTSE3070");
+}
+
+/// Packages are compiled for each use, which counts.
+#[test]
+fn packages_that_are_used_very_often() {
+    let packages: Vec<String> = (0..20)
+        .map(|i| {
+            let uses = format!("<xsl:use-package name='urn:p{}'/>", i + 1).repeat(if i < 19 { 2 } else { 0 });
+            package(&format!("urn:p{i}"), "", &uses)
+        })
+        .collect();
+    let mut builder = Stylesheet::builder().max_steps(3_000_000);
+    for package in &packages {
+        builder = builder.package(document("p.xsl", package).root());
+    }
+    let error = compile_with(builder, "<xsl:use-package name='urn:p0'/>").unwrap_err();
+    assert!(error.is("XPDY0130"), "{error}");
+}

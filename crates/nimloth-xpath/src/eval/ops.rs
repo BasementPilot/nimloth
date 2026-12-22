@@ -176,8 +176,12 @@ impl Evaluator<'_> {
             None => path::constant_position(predicate),
         };
         if let Some(position) = position {
-            let item = position.and_then(|p| items.as_slice().get(p - 1));
-            return Ok(Some(item.map_or_else(Sequence::empty, |i| Sequence::one(i.clone()))));
+            return Ok(Some(position.map_or_else(Sequence::empty, |p| items.slice(p - 1, p))));
+        }
+        if path::is_last(predicate) {
+            // The steps for asking for each item.
+            self.spend(items.len().saturating_mul(3))?;
+            return Ok(Some(items.last().map_or_else(Sequence::empty, |item| Sequence::one(item.clone()))));
         }
         // `$items[position() > 1]`
         if let Some((skip, take)) = path::position_window(predicate) {

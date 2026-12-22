@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::axes::{Axis, AxisIter};
-use super::document::{Document, DocumentData, STREAMED_NODES, next_streamed_id};
+use super::document::{Document, DocumentData, STREAMED_NODES, WeakDocument, next_streamed_id};
 use super::tape::{Place, Tapes};
 use super::{AttributeType, DocumentBuilder, Node, NodeKind, UnparsedEntity};
 use crate::error::{Error, Result};
@@ -973,9 +973,10 @@ impl Children {
 }
 
 impl Node {
-    /// How many handles of nodes in the same tree there are.
+    /// How many handles of nodes in the same tree there are, without those that are
+    /// [detached](Node::detached) from this one.
     pub fn holders(&self) -> usize {
-        Arc::strong_count(&self.document().data)
+        self.document().data.holders()
     }
 
     /// A number for the node among those of its document, which is the same
@@ -998,6 +999,15 @@ impl Node {
     /// Whether there is another handle of a node in the same tree.
     pub fn is_shared(&self) -> bool {
         self.holders() > 1
+    }
+
+    /// What tells whether somebody else has this node or a node of its content, which is another document
+    /// if it was kept. Nothing if nobody has.
+    pub fn others(&self) -> Vec<WeakDocument> {
+        let kept = self.open_part().and_then(|part| part.rest.get());
+        // The node has a handle of its own content.
+        let documents = std::iter::once(self.document()).chain(kept);
+        documents.filter(|document| document.data.holders() > 1).map(Document::downgrade).collect()
     }
 
     /// Whether the node is part of a document that is being read.

@@ -143,6 +143,10 @@ fn variables_of_all_levels() {
         "<pattern><let name='x' value='1'/><let name='x' value='1'/></pattern>",
         "<pattern><rule context='a'><let name='x' value='1'/><let name='x' value='1'/></rule></pattern>",
         "<phase id='p'><let name='x' value='1'/><let name='x' value='1'/></phase>",
+        // The same names with other prefixes, which can come later.
+        "<let name='p:x' value='1'/><let name='q:x' value='1'/><ns prefix='p' uri='u'/><ns prefix='q' uri='u'/>",
+        "<ns prefix='p' uri='u'/><ns prefix='q' uri='u'/><pattern><rule context='a'><let name='p:x' value='1'/>\
+         <let name='q:x' value='1'/></rule></pattern>",
     ] {
         fails(twice, "NMLT0006");
     }
@@ -689,4 +693,124 @@ fn all_errors_at_once() {
     assert_eq!(found, [(1, "XPST0008"), (1, "XPST0017"), (2, "XPST0008"), (2, "XTSE0340"), (3, "XPST0003")]);
     assert_eq!(check("<pattern><rule/></pattern>").len(), 1);
     assert!(check("<pattern><rule context='a'><assert test='b'/></rule></pattern>").is_empty());
+}
+
+/// A variable that hides another one does not change how others depend on each other.
+#[test]
+fn hidden_variables_and_others() {
+    let rule = |select: &str| {
+        format!("<rule context='a'><assert test='false()'><value-of select='{select}'/></assert></rule>")
+    };
+    // References to variables that come later.
+    finds(
+        &format!(
+            "<let name='b' value='$a + 1'/><let name='a' value='1'/><let name='c' value='0'/>
+             <pattern><let name='c' value='1'/>{}</pattern>",
+            rule("$a, $b, $c")
+        ),
+        "<a/>",
+        &["1 2 1"],
+    );
+    // The value sees the variables around it, also with the same name.
+    finds(
+        &format!(
+            "<let name='before' value='$c * 10'/><let name='c' value='1'/><let name='after' value='$c * 100'/>
+             <pattern><let name='c' value='$c + 1'/><let name='inner' value='$c * 1000'/>{}</pattern>",
+            rule("$before, $c, $after, $inner")
+        ),
+        "<a/>",
+        &["10 2 100 2000"],
+    );
+    // Values that are content, and types.
+    finds(
+        &format!(
+            "<let name='c' value='1'/><let name='t'><x xmlns=''><xsl:value-of select='$c'
+               xmlns:xsl='http://www.w3.org/1999/XSL/Transform'/></x></let>
+             <let name='s' value='string($c)' as='xs:string'/><let name='cc' value='7'/>
+             <ns prefix='xs' uri='http://www.w3.org/2001/XMLSchema'/>
+             <pattern><let name='c' value='2'/>{}</pattern>",
+            rule("$t/x, $s, $cc, $c")
+        ),
+        "<a/>",
+        &["1 1 7 2"],
+    );
+    // Names that are not references.
+    finds(
+        &format!(
+            "<let name='c' value='string-length(&quot;$c&quot;)'/><let name='d' value='for $c in 5 return $c'/>
+             <pattern><let name='c' value='$c + 1'/>{}</pattern>",
+            rule("$c, $d")
+        ),
+        "<a/>",
+        &["3 5"],
+    );
+    fails(&format!("<let name='c' value='$c'/><pattern>{}</pattern>", rule("$c")), "XPST0008");
+    fails(
+        &format!("<let name='c' value='$c'/><pattern><let name='c' value='$c'/>{}</pattern>", rule("$c")),
+        "XPST0008",
+    );
+}
+
+/// Names were found in the text of a value, and functions of the schema saw the variables of a pattern.
+#[test]
+fn hidden_variables_by_other_names() {
+    let rule = |select: &str| {
+        format!("<rule context='a'><assert test='false()'><value-of select='{select}'/></assert></rule>")
+    };
+    let hides = |value: &str, inner: &str| {
+        let pattern = format!("<pattern><let name='c' value='{inner}'/>{}</pattern>", rule("$d"));
+        format!("<let name='c' value='1'/><let name='d' value='{value}'/>{pattern}")
+    };
+    for value in ["$Q{}c + 1", "$(: x :)c + 1", "$ c + 1", "(function() { $c + 1 })()", "for $c in $c return $c + 1"] {
+        finds(&hides(value, "10"), "<a/>", &["2"]);
+    }
+    let itself = |value: &str| {
+        let pattern = format!("<pattern><let name='c' value='1'/>{}</pattern>", rule("$c"));
+        format!("<let name='c' value='{value}'/>{pattern}")
+    };
+    for value in ["$c instance of item()", "some $c in $c satisfies true()", "exists($c) (: function :)"] {
+        fails(&itself(value), "XPST0008");
+    }
+    finds(&itself("let $c := 1 return $c"), "<a/>", &["1"]);
+    let xsl = "xmlns:xsl='http://www.w3.org/1999/XSL/Transform'";
+    let declarations = format!(
+        "<ns prefix='f' uri='urn:f'/><xsl:function name='f:c' {xsl} xmlns:f='urn:f'><xsl:sequence select='$c'/></xsl:function>
+         <xsl:key name='k' match='b' use='$c' {xsl}/><let name='c' value='&quot;schema&quot;'/>"
+    );
+    finds(
+        &format!(
+            "{declarations}<pattern><let name='c' value='&quot;pattern&quot;'/>{}</pattern>",
+            rule("f:c(), $c, count(key(&quot;k&quot;, &quot;schema&quot;))")
+        ),
+        "<a><b/></a>",
+        &["schema pattern 1"],
+    );
+    finds(
+        &format!(
+            "{declarations}<pattern>{}</pattern>",
+            rule("f:c(), $c, count(key(&quot;k&quot;, &quot;schema&quot;))")
+        ),
+        "<a><b/></a>",
+        &["schema schema 1"],
+    );
+}
+
+/// The position of each node was counted from the first of its siblings.
+#[test]
+fn places_among_many_siblings() {
+    let start = std::time::Instant::now();
+    let source = format!("<r>{}</r>", "<a/><b/>".repeat(20_000));
+    let report = run(&format!("<pattern>{}</pattern>", always("a", "x")), &source).unwrap();
+    let last = report.findings().last().unwrap().location();
+    assert_eq!((report.findings().len(), last.as_str()), (20_000, "/Q{}r[1]/Q{}a[20000]"));
+    assert!(report.findings().iter().all(|finding| finding.location().starts_with("/Q{}r[1]/Q{}a[")));
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn variables_with_other_prefixes_for_the_same_namespace() {
+    let start = "<ns prefix='x' uri='urn:v'/><ns prefix='y' uri='urn:v'/><let name='x:v' value='1'/><let name='w' value='$y:v'/>";
+    let rule = always("a", "<value-of select='$x:v, $y:v, $w'/>");
+    finds(&format!("{start}<pattern><let name='y:v' value='2'/>{rule}</pattern>"), "<a/>", &["2 2 1"]);
+    finds(&format!("{start}<pattern>{rule}</pattern>"), "<a/>", &["1 1 1"]);
 }

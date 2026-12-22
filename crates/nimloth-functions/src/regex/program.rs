@@ -1,6 +1,8 @@
 //! Compiling a parsed regular expression to a program for the
 //! backtracking machine in `exec.rs`.
 
+use std::collections::HashMap;
+
 use nimloth_xdm::{Error, Result};
 
 use super::charset::CharSet;
@@ -82,7 +84,11 @@ pub(crate) struct Options {
 }
 
 pub(crate) fn compile(root: &Node, options: &Options) -> Result<Program> {
-    let mut c = Compiler { prog: Program { insts: Vec::new(), sets: Vec::new(), registers: 0, counters: 0 }, options };
+    let mut c = Compiler {
+        prog: Program { insts: Vec::new(), sets: Vec::new(), registers: 0, counters: 0 },
+        options,
+        places: HashMap::new(),
+    };
     // An unanchored search: a reluctant `.*` prefix.
     c.push(Inst::Split(3, 1))?;
     c.push(Inst::Any)?;
@@ -97,6 +103,8 @@ pub(crate) fn compile(root: &Node, options: &Options) -> Result<Program> {
 struct Compiler<'a> {
     prog: Program,
     options: &'a Options,
+    /// Where the sets of nodes are, by address: the copies of a repeated node share them.
+    places: HashMap<*const CharSet, usize>,
 }
 
 impl Compiler<'_> {
@@ -122,8 +130,12 @@ impl Compiler<'_> {
         match node {
             Node::Empty => {}
             Node::Set(set) => {
-                self.prog.sets.push(set.clone());
-                self.push(Inst::Set(self.prog.sets.len() - 1))?;
+                let sets = &mut self.prog.sets;
+                let place = *self.places.entry(std::ptr::from_ref(set)).or_insert_with(|| {
+                    sets.push(set.clone());
+                    sets.len() - 1
+                });
+                self.push(Inst::Set(place))?;
             }
             Node::Dot => {
                 self.push(if self.options.dot_all { Inst::Any } else { Inst::Dot })?;
@@ -202,7 +214,12 @@ impl Compiler<'_> {
             return self.counted(node, min, max, greedy);
         }
         for _ in 0..min {
+            let before = self.pc();
             self.node(node)?;
+            if self.pc() == before {
+                // Nothing, any number of times. Nested ones would multiply the work.
+                break;
+            }
             if self.pc() >= MAX_PROGRAM {
                 return Err(Error::dynamic_limit("regular expression is too large"));
             }

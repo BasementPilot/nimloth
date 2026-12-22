@@ -120,8 +120,4 @@ pub(crate) fn context_item(ctx: &dyn FunctionContext) -> Result<Item> {
     crate::context::require_context_item(ctx)
 }
 
-/// `fn:round` semantics on doubles (half towards positive infinity),
-/// used for positions in `fn:substring` and `fn:subsequence`.
-pub(crate) fn round_half_up(x: f64) -> f64 {
-    if x.is_finite() { (x + 0.5).floor() } else { x }
-}
+pub(crate) use nimloth_xdm::atomic::round_half_up;

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use nimloth_functions::{FunctionContext, Resources, Transformer, option_value, read_output_map};
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{
     AtomicValue, Error, ErrorCategory, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, XdmMap, uri,
 };
@@ -246,12 +247,16 @@ fn check_processor(options: &Options<'_>, module: &Node, has_streaming: bool) ->
             e.attribute(if is_xslt { None } else { Some(XSL) }, "version").map(|a| a.string_value())
         }),
     };
-    let version = version.and_then(|v| v.trim().parse::<f64>().ok());
+    let version = version.and_then(|v| v.trim_matches(is_xml_whitespace).parse::<f64>().ok());
     if version.is_some_and(|v| v > 3.0) {
         return Err(unsuitable("there is no processor for this version of XSLT"));
     }
     for (name, wanted) in options.named("requested-properties")? {
-        if name.namespace() != Some(XSL) || name.local_name() == "version" {
+        if name.namespace() != Some(XSL) {
+            continue;
+        }
+        if name.local_name() == "version" {
+            // It has no effect, since it could contradict the other options (F&O §16.3.2).
             continue;
         }
         let wanted = match wanted.first().and_then(Item::as_atomic).map(AtomicValue::plain) {
@@ -385,7 +390,7 @@ impl TransformFunction {
             run = run.output_change(change);
         }
         let messages = options.flag("enable-messages", true)?;
-        let outcome = run.run();
+        let outcome = run.silent(!messages).run();
         if messages {
             for message in outcome.messages() {
                 traced.push(Sequence::one(Item::Node(message.content().clone())), Some("xsl:message"));
@@ -406,6 +411,8 @@ impl TransformFunction {
 
 /// Errors of documents that cannot be read have no code of XSLT.
 fn with_standard_code(error: Error) -> Error {
+    // The caller can catch what no instruction in the stylesheet could.
+    let error = error.out_of_global();
     if error.category() != ErrorCategory::Input {
         return error;
     }

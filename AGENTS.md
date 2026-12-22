@@ -118,7 +118,8 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   method of the same name
 - Error codes and `Error` type: `crates/nimloth-xdm/src/error.rs`
 - Atomic types, casting, comparison, arithmetic: `crates/nimloth-xdm/src/atomic/`
-- Node store and axes: `crates/nimloth-xdm/src/node/`
+- Node store and axes: `crates/nimloth-xdm/src/node/` (nodes that a host gives to a new way of starting an evaluation need
+  `detached`, ADR 0038)
 - XML parser: `crates/nimloth-xml/src/parser/` (DTDs: `dtd.rs`,
   validation: `validity.rs` and `content_model.rs`, ADR 0020; encodings: `src/decode.rs` and
   `src/encodings/`, tables

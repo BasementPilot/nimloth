@@ -301,16 +301,19 @@ impl<'a> Builder<'a> {
             asserted: false,
         });
         self.add_type(error, any_simple, simple(Derivations::UNION, Facets::default()));
+        // Other than NMTOKENS and its like, this list can be empty (§3.2.7.3).
+        let facets =
+            Facets { white_space: Some(Facet { value: WhiteSpace::Collapse, fixed: true }), ..Facets::default() };
         let location = Arc::new(SchemaType {
             name: None,
             base: SchemaType::builtin("anySimpleType"),
             variety: Variety::List(SchemaType::of_atomic(AtomicType::AnyUri)),
             restricted_union: false,
-            simple: None,
+            simple: Some(Arc::new(facets.clone())),
             owner: None,
             asserted: false,
         });
-        let locations = self.add_type(location, any_simple, simple(Derivations::LIST, Facets::default()));
+        let locations = self.add_type(location, any_simple, simple(Derivations::LIST, facets));
         for (name, ty) in
             [("type", "QName"), ("nil", "boolean"), ("schemaLocation", ""), ("noNamespaceSchemaLocation", "anyURI")]
         {

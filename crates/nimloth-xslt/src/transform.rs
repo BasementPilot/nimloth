@@ -1,11 +1,13 @@
 //! The programming interface: compiling stylesheets and running them.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth_functions::{FunctionDefinition, FunctionLibrary, FunctionSignature, Resources, SharedFunctionHost};
 use nimloth_xdm::atomic::DateTime;
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::stack::{PROGRAM_STACK, StackGuard, with_stack};
 use nimloth_xdm::{
     CancellationToken, Document, Error, Item, NimlothCode, Node, NodeKind, QName, Result, Sequence, WorkBudget,
@@ -22,8 +24,8 @@ use crate::loader::document_element;
 use crate::output::{Destination, OutputChange, ResultOpener, ResultTree, Target};
 use crate::profile::Profile;
 use crate::run::tree::Out;
-use crate::run::{Cx, Dynamic, MessageRecord, Passed, Runtime, Setup};
-use crate::space::counterpart;
+use crate::run::{Cx, Dynamic, MessageRecord, Passed, PreparedDocuments, Runtime, Setup};
+use crate::space::{Counterparts, counterpart};
 use crate::tree::XSL;
 
 /// How much of a streamed document is kept for a second pass, in bytes.
@@ -399,7 +401,9 @@ impl StylesheetBuilder {
                     None => continue,
                 },
             };
-            let attribute = |name: &str| element.attribute(None, name).map(|a| a.string_value().trim().to_owned());
+            let attribute = |name: &str| {
+                element.attribute(None, name).map(|a| a.string_value().trim_matches(is_xml_whitespace).to_owned())
+            };
             if let Some(name) = attribute("name") {
                 let version = attribute("package-version").unwrap_or_else(|| "1".to_owned());
                 available.push(Available { name, version, element });
@@ -508,6 +512,7 @@ pub struct Transformation<'s> {
     html_version: Option<String>,
     evaluate_enabled: bool,
     assertions: bool,
+    silent: bool,
     max_stack_bytes: usize,
     profile: bool,
 }
@@ -544,6 +549,7 @@ impl<'s> Transformation<'s> {
             html_version: None,
             evaluate_enabled: true,
             assertions: false,
+            silent: false,
             max_stack_bytes: PROGRAM_STACK,
             profile: false,
         }
@@ -638,7 +644,7 @@ impl<'s> Transformation<'s> {
     ///
     /// # Errors
     ///
-    /// `FODT0003` if it is not between -840 and 840.
+    /// `nmlt:NMLT0005` if it is not between -840 and 840.
     pub fn implicit_timezone(mut self, minutes: i16) -> Result<Self> {
         self.context.set_implicit_timezone(minutes)?;
         Ok(self)
@@ -831,6 +837,13 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// Whether functions that leave the transformation keep their messages to themselves.
+    #[must_use]
+    pub(crate) fn silent(mut self, silent: bool) -> Self {
+        self.silent = silent;
+        self
+    }
+
     /// Limits the stack for templates and functions that call each other.
     #[must_use]
     pub fn max_stack_bytes(mut self, bytes: usize) -> Self {
@@ -888,19 +901,21 @@ impl<'s> Transformation<'s> {
             program: Arc::clone(&self.stylesheet.program),
             main: self.stylesheet.main,
             xpath,
-            parameters: self.parameters.clone(),
+            parameters: self.parameters.iter().map(|(name, value)| (name.clone(), value.clone().detached())).collect(),
             output_base: self.output_uri.clone(),
             evaluate_enabled: self.evaluate_enabled,
             assertions: self.assertions,
+            silent: self.silent,
             build_trees: self.build_trees,
             html_version: self.html_version.clone(),
             output_change: self.output_change.clone(),
             destination: self.target().map(|target| Destination { target, size: self.part_size }),
             remembered: self.remembered,
             transformer: Arc::clone(&self.stylesheet.transformer),
+            documents: PreparedDocuments::default(),
             profile: self.profile,
         });
-        let result = self.execute(&rt);
+        let result = self.execute(&rt).map_err(Error::out_of_global);
         let messages = rt.messages.borrow_mut().drain(..).map(Message::from).collect();
         let warnings = rt.warnings.borrow_mut().drain(..).collect();
         let streamed = rt.streamed.get();
@@ -910,7 +925,13 @@ impl<'s> Transformation<'s> {
 
     /// An item of the source, without the whitespace that the stylesheet
     /// does not want.
-    fn prepared(&self, rt: &Rc<Runtime>, item: &Item) -> Result<Option<Item>> {
+    /// `trees` are those that it had to look through for other nodes of the same selection.
+    fn prepared(
+        &self,
+        rt: &Rc<Runtime>,
+        item: &Item,
+        trees: Option<&mut HashMap<(u64, u32, u32), Counterparts>>,
+    ) -> Result<Option<Item>> {
         let Item::Node(node) = item else { return Ok(Some(item.clone())) };
         if node.is_streamed() {
             return Ok(Some(item.clone()));
@@ -926,12 +947,21 @@ impl<'s> Transformation<'s> {
         if stripped == root {
             return Ok(Some(item.clone()));
         }
-        Ok(counterpart(node, &stripped).map(Item::Node))
+        let Some(trees) = trees.filter(|_| *node != root) else {
+            return Ok(counterpart(node, &stripped).map(Item::Node));
+        };
+        let tree = match trees.entry(root.identity()) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => new.insert(Counterparts::new(&root, &stripped, rt.budget())?),
+        };
+        Ok(tree.get(node).map(Item::Node))
     }
 
     fn execute(&self, rt: &Rc<Runtime>) -> Result<Results> {
         let Some(uri) = &self.source_uri else {
-            return self.execute_with(rt, self.global_item.as_ref(), self.selection.as_ref());
+            let global_item = self.global_item.clone().map(Item::detached);
+            let selection = self.selection.clone().map(Sequence::detached);
+            return self.execute_with(rt, global_item.as_ref(), selection.as_ref());
         };
         rt.read.borrow_mut().insert(uri.clone());
         let options = rt.xpath.resources.source_options();
@@ -965,15 +995,16 @@ impl<'s> Transformation<'s> {
         selection: Option<&Sequence>,
     ) -> Result<Results> {
         if let Some(item) = global_item {
-            let item = self.prepared(rt, item)?;
+            let item = self.prepared(rt, item, None)?;
             rt.global_item.replace(item);
         }
         self.check_global_item(rt)?;
         let selection = match selection {
             Some(items) => {
                 let mut out = Vec::with_capacity(items.len());
+                let mut trees = HashMap::new();
                 for item in items.iter() {
-                    out.extend(self.prepared(rt, item)?);
+                    out.extend(self.prepared(rt, item, (items.len() > 1).then_some(&mut trees))?);
                 }
                 Some(Sequence::from_vec(out))
             }

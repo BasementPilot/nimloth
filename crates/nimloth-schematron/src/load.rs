@@ -245,7 +245,7 @@ impl Loader {
                     Error::nimloth(NimlothCode::Resource, format!("cannot read {uri}: {reason}"))
                         .with_origin(&place(&from.node))
                 };
-                let bytes = self.resources.bytes(uri);
+                let bytes = self.resources.bytes_within(uri, &self.budget)?;
                 let bytes = bytes.ok_or_else(|| unread("there is no such resource, or no permission".to_owned()))?;
                 let bytes = bytes.map_err(unread)?;
                 let options = self.resources.parse_options().document_uri(uri.to_owned()).line_numbers(true);

@@ -12,7 +12,7 @@ use nimloth_xdm::node::construct::XSLT;
 use nimloth_xdm::node::{NodeKind, StreamedDocument};
 use nimloth_xdm::{Error, ErrorCategory, Node, NodeEvent, NodeSource, WorkBudget};
 use nimloth_xml::{DocumentReader, ParseOptions, parse_str};
-use nimloth_xsd::{NodeValidation, Schema, Validating, ValidationCodes};
+use nimloth_xsd::{NodeValidation, Schema, Validating, ValidationCodes, ValidationOptions};
 
 const CODES: ValidationCodes = ValidationCodes {
     invalid: "INVALID",
@@ -234,4 +234,21 @@ fn reading_again() {
             }
         }
     }
+}
+
+#[test]
+fn paths_of_what_is_reported_later() {
+    let schema = schema(
+        "<xs:element name='r'><xs:complexType><xs:sequence maxOccurs='unbounded'>
+           <xs:element name='k' type='xs:string' minOccurs='0'/>
+           <xs:element name='s' minOccurs='0'><xs:complexType><xs:sequence><xs:element name='z' type='xs:string' maxOccurs='9'/></xs:sequence>
+             <xs:attribute name='i' type='xs:IDREF'/></xs:complexType></xs:element>
+         </xs:sequence></xs:complexType>
+         <xs:key name='key'><xs:selector xpath='k'/><xs:field xpath='.'/></xs:key>
+         <xs:keyref name='ref' refer='key'><xs:selector xpath='s/z'/><xs:field xpath='.'/></xs:keyref></xs:element>",
+    );
+    let text = "<r><k>1</k>\n<s i='none'>\n<z>1</z>\n<z>2</z></s></r>";
+    let found = schema.assess_source(source(text), &ValidationOptions::default()).unwrap();
+    let found: Vec<_> = found.iter().map(|v| (v.rule, v.path.as_str(), v.line)).collect();
+    assert_eq!(found, [("cvc-identity-constraint.4.3", "/r/s/z", Some(4)), ("cvc-id.1", "/r/s", Some(2))]);
 }

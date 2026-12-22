@@ -289,3 +289,63 @@ fn errors_say_which_limit_it_was() {
     assert_eq!(error.limit_kind(), Some(LimitKind::Depth));
     assert_eq!(error_of("1 div 0").limit_kind(), None);
 }
+
+/// Functions that have left their program keep its variables, which can be functions of the same kind.
+#[test]
+fn chains_of_programs_are_dropped_in_turn() {
+    use nimloth::xquery::{Execution, Query};
+    use nimloth::xslt::{Stylesheet, Transformation};
+    let name = nimloth::QName::local("f");
+    let links = if cfg!(target_family = "wasm") { 500 } else { 5000 };
+    let query = Query::builder().compile("declare variable $f external; function() { (count($f), 1)[1] }").unwrap();
+    let mut last = nimloth::Sequence::empty();
+    for _ in 0..links {
+        last = Execution::new(&query).variable(name.clone(), last).run().unwrap().into_value();
+    }
+    drop(last);
+    let sheet = Stylesheet::parse(
+        "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:g='urn:g'>
+         <xsl:param name='f'/><xsl:function name='g:f'><xsl:sequence select='count($f)'/></xsl:function>
+         <xsl:template name='xsl:initial-template' as='function(*)'><xsl:sequence select='g:f#0'/></xsl:template>
+         </xsl:stylesheet>",
+    )
+    .unwrap();
+    let mut last = nimloth::Sequence::empty();
+    for _ in 0..links {
+        let outcome = Transformation::new(&sheet).build_tree(false).parameter(name.clone(), last).run();
+        last = outcome.into_result().unwrap().principal().value().clone();
+    }
+    drop(last);
+}
+
+/// The types of functions: neither the number of parameters nor the depth of partial applications matters.
+#[test]
+fn types_of_functions() {
+    let value = |source: &str| {
+        let r = XPath::compile(source).and_then(|e| e.evaluate_without_context());
+        r.unwrap_or_else(|e| panic!("{source}: {e}"))
+            .iter()
+            .map(|i| i.string_value().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for (function, shown) in [
+        ("concat#2000000000", "false true"),
+        ("function-lookup(xs:QName('fn:concat'), 4000000000)", "false true"),
+        ("concat#2", "false true"),
+        ("upper-case#1", "true true"),
+        ("concat('a', ?)", "true true"),
+        ("concat(?, 'a', ?)", "false true"),
+    ] {
+        let test = format!(
+            "let $f := {function} return ($f instance of function(xs:string) as xs:string, $f instance of function(*))"
+        );
+        assert_eq!(value(&test), shown, "{function}");
+    }
+    let nested = "let $f := fold-left(1 to 60000, abs#1, function($m, $i) { let $g := $m return $g(?) }) return";
+    assert_eq!(value(&format!("{nested} $f instance of function(xs:integer) as item()?")), "true");
+    assert_eq!(value(&format!("{nested} $f instance of function(xs:string) as item()?")), "false");
+    assert_eq!(value(&format!("{nested} function-arity($f)")), "1");
+    let called = format!("{nested} for-each(1, $f)");
+    assert_eq!(error_of(&called).category(), ErrorCategory::Limit);
+}

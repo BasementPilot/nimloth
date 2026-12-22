@@ -38,6 +38,8 @@ pub(crate) struct Scope {
     pub expand_text: bool,
     pub excluded: HashSet<String>,
     pub extensions: HashSet<String>,
+    /// Which global variables some names mean here, or that they mean none (see [`crate::ORIGIN`]).
+    pub variables: Option<Rc<HashMap<QName, Option<QName>>>>,
     /// The context for compiling expressions.
     pub prepared: OnceCell<Rc<PreparedContext>>,
 }
@@ -57,6 +59,7 @@ impl Scope {
             expand_text: false,
             excluded: HashSet::new(),
             extensions: HashSet::new(),
+            variables: None,
             prepared: OnceCell::new(),
         }
     }
@@ -74,6 +77,7 @@ impl Scope {
             expand_text: self.expand_text,
             excluded: self.excluded.clone(),
             extensions: self.extensions.clone(),
+            variables: self.variables.clone(),
             prepared: OnceCell::new(),
         }
     }

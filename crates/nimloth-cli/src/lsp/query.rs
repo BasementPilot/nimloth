@@ -3,13 +3,14 @@
 
 use std::ops::Range;
 
+use super::scan::unescape;
 use super::text::{is_name_char, name_length};
 
 /// A function or variable that a module declares.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Declaration {
     pub is_function: bool,
-    /// Up to the next declaration.
+    /// With the semicolon at its end, or up to the next declaration if there is none.
     pub range: Range<usize>,
     pub name: Range<usize>,
     /// From the name to the body or value.
@@ -18,12 +19,26 @@ pub(crate) struct Declaration {
     pub params: Vec<Range<usize>>,
 }
 
+/// How long the literal is that starts with a quotation mark. It is only taken for one if it ends in the same line:
+/// text in elements can have such characters as well.
+fn literal_length(bytes: &[u8]) -> Option<usize> {
+    let quote = bytes.first().filter(|b| matches!(b, b'"' | b'\''))?;
+    let end = bytes.iter().skip(1).position(|b| b == quote || *b == b'\n')? + 1;
+    (bytes.get(end) == Some(quote)).then_some(end + 1)
+}
+
 /// The same text with spaces in the place of comments.
 fn without_comments(text: &str) -> String {
     let mut bytes = text.as_bytes().to_vec();
     let mut depth = 0_usize;
     let mut pos = 0;
     while pos < bytes.len() {
+        if depth == 0 {
+            if let Some(length) = bytes.get(pos..).and_then(literal_length) {
+                pos += length;
+                continue;
+            }
+        }
         let pair = bytes.get(pos..pos + 2);
         let step = if pair == Some(b"(:") {
             depth += 1;
@@ -59,12 +74,81 @@ impl<'a> Tokens<'a> {
         let start = self.pos + rest.len() - rest.trim_start().len();
         let rest = self.text.get(start..)?;
         let length = match rest.chars().next()? {
-            quote @ ('"' | '\'') => rest.get(1..)?.find(quote).map_or(rest.len(), |i| i + 2),
+            quote @ ('"' | '\'') => {
+                let mut end = 0;
+                // Two of them stand for one that belongs to the text.
+                while let Some(inner) = rest.get(end..).and_then(|r| r.strip_prefix(quote)) {
+                    end = inner.find(quote).map_or(rest.len(), |i| end + i + 2);
+                }
+                end
+            }
             _ => name_length(rest),
         };
         self.pos = start + length;
         Some((start..self.pos, rest.get(..length)?))
     }
+}
+
+/// The value of a string literal or URI, with what references stand for.
+fn literal(token: &str) -> Option<String> {
+    let quote = token.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let inner = token.strip_prefix(quote)?;
+    let inner = inner.strip_suffix(quote).unwrap_or(inner);
+    Some(unescape(&inner.replace(&format!("{quote}{quote}"), &quote.to_string())).0)
+}
+
+/// Where words are in a text.
+fn words<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let is_whole = move |start: &usize| {
+        let after = text.get(start + word.len()..).unwrap_or_default();
+        // It is something else in a string.
+        !text.get(..*start).unwrap_or_default().ends_with(is_name_char) && after.starts_with(char::is_whitespace)
+    };
+    text.match_indices(word).map(|(start, _)| start).filter(is_whole)
+}
+
+/// The locations after `at` in `import module`.
+pub(crate) fn module_locations(text: &str) -> Vec<String> {
+    locations(text, "module")
+}
+
+/// The locations after `at` in `import schema`.
+pub(crate) fn schema_locations(text: &str) -> Vec<String> {
+    locations(text, "schema")
+}
+
+fn locations(text: &str, kind: &str) -> Vec<String> {
+    let clean = without_comments(text);
+    let mut found = Vec::new();
+    for start in words(&clean, "import") {
+        let mut tokens = Tokens { text: &clean, pos: start + "import".len() };
+        let mut next = || tokens.next().map(|(_, token)| token);
+        if next() != Some(kind) {
+            continue;
+        }
+        let mut token = next();
+        if token == Some("namespace") {
+            // The prefix and `=`.
+            next();
+            next();
+            token = next();
+        } else if kind == "schema" && token == Some("default") {
+            // `element namespace`
+            next();
+            next();
+            token = next();
+        }
+        if token.and_then(literal).is_none() || next() != Some("at") {
+            continue;
+        }
+        while let Some(location) = next().and_then(literal) {
+            found.push(location.trim().to_owned());
+            if next() != Some(",") {
+                break;
+            }
+        }
+    }
+    found
 }
 
 /// The namespace of a library module, or `None` for a query.
@@ -83,7 +167,7 @@ pub(crate) fn library_namespace(text: &str) -> Option<String> {
     }
     tokens.next()?;
     let uri = (tokens.next()?.1 == "=").then(|| tokens.next())??.1;
-    Some(uri.trim_matches(['"', '\'']).to_owned())
+    literal(uri)
 }
 
 /// The prefixes that a module declares, with their namespaces.
@@ -94,9 +178,7 @@ pub(crate) fn prefixes(text: &str) -> Vec<(String, String)> {
         let mut tokens = Tokens { text: &clean, pos: start };
         let parts: Vec<&str> = std::iter::from_fn(|| tokens.next().map(|t| t.1)).take(4).collect();
         if let ["namespace", prefix, "=", uri] = parts.as_slice() {
-            if uri.starts_with(['"', '\'']) {
-                found.push(((*prefix).to_owned(), uri.trim_matches(['"', '\'']).to_owned()));
-            }
+            found.extend(literal(uri).map(|uri| ((*prefix).to_owned(), uri)));
         }
     }
     found
@@ -105,8 +187,7 @@ pub(crate) fn prefixes(text: &str) -> Vec<(String, String)> {
 /// The functions and variables that a module declares.
 pub(crate) fn declarations(text: &str) -> Vec<Declaration> {
     let clean = without_comments(text);
-    let is_word = |start: usize| !clean.get(..start).unwrap_or_default().ends_with(is_name_char);
-    let starts: Vec<usize> = clean.match_indices("declare ").map(|(i, _)| i).filter(|i| is_word(*i)).collect();
+    let starts: Vec<usize> = words(&clean, "declare").collect();
     let mut found = Vec::new();
     for (i, start) in starts.iter().enumerate() {
         let end = starts.get(i + 1).copied().unwrap_or(clean.len());
@@ -149,9 +230,39 @@ fn declaration(text: &str, range: Range<usize>) -> Option<Declaration> {
         }
         head = place.end;
     }
+    let range = range.start..end_of_declaration(text, head).unwrap_or(range.end);
     let colon = text.get(name.clone())?.trim_end_matches(':').len();
     let name = name.start..name.start + colon;
     Some(Declaration { is_function, range, head: name.start..head.max(name.end), name, params })
+}
+
+/// Where the semicolon ends that is not in parentheses or braces.
+fn end_of_declaration(text: &str, start: usize) -> Option<usize> {
+    let mut tokens = Tokens { text, pos: start };
+    let mut depth = 0_usize;
+    loop {
+        let (range, token) = tokens.next()?;
+        match token {
+            "(" | "{" | "[" => depth += 1,
+            ")" | "}" | "]" => depth = depth.saturating_sub(1),
+            ";" if depth == 0 => return Some(range.end),
+            _ => {}
+        }
+    }
+}
+
+/// The part of a module with an offset that can bind variables for it: a declaration, or what comes after them.
+pub(crate) fn part_at(text: &str, offset: usize) -> usize {
+    let mut start = 0;
+    for declaration in declarations(text) {
+        if declaration.range.contains(&offset) {
+            return declaration.range.start;
+        }
+        if declaration.range.end <= offset {
+            start = start.max(declaration.range.end);
+        }
+    }
+    start
 }
 
 /// The variables that an expression binds itself, with `let`, `for` and the like.

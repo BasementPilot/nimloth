@@ -1,5 +1,7 @@
 //! The syntax of the elements in the XSLT namespace (XSLT 3.0 appendix B).
 
+use nimloth_xdm::chars::is_xml_whitespace;
+
 /// What an element may contain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Content {
@@ -267,7 +269,7 @@ pub(crate) fn find(name: &str) -> Option<&'static Syntax> {
 
 /// The value of a boolean attribute.
 pub(crate) fn boolean(value: &str) -> Option<bool> {
-    match value.trim() {
+    match value.trim_matches(is_xml_whitespace) {
         "yes" | "true" | "1" => Some(true),
         "no" | "false" | "0" => Some(false),
         _ => None,
@@ -276,7 +278,7 @@ pub(crate) fn boolean(value: &str) -> Option<bool> {
 
 /// Whether `value` is permitted by the kind of an attribute.
 pub(crate) fn permits(kind: &str, value: &str) -> bool {
-    let value = value.trim();
+    let value = value.trim_matches(is_xml_whitespace);
     match kind {
         "b" => boolean(value).is_some(),
         "new" => value == "maybe" || boolean(value).is_some(),
@@ -288,7 +290,11 @@ pub(crate) fn permits(kind: &str, value: &str) -> bool {
         "integers" => {
             let mut all = value.split_ascii_whitespace().peekable();
             all.peek().is_some()
-                && all.all(|n| nimloth_xdm::atomic::cast_from_str(n, nimloth_xdm::AtomicType::Integer).is_ok())
+                // Not with a plus sign (§12.1).
+                && all.all(|n| {
+                    let integer = nimloth_xdm::atomic::cast_from_str(n, nimloth_xdm::AtomicType::Integer);
+                    !n.starts_with('+') && integer.is_ok()
+                })
         }
         "language" => {
             value.is_empty() || nimloth_xdm::atomic::cast_from_str(value, nimloth_xdm::AtomicType::Language).is_ok()

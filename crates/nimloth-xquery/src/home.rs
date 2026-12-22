@@ -10,12 +10,12 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth_functions::{EvaluationLimits, FunctionContext, HostClosure};
 use nimloth_xdm::stack::{StackGuard, with_stack};
-use nimloth_xdm::{Item, QName, Result, Sequence};
-use nimloth_xpath::{DynamicContext, Host, ProgramContext, Traces};
+use nimloth_xdm::{Item, QName, Result, Sequence, drop_in_turn};
+use nimloth_xpath::{DynamicContext, Host, ProgramContext, SharedDocuments, Traces};
 
 use crate::function::ModuleFunction;
 use crate::program::Program;
@@ -31,6 +31,8 @@ pub(crate) struct Home {
     loader: Arc<ModuleFunction>,
     /// The values of global variables.
     globals: Mutex<HashMap<usize, Sequence>>,
+    /// The documents that its URIs stand for.
+    documents: SharedDocuments,
 }
 
 /// The home of a running query, once it is needed.
@@ -53,9 +55,11 @@ impl Runtime {
                 context_item: self.given_item.clone(),
                 loader: Arc::clone(&self.loader),
                 globals: Mutex::default(),
+                documents: SharedDocuments::default(),
             };
+            self.xpath.documents.share(&home.documents);
             for (index, value) in self.known_globals() {
-                home.remember(index, &value);
+                home.remember(index, value);
             }
             Arc::new(home)
         });
@@ -63,21 +67,15 @@ impl Runtime {
     }
 }
 
-/// Whether a value has functions that belong to a program. A home that kept
-/// them could keep itself.
-fn has_exported(value: &Sequence) -> bool {
-    let mut open = vec![value];
-    while let Some(value) = open.pop() {
-        for item in value.iter() {
-            match item {
-                Item::Function(function) if function.as_any().is::<HostClosure>() => return true,
-                Item::Array(array) => open.extend(array.members()),
-                Item::Map(map) => open.extend(map.entries().map(|(_, value)| value)),
-                _ => {}
-            }
-        }
+impl Drop for Home {
+    fn drop(&mut self) {
+        // Among them can be functions that have homes themselves.
+        let globals = self.globals.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let values = self.variables.drain().map(|(_, value)| value).chain(globals.drain().map(|(_, value)| value));
+        let mut items: Vec<Item> = values.flat_map(|mut value| value.take_items()).collect();
+        items.extend(self.context_item.take());
+        drop_in_turn(items);
     }
-    false
 }
 
 impl Home {
@@ -86,12 +84,15 @@ impl Home {
         self.globals.lock().ok()?.get(&index).cloned()
     }
 
-    pub fn remember(&self, index: usize, value: &Sequence) {
-        if has_exported(value) {
-            return;
+    /// Keeps the value of a global variable, unless another thread was faster. Returns the one that counts.
+    pub fn remember(&self, index: usize, value: Sequence) -> Sequence {
+        // A home that kept functions of its own could keep itself.
+        if HostClosure::is_in(&value) {
+            return value;
         }
-        if let Ok(mut globals) = self.globals.lock() {
-            globals.insert(index, value.clone());
+        match self.globals.lock() {
+            Ok(mut globals) => globals.entry(index).or_insert(value).clone(),
+            Err(_) => value,
         }
     }
 
@@ -131,6 +132,7 @@ impl Home {
         args: Vec<Sequence>,
     ) -> (Result<Sequence>, u64) {
         xpath.guard = StackGuard::new(stack);
+        xpath.documents.share(&self.documents);
         let rt = Runtime::new(Setup {
             program: Arc::clone(&self.program),
             xpath,

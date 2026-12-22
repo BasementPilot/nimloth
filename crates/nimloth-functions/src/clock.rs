@@ -33,6 +33,17 @@ impl Clock {
         Self(Kind::Fixed(Arc::new(time)))
     }
 
+    /// The same, but a fixed time without a time zone is one in `timezone`: the current date and time
+    /// always have one (XPath 3.1 §2.1.2).
+    pub fn in_timezone(self, timezone: i16) -> Self {
+        match &self.0 {
+            Kind::Fixed(time) if time.timezone().is_none() => {
+                time.adjust_timezone_public(Some(timezone), timezone).map_or(self, Self::fixed)
+            }
+            _ => self,
+        }
+    }
+
     /// No clock: what needs the time fails.
     pub fn absent() -> Self {
         Self(Kind::Absent)

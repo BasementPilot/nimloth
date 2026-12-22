@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
+use super::scan::Scan;
 use super::*;
 
 const SHEET: &str = "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' \
@@ -176,6 +177,15 @@ fn packages_and_parts() {
     let text = sheet("<xsl:use-package name='urn:p'/><xsl:variable name='a' select='$v, $w'/>");
     let expected = ["a.xsl:2: error XPST0008 [$w] variable $w is not declared"];
     assert_eq!(problems(&[("p.xsl", package), ("a.xsl", &text)]), expected);
+    // The package can be used in a module that is included.
+    let (module, main) = (
+        sheet("<xsl:use-package name='urn:p'/>"),
+        sheet("<xsl:include href='m.xsl'/><xsl:variable name='a' select='$v, $w'/>"),
+    );
+    assert_eq!(
+        problems(&[("file:///x/p.xsl", package), ("file:///x/m.xsl", &module), ("file:///x/a.xsl", &main)]),
+        ["file:///x/a.xsl:2: error XPST0008 [$w] variable $w is not declared"]
+    );
     // What includes this is not known.
     assert_eq!(problems(&[("a.sch", "<rule xmlns='http://purl.oclc.org/dsdl/schematron'/>")]), [""; 0]);
 }
@@ -358,4 +368,367 @@ fn outlines() {
         outline("a.xq", "declare variable $a := 1; declare function local:f($x) { 1 }; 2"),
         ["$a", "local:f($x)"]
     );
+}
+
+/// What is in the internal subset does not hide the elements after it.
+#[test]
+fn elements_after_a_document_type() {
+    for subset in [
+        "[ <!ENTITY n 'x'> ] ",
+        "[<!-- ]> -->]",
+        "[<!ENTITY n ']>'>]",
+        "[<?p ]> ' ?><!ENTITY n \"<a b=']>'/>\"> %p; ]\n",
+        " SYSTEM 'a>b' [<!ELEMENT a (b)>]",
+        "",
+    ] {
+        let scan = Scan::new(&format!("<!DOCTYPE a {subset}><a><b/></a>"));
+        assert_eq!((scan.elements.len(), scan.name(0), scan.name(1)), (2, "a", "b"), "{subset}");
+    }
+    // Not complete yet.
+    for text in ["<!DOCTYPE a [<!ENTITY n '", "<!DOCTYPE a", "<!DOCTYPE a [<!ENTITY n '>]><a/>", "<!"] {
+        Scan::new(text);
+    }
+}
+
+/// Finding the prefixes takes the whole text, so it must not be done for each function.
+#[test]
+fn many_functions() {
+    let functions: String = (0..6000).map(|i| format!("declare function m:f{i}($m:a) {{ 1 }};\n")).collect();
+    let text = format!("module namespace m = 'urn:m';\n{functions}");
+    let mut state = State::default();
+    state.project.open("a.xqm", text);
+    let start = std::time::Instant::now();
+    let source = state.project.source(&normalized("a.xqm")).unwrap();
+    let found = names::definitions(&source);
+    assert_eq!((found.len(), found[1].key.as_str(), found[0].key.as_str()), (12_000, "{urn:m}f0", "{urn:m}a"));
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}
+
+/// A rule must not keep the server busy forever.
+#[test]
+fn rules_that_take_too_long() {
+    let rules = "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><pattern><rule context='a'>
+        <assert test='every $x in 1 to 10000000000 satisfies $x > 0'>a</assert></rule></pattern></schema>";
+    let found = problems(&[("urn:r.sch", rules), ("urn:a.xml", "<?xml-model href='urn:r.sch'?><a/>")]);
+    assert!(found.len() == 1 && found[0].contains("the validation failed"), "{found:?}");
+}
+
+/// Schemas in files can have any encoding.
+#[test]
+fn encodings_of_files() {
+    let directory = std::env::temp_dir().join(format!("nimloth-lsp-encodings-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let schema = |encoding: &str| {
+        format!(
+            "<?xml version='1.0' encoding='{encoding}'?><xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>\
+             <xs:element name='a'><xs:simpleType><xs:restriction base='xs:string'><xs:enumeration value='M\u{FC}ller'/>\
+             </xs:restriction></xs:simpleType></xs:element></xs:schema>"
+        )
+    };
+    let latin = schema("ISO-8859-1").chars().map(|c| u8::try_from(c).unwrap()).collect::<Vec<u8>>();
+    let wide = "\u{FEFF}".chars().chain(schema("UTF-16").chars()).collect::<String>();
+    let wide: Vec<u8> = wide.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (name, bytes) in [("latin.xsd", latin), ("wide.xsd", wide), ("plain.xsd", schema("UTF-8").into_bytes())] {
+        std::fs::write(directory.join(name), bytes).unwrap();
+        let uri = nimloth::uri::file_path_to_uri(&directory.join("a.xml").display().to_string());
+        let document = |text: &str| {
+            format!(
+                "<a xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='{name}'>{text}</a>"
+            )
+        };
+        assert_eq!(problems(&[(&uri, &document("M\u{FC}ller"))]), [""; 0], "{name}");
+        assert_eq!(problems(&[(&uri, &document("Mller"))]).len(), 1, "{name}");
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// Long lines, many undefined names and end tags without elements took quadratic time.
+#[test]
+fn large_documents() {
+    let start = std::time::Instant::now();
+    let variables: String = (0..10_000).map(|i| format!("<xsl:variable name='\u{1F600}v{i}'/>")).collect();
+    let mut state = State::default();
+    state.project.open("a.xsl", sheet(&variables));
+    let symbols = names::symbols(&state.project.source(&normalized("a.xsl")).unwrap());
+    assert_eq!(symbols.list().len(), 10_000);
+    let names: String = (0..10_000).map(|i| format!("<xs:element name='e{i}' type='t{i}'/>\n")).collect();
+    let schema = format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>\n{names}</xs:schema>");
+    let found = problems(&[("a.xsd", &schema)]);
+    assert_eq!(found.len(), 10_000);
+    Scan::new(&("<a>".repeat(100_000) + &"</b>".repeat(100_000)));
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+#[test]
+fn columns_in_long_lines() {
+    let line = "a\u{1F600}\u{E4}b".repeat(3000);
+    let text = super::text::Text::new(format!("x\n{line}\ny{line}"));
+    for (offset, _) in text.as_str().char_indices().step_by(97) {
+        let line = text.line_of(offset);
+        let start = text.as_str()[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let expected = text.as_str()[start..offset].encode_utf16().count();
+        let place = text.range(&(offset..offset));
+        assert_eq!(place.at("start/line").size(), Some(line));
+        assert_eq!(place.at("start/character").size(), Some(expected), "{offset}");
+        assert_eq!(text.offset(place.get("start")), offset);
+    }
+}
+
+/// A new folder for a test.
+fn folder(name: &str) -> (std::path::PathBuf, impl Fn(&str) -> String) {
+    let directory = std::env::temp_dir().join(format!("nimloth-lsp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let base = nimloth::uri::file_path_to_uri(&directory.join("x").display().to_string());
+    (directory, move |file: &str| format!("{}{file}", base.trim_end_matches('x')))
+}
+
+/// What is not saved counts, however a reference spells the name of a file.
+#[test]
+fn spellings_of_references() {
+    let (directory, uri) = folder("spellings");
+    let empty = sheet("");
+    let variable = sheet("<xsl:variable name='v'/>");
+    let mut cases = vec![
+        ("\u{DC}.xsl", "\u{DC}.xsl"),
+        ("a b.xsl", "a b.xsl"),
+        ("\u{FC}.xsl", "%c3%bc.xsl"),
+        ("e[1].xsl", "e[1].xsl"),
+    ];
+    if cfg!(windows) {
+        cases.push(("Case.xsl", "case.xsl"));
+    }
+    for (name, href) in cases {
+        std::fs::write(directory.join(name), &empty).unwrap();
+        let main = sheet(&format!("<xsl:include href='{href}'/><xsl:variable name='w' select='$v'/>"));
+        assert_eq!(problems(&[(&uri("main.xsl"), &main), (&uri(name), &variable)]), [""; 0], "{name}");
+    }
+    let schema =
+        |content: &str| format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>{content}</xs:schema>");
+    std::fs::write(directory.join("\u{E4}.xsd"), schema("")).unwrap();
+    let main = schema("<xs:include schemaLocation='\u{E4}.xsd'/><xs:element name='e' type='t'/>");
+    let part = schema("<xs:simpleType name='t'><xs:restriction base='xs:int'/></xs:simpleType>");
+    assert_eq!(problems(&[(&uri("main.xsd"), &main), (&uri("\u{E4}.xsd"), &part)]), [""; 0]);
+    std::fs::write(directory.join("m\u{FC}.xqm"), "module namespace m='urn:m';").unwrap();
+    let main = "import module namespace m = 'urn:m'\nat \"m\u{FC}.xqm\"; m:f()";
+    let module = "module namespace m='urn:m'; declare function m:f() { 1 };";
+    assert_eq!(problems(&[(&uri("main.xq"), main), (&uri("m\u{FC}.xqm"), module)]), [""; 0]);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// Only what is really wrong is an error, and only once.
+#[test]
+fn errors_that_there_are_not() {
+    let xml = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='http://www.w3.org/XML/1998/namespace'>\
+               <xs:attribute name='lang' type='xs:language'/></xs:schema>";
+    let schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
+<xs:annotation><xs:appinfo><j:javaType xmlns:j='urn:j' type='java.lang.String'/></xs:appinfo></xs:annotation>
+<xs:import namespace='http://www.w3.org/XML/1998/namespace' schemaLocation='xml.xsd'/>
+<xs:element name='e' type='nope'/><xs:complexType name='c'><xs:attribute ref='xml:lang'/></xs:complexType></xs:schema>";
+    let found = problems(&[("file:///n/a.xsd", schema), ("file:///n/xml.xsd", xml)]);
+    assert!(!found.is_empty() && found.iter().all(|line| line.contains("nope")), "{found:?}");
+    let module = "module namespace m=\"http://x/?a=1&amp;b=2\"; declare function m:f(){1};";
+    assert_eq!(problems(&[("file:///n/m.xqm", module)]), [""; 0]);
+    let using = sheet("<xsl:include href='p.xsl'/>");
+    let part = sheet("<xsl:variable name='a' select='$b'/>");
+    let found = problems(&[("file:///n/1.xsl", &using), ("file:///n/2.xsl", &using), ("file:///n/p.xsl", &part)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+/// Files that are gone or have changed count as they are now.
+#[test]
+fn documents_that_depend_on_others() {
+    let (directory, uri) = folder("dependent");
+    let mut state = State::default();
+    std::fs::write(directory.join("top.xsl"), sheet("<xsl:include href='part.xsl'/>")).unwrap();
+    let part = |name: &str| sheet(&format!("<xsl:variable name='a' select='${name}'/>"));
+    let mut change = |name: &str, text: String| {
+        state.project.open(&uri(name), text);
+        state.touch(normalized(&uri(name)));
+        state.check();
+        shown(&mut state)
+    };
+    assert!(change("part.xsl", part("v"))[0].contains("[$v]"));
+    std::fs::remove_file(directory.join("top.xsl")).unwrap();
+    assert!(change("part.xsl", part("w"))[0].contains("[$w]"));
+    assert_eq!(change("part.xsl", sheet("")), [""; 0]);
+    // The rules of a document use a stylesheet.
+    let rules = "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><ns prefix='f' uri='urn:f'/>\
+                 <xsl:include xmlns:xsl='http://www.w3.org/1999/XSL/Transform' href='lib.xsl'/>\
+                 <pattern><rule context='a'><assert test='f:g()'>no</assert></rule></pattern></schema>";
+    std::fs::write(directory.join("r.sch"), rules).unwrap();
+    let library =
+        |value: &str| sheet(&format!("<xsl:function name='f:g'><xsl:sequence select='{value}()'/></xsl:function>"));
+    assert_eq!(change("lib.xsl", library("true")), [""; 0]);
+    let document = "<?xml-model href='r.sch' schematypens='http://purl.oclc.org/dsdl/schematron'?><a/>".to_owned();
+    assert_eq!(change("i.xml", document), [""; 0]);
+    assert_eq!(change("lib.xsl", library("false")).len(), 1);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn names_as_queries_can_write_them() {
+    for text in [
+        "import  module namespace m = 'urn:m'\n at\n'm.xqm'; m:|f()",
+        "import module namespace m = 'urn:m' at 'm.xqm' (: ; :) ; m:|f()",
+        "import module namespace m = 'urn:&#x6D;' at 'm.xqm'; m:|f()",
+        "import module 'urn:m' at 'm.xqm'; Q{urn:m}|f()",
+    ] {
+        let module = "module namespace m='urn:m'; let $x := '(:' return 1; declare\nfunction m:f() { 1 };";
+        let found = definition(&[("file:///n/m.xqm", module), ("file:///n/a.xq", text)]);
+        assert_eq!(found, ["file:///n/m.xqm:2:m:f"], "{text}");
+    }
+    let text =
+        "declare function local:count($a as item()) { 1 }; Q{http://www.w3.org/2005/xquery-local-functions}|count(1)";
+    assert_eq!(definition(&[("a.xq", text)]), ["a.xq:1:local:count"]);
+    let (mut state, params) = at_mark(&[("a.xq", "declare function local:h($p as item()){1}; loc|")]);
+    let found = state.completion(&params).unwrap();
+    let texts: Vec<_> =
+        found.list().iter().filter_map(|p| p.at("textEdit/newText").text().map(str::to_owned)).collect();
+    assert!(texts.contains(&"local:h($1)$0".to_owned()), "{texts:?}");
+}
+
+/// Neither many errors in one line nor many open documents take quadratic time.
+#[test]
+fn many_errors_and_documents() {
+    let start = std::time::Instant::now();
+    let values: String = (0..5_000).map(|i| format!("<xsl:value-of select='$v{i}'/>")).collect();
+    let found = problems(&[("a.xsl", &sheet(&format!("<xsl:template match='/'>{values}</xsl:template>")))]);
+    assert_eq!(found.len(), 5_000);
+    assert!(found[4_999].contains("[$v4999]"));
+    let variables: String = (0..1_000).map(|i| format!("<xsl:variable name='v{i}'/>\n")).collect();
+    let mut state = State::default();
+    for i in 0..60 {
+        let name = format!("{i}.xsl");
+        state.project.open(&name, sheet(&variables));
+        state.touch(normalized(&name));
+        state.check();
+    }
+    assert_eq!(shown(&mut state), [""; 0]);
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+/// What other documents use counts as well, not only what they are made of.
+#[test]
+fn users_of_schemas_and_packages() {
+    let (directory, uri) = folder("users");
+    let mut state = State::default();
+    let change = |state: &mut State, name: &str, text: &str| {
+        state.project.open(&uri(name), text.to_owned());
+        state.touch(normalized(&uri(name)));
+        state.check();
+    };
+    let schema = |name: &str| format!("{SCHEMA}<xs:element name='{name}' type='xs:int'/></xs:schema>");
+    let outer = format!("{SCHEMA}<xs:include schemaLocation='a.xsd'/></xs:schema>");
+    let package = |name: &str| {
+        format!(
+            "<xsl:package name='urn:p' version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:f='urn:f'>\
+             <xsl:function name='f:{name}' visibility='public'><xsl:sequence select='1'/></xsl:function></xsl:package>"
+        )
+    };
+    let sheet_with = |head: &str, value: &str| sheet(&format!("{head}<xsl:variable name='v' select=\"{value}\"/>"));
+    let typed = "() instance of schema-element(e)";
+    change(&mut state, "a.xsd", &schema("e"));
+    change(&mut state, "outer.xsd", &outer);
+    change(&mut state, "a.xq", &format!("import schema default element namespace '' at 'a.xsd'; {typed}"));
+    change(&mut state, "b.xq", &format!("import schema '' at 'outer.xsd'; {typed}"));
+    change(&mut state, "a.xsl", &sheet_with("<xsl:import-schema schema-location='outer.xsd'/>", typed));
+    change(&mut state, "p.xsl", &package("g"));
+    change(&mut state, "b.xsl", &sheet_with("<xsl:use-package name='urn:p'/>", "f:g()"));
+    assert_eq!(shown(&mut state), [""; 0]);
+    change(&mut state, "a.xsd", &schema("other"));
+    assert_eq!(shown(&mut state).len(), 3);
+    change(&mut state, "p.xsl", &package("other"));
+    assert_eq!(shown(&mut state).len(), 4);
+    change(&mut state, "a.xsd", &schema("e"));
+    change(&mut state, "p.xsl", &package("g"));
+    assert_eq!(shown(&mut state), [""; 0]);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn documents_that_are_closed() {
+    let (directory, uri) = folder("closed");
+    let main = sheet("<xsl:include href='part.xsl'/><xsl:variable name='v' select='1'/>");
+    let part = sheet("<xsl:variable name='w' select='$v'/>");
+    let schema = format!("{SCHEMA}</xs:schema>");
+    let mut state = State::default();
+    for (name, text) in [("main.xsl", &main), ("part.xsl", &part), ("a.xsd", &schema)] {
+        std::fs::write(directory.join(name), text).unwrap();
+        state.project.open(&uri(name), text.clone());
+        state.touch(normalized(&uri(name)));
+    }
+    state.check();
+    assert_eq!(shown(&mut state), [""; 0]);
+    // Both at once.
+    for name in ["main.xsl", "a.xsd"] {
+        let closed = state.project.close(&uri(name));
+        state.touch(closed);
+    }
+    state.check();
+    assert_eq!(shown(&mut state), [""; 0]);
+    // A file has another name before the editor says so.
+    if cfg!(windows) {
+        let wrong = sheet("<xsl:variable name='w' select='$zz'/>");
+        std::fs::write(directory.join("file.xsl"), &wrong).unwrap();
+        state.project.open(&uri("file.xsl"), wrong.clone());
+        std::fs::rename(directory.join("file.xsl"), directory.join("File.xsl")).unwrap();
+        state.project.close(&uri("file.xsl"));
+        state.project.open(&uri("File.xsl"), wrong);
+        state.project.close(&uri("File.xsl"));
+        let open: Vec<_> = state.project.open_documents().iter().map(|source| source.uri.clone()).collect();
+        assert_eq!(open, [normalized(&uri("part.xsl"))]);
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn files_that_are_too_large() {
+    let (directory, uri) = folder("large");
+    let space = " ".repeat(5 << 20);
+    std::fs::write(directory.join("big.xsl"), sheet(&format!("<xsl:variable name='v' select='$zz'/>{space}"))).unwrap();
+    std::fs::write(directory.join("big.xsd"), format!("{SCHEMA}{space}</xs:schema>")).unwrap();
+    let main = sheet("<xsl:include href='big.xsl'/>");
+    let found = problems(&[(&uri("a.xsl"), &main)]);
+    assert!(
+        found.len() == 1 && found[0].contains("big.xsl: ") && found[0].contains("$zz is not declared"),
+        "{found:?}"
+    );
+    let document = "<a xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='big.xsd'/>";
+    let found = problems(&[(&uri("a.xml"), document)]);
+    assert!(found.iter().any(|problem| problem.contains("big.xsd is too large")), "{found:?}");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn names_in_places_that_are_not_complete() {
+    for text in ["<xsl:function name=''/>", "<xsl:function name=' '/>", "<xsl:function name="] {
+        let mut state = State::default();
+        state.project.open("a.xsl", sheet(text));
+        let symbols = names::symbols(&state.project.source("a.xsl").unwrap());
+        assert_eq!(
+            symbols.list().iter().map(|s| s.get("name").text().unwrap()).collect::<Vec<_>>(),
+            ["function"],
+            "{text}"
+        );
+    }
+    // A name that starts like another.
+    let schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:t='t' xmlns:u='u' targetNamespace='t'>
+<xs:import namespace='u'/><xs:element name='a' type='u:T'/>
+<xs:simpleType name='abc'><xs:restriction base='xs:int'/></xs:simpleType>
+<xs:simpleType name='l'><xs:union memberTypes='t:abc t:ab'/></xs:simpleType></xs:schema>";
+    let other = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='u'>
+<xs:simpleType name='T'><xs:restriction base='xs:int'/></xs:simpleType></xs:schema>";
+    let found = problems(&[("a.xsd", schema), ("b.xsd", other)]);
+    assert!(found.len() == 1 && found[0].starts_with("a.xsd:4: error NMLT0006 [t:ab]"), "{found:?}");
+}
+
+#[test]
+fn variables_of_other_functions() {
+    let first = "declare function local:f() { let $x := ';' return $x };\n";
+    let find = |text: &str| definition(&[("a.xq", &format!("{first}{text}"))]);
+    assert_eq!(find("declare function local:g($x) { $|x }; 1"), ["a.xq:2:x"]);
+    assert_eq!(find("declare variable $x := 1; \n$|x"), ["a.xq:2:x"]);
+    assert_eq!(find("declare function local:g($x) { 1 };\n $|x"), [""; 0]);
+    assert_eq!(find("declare function local:g($x) { 1 };\nlet $x := 1 return $|x"), ["a.xq:3:x"]);
 }

@@ -1,5 +1,6 @@
 //! The documents that are open or near to those that are, and how they refer to each other.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -7,6 +8,8 @@ use std::time::SystemTime;
 
 use nimloth::uri;
 
+use super::check::Line;
+use super::query::{module_locations, schema_locations};
 use super::scan::{Scan, split, unescape};
 use super::text::Text;
 
@@ -43,9 +46,15 @@ pub(crate) struct Source {
     pub scan: Scan,
     /// The documents that this one is made of besides itself.
     pub parts: Vec<String>,
+    /// The schemas that it imports without being made of them.
+    pub uses: Vec<String>,
     /// Whether the text is in an editor.
     pub is_open: bool,
     version: Version,
+    /// The document, or why there is none, once somebody has asked.
+    pub parsed: RefCell<Option<nimloth::Result<nimloth::Document>>>,
+    /// What is in the lines that somebody has asked for.
+    pub lines: RefCell<HashMap<u32, Rc<Line>>>,
 }
 
 #[derive(Default)]
@@ -72,9 +81,21 @@ pub(crate) fn normalized(uri: &str) -> String {
         }
     }
     match uri::file_uri_to_path(&format!("file:///{rest}")) {
-        Some(path) => uri::file_path_to_uri(&path),
+        Some(path) => uri::file_path_to_uri(&as_on_disk(path)),
         None => uri.to_owned(),
     }
+}
+
+/// The path of a file with the capital letters that it has, where they make no difference.
+fn as_on_disk(path: String) -> String {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return path;
+    }
+    let Ok(real) = std::fs::canonicalize(&path) else { return path };
+    let real = real.display().to_string().replace('\\', "/");
+    let real = real.strip_prefix("//?/").unwrap_or(&real);
+    // Links lead to other names.
+    if real.to_lowercase() == path.replace('\\', "/").to_lowercase() { real.to_owned() } else { path }
 }
 
 /// The normalized URI that a reference in a document means, without its fragment.
@@ -132,15 +153,16 @@ fn references(language: Language, text: &str, scan: &Scan) -> Vec<String> {
     found
 }
 
-/// The locations after `at` in `import module`.
-fn module_locations(text: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for import in text.split("import module").skip(1) {
-        let statement = import.split(';').next().unwrap_or_default();
-        let Some((_, locations)) = statement.split_once(" at ") else { continue };
-        found.extend(locations.split(',').map(|l| l.trim().trim_matches(['"', '\'']).to_owned()));
+/// The locations of the schemas that a program imports.
+fn imports(language: Language, text: &str, scan: &Scan) -> Vec<String> {
+    match language {
+        Language::XQuery => schema_locations(text),
+        Language::Xslt => {
+            let elements = (0..scan.elements.len()).filter(|i| split(scan.name(*i)).1 == "import-schema");
+            elements.filter_map(|i| scan.value(i, "schema-location")).collect()
+        }
+        _ => Vec::new(),
     }
-    found
 }
 
 /// What an XML document says about its schemas. `true` stands for rules in Schematron.
@@ -183,7 +205,19 @@ impl Source {
         }
         let parts = references(language, &text, &scan).into_iter().filter_map(|href| resolved(uri, &href));
         let parts = parts.filter(|part| part != uri).collect();
-        Source { uri: uri.to_owned(), language, text: Text::new(text), scan, parts, is_open, version }
+        let uses = imports(language, &text, &scan).into_iter().filter_map(|href| resolved(uri, &href)).collect();
+        Source {
+            uri: uri.to_owned(),
+            language,
+            text: Text::new(text),
+            scan,
+            parts,
+            uses,
+            is_open,
+            version,
+            parsed: RefCell::default(),
+            lines: RefCell::default(),
+        }
     }
 }
 
@@ -202,10 +236,14 @@ impl Project {
         self.look_around(&uri);
     }
 
-    pub fn close(&mut self, name: &str) {
-        let uri = normalized(name);
+    /// Forgets the text of an editor, and yields the URI that the document had.
+    pub fn close(&mut self, name: &str) -> String {
+        // The file can have another name by now.
+        let known = self.names.iter().find(|(_, n)| *n == name).map(|(uri, _)| uri.clone());
+        let uri = known.unwrap_or_else(|| normalized(name));
         self.sources.remove(&uri);
         self.names.remove(&uri);
+        uri
     }
 
     /// The open documents.
@@ -221,6 +259,8 @@ impl Project {
     /// Looks at the files again that could have changed.
     pub fn refresh(&mut self) {
         self.sources.retain(|_, source| source.is_open);
+        // They can have entities in files.
+        self.sources.values().for_each(|source| _ = source.parsed.take());
         self.seen.clear();
         for uri in self.names.keys().cloned().collect::<Vec<_>>() {
             self.look_around(&uri);
@@ -246,18 +286,28 @@ impl Project {
         }
     }
 
-    /// A document, from the editor or its file.
+    /// A document, from the editor or its file. One that is gone is forgotten.
     pub fn source(&mut self, uri: &str) -> Option<Rc<Source>> {
         if let Some(source) = self.sources.get(uri).filter(|s| s.is_open) {
             return Some(Rc::clone(source));
         }
+        let source = self.read_again(uri);
+        if source.is_none() {
+            self.sources.remove(uri);
+        }
+        source
+    }
+
+    fn read_again(&mut self, uri: &str) -> Option<Rc<Source>> {
         let path = uri::file_uri_to_path(uri)?;
         let data = std::fs::metadata(&path).ok().filter(|data| data.is_file() && data.len() <= MAX_BYTES)?;
         let version = data.modified().ok().map(|time| (time, data.len()));
         if let Some(source) = self.sources.get(uri).filter(|s| s.version == version && version.is_some()) {
             return Some(Rc::clone(source));
         }
-        let text = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
+        let bytes = std::fs::read(&path).ok()?;
+        let text = nimloth::editor::decode_document(&bytes);
+        let text = text.unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned());
         let source = Rc::new(Source::new(uri, text, false, version));
         self.sources.insert(uri.to_owned(), Rc::clone(&source));
         Some(source)
@@ -276,10 +326,33 @@ impl Project {
         all
     }
 
+    /// Whether a program depends on one of the documents, because it is made of it or uses it.
+    pub fn depends_on(&mut self, main: &str, changed: &BTreeSet<String>) -> bool {
+        let mut parts = self.closure(main);
+        let uses: BTreeSet<String> = parts.iter().flat_map(|part| part.uses.clone()).collect();
+        for uri in uses {
+            parts.extend(self.closure(&uri));
+        }
+        if let Some(main) = self.source(main).filter(|main| main.language == Language::Xslt) {
+            for package in self.packages(&main) {
+                parts.extend(self.closure(&package.uri));
+            }
+        }
+        parts.iter().any(|part| changed.contains(&part.uri))
+    }
+
+    /// Whether there is a file that is too large to be read here.
+    pub fn is_too_large(uri: &str) -> bool {
+        let data = uri::file_uri_to_path(uri).and_then(|path| std::fs::metadata(path).ok());
+        data.is_some_and(|data| data.is_file() && data.len() > MAX_BYTES)
+    }
+
     /// The packages near a stylesheet, if it uses any.
-    pub fn packages(&self, main: &Source) -> Vec<Rc<Source>> {
+    pub fn packages(&mut self, main: &Source) -> Vec<Rc<Source>> {
         let is = |source: &Source, element: usize, name: &str| split(source.scan.name(element)).1 == name;
-        if !(0..main.scan.elements.len()).any(|i| is(main, i, "use-package")) {
+        // It can also be in a module that the stylesheet includes (XTSE3008).
+        let uses = |part: &Rc<Source>| (0..part.scan.elements.len()).any(|i| is(part, i, "use-package"));
+        if !self.closure(&main.uri).iter().any(uses) {
             return Vec::new();
         }
         let others = self.sources.values().filter(|s| s.language == Language::Xslt && s.uri != main.uri);

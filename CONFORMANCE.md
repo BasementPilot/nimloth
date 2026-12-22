@@ -426,6 +426,8 @@ What the specification leaves open:
 - Unparsed entities of included documents are all taken, as the data model does not know which
   ones attributes refer to; different ones with the same name are an error.
 - `xml:base` is absolute. The host can do without `xml:base` and `xml:lang` (`xinclude_fixup`).
+- A document that is included while it is being processed includes itself, whatever the pointers are, and that is a fatal error. The specification
+  permits such a circle if each inclusion has a pointer of its own.
 - Fatal errors are `NMLT0009`, resource errors without a fallback `NMLT0004`.
 
 ## WebAssembly
@@ -462,7 +464,9 @@ Dynamic errors (such as division by zero) are never raised statically.
 
 - `xs:integer`: arbitrary precision up to 2^20 bits (about 315,000 decimal
   digits); beyond that FOAR0002 (arithmetic) or FOCA0003 (casts).
-- `xs:decimal`: arbitrary precision (same limit); `+`, `-`, `*` are exact;
+- `xs:decimal`: arbitrary precision (same limit), with up to about 314,000 fractional
+  digits: smaller products and quotients are rounded, in the end to 0 (F&O §4.2.3); otherwise
+  `+`, `-`, `*` are exact;
   `div` yields `max(18, operand scales)` fractional digits, rounded half-to-even.
 - Date/time: years up to ±200,000,000,000 (FODT0001 beyond); fractional
   seconds of arbitrary precision; `current-dateTime()` has millisecond precision.

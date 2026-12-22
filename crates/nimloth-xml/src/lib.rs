@@ -39,7 +39,7 @@ mod xinclude;
 
 use nimloth_xdm::{Document, Result, WorkBudget};
 
-pub use decode::{Undecodable, decode_text};
+pub use decode::{Undecodable, decode_text, text_as_bytes};
 pub use dtd::{DtdValidation, validate_document, validate_document_within};
 pub use encodings::{decode_legacy, decode_utf32};
 pub use options::ParseOptions;
@@ -140,3 +140,13 @@ fn read(
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;
+
+/// The text of a document in its encoding, without a byte order mark. For the language server only.
+///
+/// # Errors
+///
+/// As for [`parse_document`] if the encoding is not known or not that of the bytes.
+#[doc(hidden)]
+pub fn decode_document(bytes: &[u8]) -> Result<String> {
+    decode::decode(bytes)
+}

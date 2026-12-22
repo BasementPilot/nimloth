@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use nimloth_xdm::chars::trim_xml_whitespace;
 use nimloth_xdm::{
     AtomicType, AtomicValue, DocumentBuilder, Error, Item, Node, NodeKind, QName, Result, Sequence, XdmArray, XdmMap,
     namespaces,
@@ -11,7 +12,7 @@ use nimloth_xdm::{
 use super::Registrar;
 use super::util::{opt_node, opt_string};
 use crate::context::FunctionContext;
-use crate::conversion::convert_argument;
+use crate::conversion::convert_builtin_argument;
 use crate::json::{self, Event, JsonString, Unit, escape_sequence, is_special};
 use crate::signature::parse_sequence_type;
 
@@ -39,7 +40,7 @@ pub(crate) fn option(
         return Ok(None);
     };
     let ty = parse_sequence_type(ty).ok_or_else(|| Error::new("FOER0000", "bad option type"))?;
-    convert_argument(value.clone(), &ty, ctx.limits(), ctx.budget()).map(Some).map_err(|e| {
+    convert_builtin_argument(value.clone(), &ty, ctx.limits(), ctx.budget()).map(Some).map_err(|e| {
         if e.is("XPTY0004") { Error::new("XPTY0004", format!("option '{name}': {}", e.message())) } else { e }
     })
 }
@@ -351,12 +352,11 @@ fn json_string(text: &str, escaped: bool, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-/// The unescaped form of an escaped key (for duplicate detection).
-fn unescape_key(text: &str) -> String {
+/// The value of a key as it is written in JSON, with its quotes (for duplicate detection).
+fn unescape_key(quoted: &str) -> String {
     let mut units = Vec::new();
-    let quoted = format!("\"{text}\"");
     // All that JSON can have, so that keys are the same however they are escaped.
-    let _ = json::parse(&quoted, false, nimloth_xdm::XmlVersion::V1_1, &mut |e| {
+    let _ = json::parse(quoted, false, nimloth_xdm::XmlVersion::V1_1, &mut |e| {
         if let Event::String(s) = e {
             units = s;
         }
@@ -366,7 +366,7 @@ fn unescape_key(text: &str) -> String {
         .iter()
         .map(|u| match u {
             Unit::Char(c, _) => c.to_string(),
-            Unit::Invalid(_, w) => w.clone(),
+            Unit::Invalid(code, _) => escape_sequence(*code),
         })
         .collect()
 }
@@ -374,7 +374,7 @@ fn unescape_key(text: &str) -> String {
 fn boolean_attribute(node: &Node, name: &str) -> Result<bool> {
     match node.attribute(None, name) {
         None => Ok(false),
-        Some(a) => match a.string_value().trim() {
+        Some(a) => match trim_xml_whitespace(&a.string_value()) {
             "true" | "1" => Ok(true),
             "false" | "0" => Ok(false),
             other => Err(invalid_xml(format!("invalid value '{other}' for the {name} attribute"))),
@@ -470,13 +470,13 @@ fn xml_to_json(root: &Node) -> Result<String> {
             }
             "boolean" => {
                 let text = leaf_text(&node)?;
-                let value = nimloth_xdm::atomic::cast_from_str(text.trim(), AtomicType::Boolean)
+                let value = nimloth_xdm::atomic::cast_from_str(trim_xml_whitespace(&text), AtomicType::Boolean)
                     .map_err(|_| invalid_xml(format!("invalid boolean '{text}'")))?;
                 out.push_str(&value.string_value());
             }
             "number" => {
                 let text = leaf_text(&node)?;
-                match nimloth_xdm::atomic::cast_from_str(text.trim(), AtomicType::Double) {
+                match nimloth_xdm::atomic::cast_from_str(trim_xml_whitespace(&text), AtomicType::Double) {
                     Ok(AtomicValue::Double(d)) if d.is_finite() => {
                         out.push_str(&AtomicValue::Double(d).string_value());
                     }
@@ -499,7 +499,7 @@ fn xml_to_json(root: &Node) -> Result<String> {
                         let escaped = boolean_attribute(m, "escaped-key")?;
                         let mut rendered = String::new();
                         json_string(&key, escaped, &mut rendered)?;
-                        let identity = if escaped { unescape_key(&key) } else { key };
+                        let identity = if escaped { unescape_key(&rendered) } else { key };
                         if !seen.insert(identity) {
                             return Err(invalid_xml("duplicate key in a map"));
                         }

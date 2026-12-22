@@ -67,6 +67,15 @@ impl Places {
         }
         self.places.insert(key, Place { text: Arc::from(text), module: self.module.clone(), line });
     }
+
+    /// The new form of a pattern, which is at the same place in the stylesheet.
+    pub fn moved<T>(&mut self, old: &Arc<T>, new: Arc<T>) -> Arc<T> {
+        let key = |pattern: &Arc<T>| (ProfileKind::Pattern, Arc::as_ptr(pattern) as usize);
+        if let Some(place) = self.places.get(&key(old)).cloned() {
+            self.places.insert(key(&new), place);
+        }
+        new
+    }
 }
 
 /// What one part of a stylesheet took. The steps are always the same for the same input, the time is not.

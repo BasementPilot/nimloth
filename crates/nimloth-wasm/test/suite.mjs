@@ -236,6 +236,8 @@ export const tests = {
     equal(fails("NMLT0001", () => nimloth.xpath(`${"(".repeat(50000)}1${")".repeat(50000)}`)).category, "limit");
     fails("NMLT0005", () => nimloth.xpath("1", { maxSteps: -1 }));
     equal(nimloth.xpath("string-length(string-join((1 to 200000) ! 'abcde'))"), [1000000]);
+    // Positions do not fit into the 32 bits of an address there.
+    equal(nimloth.xpath("(1 to 5000000000)[5000000000], (1 to 5000000000)[705032705], (1 to 9)[4294967297]"), [5000000000, 705032705]);
   },
 
   "resources"({ nimloth }) {
@@ -429,7 +431,7 @@ export const tests = {
       <rule context="n"><assert id="r" test="5 > .">large</assert><report test=". = 0" role="warning">zero</report></rule>
       </pattern></schema>`);
     const problems = (document, options) => {
-      const report = nimloth.validate(document, { schema, rules, hints: "warning", ...options });
+      const report = nimloth.validate(document, { schema, rules, hints: " Warning", ...options });
       const list = report.problems.map((p) => [p.source, p.code, p.line, p.isHint, p.rules, p.finding !== null]);
       return [report.valid, report.conforms, list, report.reports.length];
     };
@@ -470,6 +472,67 @@ export const tests = {
     const divided = XSL(`<xsl:template match="/">\n\n<xsl:value-of select="1 idiv count(/b)"/></xsl:template>`);
     const late = fails("FOAR0001", () => nimloth.transform(divided, "<a/>"));
     equal([late.line, late.column], [3, null]);
+  },
+
+  "options of calls that do everything at once"({ nimloth }) {
+    const html = XSL(`<xsl:output method="html"/><xsl:template match="/">&#x9f;</xsl:template>`);
+    fails("SERE0014", () => nimloth.transform(html, "<a/>", { htmlVersion: "4.01" }).text);
+    const all = {
+      parameters: {}, namespaces: {}, templateParameters: {}, tunnelParameters: {}, outputUri: "urn:o",
+      htmlVersion: "5", buildTree: true, assertions: true, profile: true, allowEvaluate: false, maxSteps: 1e6,
+      timezone: 0, now: new Date(0),
+    };
+    const sheet = XSL(`<xsl:template match="/"><a/></xsl:template>`);
+    equal(nimloth.transform(sheet, "<a/>", all).text.endsWith("<a/>"), true);
+  },
+
+  "times of the host"({ nimloth }) {
+    const now = (value, timezone = 0) =>
+      nimloth.xpath("string(current-dateTime())", { now: value, timezone })[0];
+    const year = (number) => new Date(Date.UTC(number, 0, 2));
+    equal(
+      [now(year(12345)), now(year(-43)), now(year(275000))],
+      ["12345-01-02T00:00:00Z", "-0043-01-02T00:00:00Z", "275000-01-02T00:00:00Z"],
+    );
+    // The first moment of a Date has no local time west of Greenwich.
+    equal(now(new Date(-8.64e15), -90).startsWith("-27182"), true);
+    equal(
+      [now(new Date(0), 60), now("2026-01-02T03:04:05", 60)],
+      ["1970-01-01T01:00:00+01:00", "2026-01-02T03:04:05+01:00"],
+    );
+  },
+
+  "strings as files have no encoding"({ nimloth }) {
+    const text = `<?xml version="1.0" encoding="ISO-8859-1"?><a>ä</a>`;
+    const resources = { files: { "urn:a": text, "urn:b": "ä€" } };
+    equal(nimloth.xpath("string(doc('urn:a')), unparsed-text('urn:a')", { resources }), ["ä", text]);
+    equal(nimloth.xpath("unparsed-text('urn:b', 'iso-8859-1')", { resources }), ["ä€"]);
+  },
+
+  async "handlers that throw do not keep results"({ module }) {
+    const program = await Program.start(module);
+    const sheet = new Nimloth(module, {}, program).compileStylesheet(
+      XSL(`<xsl:template match="/"><xsl:message>m</xsl:message>
+        <a><xsl:value-of select="string-join((1 to 100000) ! 'abcdefgh')"/></a></xsl:template>`),
+    );
+    const boom = new Error("boom");
+    const onMessage = () => {
+      throw boom;
+    };
+    const run = (times) => {
+      for (let i = 0; i < times; i += 1) {
+        let thrown = null;
+        try {
+          sheet.transform("<a/>", { onMessage });
+        } catch (error) {
+          thrown = error;
+        }
+        equal(thrown === boom, true);
+      }
+      return program.view().byteLength;
+    };
+    const small = run(5);
+    equal(run(60) - small < 2 ** 22, true);
   },
 
   "choices of the host for stylesheets"({ nimloth }) {
@@ -628,6 +691,35 @@ export const tests = {
     }
     equal(other.parse("<b/>").children[0].name, "b");
     fails("NMLT0005", () => start({ stack: 1000 }));
+  },
+
+  "a crash in a handler"({ start }) {
+    const other = start({ stack: 14 << 20 });
+    const source = XSL(`<xsl:template match="/"><xsl:message>m</xsl:message><a/></xsl:template>`);
+    const deep = "declare function local:f($n) { if ($n = 0) then 0 else 1 + local:f($n - 1) }; local:f(1000000)";
+    for (const throws of [false, true]) {
+      const kept = [];
+      let crashed = false;
+      const onMessage = () => {
+        try {
+          other.query(deep);
+        } catch (error) {
+          crashed = error.code === "NMLT0001";
+        }
+        for (let i = 0; i < 8; i += 1) kept.push(other.query(`'kept${i}'`));
+        if (throws) throw new Error("boom");
+      };
+      let thrown = null;
+      try {
+        other.transform(source, "<a/>", { onMessage });
+      } catch (error) {
+        thrown = error;
+      }
+      if (throws) equal(thrown.message, "boom");
+      else if (crashed) equal(thrown.reason.includes("crash"), true);
+      other.xpath("1");
+      equal(kept.map((result) => result.value[0]), kept.map((_, i) => `kept${i}`));
+    }
   },
 
   "memory is given back"({ start }) {

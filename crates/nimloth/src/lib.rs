@@ -137,6 +137,8 @@ pub use nimloth_xdm::{
 pub use nimloth_xdm::{CancellationToken, WorkBudget, XmlVersion};
 pub use nimloth_xdm::{FunctionItem, XdmArray, XdmMap};
 pub use nimloth_xdm::{NodeEvent, NodeSource, StartEvent, StreamedDocument};
+#[doc(hidden)]
+pub use nimloth_xml::text_as_bytes;
 pub use nimloth_xml::{
     DocumentReader, DtdViolation, FileResolver, Method, OutputParams, ParseOptions, ResourceResolver,
     serialize_adaptive, serialize_node, serialize_sequence, serialize_to_bytes,
@@ -155,6 +157,7 @@ pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 #[doc(hidden)]
 pub mod editor {
     pub use nimloth_functions::FunctionSignature;
+    pub use nimloth_xml::decode_document;
     pub use nimloth_xslt::vocabulary;
 
     /// The functions that all languages have.

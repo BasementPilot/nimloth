@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nimloth_functions::{FunctionDefinition, FunctionLibrary, FunctionSignature, Resources};
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{
@@ -385,8 +386,8 @@ impl Compiler<'_, '_> {
         }
     }
 
-    /// Where a variable is.
-    fn variable(&self, unit: &Unit, name: &QName) -> Option<VarRef> {
+    /// Where the variable is that a name means.
+    fn variable(&self, scope: Option<&Scope>, unit: &Unit, name: &QName) -> Option<VarRef> {
         if let Some(slot) = unit.find(name) {
             return Some(VarRef::Local(slot));
         }
@@ -394,6 +395,10 @@ impl Compiler<'_, '_> {
             let original = self.original.as_ref().filter(|o| o.kind == packages::VARIABLE && !o.is_abstract);
             return original.map(|o| VarRef::Global(o.symbol));
         }
+        let name = match scope.and_then(|scope| scope.variables.as_ref()?.get(name)) {
+            Some(meant) => meant.as_ref()?,
+            None => name,
+        };
         if unit.itself.as_ref() == Some(name) {
             return None;
         }
@@ -407,7 +412,7 @@ impl Compiler<'_, '_> {
     fn expression(&mut self, elem: &Elem, unit: &Unit, source: &str) -> Result<Xp> {
         let prepared = self.prepared(&elem.scope)?;
         let budget = self.shared.budget;
-        let compiled = prepared.compile(source, budget, &|name| self.variable(unit, name).is_some());
+        let compiled = prepared.compile(source, budget, &|name| self.variable(Some(&elem.scope), unit, name).is_some());
         self.placed(elem, unit, source, compiled.map_err(|e| self.not_abstract(e)))
     }
 
@@ -436,7 +441,7 @@ impl Compiler<'_, '_> {
                     .external_variables()
                     .iter()
                     .map(|name| {
-                        self.variable(unit, name).ok_or_else(|| {
+                        self.variable(Some(&elem.scope), unit, name).ok_or_else(|| {
                             error("XPST0008", format!("the variable ${} is not declared", name.lexical()))
                         })
                     })
@@ -524,7 +529,7 @@ impl Compiler<'_, '_> {
     fn validate(&mut self, elem: &Elem, default: Validation) -> Result<Validate> {
         let get = |name: &str| {
             let namespace = if elem.xsl().is_some() { None } else { Some(XSL) };
-            elem.attributes.iter().find(|(n, _)| n.is(namespace, name)).map(|(_, v)| v.trim())
+            elem.attributes.iter().find(|(n, _)| n.is(namespace, name)).map(|(_, v)| v.trim_matches(is_xml_whitespace))
         };
         let how = match (get("validation"), get("type")) {
             (Some(_), Some(_)) => {
@@ -600,15 +605,19 @@ impl Compiler<'_, '_> {
             let definition = function_definition(name, signature, symbol, self.index);
             library.register(if found { definition } else { definition.never_found() })?;
         }
-        if let Some(original) = self.original.clone().filter(|o| o.kind == packages::FUNCTION && !o.is_abstract) {
-            if let Some(signature) = self.signature(original.symbol) {
-                let name = QName::with_prefix(Some("xsl"), Some(XSL), "original");
-                library.register(function_definition(name, signature, original.symbol, self.index).never_found())?;
-            }
-        }
         // A function of the stylesheet takes precedence over one of the host (§10.3.1). Where
         // `override-extension-function` says otherwise, it is not among those above.
         let _ = library.extend(&self.shared.program.extensions);
+        self.package.library = Arc::new(library);
+        Ok(())
+    }
+
+    /// The library for a function in `xsl:override`, which can call the one that it replaces.
+    fn with_original(&mut self, complete: &FunctionLibrary, original: usize) -> Result<()> {
+        let Some(signature) = self.signature(original) else { return Ok(()) };
+        let mut library = complete.clone();
+        let name = QName::with_prefix(Some("xsl"), Some(XSL), "original");
+        library.register(function_definition(name, signature, original, self.index).never_found())?;
         self.package.library = Arc::new(library);
         Ok(())
     }

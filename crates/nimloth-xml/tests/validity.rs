@@ -271,3 +271,19 @@ fn large_documents() {
     let missing = validate(&format!("<!DOCTYPE a [{dtd}]><a>{references}</a>"));
     assert_eq!(missing.violations().len(), 100);
 }
+
+/// Elements do not take time for each attribute that is declared.
+#[test]
+fn many_declared_attributes() {
+    let declared: String = (0..20_000).map(|i| format!("a{i} NMTOKEN #IMPLIED ")).collect();
+    let elements = "<e a7=' x '/>".repeat(20_000);
+    let text = format!(
+        "<!DOCTYPE r [<!ELEMENT r (e*)><!ELEMENT e EMPTY><!ATTLIST e {declared} d CDATA 'v'>]><r>{elements}</r>"
+    );
+    let start = std::time::Instant::now();
+    let document = parse_str(&text, &ParseOptions::default()).unwrap();
+    let last = document.root().children().next().unwrap().children().last().unwrap();
+    assert_eq!(serialize_node(&last), "<e a7=\"x\" d=\"v\"/>");
+    assert!(validate(&text).is_valid());
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}
