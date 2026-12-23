@@ -55,7 +55,7 @@ cargo run --release -p xslt-runner                      # all test sets
 cargo run --release -p xslt-runner -- --filter number   # sets whose name starts with number
 ```
 
-With `--streaming` only the tests for streaming run, in memory. The reports are
+With `--streaming` only the tests for streaming run, and documents are processed while they are read. The reports are
 `tests/conformance/reports/xslt-report.txt` and `xslt-streaming-report.txt`. Known
 reasons for failures are in `tools/xslt-runner/src/deviations.txt` and
 `streaming.txt`; only others make the runner fail. Line ends

@@ -31,8 +31,8 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
    cargo publish --workspace
    ```
 
-   crates.io limits how many **new** names one account can publish in a short time. Nimloth has ten crates; in 0.4.0
-   none of them is new. If it stops with "429 Too Many Requests", wait as long as the message says, then publish the missing ones one by one
+   crates.io limits how many **new** names one account can publish in a short time. Nimloth has ten crates; none
+   has been new since 0.2.0. If it stops with "429 Too Many Requests", wait as long as the message says, then publish the missing ones one by one
    in this order, leaving out those that are there:
 
    ```
@@ -48,11 +48,11 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
    cargo publish -p nimloth-cli
    ```
 
-3. Tag the published commit:
+3. Tag the published commit, with the version instead of `X.Y.Z`:
 
    ```
-   git tag -a v0.4.0 -m "Nimloth 0.4.0"
-   git push origin v0.4.0
+   git tag -a vX.Y.Z -m "Nimloth X.Y.Z"
+   git push origin vX.Y.Z
    ```
 
    The workflow "Release" builds the programs and the package for JavaScript and makes a **draft** on GitHub. Look at it and
@@ -63,10 +63,13 @@ Publishing is done by the maintainer. A version on crates.io can never be replac
 
    ```
    npm login
+   npm whoami
    cd crates/nimloth-wasm
    npm publish --dry-run
    npm publish
    ```
+
+   "404 Not Found" while publishing usually means that the login is missing or has ended: `npm whoami` tells.
 
    npm shows the email address of the account in the public data of every version: use one that may be public. If npm
    puts the version under "Staged Packages" of the account, it has to be approved there.

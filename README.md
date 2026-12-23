@@ -50,7 +50,7 @@ Nimloth fits if you need XPath, XSLT, XQuery or XML Schema in current versions, 
 libraries in C and without Java, or if documents and expressions come from others. Something else is the better choice if
 
 - you only want to read XML into structs, or need the fastest parser: a small crate for that does less and is quicker;
-- you need a processor that has been in production for years: Nimloth is new, and nobody else has tested it;
+- you need a processor that has been in production for years: Nimloth is new, and hardly anybody else has tested it;
 - you need XSLT 1.0 with the extensions of libxslt, static typing, or XQuery Update.
 
 ## Quick start
@@ -181,7 +181,7 @@ in pieces.
 
 | Crate | Purpose |
 |---|---|
-| `nimloth` | Public facade: `Document`, `XPath`, `Expression`, `Schema`, `xslt`, `xquery`, `schematron` |
+| `nimloth` | Public facade: `Document`, `XPath`, `Expression`, `Schema`, `Validator`, `xslt`, `xquery`, `schematron` |
 | `nimloth-xdm` | XDM 3.1: atomic values, node store, sequences, errors, sequence types |
 | `nimloth-xml` | XML 1.0 and 1.1 + Namespaces parser, DTD validation, XInclude and serializer |
 | `nimloth-functions` | F&O 3.1 function library, shared by all languages |
@@ -190,7 +190,7 @@ in pieces.
 | `nimloth-xslt` | XSLT 3.0: stylesheets, packages, transformations |
 | `nimloth-xquery` | XQuery 3.1: modules, prologs, running queries |
 | `nimloth-schematron` | ISO Schematron: rules, findings, reports in SVRL |
-| `nimloth-cli` | The `nimloth` binary |
+| `nimloth-cli` | The `nimloth` binary, with the language server |
 | `nimloth-wasm` | WebAssembly module and API for JavaScript |
 | `tools/qt3-runner` | W3C QT3 conformance runner |
 | `tools/xsd-runner` | W3C XML Schema test suite runner |
@@ -199,7 +199,9 @@ in pieces.
 | `tools/schematron-runner` | Runner for the conformance tests of Schematron and the rules of EN 16931 |
 | `tools/bench` | Dependency-free benchmark harness |
 | `tools/fuzz` | Dependency-free mutation fuzzer |
+| `tools/unicode-gen` | Makes the tables of characters, languages, time zones and encodings |
 | `tools/wasm` | Runs tests and suites as WebAssembly in Node.js |
+| `editors/vscode` | Extension for Visual Studio Code |
 
 See [docs/architecture.md](docs/architecture.md).
 

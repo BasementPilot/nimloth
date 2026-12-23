@@ -5,7 +5,7 @@ what is implemented, how it is tested, and the measured results.
 
 ## QT3 results (XPath 3.1 and XQuery 3.1)
 
-Run on 2026-12-16 against a shallow clone of `w3c/qt3tests` (master) with
+Run on 2026-12-22 against a shallow clone of `w3c/qt3tests` (master) with
 `cargo run --release -p qt3-runner`, and for XQuery with `-- --xquery`:
 
 | Status | XPath | XQuery |
@@ -127,7 +127,7 @@ XSLT suite fail for reasons that are explained in their sections.
 The whole of Structures and Datatypes is implemented except for what is in
 "Known limitations" above. Results of the W3C XML Schema test suite
 (https://github.com/w3c/xsdtests), run for XSD 1.1 with
-`cargo run --release -p xsd-runner` on 2026-12-15:
+`cargo run --release -p xsd-runner` on 2026-12-22:
 
 | | Tests |
 |---|---|
@@ -203,7 +203,7 @@ automaton, and the schema reader with the schema for schema documents.
 
 The language is implemented except for what is in "Known limitations" above.
 Results of the W3C XSLT 3.0 test suite (https://github.com/w3c/xslt30-test,
-commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-16:
+commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-22:
 
 | Status | Tests |
 |---|---|
@@ -386,7 +386,7 @@ processors write, is not in the grammar of SVRL and not written. Unknown attribu
 ## W3C XML test suite
 
 The suite of 2013-09-23 (`xmlts20130923.zip`) with
-`cargo run --release -p xml-runner` on 2026-12-16, for a namespace-aware parser,
+`cargo run --release -p xml-runner` on 2026-12-22, for a namespace-aware parser,
 with and without validation, of XML 1.0, fifth edition, and XML 1.1:
 
 | Status | Tests |

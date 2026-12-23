@@ -1,7 +1,7 @@
 # Nimloth for JavaScript
 
 XPath 3.1, XML Schema 1.1, ISO Schematron, XSLT 3.0 and XQuery 3.1 in browsers,
-Node.js, Deno and Bun. One WebAssembly module and four scripts, no dependencies.
+Node.js, Deno and Bun. One WebAssembly module and five scripts, no dependencies.
 
 ## Installation
 
@@ -9,7 +9,7 @@ Node.js, Deno and Bun. One WebAssembly module and four scripts, no dependencies.
 npm install nimloth
 ```
 
-The package consists of `nimloth.js`, `streams.js`, `wasi.js`, `wire.js`, the types for TypeScript in `nimloth.d.ts`, and
+The package consists of `nimloth.js`, `host.js`, `streams.js`, `wasi.js`, `wire.js`, the types for TypeScript in `nimloth.d.ts`, and
 `nimloth.wasm` (8 MB), which must be next to them. Without npm, take them from a
 [release](https://github.com/BasementPilot/nimloth/releases).
 

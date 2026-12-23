@@ -23,6 +23,7 @@ fn main() -> Result<(), nimloth::Error> {
 | XQuery 3.1 | `xquery::Query`, `xquery::Execution` |
 | XML Schema 1.1 | `Schema` |
 | ISO Schematron | `schematron::Schema`, `schematron::Report` |
+| Both kinds of validation in one call | `Validator` |
 
 XML and XPath are always there. The rest are the features `xsd`, `xslt`, `xquery` and `schematron`, all on by default.
 

@@ -24,6 +24,7 @@ Schematron are [features](#only-a-part-of-nimloth) that can be left out.
 | Query | `xquery::Query`, `xquery::Execution` |
 | Validate | `Schema`, `ValidationOptions`, or `Document::validate_dtd` for DTDs |
 | Check rules | `schematron::Schema`, `schematron::Validation` |
+| Validate and check rules in one call | `Validator` |
 | Write XML, HTML, JSON or text | `serialize_sequence` with `OutputParams`, `Document::to_xml` |
 
 The other crates of the workspace are the parts that `nimloth` consists of. Use them only if you need something
@@ -359,8 +360,8 @@ Versions follow [SemVer](https://semver.org) as Cargo uses it. Before 1.0, a new
 interfaces, and a patch version does not. The changelog lists what breaks programs under *Breaking changes*, with what to do.
 
 - The promise is for `nimloth`, the program `nimloth`, and the JavaScript API.
-- The crates `nimloth-xdm`, `nimloth-xml`, `nimloth-functions`, `nimloth-xpath`, `nimloth-xsd`, `nimloth-xslt` and
-  `nimloth-xquery` are parts of it. Types that `nimloth` exports from them are in the promise; the rest is not.
+- The crates `nimloth-xdm`, `nimloth-xml`, `nimloth-functions`, `nimloth-xpath`, `nimloth-xsd`, `nimloth-xslt`,
+  `nimloth-xquery` and `nimloth-schematron` are parts of it. Types that `nimloth` exports from them are in the promise; the rest is not.
 - Options and error codes can grow: `ParseOptions`, `OutputParams`, `EvaluationLimits` and `ValidationOptions` are made
   with `default()` and their methods, and a `match` on `ErrorCategory`, `LimitKind` or `NimlothCode` needs a `_` arm.
 - Codes of the W3C are stable, the text of messages is not.

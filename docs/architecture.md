@@ -17,7 +17,7 @@ nimloth-xdm  ◄── nimloth-xml
                       ▲
 nimloth (facade: xdm + xml + functions + xpath + xsd + xslt + xquery + schematron)
     ▲
-nimloth-cli, nimloth-wasm, tools/qt3-runner, tools/bench, tests/integration
+nimloth-cli, nimloth-wasm, tools, tests/integration
 ```
 
 No cycles. Lower crates never depend on language crates.
@@ -32,11 +32,14 @@ No cycles. Lower crates never depend on language crates.
 | `nimloth-xslt` | Stylesheets, packages, patterns, transformations, `fn:transform` | File I/O (reads through `Resources`, returns results as values) |
 | `nimloth-xquery` | Modules, variables and functions of queries, schema imports, `fn:load-xquery-module` | File I/O (reads through `Resources`) |
 | `nimloth-schematron` | Schemas of ISO Schematron, which become stylesheets, findings, SVRL | Patterns and expressions (leaves them to `nimloth-xslt`) |
-| `nimloth` | Ergonomic API, file access for schemas | — |
+| `nimloth` | Ergonomic API, file access for schemas, `Validator` (XML Schema and Schematron in one call) | — |
+| `nimloth-cli` | The program `nimloth`, with the language server (`src/lsp/`) | — |
+| `nimloth-wasm` | Requests, values and pieces of documents between JavaScript and the facade | — |
 
 ## Data model
 
-**Documents** (`nimloth-xdm/src/node`) are immutable arenas behind an `Arc`.
+**Documents** (`nimloth-xdm/src/node`) are immutable arenas behind an `Arc`. Each evaluation counts its handles of nodes on its
+own, so that threads that share a document do not wait for each other (ADR 0038).
 Nodes are stored in document order (pre-order, attributes right after their
 element). Each `NodeData` holds kind, parent index, subtree end index, interned
 name index, value index, attribute count and namespace-declaration range.
@@ -58,12 +61,12 @@ and share their entries with the maps they were made from (ADR 0024).
 Nested values are torn down iteratively (`drop_items`), so depth is limited
 only by memory.
 
-**Sequences** are `Empty | One(Item) | Many(Arc<[Item]>)`: cloning is cheap,
-singletons don't allocate a buffer. Evaluation is currently eager.
+**Sequences** have no item, one, or many behind an `Arc`: cloning is cheap,
+singletons don't allocate a buffer. Parts of a sequence and joined ones share its memory (ADR 0028). They
+are finished values, not lazy ones, but where the first items are enough, the rest is not computed (ADR 0021).
 
-**Atomic values** carry their (possibly derived) type. `Integer` wraps `i128`
-behind a checked API so it can become arbitrary precision without API change.
-`Decimal` is an `i128` mantissa plus scale — never `f64`.
+**Atomic values** carry their (possibly derived) type. `Integer` is an `i128`
+with a fallback of any size, and `Decimal` an `Integer` plus scale — never `f64` (ADR 0005).
 
 ## XPath pipeline
 
@@ -174,6 +177,11 @@ the numbers in objects, frees what the garbage collector finds, and starts a new
 instance after a crash. While a stylesheet runs, the module can ask JavaScript for the next piece of a
 document and pass on pieces of results (`src/host.rs`, `js/streams.js`, ADR 0032) and
 call functions of the script (`src/functions.rs`, `js/host.js`, ADR 0035). The other crates know nothing of JavaScript.
+
+## Language server
+
+`nimloth lsp` (ADR 0037) is a part of `nimloth-cli`: it keeps the documents of the open folders and how they refer to each
+other, checks them with the same crates that run them, and finds names in documents that are not complete.
 
 ## Stack safety
 

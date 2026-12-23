@@ -8,9 +8,9 @@ measurements.
 `cargo run --release -p nimloth-bench` (tools/bench) — `std::time::Instant`,
 `std::hint::black_box`, deterministic generated workloads, median of samples.
 
-## Current (2026-12-15, Windows, release build)
+## After milestone 8 (2026-12-15, Windows, release build)
 
-Same workload. Machine timings vary by ±15% between runs; compare old and
+The workload of the "Initial baseline" below. Newer numbers are in the sections after this one. Machine timings vary by ±15% between runs; compare old and
 new builds side by side before drawing conclusions.
 
 | Benchmark | Median |
@@ -393,10 +393,9 @@ What needs all pairs still takes its time, such as sorting all rates below a bou
 
 Other work did not change measurably (parsing, transformations, grouping, validation).
 
-Measured and not done: `lto = "fat"` with one codegen unit makes whole runs 7 to 16 % faster, but a release
-build takes much longer.
+`lto = "fat"` with one codegen unit makes whole runs 7 to 16 % faster, but building takes much longer. Since 0.3.0 the
+programs of releases are built like this (`--profile dist`).
 
 ## Known opportunities (unmeasured — investigate before changing)
 
 - Eager sequences: `for` and `subsequence` over paths materialize their input.
-- Node `string_value` allocates; atomization of untyped attributes could borrow.

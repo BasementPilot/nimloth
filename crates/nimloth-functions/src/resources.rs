@@ -41,6 +41,8 @@ pub fn file_keys(uri: &str) -> Vec<FileKey> {
     if !data.is_file() {
         return Vec::new();
     }
+    // Other systems, such as WebAssembly, add nothing to the path.
+    #[cfg_attr(not(any(unix, windows)), allow(unused_mut))]
     let mut keys: Vec<FileKey> = std::fs::canonicalize(&path).into_iter().map(FileKey::Path).collect();
     #[cfg(unix)]
     {
