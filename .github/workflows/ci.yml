@@ -31,6 +31,8 @@ jobs:
     timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      # Not optimized, unlike in Cargo.toml: functions need the most stack then (tests/integration/tests/limits.rs).
+      CARGO_PROFILE_TEST_OPT_LEVEL: 0
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --no-self-update

@@ -32,6 +32,18 @@ fn same(query: &str) -> String {
     fast
 }
 
+/// Splits a long test: each of these has a part of the cases, and they run side by side.
+macro_rules! parts {
+    ($cases:ident, $($name:ident($part:expr)),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                $cases(&$part);
+            }
+        )+
+    };
+}
+
 #[test]
 fn comparisons_with_long_sequences() {
     for long in ["$mixed", "$numbers", "$untyped", "$numbers ! string(.)", "$numbers ! xs:double(.)", "($numbers, 'a')"]
@@ -67,8 +79,15 @@ fn comparisons_with_long_sequences() {
     assert_eq!(same("let $e := (1, 5) return some $x in $e satisfies (3 < $x)"), "true");
 }
 
-#[test]
-fn steps_with_keys() {
+parts!(
+    steps_with_keys,
+    steps_with_keys_from_children(["$d/r/a"]),
+    steps_with_keys_from_descendants(["$d//a"]),
+    steps_with_keys_from_grandchildren(["$d/r/a/a"]),
+    steps_with_keys_from_all_elements(["$d/descendant-or-self::*"]),
+);
+
+fn steps_with_keys(bases: &[&str]) {
     let values = [
         "$i",
         "string($i)",
@@ -82,7 +101,7 @@ fn steps_with_keys() {
         "(0e0 * -$i, 2.0, 2)",
         "xs:double('NaN')",
     ];
-    for base in ["$d/r/a", "$d//a", "$d/r/a/a", "$d/descendant-or-self::*"] {
+    for base in bases {
         for key in ["@i", "c", ".", "c/text()", "@none", "./@i"] {
             for value in values {
                 same(&format!("for $i in 0 to 4 return local:all({base}[{key} = {value}])"));
@@ -97,6 +116,10 @@ fn steps_with_keys() {
             }
         }
     }
+}
+
+#[test]
+fn keys_on_both_sides() {
     assert_eq!(same("for $a in $d/r/a, $b in $d/r/b where $a/@i = $b/@i and $a/@j = '6' return $b/@i/string()"), "6");
     assert_eq!(same("count(for $a in $d/r/a, $b in $d/r/b where $a/@i = $b/@i return $b)"), "19");
     // The condition is about the focus of the whole expression, not about the node.
@@ -178,28 +201,16 @@ fn hints_for_indexes() {
     assert_eq!(same("for $k in 1 to 5 for $n in $d//a where $n/@i = xs:date('x') order by $k return 1"), "FORG0001");
 }
 
+parts!(
+    lookups_in_loops,
+    lookups_in_loops_from_the_root(["$d/r/a", "$d//a", "/r/a", "$as"]),
+    lookups_in_loops_from_the_parent(["../a", "../../r/a", "../a/a", "../a/(a, c)"]),
+    lookups_in_loops_with_predicates(["../a[c = '2']", "../a[2 to 30]", "../*[position() > 3]", "../a[@i = $k]"]),
+    lookups_in_loops_of_others(["$mixed", "($as, $as)", "reverse(../a)", ".", "../none"]),
+);
+
 /// Loops whose condition has something of the context item or that number their items.
-#[test]
-fn lookups_in_loops() {
-    let inputs = [
-        "$d/r/a",
-        "$d//a",
-        "../a",
-        "../../r/a",
-        "$as",
-        "/r/a",
-        "../a[c = '2']",
-        "../a[2 to 30]",
-        "../*[position() > 3]",
-        "../a/a",
-        "../a/(a, c)",
-        "$mixed",
-        "($as, $as)",
-        "../a[@i = $k]",
-        "reverse(../a)",
-        ".",
-        "../none",
-    ];
+fn lookups_in_loops(inputs: &[&str]) {
     let conditions = [
         "$n/@i = @i",
         "@i eq $n/@i",
@@ -314,9 +325,18 @@ const RANGES: &str = "declare variable $g := document { <r>{ for $i in 1 to 60
         declare variable $xs := $g/r/x;
         declare function local:i($n) { string-join($n/@i, ' ') };";
 
+parts!(
+    typed_keys,
+    typed_keys_equal(["=", "eq"]),
+    typed_keys_not_equal(["!=", "ne"]),
+    typed_keys_less(["<", "lt"]),
+    typed_keys_less_or_equal(["<=", "le"]),
+    typed_keys_greater([">", "gt"]),
+    typed_keys_greater_or_equal([">=", "ge"]),
+);
+
 /// Comparisons with keys that are typed, for `=` and for an order.
-#[test]
-fn typed_keys() {
+fn typed_keys(operators: &[&str]) {
     let keys = [
         ("xs:integer(@a)", "xs:integer($v)"),
         ("xs:integer(@a)", "xs:decimal($v) + 0.5"),
@@ -378,7 +398,7 @@ fn typed_keys() {
         ("xs:date(@d)", "((xs:date('2020-03-01'))[$v < 8], ($v)[$v >= 8])"),
     ];
     for (key, value) in keys {
-        for op in ["=", "<", "<=", ">", ">=", "!=", "eq", "lt", "le", "gt", "ge", "ne"] {
+        for op in operators {
             for query in [
                 format!("string-join(for $v in (0 to 12, 50) return local:i($g/r/x[{key} {op} {value}]), '|')"),
                 format!("string-join(for $v in (0 to 12, 50) return local:i($xs[{value} {op} {key}]), '|')"),
@@ -448,9 +468,17 @@ const UNIONS: &str = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>
     <xs:attribute name='l' type='numbers'/><xs:attribute name='u' type='any'/><xs:attribute name='v' type='any'/>
     <xs:attribute name='h' type='number'/></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
 
-/// Keys of several kinds: of a union, or of nodes with a type and others without.
-#[test]
-fn mixed_keys() {
+parts!(
+    mixed_keys,
+    mixed_keys_of_a_path(("$g/x", 165)),
+    mixed_keys_of_a_variable(("$xs", 165)),
+    mixed_keys_of_all_nodes(("$all", 135)),
+    mixed_keys_of_few_nodes(("$few", 135)),
+);
+
+/// Keys of several kinds: of a union, or of nodes with a type and others without. So many of the queries at least have
+/// values and not errors.
+fn mixed_keys((nodes, least): &(&str, usize)) {
     let schema = nimloth_xml::parse_str(UNIONS, &nimloth_xml::ParseOptions::default()).unwrap();
     let builder = Query::builder().schema(&schema.root());
     let data = "let $r := <r>{ for $i in 1 to 90 let $a := ($i * 37) mod 53, $b := $a + $i mod 6,
@@ -510,27 +538,25 @@ fn mixed_keys() {
         "xs:string(@a) = string($v)",
     ] {
         let of_x = condition.replace('@', "$x/@");
-        for nodes in ["$g/x", "$xs", "$all", "$few"] {
-            for body in [
-                format!("{nodes}[{condition}]/string(@i)"),
-                format!("count({nodes}[{condition}]), string(({nodes}[{condition}])[1]/@i)"),
-                format!("for $x at $p in {nodes} where {of_x} return $p"),
-                format!("(for $x in {nodes} where {of_x} and $x/@i > 4 return string($x/@i))[position() < 3]"),
-                format!("some $x in {nodes} satisfies ({of_x})"),
-            ] {
-                let query = |plain: &str| {
-                    let query = format!(
-                        "{plain} import schema default element namespace ''; {data} for $v in 0 to 20 return ('|', {body})"
-                    );
-                    common::run_with(builder.clone(), &query).unwrap_or_else(|e| e.code().local_name().to_owned())
-                };
-                let found = query("");
-                values += usize::from(found.contains('|'));
-                assert_eq!(found, query(PLAIN), "{body}");
-            }
+        for body in [
+            format!("{nodes}[{condition}]/string(@i)"),
+            format!("count({nodes}[{condition}]), string(({nodes}[{condition}])[1]/@i)"),
+            format!("for $x at $p in {nodes} where {of_x} return $p"),
+            format!("(for $x in {nodes} where {of_x} and $x/@i > 4 return string($x/@i))[position() < 3]"),
+            format!("some $x in {nodes} satisfies ({of_x})"),
+        ] {
+            let query = |plain: &str| {
+                let query = format!(
+                    "{plain} import schema default element namespace ''; {data} for $v in 0 to 20 return ('|', {body})"
+                );
+                common::run_with(builder.clone(), &query).unwrap_or_else(|e| e.code().local_name().to_owned())
+            };
+            let found = query("");
+            values += usize::from(found.contains('|'));
+            assert_eq!(found, query(PLAIN), "{body}");
         }
     }
-    assert!(values >= 600, "{values}");
+    assert!(values >= *least, "{values}");
 }
 
 /// The same for the number of steps.
@@ -578,9 +604,16 @@ fn wide_ranges() {
     }
 }
 
+parts!(
+    ranges_of_keys,
+    ranges_of_keys_between([("<=", ">"), ("<", ">=")]),
+    ranges_of_keys_outside([(">", "<"), (">=", "<=")]),
+    ranges_of_keys_on_one_side([("<", "<="), (">", ">=")]),
+    ranges_of_keys_of_single_values([("lt", "ge")]),
+);
+
 /// Two bounds.
-#[test]
-fn ranges_of_keys() {
+fn ranges_of_keys(operators: &[(&str, &str)]) {
     let pairs = [
         ("xs:integer(@a)", "xs:integer(@b)", "$v"),
         ("number(@a)", "number(@z)", "$v"),
@@ -600,8 +633,7 @@ fn ranges_of_keys() {
         ("@s", "xs:integer(@b)", "($v, 'k')[. instance of xs:string]"),
     ];
     for (low, high, value) in pairs {
-        for (one, other) in [("<=", ">"), ("<", ">="), (">", "<"), (">=", "<="), ("<", "<="), (">", ">="), ("lt", "ge")]
-        {
+        for (one, other) in operators {
             let both = format!("{low} {one} {value} and {high} {other} {value}");
             let in_loop = format!("$x/({low}) {one} {value} and {value} < $x/({high}) and $x/k");
             for query in [

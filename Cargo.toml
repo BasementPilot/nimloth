@@ -59,6 +59,12 @@ dbg_macro = "deny"
 [profile.release]
 debug = 1
 
+# For `cargo test`: without optimization the tests take four times as long, and with all debug information each of
+# the test programs is more than 100 MB large. Backtraces still have lines. For a debugger: CARGO_PROFILE_TEST_DEBUG=2.
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"
+
 # For the programs of a release: optimized over the borders of all crates, which takes much longer to build.
 [profile.dist]
 inherits = "release"
