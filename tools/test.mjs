@@ -26,9 +26,13 @@ const artifacts = build.stdout.toString().split("\n").filter((line) => line.star
 // Like cargo, each program runs in the folder of its package.
 const tests = artifacts.filter((m) => m.reason === "compiler-artifact" && m.profile.test && m.executable);
 const work = tests.map((m) => ({ name: relative(workspace, m.target.src_path), file: m.executable, args: [], cwd: dirname(m.manifest_path) }));
-// The examples in the documentation of libraries have no programs that could be started here.
-if (tests.some((m) => m.target.doctest)) {
-  work.unshift({ name: "documentation", file: "cargo", args: [...cargo, "--no-fail-fast", "--doc"], cwd: workspace });
+// The examples in the documentation have no programs that could be started here. For several libraries, cargo would test
+// them one after the other, so each has a cargo of its own: with the same arguments, but not those that choose packages.
+const choice = /^(-p|--package|--exclude)$/;
+const others = given.filter((arg, i) => !choice.test(given[i - 1]) && !/^(-p|--package|--exclude|--workspace|--all$)/.test(arg));
+for (const { package_id, target } of tests.filter((m) => m.target.doctest)) {
+  const args = ["test", "--locked", ...others, "--no-fail-fast", "--doc", "-p", package_id];
+  work.push({ name: `documentation of ${target.name}`, file: "cargo", args, cwd: workspace });
 }
 
 const count = { passed: 0, failed: 0, ignored: 0 };
