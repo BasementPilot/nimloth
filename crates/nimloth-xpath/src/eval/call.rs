@@ -12,6 +12,7 @@ use nimloth_xdm::{Error, Item, QName, Result, Sequence, WorkBudget};
 use super::reading::takes_atoms;
 use super::{Evaluator, Focus};
 use crate::compile::ir::{Ir, IrKind};
+use crate::compile::query::QueryIr;
 use crate::expression::Evaluated;
 
 /// The dynamic context as seen by a function implementation. It borrows the
@@ -142,6 +143,10 @@ impl FunctionContext for CallContext<'_, '_> {
         }
     }
 
+    fn reads_text(&self, uri: &str, has_read: bool) -> Result<()> {
+        self.eval.env.host.map_or(Ok(()), |host| host.reads_text(uri, has_read))
+    }
+
     fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
         self.eval.stat.namespaces.get(prefix).map(String::as_str)
     }
@@ -170,22 +175,22 @@ impl Evaluator<'_> {
         mut values: Vec<Sequence>,
         spans: &[nimloth_xdm::Span],
     ) -> Result<Vec<Sequence>> {
-        self.convert_each(function, &mut values, |i| spans.get(i).copied())?;
+        self.convert_each(function, values.iter_mut().enumerate(), |i| spans.get(i).copied())?;
         Ok(values)
     }
 
-    /// The same for values in their place. `span` is where an argument is.
-    fn convert_each(
+    /// The same for values in their place, with their numbers. `span` is where an argument is.
+    pub(super) fn convert_each<'v>(
         &self,
         function: &FunctionDefinition,
-        values: &mut [Sequence],
+        values: impl Iterator<Item = (usize, &'v mut Sequence)>,
         span: impl Fn(usize) -> Option<nimloth_xdm::Span>,
     ) -> Result<()> {
         let signature = function.signature();
         // Functions of the host language keep user-defined types.
         let strip = |ty| move |v| if function.is_of_host() { v } else { strip_annotations(v, ty) };
         let convert = if function.is_of_host() { convert_argument } else { convert_builtin_argument };
-        for (i, value) in values.iter_mut().enumerate() {
+        for (i, value) in values {
             let Some(ty) = signature.param_type(i) else { continue };
             *value =
                 convert(std::mem::take(value), ty, self.env.limits, self.env.budget).map(strip(ty)).map_err(|e| {
@@ -231,6 +236,13 @@ impl Evaluator<'_> {
                     self.set_local(*slot, value);
                     body
                 }
+                IrKind::Query(query) if matches!(**query, QueryIr::Switch { .. } | QueryIr::Typeswitch { .. }) => {
+                    self.spend(1)?;
+                    match self.chosen(query, focus).map_err(|e| e.with_span(ir.span))? {
+                        Some(body) => body,
+                        None => return Ok(Evaluated::Value(Sequence::empty())),
+                    }
+                }
                 IrKind::Call { function, args } => {
                     let Some(number) = function.number() else { break };
                     self.spend(1)?;
@@ -270,7 +282,7 @@ impl Evaluator<'_> {
     fn call_with_one(&mut self, function: &FunctionDefinition, arg: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
         let value = self.argument(function, 0, arg, focus)?;
         let mut values = [value];
-        self.convert_each(function, &mut values, |_| Some(arg.span))?;
+        self.convert_each(function, values.iter_mut().enumerate(), |_| Some(arg.span))?;
         self.invoke_builtin(function, &values, focus)
     }
 
@@ -291,7 +303,9 @@ impl Evaluator<'_> {
                 }
             }
         }
-        self.convert_each(function, &mut values, |i| Some(if i == 0 { all.span } else { wanted.span }))?;
+        self.convert_each(function, values.iter_mut().enumerate(), |i| {
+            Some(if i == 0 { all.span } else { wanted.span })
+        })?;
         self.invoke_builtin(function, &values, focus)
     }
 
@@ -303,7 +317,7 @@ impl Evaluator<'_> {
             *value = self.argument(function, i, arg, focus)?;
         }
         let values = values.get_mut(..args.len()).unwrap_or_default();
-        self.convert_each(function, values, |i| args.get(i).map(|a| a.span))?;
+        self.convert_each(function, values.iter_mut().enumerate(), |i| args.get(i).map(|a| a.span))?;
         self.invoke_builtin(function, values, focus)
     }
 
@@ -333,7 +347,7 @@ impl Evaluator<'_> {
         for (i, arg) in args.iter().enumerate() {
             values.push(self.argument(function, i, arg, focus)?);
         }
-        self.convert_each(function, &mut values, |i| args.get(i).map(|a| a.span))?;
+        self.convert_each(function, values.iter_mut().enumerate(), |i| args.get(i).map(|a| a.span))?;
         Ok(values)
     }
 }

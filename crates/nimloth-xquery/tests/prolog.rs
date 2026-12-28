@@ -181,6 +181,8 @@ fn modules() {
         assert!(error.is(code), "{query}: {error}");
     };
     fails("import module 'urn:none'; 1", "XQST0059");
+    let error = run("import module 'urn:none' at 'a.xqm', 'b.xqm'; 1").unwrap_err();
+    assert!(error.is("XQST0059") && error.message().ends_with("'urn:none' at 'a.xqm', 'b.xqm'"), "{error}");
     fails("import module ''; 1", "XQST0088");
     fails("import module namespace b = 'urn:bad'; 1", "XPST0003");
     fails("import module namespace b = 'urn:other'; 1", "XPST0003");
@@ -251,8 +253,15 @@ fn schemas_and_validation() {
         ("declare function s:size($x) { 1 }; 1", "XQST0034"),
         ("import schema 'urn:s'; 1", "XQST0058"),
         (
-            "declare copy-namespaces no-preserve, inherit; <a>{validate { <s:r><i xmlns=''>a</i><q xmlns=''>s:x</q></s:r> }}</a>",
+            "declare copy-namespaces no-preserve, inherit; \
+             <a>{validate { <s:r xmlns:s='urn:s'><i xmlns=''>a</i><q xmlns=''>s:x</q></s:r> }}</a>",
             "XQTY0086",
+        ),
+        // The name of an element alone does not give its prefix to a constructor in it (§3.9.4).
+        ("validate { <s:r><i xmlns=''>a</i><q xmlns=''>s:x</q></s:r> }", "XQDY0027"),
+        (
+            "declare copy-namespaces no-preserve, inherit; validate { <s:r><i xmlns=''>a</i><q xmlns=''>s:x</q></s:r> }",
+            "XQDY0027",
         ),
     ] {
         let error = typed(query).expect_err(query);
@@ -276,5 +285,5 @@ fn places_of_errors() {
         "module namespace m = 'urn:m';\ndeclare function m:f() {\n 1 div 0 };",
     );
     let error = run_with(builder, "import module namespace m = 'urn:m'; m:f()").unwrap_err().to_string();
-    assert!(error.contains("line 3 of http://example.com/m.xqm"), "{error}");
+    assert!(error.contains("line 3, column 2 of http://example.com/m.xqm"), "{error}");
 }

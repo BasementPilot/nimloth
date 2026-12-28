@@ -6,8 +6,7 @@
 
 use nimloth_xdm::atomic::DateTime;
 use nimloth_xdm::atomic::days_from_civil;
-use nimloth_xdm::chars::is_xml_whitespace;
-use nimloth_xdm::{Error, Result};
+use nimloth_xdm::{Error, QName, Result};
 
 use crate::languages::{self, Language, Name};
 use crate::unicode::{capitalized, is_alphanumeric, lower_case, upper_case};
@@ -330,8 +329,13 @@ fn format_timezone(tz: Option<i16>, gmt: bool, presentation: &str, traditional: 
     }
     let sign = if minutes < 0 { '-' } else { '+' };
     let (h, m) = (minutes.unsigned_abs() / 60, minutes.unsigned_abs() % 60);
-    let zero = presentation.chars().find_map(numbering::digit_zero).unwrap_or('0');
     let is_digit = |c: &char| numbering::digit_zero(*c).is_some();
+    // Anything but digits and what separates them is a format that does not exist for time zones.
+    let is_unknown = |c: char| !is_digit(&c) && (is_alphanumeric(c) || c == '#');
+    if !presentation.contains(|c| is_digit(&c)) || presentation.contains(is_unknown) {
+        return format_timezone(tz, gmt, "01:01", traditional);
+    }
+    let zero = presentation.chars().find_map(numbering::digit_zero).unwrap_or('0');
     let digits = presentation.chars().filter(is_digit).count();
     let separator = presentation.chars().find(|c| !is_digit(c));
     let hour_digits = match separator {
@@ -399,7 +403,7 @@ fn format_fraction(fraction: &str, marker: &Marker, presentation: &str) -> Resul
             let min = p.mandatory.max(marker.min_width.unwrap_or(0)).max(1);
             // A single digit without width modifiers shows every digit.
             let max = match marker.max_width {
-                Some(m) => Some(m.max(min)),
+                Some(m) => Some(m.max(p.width).max(min)),
                 None if marker.min_width.is_some() || p.width == 1 => None,
                 None => Some(p.width.max(min)),
             };
@@ -444,9 +448,9 @@ fn format_number(n: i64, marker: &Marker, presentation: &str, language: &'static
     let mut magnitude = n.unsigned_abs();
     if marker.component == 'Y' {
         // A year is truncated to its rightmost digits by a maximum width,
-        // or by a digit pattern of two or more positions without width.
+        // or without one by a digit pattern of two or more positions (§9.8.4.4).
         let max = marker.max_width.or(match &numbering {
-            Numbering::Decimal(p) if marker.min_width.is_none() && p.width >= 2 => Some(p.width),
+            Numbering::Decimal(p) if p.width >= 2 => Some(p.width),
             _ => None,
         });
         if let Some(max) = max.filter(|m| *m < 19) {
@@ -457,10 +461,8 @@ fn format_number(n: i64, marker: &Marker, presentation: &str, language: &'static
     let mut out = match &numbering {
         Numbering::Decimal(pattern) => {
             let mut pattern = pattern.clone();
-            // A minimum width overrides the pattern's mandatory digits.
-            if let Some(min) = marker.min_width {
-                pattern.mandatory = min;
-            }
+            // A minimum width can only add to the mandatory digits (§9.8.4.3).
+            pattern.mandatory = pattern.mandatory.max(marker.min_width.unwrap_or(0));
             numbering::format_digits(&digits, &pattern) + &style.suffix(&digits)
         }
         other => numbering::format_unsigned(&digits, other, style),
@@ -522,38 +524,17 @@ fn format_component(marker: &Marker, value: &DateTime, kind: Kind, zone: Option<
     }
 }
 
-/// The calendar of a name (an EQName or NCName), `None` if Nimloth does not
-/// have it.
-fn find_calendar(calendar: &str) -> Result<Option<Calendar>> {
-    use nimloth_xdm::chars::is_ncname;
-    let c = calendar.trim_matches(is_xml_whitespace);
-    if c.is_empty() {
-        return Ok(Some(Calendar::Gregorian));
-    }
-    let invalid = || picture_error(format!("invalid calendar name '{c}'"));
-    let local = if let Some(rest) = c.strip_prefix("Q{") {
-        let (uri, local) = rest.split_once('}').ok_or_else(invalid)?;
-        if !is_ncname(local) {
-            return Err(invalid());
-        }
-        if !uri.is_empty() {
-            // Implementation-defined calendars in a namespace.
-            return Ok(None);
-        }
-        local
-    } else if let Some((prefix, local)) = c.split_once(':') {
-        if !is_ncname(prefix) || !is_ncname(local) {
-            return Err(invalid());
-        }
+/// The calendar of a name, `None` if Nimloth does not have it. In which way names in a namespace stand for calendars is
+/// implementation-defined.
+fn find_calendar(calendar: &QName) -> Result<Option<Calendar>> {
+    if calendar.namespace().is_some() {
         return Ok(None);
-    } else {
-        c
-    };
-    match local {
-        _ if Calendar::find(local).is_some() => Ok(Calendar::find(local)),
+    }
+    match calendar.local_name() {
+        local if Calendar::find(local).is_some() => Ok(Calendar::find(local)),
         "AH" | "AME" | "AM" | "AP" | "AS" | "BE" | "CB" | "CE" | "CL" | "CS" | "EE" | "FE" | "JE" | "KE" | "KY"
         | "ME" | "MS" | "NS" | "OS" | "RS" | "SE" | "SH" | "SS" | "TE" | "VE" | "VS" => Ok(None),
-        _ => Err(picture_error(format!("unknown calendar '{c}'"))),
+        local => Err(picture_error(format!("unknown calendar '{local}'"))),
     }
 }
 
@@ -607,7 +588,7 @@ pub(crate) fn format(
     kind: Kind,
     picture: &str,
     language: Wanted<'_>,
-    calendar: Option<&str>,
+    calendar: Option<&QName>,
     place: Option<&str>,
 ) -> Result<String> {
     let pieces = parse_picture(picture)?;

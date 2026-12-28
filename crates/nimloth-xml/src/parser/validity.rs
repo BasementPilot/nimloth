@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use nimloth_xdm::chars::{is_name, is_nmtoken, is_xml_whitespace};
-use nimloth_xdm::{Location, Result, Span};
+use nimloth_xdm::{Location, Result};
 
 use super::content::RawAttribute;
 use super::content_model::{Content, Position};
@@ -191,14 +191,17 @@ impl Parser<'_> {
     }
 
     fn unresolved(&mut self, reference: &Reference, mut message: String) {
-        let text = self.main_text;
-        let Some(v) = self.s.validity.as_mut().filter(|v| v.violations.len() < v.max_violations) else { return };
+        if !self.s.validity.as_ref().is_some_and(|v| v.violations.len() < v.max_violations) {
+            return;
+        }
         if let Some(uri) = &reference.uri {
             message.push_str(&format!(" (in '{uri}')"));
         }
         let message = shortened(message);
-        let location = reference.position.map(|p| Span::new(p, p).location(text));
-        v.violations.push(DtdViolation { constraint: reference.constraint, message, location });
+        let location = reference.position.map(|p| self.locate(p));
+        if let Some(v) = &mut self.s.validity {
+            v.violations.push(DtdViolation { constraint: reference.constraint, message, location });
+        }
     }
 
     /// A document without DTD is not valid (§2.8), and there is nothing
@@ -217,7 +220,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn declare_element(&mut self, c: &Cursor<'_>, name: &str, content: Content) {
-        let external = self.s.place.external_markup;
+        let external = self.in_external_markup();
         let Some(v) = &mut self.s.validity else { return };
         if v.element_names.contains_key(name) {
             let message = format!("the element type '{name}' is declared twice");

@@ -113,7 +113,7 @@ impl Schema {
         }
         if how.is_untyped() {
             let mode = CopyMode { strip: true, ..CopyMode::default() };
-            return copy_alone(node, &mode, node.base_uri().as_deref(), budget);
+            return copy_alone(node, &mode, None, budget);
         }
         let document = if is_document {
             let mut elements = 0;
@@ -135,7 +135,8 @@ impl Schema {
         } else {
             copy_to_document(node)?
         };
-        let (options, strict) = how.options(is_document);
+        let (mut options, strict) = how.options(is_document);
+        options.types_skipped = rules.types_skipped;
         if strict {
             let element = document.root().children().find(|n| n.kind() == NodeKind::Element);
             codes.check_declared(&self.components, element.as_ref())?;
@@ -149,7 +150,7 @@ impl Schema {
             return Ok(valid);
         }
         let Some(element) = valid.children().find(|n| n.kind() == NodeKind::Element) else { return Ok(valid) };
-        let mut tree = Tree::new(node.base_uri().as_deref(), false, rules);
+        let mut tree = Tree::new(node.outer_base_uri_within(budget)?.as_deref(), false, rules);
         tree.copy(&element, &CopyMode::default(), budget)?;
         tree.finish()
     }

@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::sync::{Arc, OnceLock};
 
 use crate::args::Parsed;
-use nimloth::{Document, Error, FileResolver, NimlothCode, ParseOptions, ResourceResolver, Result};
+use nimloth::{Document, Error, FileResolver, NimlothCode, ParseOptions, ResourceResolver, Resources, Result};
 
 /// The options for parsing documents when external entities may be read from
 /// the directory `entities` (`--entities`). `has` knows the flags: with
@@ -30,9 +30,24 @@ pub(crate) fn options(entities: Option<&str>, has: impl Fn(&str) -> bool, max_st
 
 /// What is wrong with the options about documents, in every command.
 pub(crate) fn misused(parsed: &Parsed) -> Option<&'static str> {
-    let includes = parsed.flags.iter().any(|flag| flag == "--xinclude");
+    let has = |name: &str| parsed.flags.iter().any(|flag| flag == name);
     let has_directory = parsed.options.iter().any(|(option, _)| option == "--entities");
-    (includes && !has_directory).then_some("--xinclude needs --entities with the directory that has what is included")
+    if has("--xinclude") && !has_directory {
+        return Some("--xinclude needs --entities with the directory that has what is included");
+    }
+    (has("--no-fixup") && !has("--xinclude")).then_some("--no-fixup needs --xinclude")
+}
+
+/// What expressions, stylesheets, queries and rules can read: files, with the options for documents.
+pub(crate) fn resources(parsing: &ParseOptions) -> Resources {
+    let mut resources = Resources::new();
+    resources.allow_file_access(true);
+    resources.set_entity_resolver(parsing.resolver.clone());
+    resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
+    resources.set_skip_element_whitespace(parsing.skip_element_whitespace);
+    resources.set_xinclude(parsing.xinclude);
+    resources.set_xinclude_fixup(parsing.xinclude_fixup);
+    resources
 }
 
 /// Whether standard input is named more than once, as a document or in one of the options with files.
@@ -55,7 +70,12 @@ pub(crate) fn name_and_value(text: &str) -> Option<(&str, &str)> {
 /// The `file:` URI of the working directory, with a final slash.
 pub(crate) fn working_directory() -> Option<String> {
     let directory = std::env::current_dir().ok()?;
-    Some(format!("{}/", nimloth::uri::file_path_to_uri(&directory.display().to_string())))
+    let mut uri = nimloth::uri::file_path_to_uri(&directory.display().to_string());
+    // That of a drive or of the root has one.
+    if !uri.ends_with('/') {
+        uri.push('/');
+    }
+    Some(uri)
 }
 
 /// The content of the file `path`, or of standard input for `-`, and the
@@ -89,10 +109,24 @@ pub(crate) fn read(path: &str, options: &ParseOptions) -> Result<(Vec<u8>, Parse
 /// Reads the document `path`, or standard input for `-`.
 pub(crate) fn load(path: &str, options: &ParseOptions) -> Result<Document> {
     let (bytes, options) = read(path, options)?;
+    Document::parse_bytes(&bytes, &options).map_err(|e| match &options.document_uri {
+        Some(uri) => e.in_document(uri),
+        None => e,
+    })
+}
+
+/// The same for a document whose name is told with what is found in it.
+pub(crate) fn load_named(path: &str, options: &ParseOptions) -> Result<Document> {
+    let (bytes, options) = read(path, options)?;
     Document::parse_bytes(&bytes, &options)
 }
 
-/// Says what `--allow-undeclared` permitted.
+/// An error as the program shows it: with the options that help, where there are some.
+pub(crate) fn told(error: &Error) -> String {
+    error.to_string().replace("that takes a resolver", "that takes --entities DIR, or --skip-entities")
+}
+
+/// Says what `--allow-undeclared` permitted, and which schema documents are missing.
 pub(crate) fn warn_undeclared(schema: &nimloth::Schema, stderr: &mut dyn Write) {
     for warning in schema.warnings() {
         let _ = writeln!(stderr, "warning: {}", warning.message());
@@ -103,6 +137,15 @@ pub(crate) fn warn_undeclared(schema: &nimloth::Schema, stderr: &mut dyn Write) 
 pub(crate) fn warn_skipped(document: &Document, stderr: &mut dyn Write) {
     for name in document.skipped_entities() {
         let _ = writeln!(stderr, "warning: the entity '{name}' is not known and was left out");
+    }
+}
+
+/// The same for the documents that a program has read, except what was said about `document`.
+pub(crate) fn warn_skipped_in(resources: &Resources, document: Option<&Document>, stderr: &mut dyn Write) {
+    for name in resources.skipped_entities() {
+        if !document.is_some_and(|document| document.skipped_entities().any(|known| known == name)) {
+            let _ = writeln!(stderr, "warning: the entity '{name}' is not known and was left out");
+        }
     }
 }
 

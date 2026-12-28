@@ -31,7 +31,8 @@ patterns, contexts with everything that patterns of XSLT can have, and variables
   `when` holds for the document node. No such phase is an error, since a report without rules would look like a valid document.
   The text of the standard was not at hand for this. It follows what the implementation XQS describes.
 - **Variables of the schema, the phase and the pattern are global.** An inner one can hide an outer one. Declarations in a stylesheet
-  cannot, so in that case all are computed in one variable, and the visible ones are taken from there.
+  cannot, so the hidden ones get names of their own there, and an attribute in our namespace says which variables the names in an
+  expression mean.
 - **The binding decides the version of XPath** through the attribute `version`: without a binding, or with `xslt`, expressions
   have the rules for XPath 1.0.
 

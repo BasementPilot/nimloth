@@ -16,14 +16,18 @@ stack on long inputs.
 nesting, limit error beyond), compiled to a small instruction set and run
 by a backtracking machine with an explicit job stack:
 
-- Without back-references and counted loops, visited (instruction,
-  position) states are memoized (dense bit set for small searches, bit pages
-  otherwise), which bounds a search by program size × input length.
+- Without back-references, visited states are memoized (dense bit set for small
+  searches, bit pages otherwise), which bounds a search by program size × input
+  length. A state is the instruction, the position and how many of the iterations
+  around it are still empty. In counted loops the counters belong to it: such states are
+  remembered with up to two counters, once a search takes many steps. With three counted
+  loops in each other only the budget bounds a search.
 - A step budget of 300 million, shared by all searches in one input string,
   raises `XPDY0130`.
 - Bounded repetitions up to 32 are expanded (keeps memoization); larger
   bounds use counter instructions, so `a{1000000}` costs no memory.
-- Empty iterations of unbounded loops are cut by progress registers.
+- An iteration that can be empty begins with a mark, and fails at its end if nothing was
+  consumed since then, except where the least number of repetitions is not reached.
 - Case-insensitive mode closes literal characters and ranges under simple
   case mappings at parse time (so `[^Q]` excludes `q`), while category
   escapes stay exact, as QT3 requires.

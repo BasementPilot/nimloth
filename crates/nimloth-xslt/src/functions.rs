@@ -38,10 +38,12 @@ fn add_contextual(
     result: &str,
     implementation: impl Fn(&Dynamic, &[Sequence]) -> Result<Sequence> + Send + Sync + 'static,
 ) -> Result<()> {
-    add(library, name, params, result, move |ctx, args| {
+    let definition = define(name, params, result, move |ctx, args| {
         let dynamic = runtime(ctx)?.current.borrow().clone();
         implementation(&dynamic, args)
-    })
+    })?;
+    // The value is there already.
+    library.register(definition.constant_time())
 }
 
 /// The same for a function that reads the context item.
@@ -108,8 +110,13 @@ pub(crate) fn library(package: usize, streaming: bool) -> Result<FunctionLibrary
     // They take the steps for what they go through: the result is usually there already.
     let params = ["xs:string", "xs:anyAtomicType*", "node()"];
     let of_tree = define("key", &params[..2], "node()*", move |ctx, args| key(ctx, args, package))?;
-    l.register(of_tree.focus_dependent().constant_time())?;
-    l.register(define("key", &params, "node()*", move |ctx, args| key(ctx, args, package))?.constant_time())?;
+    let of_node = define("key", &params, "node()*", move |ctx, args| key(ctx, args, package))?;
+    for (definition, params) in [(of_tree.focus_dependent(), &params[..2]), (of_node, &params[..])] {
+        // Dynamic calls do not see the names of the keys (§5.3.2).
+        let unknown = || Error::new("XTDE1260", "fn:key does not know the names of keys in a dynamic call");
+        let refused = define("key", params, "node()*", move |_, _| Err(unknown()))?;
+        l.register(definition.constant_time().when_looked_up(refused.clone()).when_referred(refused))?;
+    }
     for (name, public, code) in
         [("unparsed-entity-uri", false, "XTDE1370"), ("unparsed-entity-public-id", true, "XTDE1380")]
     {
@@ -149,8 +156,8 @@ fn add_dynamic(l: &mut FunctionLibrary) -> Result<()> {
         key.ok_or_else(|| Error::new("XTDE1071", "there is no current grouping key"))
     })?;
     let no_group = || Error::new("XTDE3480", "there is no current merge group");
-    add_contextual(l, "current-merge-group", &[], "item()*", move |dynamic, _| {
-        let group = dynamic.merge_group.clone().ok_or_else(no_group)?;
+    add(l, "current-merge-group", &[], "item()*", move |ctx, _| {
+        let group = runtime(ctx)?.current.borrow().merge_group.clone().ok_or_else(no_group)?;
         Ok(group.sources.iter().flat_map(|(_, items)| items.iter().cloned()).collect())
     })?;
     add_contextual(l, "current-merge-group", &["xs:string"], "item()*", move |dynamic, args| {
@@ -371,8 +378,9 @@ fn read(ctx: Context<'_>, href: &str, base: Option<&str>) -> Result<Option<Node>
     let node = match ctx.cached_document(&absolute) {
         Some(node) => node,
         None => {
+            ctx.reads_text(&absolute, false)?;
             let resources = ctx.resources().cloned().unwrap_or_default();
-            let node = crate::loader::read_document(&resources, &absolute, ctx.budget())?;
+            let node = crate::loader::doc(&resources, &absolute, ctx.budget())?;
             ctx.cache_document(&absolute, node.clone());
             // Where evaluations share documents, another one can have been faster.
             ctx.cached_document(&absolute).unwrap_or(node)
@@ -393,7 +401,7 @@ fn document(ctx: Context<'_>, args: &[Sequence]) -> Result<Sequence> {
     for item in first(args) {
         let atoms = Sequence::one(item.clone()).atomize_within(ctx.budget(), limit)?;
         let base = match (&base_node, item) {
-            (Some(node), _) | (None, Item::Node(node)) => node.base_uri(),
+            (Some(node), _) | (None, Item::Node(node)) => node.base_uri_within(ctx.budget())?,
             _ => ctx.static_base_uri().map(str::to_owned),
         };
         for atom in atoms {
@@ -521,7 +529,8 @@ fn snapshot(rt: &Rc<Runtime>, node: &Node, budget: &WorkBudget) -> Result<Node> 
         rt.keep_accumulators(&[(node.clone(), copy.clone())]);
         return Ok(copy);
     };
-    let mut tree = Tree::new(root.base_uri().as_deref(), root.kind() == NodeKind::Document, &XSLT);
+    let base = root.outer_base_uri_within(budget)?;
+    let mut tree = Tree::new(base.as_deref(), root.kind() == NodeKind::Document, &XSLT);
     if root.kind() == NodeKind::Document {
         tree.copy_entities(&root);
     }
@@ -564,7 +573,14 @@ fn accumulator(ctx: Context<'_>, args: &[Sequence], package: usize, after: bool)
     let index = index.ok_or_else(|| Error::new("XTDE3340", format!("there is no accumulator '{}'", name.lexical())))?;
     match ctx.context_item() {
         None => Err(Error::new("XTDE3350", "there is no context item")),
-        Some(Item::Node(node)) => rt.accumulated(index, node, after),
+        Some(Item::Node(node)) => rt.accumulated(index, node, after).map_err(|e| match e.message() {
+            // Which one it is, unless the error is that of another one in its rules.
+            message if e.is("XTDE3362") && message.starts_with("the accumulator does") => {
+                let named = message.replacen("the accumulator", &format!("the accumulator '{}'", name.lexical()), 1);
+                Error::new("XTDE3362", named)
+            }
+            _ => e,
+        }),
         Some(_) => Err(Error::new("XTTE3360", "the context item is not a node")),
     }
 }

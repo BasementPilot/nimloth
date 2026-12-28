@@ -159,7 +159,8 @@ impl Feed {
         let mut piece = std::mem::take(&mut self.held);
         loop {
             if !self.ended {
-                self.read(amount.max(PIECE))?;
+                // Some encodings leave long parts for the next time, which are then looked at again.
+                self.read(amount.max(PIECE).max(self.bytes.len()))?;
             }
             self.decode(&mut piece)?;
             let complete = self.version.is_some()

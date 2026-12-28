@@ -12,10 +12,10 @@ use crate::content::{Model, charge, check_attribution, check_restriction, check_
 use crate::facets::values_key;
 use crate::identity::ConstraintKind;
 use crate::model::{
-    ANY_TYPE, Alternative, AttributeUse, ComplexDef, Components, ConstraintId, ContentType, Derivations, ElementId,
+    ANY_TYPE, AttributeUse, ComplexDef, Components, ConstraintId, ContentType, Derivations, ElementDecl, ElementId,
     Term, TypeId, TypeKind, ValueConstraint,
 };
-use crate::syntax::schema_error;
+use crate::syntax::{limit_at, schema_error};
 use crate::wildcard::{Process, Wildcard};
 
 /// The blocking keywords of "validly substitutable as a restriction".
@@ -23,13 +23,13 @@ const AS_RESTRICTION: Derivations = Derivations::EXTENSION.union(Derivations::LI
 
 /// The budget of all static checks of a schema together, and of one check.
 pub(super) const MAX_WORK: usize = 50_000_000;
-const MAX_WORK_PER_CHECK: usize = 2_000_000;
+const MAX_WORK_PER_CHECK: usize = 20_000_000;
 /// The largest number of members of all substitution groups together.
 const MAX_SUBSTITUTES: usize = 1_000_000;
 
 impl Builder<'_> {
-    /// Runs a check that counts down its budget.
-    fn limited<T>(&self, check: impl FnOnce(&mut usize) -> Result<T>) -> Result<T> {
+    /// Runs a check that counts down its budget. `node` is what it is about.
+    fn limited<T>(&self, node: Option<&Node>, check: impl FnOnce(&mut usize) -> Result<T>) -> Result<T> {
         let allowed = usize::try_from(self.budget().remaining()).unwrap_or(usize::MAX);
         let given = self.work.get().min(MAX_WORK_PER_CHECK).min(allowed);
         let mut left = given;
@@ -41,13 +41,16 @@ impl Builder<'_> {
             // The host's limit was the one that counted.
             self.budget().spend(self.budget().remaining().saturating_add(1))?;
         }
-        result
+        result.map_err(|error| match node {
+            Some(node) if stopped => limit_at(&error, node),
+            _ => error,
+        })
     }
 
     /// Takes the steps for attributes that are copied into a type or a
     /// group. They are kept, so the fixed limit also bounds the memory.
     pub(super) fn keep_attributes(&self, count: usize) -> Result<()> {
-        self.limited(|work| charge(work, count.saturating_mul(10)))
+        self.limited(None, |work| charge(work, count.saturating_mul(10)))
     }
 
     /// Attribute uses by name.
@@ -72,10 +75,11 @@ impl Builder<'_> {
         for (own, previous, node) in std::mem::take(&mut self.group_restrictions) {
             let model = |particle| {
                 let content = ContentType::Complex { mixed: false, particle, open: None };
-                self.limited(|work| Model::new(&self.schema, &content, work))
+                self.limited(Some(&node), |work| Model::new(&self.schema, &content, work))
             };
             if let (Some(own), Some(previous)) = (model(own)?, model(previous)?) {
-                let problem = self.limited(|work| check_restriction(&self.schema, &own, &previous, None, work))?;
+                let problem =
+                    self.limited(Some(&node), |work| check_restriction(&self.schema, &own, &previous, None, work))?;
                 if let Some(problem) = problem {
                     let message = format!("the group is not a restriction of the one it redefines: {problem}");
                     return Err(schema_error("src-redefine.6.2.2", message, &node));
@@ -175,6 +179,7 @@ impl Builder<'_> {
                     fixed: pending.fixed,
                     key: values_key(&[nimloth_xdm::AtomicValue::string(pending.text.as_str())]),
                     text: pending.text,
+                    source: None,
                     names: Vec::new(),
                 },
             };
@@ -272,11 +277,10 @@ impl Builder<'_> {
             let id = TypeId(index as u32);
             let Some(complex) = self.schema.type_def(id).complex() else { continue };
             let content = complex.content.clone();
-            let model = self.limited(|work| Model::new(&self.schema, &content, work))?;
+            let node = self.type_nodes.get(&id).cloned();
+            let model = self.limited(node.as_ref(), |work| Model::new(&self.schema, &content, work))?;
             let mut names = HashMap::new();
-            if let (Some(node), ContentType::Complex { particle, open, .. }) =
-                (self.type_nodes.get(&id).cloned(), &content)
-            {
+            if let (Some(node), ContentType::Complex { particle, open, .. }) = (node, &content) {
                 let mut elements: Vec<ElementId> = Vec::new();
                 let mut wildcards: Vec<Arc<Wildcard>> = open.iter().map(|o| Arc::clone(&o.wildcard)).collect();
                 particle.visit_terms(&mut |p| match &p.term {
@@ -284,8 +288,10 @@ impl Builder<'_> {
                     Term::Wildcard(w) => wildcards.push(Arc::clone(w)),
                     _ => {}
                 });
-                names = self.limited(|work| self.check_consistency(&elements, &wildcards, &node, work))?;
-                if let Some(conflict) = self.limited(|work| check_attribution(&self.schema, &content, work))? {
+                names = self.limited(Some(&node), |work| self.check_consistency(&elements, &wildcards, &node, work))?;
+                if let Some(conflict) =
+                    self.limited(Some(&node), |work| check_attribution(&self.schema, &content, work))?
+                {
                     return Err(schema_error(
                         "cos-nonambig",
                         format!("the content model is ambiguous: {conflict}"),
@@ -319,7 +325,7 @@ impl Builder<'_> {
                 let Some(other) = names.insert(decl.name.clone(), id).filter(|o| *o != id) else { continue };
                 let other = self.schema.element(other);
                 let same_type = decl.ty == other.ty && self.xdm(decl.ty).name.is_some();
-                if !same_type || !equivalent(&decl.alternatives, &other.alternatives) {
+                if !same_type || !equivalent(decl, other) {
                     let message = format!("the element {} is declared with different types", decl.name.readable());
                     return Err(schema_error("cos-element-consistent", message, node));
                 }
@@ -329,7 +335,7 @@ impl Builder<'_> {
             let Some(global) = self.schema.element_names.get(name).filter(|g| *g != id) else { continue };
             let matched = wildcards.iter().any(|w| w.process != Process::Skip && w.allows(name, || true));
             let (own, global) = (self.schema.element(*id), self.schema.element(*global));
-            if matched && !equivalent(&own.alternatives, &global.alternatives) {
+            if matched && !equivalent(own, global) {
                 let message = format!(
                     "the type alternatives of {} differ from those of the global element that a wildcard allows",
                     name.readable()
@@ -364,10 +370,14 @@ impl Builder<'_> {
             self.budget().spend_items(visited / 4)?;
             if let Some(declared) = declared {
                 if !self.schema.substitutable(ty, declared, blocked) {
-                    let message = format!(
-                        "the type of the element {} is not derived from that in the base type",
-                        name.readable()
-                    );
+                    let problem = if !self.schema.derives(ty, declared, Derivations::NONE) {
+                        "is not derived from that in the base type"
+                    } else if self.schema.derives(ty, declared, blocked) {
+                        "cannot take the place of that in the base type: its 'block' does not permit the derivation"
+                    } else {
+                        "is derived from that in the base type, but not by restriction"
+                    };
+                    let message = format!("the type of the element {} {problem}", name.readable());
                     return Err(schema_error(rule, message, node));
                 }
             }
@@ -392,7 +402,8 @@ impl Builder<'_> {
                 }
                 if let (Some(a), Some(b)) = (&own.model, &base.model) {
                     let subsumes = |derived, base| self.subsumes_or_strict(base, derived);
-                    let problem = self.limited(|work| check_restriction(&self.schema, a, b, Some(&subsumes), work))?;
+                    let problem =
+                        self.limited(Some(node), |work| check_restriction(&self.schema, a, b, Some(&subsumes), work))?;
                     if let Some(problem) = problem {
                         let message =
                             format!("the content model is not a restriction of that of the base type: {problem}");
@@ -429,7 +440,7 @@ impl Builder<'_> {
         if steps.clone().all(|s| s.method == Derivations::EXTENSION) {
             return Ok(None);
         }
-        if let Some(problem) = self.two_step_content_problem(own, root)? {
+        if let Some(problem) = self.two_step_content_problem(id, own, root)? {
             return Ok(Some(problem));
         }
         let name_of = |u: &AttributeUse| &self.schema.attribute(u.decl).name;
@@ -444,7 +455,8 @@ impl Builder<'_> {
                 }
             }
             wildcard = match (wildcard, &step.wildcard) {
-                (Some(a), Some(b)) => Some(a.union(b)),
+                // As in the definition of the step, its own wildcard says how attributes are validated.
+                (Some(a), Some(b)) => Some(b.union(&a)),
                 (a, b) => a.or_else(|| b.clone()),
             };
         }
@@ -452,14 +464,16 @@ impl Builder<'_> {
     }
 
     /// The same for the content, where any extension counts.
-    fn two_step_content_problem(&self, own: &ComplexDef, root: &ComplexDef) -> Result<Option<String>> {
+    fn two_step_content_problem(&self, id: TypeId, own: &ComplexDef, root: &ComplexDef) -> Result<Option<String>> {
         let Some(model) = &own.model else { return Ok(None) };
         let subsumes = |specific, general| self.subsumes_or_strict(general, specific);
         let same_type = |specific, general| {
             let (s, g) = (self.schema.element(specific), self.schema.element(general));
-            self.schema.substitutable(s.ty, g.ty, AS_RESTRICTION) && equivalent(&s.alternatives, &g.alternatives)
+            self.schema.substitutable(s.ty, g.ty, AS_RESTRICTION) && equivalent(s, g)
         };
-        self.limited(|work| check_two_steps(&self.schema, model, &root.content, &subsumes, &same_type, work))
+        self.limited(self.type_nodes.get(&id), |work| {
+            check_two_steps(&self.schema, model, &root.content, &subsumes, &same_type, work)
+        })
     }
 
     /// The same as `subsumes`; without `general` a strict wildcard matches the
@@ -490,7 +504,7 @@ impl Builder<'_> {
             "it blocks fewer substitutions"
         } else if !self.schema.substitutable(s.ty, g.ty, AS_RESTRICTION) {
             "its type is not a restriction"
-        } else if !equivalent(&s.alternatives, &g.alternatives) {
+        } else if !equivalent(s, g) {
             "its type alternatives differ"
         } else {
             return None;
@@ -552,7 +566,12 @@ impl Builder<'_> {
                 _ => return Some(format!("the base type does not allow {}", name.readable())),
             };
             if !subsumes(&general, &Ok(u.clone())) {
-                return Some(format!("{} is less constrained than in the base type", name.readable()));
+                let otherwise = general.map(|general| AttributeUse { inheritable: u.inheritable, ..general });
+                let what = match subsumes(&otherwise, &Ok(u.clone())) {
+                    true => "is inheritable in only one of the types",
+                    false => "is less constrained than in the base type",
+                };
+                return Some(format!("{} {what}", name.readable()));
             }
         }
         for b in base.0 {
@@ -615,15 +634,20 @@ fn in_order(names: &HashMap<QName, ElementId>) -> Vec<(&QName, &ElementId)> {
     out
 }
 
-/// Whether two type tables are equivalent (§3.8.6.3).
-fn equivalent(a: &[Alternative], b: &[Alternative]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.ty == y.ty
-                && match (&x.test, &y.test) {
-                    (None, None) => true,
-                    (Some(x), Some(y)) => x.is_equivalent(y),
-                    _ => false,
-                }
+/// Whether two declarations have equivalent type tables, or none (§3.8.6.3).
+fn equivalent(a: &ElementDecl, b: &ElementDecl) -> bool {
+    if a.alternatives.is_empty() || b.alternatives.is_empty() {
+        return a.alternatives.is_empty() && b.alternatives.is_empty();
+    }
+    // Without an alternative for all others, that is the declared type (§3.3.2.1).
+    let default = |decl: &ElementDecl| decl.alternatives.iter().find(|x| x.test.is_none()).map_or(decl.ty, |x| x.ty);
+    let tested = |decl: &'_ ElementDecl| decl.alternatives.iter().filter(|x| x.test.is_some()).count();
+    let mut pairs = a.alternatives.iter().zip(&b.alternatives);
+    default(a) == default(b)
+        && tested(a) == tested(b)
+        && pairs.all(|(x, y)| match (&x.test, &y.test) {
+            (Some(tx), Some(ty)) => x.ty == y.ty && tx.is_equivalent(ty),
+            // The last one of either.
+            _ => true,
         })
 }

@@ -1,7 +1,6 @@
 //! XDM sequences.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use crate::atomic::{AtomicValue, Decimal};
@@ -9,6 +8,7 @@ use crate::budget::{WorkBudget, atomic_cost};
 use crate::error::{Error, Result};
 use crate::item::Item;
 use crate::node::Node;
+use crate::types::{ItemType, KindTest};
 
 /// An immutable, cheaply clonable sequence of items.
 ///
@@ -32,8 +32,14 @@ enum Repr {
         start: u32,
         end: u32,
     },
-    /// Two sequences, of which the items are only put together when they are needed.
+    /// A long sequence, or two of which the items are only put together when they are needed.
     Joined(Arc<Joined>),
+    /// The items of one of those from `start` to `end`, again at least half of them.
+    Range {
+        whole: Arc<Joined>,
+        start: u32,
+        end: u32,
+    },
 }
 
 /// From how many items on sequences are joined without copying them.
@@ -51,11 +57,75 @@ struct Joined {
     items: OnceLock<Arc<[Item]>>,
     /// The first and the last item, so that a look at them does not put the items together.
     ends: (Item, Item),
-    /// The last two tests that all items passed, see [`Sequence::all_pass`], or 0.
-    passed: [AtomicU32; 2],
+    /// The last two tests that items passed, see [`Sequence::all_pass`].
+    passed: Mutex<[Passed; 2]>,
+}
+
+/// A test, and the items that passed it.
+#[derive(Default)]
+struct Passed {
+    /// Or 0.
+    number: u32,
+    /// The test if it is one for a name.
+    named: Option<Box<KindTest>>,
+    start: u32,
+    end: u32,
+}
+
+/// What tells a test from others.
+#[derive(Clone, Copy)]
+enum TestId<'t> {
+    /// 0 is for all that have nothing.
+    Number(u32),
+    Named(&'t KindTest),
+}
+
+impl TestId<'_> {
+    fn is_of(self, passed: &Passed) -> bool {
+        match self {
+            TestId::Number(number) => number != 0 && passed.number == number,
+            TestId::Named(test) => passed.named.as_deref() == Some(test),
+        }
+    }
 }
 
 impl Joined {
+    /// A long sequence whose items are in one place.
+    fn of(items: Arc<[Item]>) -> Option<Arc<Self>> {
+        let ends = (items.first()?.clone(), items.last()?.clone());
+        let len = items.len();
+        Some(Arc::new(Self {
+            len,
+            parts: Mutex::default(),
+            items: OnceLock::from(items),
+            ends,
+            passed: Mutex::default(),
+        }))
+    }
+
+    fn passed(&self) -> MutexGuard<'_, [Passed; 2]> {
+        self.passed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn has_passed(&self, id: TestId<'_>, (start, end): (u32, u32)) -> bool {
+        self.passed().iter().any(|passed| passed.start <= start && end <= passed.end && id.is_of(passed))
+    }
+
+    fn has_now_passed(&self, id: TestId<'_>, (start, end): (u32, u32)) {
+        let (number, named) = match id {
+            TestId::Number(0) => return,
+            TestId::Number(number) => (number, None),
+            TestId::Named(test) => (0, Some(Box::new(test.clone()))),
+        };
+        // Functions that call each other can have different types.
+        let mut passed = self.passed();
+        let [last, before] = &mut *passed;
+        if !id.is_of(last) {
+            std::mem::swap(last, before);
+        }
+        *last = Passed { number, named, start, end };
+    }
+
     fn parts(&self) -> MutexGuard<'_, Option<(Sequence, Sequence)>> {
         self.parts.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -111,6 +181,18 @@ impl Drop for Joined {
 /// after the sequence is gone. It does not keep the items alive.
 #[derive(Clone, Debug)]
 pub struct SequenceIdentity(Weak<[Item]>);
+
+impl SequenceIdentity {
+    /// How many items the sequence has, or 0 if it is gone.
+    pub fn len(&self) -> usize {
+        self.0.upgrade().map_or(0, |items| items.len())
+    }
+
+    /// Whether the sequence is gone.
+    pub fn is_empty(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
 
 impl PartialEq for SequenceIdentity {
     fn eq(&self, other: &Self) -> bool {
@@ -168,7 +250,11 @@ impl Sequence {
                 Some(item) => Self::one(item),
                 None => Self::empty(),
             },
-            _ => Self { repr: Repr::Many(Arc::from(items)) },
+            _ => {
+                let items: Arc<[Item]> = Arc::from(items);
+                let long = if items.len() < LONG { None } else { Joined::of(Arc::clone(&items)) };
+                Self { repr: long.map_or(Repr::Many(items), Repr::Joined) }
+            }
         }
     }
 
@@ -180,6 +266,7 @@ impl Sequence {
             Repr::Many(items) => items,
             Repr::Part { items, start, end } => items.get(*start as usize..*end as usize).unwrap_or_default(),
             Repr::Joined(joined) => joined.items(),
+            Repr::Range { whole, start, end } => whole.items().get(*start as usize..*end as usize).unwrap_or_default(),
         }
     }
 
@@ -214,7 +301,7 @@ impl Sequence {
         let (Some(first), Some(last)) = (self.first(), other.last()) else { return Self::empty() };
         let ends = (first.clone(), last.clone());
         let parts = Mutex::new(Some(Self::gathered(self, other)));
-        let joined = Joined { len, parts, items: OnceLock::new(), ends, passed: Default::default() };
+        let joined = Joined { len, parts, items: OnceLock::new(), ends, passed: Mutex::default() };
         Self { repr: Repr::Joined(Arc::new(joined)) }
     }
 
@@ -246,21 +333,46 @@ impl Sequence {
 
     /// Whether all items pass a test. Other than with [`iter`](Self::iter), the items of long sequences that
     /// were joined are not put together. They remember `number`, which stands for the test, so that one that
-    /// grows again and again is not looked at from its start each time; it is 0 for tests without a number.
+    /// grows or gets shorter again and again is not looked at from its start each time; it is 0 for tests without
+    /// a number.
     pub fn all_pass(&self, number: u32, test: &mut dyn FnMut(&Item) -> bool) -> bool {
-        let Repr::Joined(whole) = &self.repr else { return self.iter().all(test) };
-        let has_passed = |joined: &Joined| {
-            number != 0 && joined.passed.iter().any(|passed| passed.load(Ordering::Relaxed) == number)
+        self.all_known(TestId::Number(number), test)
+    }
+
+    /// Whether all items are instances of a type. Tests such as `element(a)` have no number, but are remembered as well.
+    pub(crate) fn all_match(&self, ty: &ItemType) -> bool {
+        let id = match ty {
+            ItemType::Kind(test @ (KindTest::Element(name) | KindTest::Attribute(name)))
+                if name.name.is_some() && name.type_name.is_none() && name.ty.is_none() =>
+            {
+                TestId::Named(test)
+            }
+            _ => TestId::Number(ty.number()),
         };
-        if has_passed(whole) {
+        self.all_known(id, &mut |item| ty.matches(item))
+    }
+
+    fn all_known(&self, id: TestId<'_>, test: &mut dyn FnMut(&Item) -> bool) -> bool {
+        const ALL: (u32, u32) = (0, u32::MAX);
+        let (whole, range) = match &self.repr {
+            Repr::Joined(whole) => (whole, ALL),
+            Repr::Range { whole, start, end } => (whole, (*start, *end)),
+            _ => return self.iter().all(test),
+        };
+        if whole.has_passed(id, range) {
             return true;
         }
         let mut pending = vec![self.clone()];
         while let Some(part) = pending.pop() {
+            let is_known = match &part.repr {
+                Repr::Joined(joined) => joined.has_passed(id, ALL),
+                Repr::Range { whole, start, end } => whole.has_passed(id, (*start, *end)),
+                _ => false,
+            };
+            if is_known {
+                continue;
+            }
             if let Repr::Joined(joined) = &part.repr {
-                if has_passed(joined) {
-                    continue;
-                }
                 let parts = if joined.items.get().is_none() { joined.parts().clone() } else { None };
                 if let Some((first, second)) = parts {
                     pending.extend([second, first]);
@@ -271,9 +383,7 @@ impl Sequence {
                 return false;
             }
         }
-        // Functions that call each other can have different types.
-        let [last, before] = &whole.passed;
-        before.store(last.swap(number, Ordering::Relaxed), Ordering::Relaxed);
+        whole.has_now_passed(id, range);
         true
     }
 
@@ -303,7 +413,7 @@ impl Sequence {
     /// is left alone because other owners keep it alive.
     pub fn take_items(&mut self) -> Vec<Item> {
         match std::mem::take(&mut self.repr) {
-            Repr::Joined(joined) => Self::take_joined(joined),
+            Repr::Joined(joined) | Repr::Range { whole: joined, .. } => Self::take_joined(joined),
             Repr::Empty => Vec::new(),
             Repr::One(item) => vec![item],
             Repr::Many(mut items) | Repr::Part { mut items, .. } => match Arc::get_mut(&mut items) {
@@ -343,19 +453,29 @@ impl Sequence {
         if end - start == self.len() {
             return self.clone();
         }
-        let (items, offset) = match &self.repr {
-            Repr::Many(items) => (items, 0),
-            Repr::Part { items, start, .. } => (items, *start as usize),
+        let (length, offset) = match &self.repr {
+            Repr::Many(items) => (items.len(), 0),
+            Repr::Part { items, start, .. } => (items.len(), *start as usize),
             Repr::Joined(joined) if end == 1 && start == 0 => return Self::one(joined.ends.0.clone()),
             Repr::Joined(joined) if start + 1 == joined.len && start < end => {
                 return Self::one(joined.ends.1.clone());
             }
-            Repr::Joined(joined) => (joined.items(), 0),
+            // What is a part of a part, and so on, would be put together in too many steps.
+            Repr::Joined(joined) => (joined.items().len(), 0),
+            Repr::Range { whole, start, .. } => (whole.len, *start as usize),
             _ => return Self::empty(),
         };
-        if end - start >= 2 && end - start >= items.len() / 2 {
+        if end - start >= 2 && end - start >= length / 2 {
             if let (Ok(start), Ok(end)) = (u32::try_from(offset + start), u32::try_from(offset + end)) {
-                return Self { repr: Repr::Part { items: Arc::clone(items), start, end } };
+                match &self.repr {
+                    Repr::Many(items) | Repr::Part { items, .. } => {
+                        return Self { repr: Repr::Part { items: Arc::clone(items), start, end } };
+                    }
+                    Repr::Joined(whole) | Repr::Range { whole, .. } => {
+                        return Self { repr: Repr::Range { whole: Arc::clone(whole), start, end } };
+                    }
+                    _ => {}
+                }
             }
         }
         Self::from_vec(self.as_slice().get(start..end).unwrap_or_default().to_vec())
@@ -609,6 +729,8 @@ mod tests {
         assert_eq!(values(&grown.slice(0, usize::MAX)), expected);
         assert_eq!(values(&copy), expected);
         assert!(grown.identity() == copy.identity() && grown.identity().is_some());
+        let gone = grown.slice(1, 5).identity().unwrap();
+        assert!(gone.is_empty() && !grown.identity().unwrap().is_empty());
         assert_eq!(values(&grown.slice(990, 2000)), expected[990..]);
         let in_front = (0..1000).rev().fold(Sequence::empty(), |s, i| one(i).followed_by(s));
         assert_eq!(values(&in_front), expected);
@@ -627,6 +749,91 @@ mod tests {
         let twice = grown.clone().followed_by(in_front.clone());
         assert_eq!(values(&twice), [&expected[..], &expected[..]].concat());
         assert_eq!(grown.clone().followed_by(Sequence::empty()).len(), 1000);
+    }
+
+    #[test]
+    fn remembered_tests() {
+        let long: Sequence = (0..1000).map(|i: i64| Item::from(AtomicValue::from(i))).collect();
+        let count = std::cell::Cell::new(0);
+        let passes = |s: &Sequence, number: u32, least: usize| {
+            count.set(0);
+            let result = s.all_pass(number, &mut |item| {
+                count.set(count.get() + 1);
+                item.string_value().unwrap().parse::<usize>().unwrap() >= least
+            });
+            (result, count.get())
+        };
+        // Parts of what has passed, the tests of two functions, and those without a number.
+        assert_eq!(passes(&long.slice(1, 1000), 7, 1), (true, 999));
+        assert_eq!(passes(&long.slice(1, 1000), 7, 1), (true, 0));
+        assert_eq!(passes(&long.slice(5, 900), 7, 1), (true, 0));
+        assert_eq!(passes(&long.slice(2, 1000).slice(1, 700), 7, 1), (true, 0));
+        assert_eq!(passes(&long, 7, 1), (false, 1));
+        assert_eq!(passes(&long.slice(1, 1000), 8, 0), (true, 999));
+        assert_eq!(passes(&long, 8, 0), (true, 1000));
+        assert_eq!(passes(&long.slice(100, 1000), 7, 1), (true, 0));
+        assert_eq!(passes(&long, 9, 0), (true, 1000));
+        assert_eq!(passes(&long.slice(100, 1000), 7, 1), (true, 900));
+        assert_eq!(passes(&long, 0, 0), (true, 1000));
+        assert_eq!(passes(&long, 0, 0), (true, 1000));
+        // What comes after a part.
+        let part = long.slice(10, 1000);
+        assert_eq!(passes(&part, 5, 0), (true, 990));
+        let more = part.clone().followed_by(Sequence::from(3));
+        assert_eq!(passes(&more, 5, 0), (true, 1));
+        assert_eq!(passes(&more, 5, 3), (true, 0));
+        assert_eq!(passes(&more, 6, 4), (false, 991));
+        assert_eq!(more.slice(1, usize::MAX).iter().map(|i| i.string_value().unwrap()).next_back().unwrap(), "3");
+        // Few items.
+        let few = long.slice(0, 3);
+        assert_eq!((passes(&few, 5, 0), passes(&few, 5, 0)), ((true, 3), (true, 3)));
+    }
+
+    /// Tests for names are told apart by kind and name.
+    #[test]
+    fn remembered_names() {
+        use crate::types::NodeNameTest;
+        let mut builder = crate::DocumentBuilder::new();
+        builder.start_element(crate::QName::local("r"), &[]).unwrap();
+        for _ in 0..200 {
+            builder.start_element(crate::QName::local("a"), &[]).unwrap();
+            builder.end_element().unwrap();
+        }
+        builder.end_element().unwrap();
+        let document = builder.finish().unwrap();
+        let nodes: Sequence =
+            document.root().children().flat_map(|r| r.children().collect::<Vec<_>>()).map(Item::Node).collect();
+        assert_eq!(nodes.len(), 200);
+        let name = |name: &str| NodeNameTest {
+            name: Some(crate::QName::local(name)),
+            type_name: None,
+            nillable: false,
+            ty: None,
+        };
+        let types = [
+            (KindTest::Element(name("a")), true),
+            (KindTest::Element(name("b")), false),
+            (KindTest::Attribute(name("a")), false),
+            (KindTest::Element(NodeNameTest { name: None, ..name("a") }), true),
+            (KindTest::Text, false),
+        ];
+        for _ in 0..3 {
+            for (test, expected) in &types {
+                assert_eq!(nodes.slice(1, 200).all_match(&ItemType::Kind(test.clone())), *expected, "{test:?}");
+                assert_eq!(nodes.all_match(&ItemType::Kind(test.clone())), *expected, "{test:?}");
+            }
+        }
+    }
+
+    /// A queue: the first item is taken off, and another one is added.
+    #[test]
+    fn first_in_first_out() {
+        let mut queue: Sequence = (0..100).map(|i: i64| Item::from(AtomicValue::from(i))).collect();
+        for i in 100..200_000_usize {
+            queue = queue.slice(1, usize::MAX).followed_by(Sequence::from(i));
+        }
+        let values: Vec<String> = queue.iter().map(|i| i.string_value().unwrap()).collect();
+        assert_eq!((values.len(), values[0].as_str(), values[99].as_str()), (100, "199900", "199999"));
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use nimloth_functions::SchemaPattern;
 use nimloth_xdm::atomic::{DateTime, Decimal, Duration, compare, days_from_civil};
 use nimloth_xdm::chars::{collapse_whitespace, is_xml_whitespace, replace_whitespace};
-use nimloth_xdm::schema::{SimpleType, ValueContext, Variety};
-use nimloth_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Result, SchemaType, WorkBudget};
+use nimloth_xdm::schema::{ParsedText, SimpleType, ValueContext, Variety};
+use nimloth_xdm::{AtomicType, AtomicValue, Error, Result, SchemaType, WorkBudget};
 
 use crate::assertion::Assertion;
 
@@ -40,6 +40,8 @@ pub(crate) struct Facet<T> {
 pub(crate) struct Bound {
     pub value: AtomicValue,
     pub inclusive: bool,
+    /// Whether a wider bound of the other kind is fixed: there can be no other one of that kind.
+    pub is_other_fixed: bool,
 }
 
 /// The patterns of one derivation step: any of them may match.
@@ -97,26 +99,25 @@ pub(crate) fn values_key(values: &[AtomicValue]) -> String {
 }
 
 /// Days from the epoch to the first of the month `months` after `year-month`.
-fn month_start(year: i64, month: i64, months: i64) -> i64 {
-    let total = year.saturating_mul(12).saturating_add(month - 1).saturating_add(months);
-    days_from_civil(total.div_euclid(12), (total.rem_euclid(12) + 1) as u8, 1)
+fn month_start(year: i64, month: i64, months: i64) -> i128 {
+    /// The calendar repeats after 400 years.
+    const CYCLE: (i128, i128) = (400 * 12, 146_097);
+    let total = i128::from(year * 12 + month - 1) + i128::from(months);
+    let rest = total.rem_euclid(CYCLE.0) as i64;
+    total.div_euclid(CYCLE.0) * CYCLE.1 + i128::from(days_from_civil(rest / 12, (rest % 12 + 1) as u8, 1))
 }
 
 /// The order of durations (§3.3.6.1): determined only if adding both to
 /// each of four reference instants gives the same answer.
 fn compare_durations(a: &Duration, b: &Duration) -> Option<Ordering> {
-    // Beyond this many months the seconds cannot matter (and the day
-    // arithmetic would overflow).
-    const HUGE: u64 = 1 << 40;
-    if a.months() != b.months() && a.months().unsigned_abs().max(b.months().unsigned_abs()) > HUGE {
-        return Some(a.months().cmp(&b.months()));
+    if a.months() == b.months() {
+        return Some(a.seconds().cmp(b.seconds()));
     }
+    let seconds = b.seconds().checked_sub(a.seconds())?;
     let mut result = None;
     for (year, month) in [(1696, 9), (1697, 2), (1903, 3), (1903, 7)] {
         let days = month_start(year, month, a.months()) - month_start(year, month, b.months());
-        let difference = Decimal::from_parts(i128::from(days) * 86_400, 0);
-        let seconds = a.seconds().checked_sub(b.seconds())?.checked_add(&difference)?;
-        let ordering = seconds.signum().cmp(&0);
+        let ordering = Decimal::from_parts(days * 86_400, 0).cmp(&seconds);
         if result.is_some_and(|r| r != ordering) {
             return None;
         }
@@ -290,24 +291,14 @@ impl Facets {
         Ok(())
     }
 
-    fn parse_text(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<Vec<AtomicValue>> {
+    fn parse_text(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<ParsedText> {
         if let Variety::Union(members) = &ty.variety {
-            let mut found = None;
-            for member in members {
-                match member.parse(text, context) {
-                    Ok(values) => {
-                        found = Some((member, values));
-                        break;
-                    }
-                    Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
-                    Err(_) => {}
-                }
-            }
-            let (member, values) =
+            let found = SchemaType::parse_as_member(members, text, context)?;
+            let found =
                 found.ok_or_else(|| Error::new("FORG0001", "it is not valid for any member type of the union"))?;
-            self.check_patterns(&member.normalize(text, context), context.budget)?;
-            self.check_values(&ty.variety, &values, context.budget)?;
-            return Ok(values);
+            self.check_patterns(&found.text, context.budget)?;
+            self.check_values(&ty.variety, &found.values, context.budget)?;
+            return Ok(found);
         }
         let text = self.normalize_text(text);
         self.check_patterns(&text, context.budget)?;
@@ -326,12 +317,16 @@ impl Facets {
             _ => vec![AtomicValue::untyped(text.as_str())],
         };
         self.check_values(&ty.variety, &values, context.budget)?;
-        Ok(values)
+        Ok(ParsedText { values, text, member: None })
     }
 }
 
 impl SimpleType for Facets {
     fn parse(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<Vec<AtomicValue>> {
+        self.parse_whole(ty, text, context).map(|parsed| parsed.values)
+    }
+
+    fn parse_whole(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<ParsedText> {
         self.parse_text(ty, text, context).map_err(|e| {
             if !e.is("FORG0001") {
                 return e;

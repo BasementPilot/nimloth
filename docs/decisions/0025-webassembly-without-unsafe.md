@@ -53,7 +53,7 @@ whose stack has 984 KiB, show how both grow:
 | 900 KiB | nested instructions of a stylesheet overflow the stack of the engine |
 | 1.4 MB | most recursive programs do |
 
-576 KiB is enough for 200 to 350 nested calls of functions or templates. Frames in linear
+576 KiB is enough for 170 to 400 nested calls of functions or templates. Frames in linear
 memory were made smaller for this: large values (trees under construction, copies of
 the dynamic context, arguments being converted) are handled in functions of their own, which have returned
 before the next level begins (`#[inline(never)]`). That helps until the stack of the

@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use nimloth_xdm::{Result, WorkBudget, namespaces};
+use nimloth_xdm::{AtomicValue, Item, Result, WorkBudget, namespaces};
 
 use super::ir::{Ir, IrKind};
 use crate::eval::{self, StaticPart};
@@ -35,9 +35,22 @@ pub(super) fn fold(ir: Ir, stat: &Arc<StaticPart>, budget: &WorkBudget) -> Resul
         return Ok(ir);
     }
     // Results involving date/time values without a timezone depend on the
-    // implicit timezone, which is only known at evaluation time.
+    // implicit timezone, which is only known at evaluation time. A function
+    // may make such values: `sort($strings, (), xs:dateTime#1)`.
     if ir.children().iter().filter_map(|c| c.as_const()).any(|seq| seq.iter().any(is_timezone_dependent)) {
         return Ok(ir);
+    }
+    // An untyped value that is compared with a date becomes one, which can be without a timezone (XPath §3.7.2).
+    if let IrKind::GeneralCompare(_, a, b) = &ir.kind {
+        let has = |ir: &Ir, wanted: fn(&AtomicValue) -> bool| {
+            let mut items = ir.as_const().into_iter().flat_map(|seq| seq.iter());
+            items.any(|item| matches!(item, Item::Atomic(value) if wanted(value.plain())))
+        };
+        let untyped = |ir: &Ir| has(ir, |value| matches!(value, AtomicValue::UntypedAtomic(_)));
+        let dated = |ir: &Ir| has(ir, |value| matches!(value, AtomicValue::DateTime(..)));
+        if untyped(a) && dated(b) || untyped(b) && dated(a) {
+            return Ok(ir);
+        }
     }
     let value = budget.within(MAX_FOLDING_STEPS, |part| eval::evaluate_constant(&ir, stat, part))?;
     Ok(match value {
@@ -72,7 +85,18 @@ fn is_foldable(ir: &Ir) -> bool {
     }
 }
 
-fn is_timezone_dependent(item: &nimloth_xdm::Item) -> bool {
-    matches!(item, nimloth_xdm::Item::Atomic(a)
-        if matches!(a.plain(), nimloth_xdm::AtomicValue::DateTime(d, _) if d.timezone().is_none()))
+fn is_timezone_dependent(item: &Item) -> bool {
+    match item {
+        Item::Atomic(a) => matches!(a.plain(), AtomicValue::DateTime(d, _) if d.timezone().is_none()),
+        Item::Function(function) => function.name().is_none_or(|name| {
+            let local = name.local_name().to_ascii_lowercase();
+            match name.namespace() {
+                Some(namespaces::XS) => local.contains("date") || local.contains("time") || local.starts_with('g'),
+                Some(namespaces::FN) => local.contains("date") || local.contains("time"),
+                Some(namespaces::MAP | namespaces::ARRAY | namespaces::MATH) => false,
+                _ => true,
+            }
+        }),
+        _ => false,
+    }
 }

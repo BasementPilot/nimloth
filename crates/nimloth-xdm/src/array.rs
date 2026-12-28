@@ -4,7 +4,7 @@
 //! array member by member (ADR 0028).
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::function::drop_items;
 use crate::item::Item;
@@ -26,10 +26,36 @@ enum Repr {
 
 /// The members from index `start` on, as many as `len`, of those in the chunks.
 #[derive(Clone)]
-struct Long {
+pub(crate) struct Long {
     chunks: Arc<Vec<Arc<Vec<Sequence>>>>,
     start: usize,
     len: usize,
+}
+
+/// See [`ItemIdentity`](crate::ItemIdentity).
+#[derive(Clone, Debug)]
+pub(crate) enum ArrayIdentity {
+    Short(Weak<Vec<Sequence>>),
+    Long(Weak<Long>),
+}
+
+impl ArrayIdentity {
+    pub fn is_gone(&self) -> bool {
+        match self {
+            ArrayIdentity::Short(members) => members.strong_count() == 0,
+            ArrayIdentity::Long(long) => long.strong_count() == 0,
+        }
+    }
+}
+
+impl PartialEq for ArrayIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (ArrayIdentity::Short(a), ArrayIdentity::Short(b)) => a.ptr_eq(b),
+            (ArrayIdentity::Long(a), ArrayIdentity::Long(b)) => a.ptr_eq(b),
+            _ => false,
+        }
+    }
 }
 
 impl Default for XdmArray {
@@ -55,6 +81,13 @@ impl XdmArray {
             chunks.push(Arc::new(chunk));
         }
         Self(Repr::Long(Arc::new(Long { chunks: Arc::new(chunks), start: 0, len })))
+    }
+
+    pub(crate) fn identity(&self) -> ArrayIdentity {
+        match &self.0 {
+            Repr::Short(members) => ArrayIdentity::Short(Arc::downgrade(members)),
+            Repr::Long(long) => ArrayIdentity::Long(Arc::downgrade(long)),
+        }
     }
 
     /// The members.

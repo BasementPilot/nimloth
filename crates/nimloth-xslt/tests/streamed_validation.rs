@@ -191,7 +191,7 @@ fn violations() {
         ("<id>k1</id>", "<id>k2</id>", "XTTE1555"),
         (" open='0'", " key='k1'", "XTTE1555"),
         // Not well-formed after all.
-        ("</orders>", "</order>", "nmlt:NMLT0003"),
+        ("</orders>", "</order>", "FODC0002"),
     ] {
         assert!(SOURCE.contains(from), "{from}");
         let code = if code.starts_with("nmlt") { code.to_owned() } else { format!("err:{code}") };

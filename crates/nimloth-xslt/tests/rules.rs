@@ -199,7 +199,7 @@ const TEMPLATES: &[Rule] = &[
     ),
     ("24.2.2 unknown instructions", "<xsl:if test='false()'><f:x xsl:extension-element-prefixes='f'/></xsl:if>", ""),
     ("25.1 href", "<xsl:result-document href='%zz'/>", "!FODC0005"),
-    ("25.1 method", "<xsl:result-document method='{\"none\"}'/>", "!XTSE1570"),
+    ("25.1 method", "<xsl:result-document method='{\"none\"}'/>", "!XTDE0030"),
     ("25.4 type or validation", "<xsl:copy-of select='.' type='xs:string' validation='lax'/>", "!XTSE1505"),
     ("27.7 grammar of XPath 3.1", "{map{'a': [1, 2]}?a?2 => string()}", "2"),
     (

@@ -1,7 +1,7 @@
 //! Values as keys of indexes: `xsl:key`, grouping and the results of
 //! functions that are kept.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use nimloth_xdm::node::Axis;
 use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
 use nimloth_xpath::Focus;
 
-use super::{Cx, Frame, Runtime};
+use super::{Cx, Frame, Runtime, is_lasting};
 
 /// A part of the arguments of a function call.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -58,13 +58,28 @@ struct Making {
     nodes: HashMap<Vec<u32>, Vec<Node>>,
 }
 
-/// A key and a tree.
-type KeyTree = (usize, (u64, u32, u32));
+/// A key and the root of a tree.
+type KeyTree = (usize, u32, u32);
 
-/// The indexes of `xsl:key` made so far, by key and tree. `None` while an
-/// index is being made.
+enum State {
+    /// It is being made.
+    Busy,
+    Made(Rc<Index>),
+    /// Every use has the same error.
+    Failed(Error),
+}
+
+/// The indexes of `xsl:key` made so far, by tree and key.
 #[derive(Default)]
-pub(crate) struct Indexes(HashMap<KeyTree, Option<Rc<Index>>>);
+pub(crate) struct Indexes(HashMap<u64, HashMap<KeyTree, State>>);
+
+impl Indexes {
+    pub fn forget(&mut self, trees: &HashSet<u64>) {
+        for tree in trees {
+            self.0.remove(tree);
+        }
+    }
+}
 
 impl Runtime {
     /// `fn:key` (§20.2.2): the nodes in the tree of `top`, and not outside
@@ -74,11 +89,12 @@ impl Runtime {
         let Some(declared) = program.keys.get(key) else { return Ok(Sequence::empty()) };
         let root = top.root();
         let index = self.index(key, &root)?;
-        let compatible = declared.definitions.iter().any(|d| d.compatible);
+        let compatible = !declared.composite && declared.definitions.iter().any(|d| d.compatible);
         let mut numbers = Vec::new();
         for value in self.atomize(value)? {
             let value = if compatible { AtomicValue::string(value.string_value()) } else { value };
-            let number = if value.is_nan() { None } else { index.interner.get(&value) };
+            // Composite keys are compared like `deep-equal` does it, for which NaN is the same as NaN.
+            let number = if value.is_nan() && !declared.composite { None } else { index.interner.get(&value) };
             match number {
                 Some(number) => numbers.push(number),
                 None if declared.composite => return Ok(Sequence::empty()),
@@ -114,18 +130,25 @@ impl Runtime {
     }
 
     fn index(self: &Rc<Self>, key: usize, root: &Node) -> Result<Rc<Index>> {
-        let place = (key, root.identity());
-        match self.keys.borrow().0.get(&place) {
-            Some(Some(index)) => return Ok(Rc::clone(index)),
-            Some(None) => return Err(Error::new("XTDE0640", "the values of a key depend on the key itself")),
+        let (tree, node, namespace) = root.identity();
+        let place = (key, node, namespace);
+        match self.keys.borrow().0.get(&tree).and_then(|keys| keys.get(&place)) {
+            Some(State::Made(index)) => return Ok(Rc::clone(index)),
+            Some(State::Failed(error)) => return Err(error.clone()),
+            Some(State::Busy) => return Err(Error::new("XTDE0640", "the values of a key depend on the key itself")),
             None => {}
         }
-        self.keys.borrow_mut().0.insert(place, None);
+        self.keys.borrow_mut().0.entry(tree).or_default().insert(place, State::Busy);
         let made = self.make_index(key, root).map(Rc::new);
+        let mut keys = self.keys.borrow_mut();
+        let of_tree = keys.0.entry(tree).or_default();
         match &made {
-            Ok(index) => self.keys.borrow_mut().0.insert(place, Some(Rc::clone(index))),
-            Err(_) => self.keys.borrow_mut().0.remove(&place),
+            Ok(index) => of_tree.insert(place, State::Made(Rc::clone(index))),
+            Err(error) if is_lasting(error) => of_tree.insert(place, State::Failed(error.clone())),
+            Err(_) => of_tree.remove(&place),
         };
+        drop(keys);
+        self.computed_for(root, made.as_ref().map_or(0, |index| index.nodes.values().map(Sequence::len).sum()));
         made
     }
 
@@ -162,7 +185,7 @@ impl Runtime {
     }
 
     fn index_node(self: &Rc<Self>, declared: &crate::ir::Key, node: &Node, index: &mut Making) -> Result<()> {
-        let compatible = declared.definitions.iter().any(|d| d.compatible);
+        let compatible = !declared.composite && declared.definitions.iter().any(|d| d.compatible);
         for definition in &declared.definitions {
             let item = Item::Node(node.clone());
             if !self.matches(&definition.pattern, &item, &Frame::of(&mut []))? {

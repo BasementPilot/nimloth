@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use nimloth_functions::{
     Clock, EvaluationLimits, FunctionContext, FunctionHost, FunctionSignature, SharedFunctionHost,
@@ -11,11 +11,14 @@ use nimloth_functions::{
 use nimloth_xdm::atomic::DateTime;
 use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::SequenceType;
-use nimloth_xdm::{CancellationToken, Error, Item, NimlothCode, Node, QName, Result, Sequence, WorkBudget};
+use nimloth_xdm::{CancellationToken, Error, Item, NimlothCode, Node, Origin, QName, Result, Sequence, WorkBudget};
 
 use crate::ast::Expr;
 use crate::compile::Scope;
-use crate::compile::{self, ir::Ir};
+use crate::compile::{
+    self,
+    ir::{Ir, SourceText},
+};
 use crate::eval::joint::Joining;
 use crate::eval::parts::{PartSink, Receiver};
 use crate::eval::reading::PathReader;
@@ -177,7 +180,7 @@ pub struct CompiledExpression {
     ir: Ir,
     slots: usize,
     externals: Vec<QName>,
-    source: Arc<str>,
+    source: Arc<SourceText>,
     stat: Arc<StaticPart>,
     /// The declared type of the context item, which the compiler relied on.
     context_item_type: Option<SequenceType>,
@@ -187,7 +190,7 @@ pub struct CompiledExpression {
 
 impl fmt::Debug for CompiledExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CompiledExpression").field("source", &self.source).finish()
+        f.debug_struct("CompiledExpression").field("source", &self.source.text).finish()
     }
 }
 
@@ -331,20 +334,24 @@ impl PreparedContext {
 
 fn finish(
     ast: &Expr,
-    source: impl Into<Arc<str>> + AsRef<str>,
+    source: impl Into<Arc<str>>,
     prepared: &PreparedContext,
     budget: &WorkBudget,
     scope: &Scope<'_>,
 ) -> Result<CompiledExpression> {
     let context = &prepared.context;
-    let result = compile::compile(ast, context, &prepared.stat, budget, scope);
-    let compiled = result.map_err(|e| e.locate(source.as_ref()))?;
+    let source = Arc::new(SourceText { text: source.into(), origin: OnceLock::new() });
+    let result = compile::compile(ast, context, &prepared.stat, &source, budget, scope);
+    let compiled = result.map_err(|e| match &prepared.stat.module {
+        Some(_) => prepared.stat.locate(e),
+        None => e.locate(&source.text),
+    })?;
     Ok(CompiledExpression {
         is_short: short::is_short(&compiled.ir),
         ir: compiled.ir,
         slots: compiled.slots,
         externals: compiled.externals,
-        source: source.into(),
+        source,
         stat: Arc::clone(&prepared.stat),
         context_item_type: context.context_item_type().cloned().map(SequenceType::one),
     })
@@ -374,7 +381,24 @@ impl CompiledExpression {
 
     /// The source text.
     pub fn source(&self) -> &str {
-        &self.source
+        &self.source.text
+    }
+
+    /// The same to be kept without a copy.
+    pub fn shared_source(&self) -> Arc<str> {
+        Arc::clone(&self.source.text)
+    }
+
+    /// Says where the expression is in a program. Its errors then have this place, also those of functions
+    /// that are called elsewhere.
+    pub fn set_origin(&self, origin: Arc<Origin>) {
+        // The first one stays.
+        let _ = self.source.origin.set(origin);
+    }
+
+    /// What [`CompiledExpression::set_origin`] has said.
+    pub fn origin(&self) -> Option<&Arc<Origin>> {
+        self.source.origin.get()
     }
 
     /// The external variables the expression references.
@@ -468,7 +492,7 @@ impl CompiledExpression {
         let guard = StackGuard::new(env.limits.max_stack_bytes);
         let mut evaluator = Evaluator::new(&env, Arc::clone(&self.stat), self.slots, guard);
         evaluator.initial = item;
-        evaluator.eval(&self.ir, focus.as_ref()).map_err(|e| e.locate(&self.source))
+        evaluator.eval(&self.ir, focus.as_ref()).map_err(|e| self.locate(e))
     }
 
     /// Evaluates the expression as part of a program of another language.
@@ -724,7 +748,7 @@ impl CompiledExpression {
     fn locate(&self, error: Error) -> Error {
         match &self.stat.module {
             Some(_) => self.stat.locate(error),
-            None => error.locate(&self.source),
+            None => self.source.locate(error),
         }
     }
 

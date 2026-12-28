@@ -111,6 +111,11 @@ impl Decimal {
         self.scale == 0
     }
 
+    /// The value as an integer, if it has no fractional part.
+    pub fn as_integer(&self) -> Option<&Integer> {
+        self.is_integral().then_some(&self.mantissa)
+    }
+
     /// -1, 0 or 1.
     pub fn signum(&self) -> i32 {
         self.mantissa.signum()

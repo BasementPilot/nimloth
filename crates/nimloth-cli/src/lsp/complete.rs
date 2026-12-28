@@ -2,16 +2,15 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::rc::Rc;
 
-use nimloth::editor::{self, FunctionSignature, vocabulary};
+use nimloth::editor::{self, FunctionSignature, is_name_char, vocabulary};
 
 use super::json::Json;
-use super::names::{self, Definition, FN, Kind, Target};
+use super::names::{self, Definition, FN, Kind, Program, Target};
 use super::project::{Language, SCH, Source, XSD, XSL};
-use super::query;
 use super::scan::Place;
-use super::text::{is_name_char, name_at};
+use super::scopes::{Form, Variables};
+use super::text::name_at;
 
 /// The elements of Schematron: what they can contain, and their attributes. Expressions have `=` after the name.
 const SCHEMATRON: &[(&str, &str, &str)] = &[
@@ -162,8 +161,8 @@ fn built_in(language: Language) -> Vec<FunctionSignature> {
 /// Collects proposals for a range of the text.
 struct Proposals<'a> {
     source: &'a Source,
-    /// The documents of the program; the first is `source`.
-    program: &'a [Rc<Source>],
+    /// Its first document is `source`.
+    program: &'a Program,
     has_snippets: bool,
     range: Range<usize>,
     known: HashSet<String>,
@@ -171,13 +170,13 @@ struct Proposals<'a> {
 }
 
 /// Proposes what can be at an offset.
-pub(crate) fn complete(program: &[Rc<Source>], offset: usize, has_snippets: bool) -> Json {
-    let Some(source) = program.first() else { return Json::List(Vec::new()) };
+pub(crate) fn complete(program: &Program, offset: usize, has_snippets: bool) -> Json {
+    let Some(source) = program.parts.first() else { return Json::List(Vec::new()) };
     let text = source.text.as_str();
     let range = name_at(text, offset).start..offset;
     let mut proposals = Proposals { source, program, has_snippets, range, known: HashSet::new(), items: Vec::new() };
     if source.language == Language::XQuery {
-        proposals.expression(None, 0..text.len(), offset);
+        proposals.expression(None, 0..text.len(), offset, Form::Query);
         return Json::List(proposals.items);
     }
     match source.scan.place(offset) {
@@ -194,11 +193,8 @@ pub(crate) fn complete(program: &[Rc<Source>], offset: usize, has_snippets: bool
         Place::AttributeName(element) => proposals.attributes(element),
         Place::Value(element, attribute) => proposals.value(element, attribute, offset),
         Place::Content(Some(element)) => {
-            let start = source.scan.elements.get(element).map_or(0, |e| e.content);
-            let before = text.get(start..offset).unwrap_or_default();
-            let last = before.rfind('>').map_or(before, |i| before.get(i..).unwrap_or_default());
-            if source.language == Language::Xslt && last.rfind('{') > last.rfind('}') {
-                proposals.expression(Some(element), start..text.len(), offset);
+            if source.language == Language::Xslt {
+                proposals.expression(Some(element), source.scan.text_around(element, offset), offset, Form::Template);
             }
         }
         Place::Content(None) | Place::Other => {}
@@ -301,8 +297,7 @@ impl Proposals<'_> {
         let value = attribute.value.clone();
         let before = scan.text.get(value.start..offset).unwrap_or_default();
         let word = before.rfind(char::is_whitespace).map_or(value.start, |i| value.start + i + 1);
-        if let Some(kind) = names::reference(language, local, name).filter(|_| matches!(uri.as_str(), XSL | SCH | XSD))
-        {
+        if let Some(kind) = names::reference_in(self.source, element, name) {
             self.range = word..offset;
             if kind == Kind::Type {
                 let prefix = scan.prefixes(Some(element)).into_iter().find(|(_, uri)| uri == XSD).map(|(p, _)| p);
@@ -320,15 +315,23 @@ impl Proposals<'_> {
         if uri == XSL {
             let known = vocabulary::attributes(local).into_iter().find(|a| a.name == name);
             let Some(known) = known else {
-                if matches!(name, "expand-text") {
+                if name == "expand-text" {
                     self.range = word..offset;
                     self.words("yes no");
+                } else {
+                    let place = (scan.slice(&value), start_of(&scan.text, offset).0.saturating_sub(value.start));
+                    if let Some(form) = form_at(self.source, Some(element), name, place) {
+                        self.expression(Some(element), value, offset, form);
+                    }
                 }
                 return;
             };
-            let in_braces = known.is_template && before.rfind('{') > before.rfind('}');
+            let (start, _) = start_of(&scan.text, offset);
+            let in_braces = known.is_template
+                && Variables::new(scan.slice(&value), Form::Template).is_code(start.saturating_sub(value.start));
             if matches!(known.kind, "expression" | "pattern") || in_braces {
-                self.expression(Some(element), value, offset);
+                let form = if in_braces { Form::Template } else { Form::Expression };
+                self.expression(Some(element), value, offset, form);
             } else if known.kind == "b" {
                 self.range = word..offset;
                 self.words("yes no");
@@ -341,6 +344,18 @@ impl Proposals<'_> {
                     prefix.iter().for_each(|p| self.add(&format!("{p}:{name}"), format!("{p}:{name}"), 7, ""));
                 }
                 self.words("item() node() element() attribute() document-node() text() map(*) array(*) function(*)");
+            } else {
+                self.range = word..offset;
+                self.words(match (known.kind, name) {
+                    ("method", _) => "xml html xhtml text json adaptive",
+                    ("standalone", _) => "yes no omit",
+                    ("form", _) => "NFC NFD NFKC NFKD fully-normalized none",
+                    ("typed", _) => "yes no strict lax unspecified",
+                    (_, "streamability") => {
+                        "unclassified absorbing inspection filter shallow-descent deep-descent ascent"
+                    }
+                    _ => "",
+                });
             }
             return;
         }
@@ -348,16 +363,24 @@ impl Proposals<'_> {
             let expression = format!("{name}=");
             let found = SCHEMATRON.iter().find(|(known, ..)| *known == local);
             if found.is_some_and(|(_, _, all)| all.split_ascii_whitespace().any(|a| a == expression)) {
-                self.expression(Some(element), value, offset);
+                self.expression(Some(element), value, offset, Form::Expression);
                 return;
             }
         }
         // Attributes of elements in the result can have expressions in braces.
-        if language == Language::Xslt && uri != XSL && before.rfind('{') > before.rfind('}') {
-            self.expression(Some(element), value, offset);
+        if language == Language::Xslt && uri != XSL {
+            if let Some(form) = form(self.source, Some(element), name) {
+                self.expression(Some(element), value, offset, form);
+            }
         } else if matches!(uri.as_str(), SCH | XSD) {
             self.range = word..offset;
-            self.words(fixed_values(language, name));
+            self.words(match (local, name) {
+                ("whiteSpace", "value") if uri == XSD => "preserve replace collapse",
+                ("explicitTimezone", "value") if uri == XSD => "optional required prohibited",
+                ("openContent", "mode") if uri == XSD => "none interleave suffix",
+                ("defaultOpenContent", "mode") if uri == XSD => "interleave suffix",
+                _ => fixed_values(language, name),
+            });
         }
     }
 
@@ -369,12 +392,10 @@ impl Proposals<'_> {
     fn definitions(&mut self, kind: Kind, element: Option<usize>) {
         let offset = self.range.end;
         let prefixes = names::prefixes(self.source, element);
-        for (i, source) in self.program.iter().enumerate() {
-            for definition in names::definitions(source).into_iter().filter(|d| d.kind == kind) {
-                if definition.scope.as_ref().is_none_or(|s| i == 0 && s.contains(&offset)) {
-                    if let Some(name) = self.written(&definition, &prefixes) {
-                        self.named(&name, &definition);
-                    }
+        for (i, definition) in self.program.definitions(kind) {
+            if definition.scope.is_none() || i == 0 && definition.is_known_at(offset, self.source) {
+                if let Some(name) = self.written(&definition, &prefixes) {
+                    self.named(&name, &definition);
                 }
             }
         }
@@ -411,15 +432,20 @@ impl Proposals<'_> {
         prefixes.iter().find(|(_, known)| known == uri).map(|(prefix, _)| format!("{prefix}:{local}"))
     }
 
-    /// Variables after `$`, and functions and variables elsewhere.
-    fn expression(&mut self, element: Option<usize>, whole: Range<usize>, offset: usize) {
+    /// Variables after `$`, and functions and variables elsewhere. There are none in strings, comments and text.
+    fn expression(&mut self, element: Option<usize>, whole: Range<usize>, offset: usize, form: Form) {
         let text = self.source.text.as_str();
-        let name = name_at(text, offset).start;
-        let is_variable = text.get(..name).is_some_and(|before| before.ends_with('$'));
-        self.range = if is_variable { name - 1 } else { name }..offset;
-        let before = text.get(whole.start..self.range.start).unwrap_or_default();
-        for bound in query::bindings(before).iter().rev().take(50) {
-            let name = format!("${}", before.get(bound.clone()).unwrap_or_default());
+        let (start, is_variable) = start_of(text, offset);
+        self.range = start..offset;
+        let inner = self.source.without_markup(&whole);
+        let start = self.range.start.saturating_sub(whole.start);
+        if !Variables::new(&inner, form).is_code(start) {
+            return;
+        }
+        let before = inner.get(..start).unwrap_or_default();
+        let variables = Variables::new(before, form);
+        for bound in variables.known(before.len()).take(50) {
+            let name = format!("${}", before.get(bound).unwrap_or_default());
             self.add(&name, name.clone(), 6, "");
         }
         self.definitions(Kind::Variable, element);
@@ -442,12 +468,60 @@ impl Proposals<'_> {
     }
 }
 
+/// Where the name at an offset begins, with the `$` of a variable, and whether it is one.
+fn start_of(text: &str, offset: usize) -> (usize, bool) {
+    let name = name_at(text, offset).start;
+    let is_variable = text.get(..name).is_some_and(|before| before.ends_with('$'));
+    (name - usize::from(is_variable), is_variable)
+}
+
+/// Which expressions the value of an attribute has, or the content of an element if there is no name. `None` if it has none.
+fn form(source: &Source, element: Option<usize>, attribute: &str) -> Option<Form> {
+    let Some(element) = element else { return (source.language == Language::XQuery).then_some(Form::Query) };
+    let (uri, local) = source.scan.expanded(element);
+    match uri.as_str() {
+        _ if attribute.is_empty() => (source.language == Language::Xslt).then_some(Form::Template),
+        SCH => Some(Form::Expression),
+        _ => match names::known_attribute(source, element, attribute) {
+            Some("use-when") => Some(Form::Expression),
+            // Shadow attributes are templates for the value of the attribute without `_` (XSLT 3.0 §3.13.2).
+            Some(name) if name.starts_with('_') => Some(Form::Template),
+            Some(name) if uri == XSL => {
+                let known = vocabulary::attributes(local).into_iter().find(|a| a.name == name)?;
+                match known.kind {
+                    "expression" | "pattern" => Some(Form::Expression),
+                    _ => known.is_template.then_some(Form::Template),
+                }
+            }
+            Some(_) => None,
+            None => (uri != XSL).then_some(Form::Template),
+        },
+    }
+}
+
+/// The same for a place in the value. Outside of the braces of a shadow attribute is the text of an expression, if the
+/// attribute has one.
+pub(crate) fn form_at(
+    source: &Source,
+    element: Option<usize>,
+    attribute: &str,
+    (value, at): (&str, usize),
+) -> Option<Form> {
+    let form = form(source, element, attribute)?;
+    let shadowed = attribute.rsplit(':').next().and_then(|local| local.strip_prefix('_'));
+    let Some(local) = shadowed.filter(|_| form == Form::Template) else { return Some(form) };
+    let prefix = attribute.rsplit_once(':').map_or(String::new(), |(prefix, _)| format!("{prefix}:"));
+    let is_expression = self::form(source, element, &format!("{prefix}{local}")) == Some(Form::Expression);
+    let is_text = !Variables::new(value, Form::Template).is_code(at);
+    Some(if is_expression && is_text { Form::Expression } else { form })
+}
+
 /// What to show about the name at an offset.
-pub(crate) fn describe(target: &Target, program: &[Rc<Source>]) -> Option<String> {
+pub(crate) fn describe(target: &Target, program: &Program) -> Option<String> {
     let mut lines: Vec<String> =
         names::find(target, program).into_iter().map(|(_, definition)| definition.detail).collect();
     if lines.is_empty() && target.kind == Kind::Function {
-        let language = program.first()?.language;
+        let language = program.parts.first()?.language;
         let is_same = |s: &FunctionSignature| {
             format!("{{{}}}{}", s.name.namespace().unwrap_or_default(), s.name.local_name()) == target.key
         };

@@ -160,6 +160,20 @@ fn unknown_entities() {
     assert!(status == 2 && errors.contains("--skip-entities"), "{errors}");
     let (status, output, errors) = files.run("xpath --skip-entities string(doc('e.xml')/r) e.xml");
     assert_eq!((status, output.trim(), errors.as_str()), (0, "a", warning));
+    // Documents that only programs read.
+    let (status, output, errors) = files.run("xpath --skip-entities string(doc('e.xml')/r)");
+    assert_eq!((status, output.trim(), errors.as_str()), (0, "a", warning));
+    assert_eq!(files.run("xquery --skip-entities -q doc('e.xml')/r/text()").2, warning);
+    let (status, output, errors) = files.run("xslt --skip-entities --stream text.xsl e.xml");
+    assert!((status, output.as_str()) == (0, "aa") && errors.contains(warning), "{errors}");
+    let rule = "<assert test='false()'><value-of select=\"string(doc('e.xml'))\"/></assert>";
+    std::fs::write(
+        files.0.join("e.sch"),
+        format!("<schema xmlns='http://purl.oclc.org/dsdl/schematron'><pattern><rule context='/*'>{rule}</rule></pattern></schema>"),
+    )
+    .unwrap();
+    let (status, output, errors) = files.run("validate --skip-entities --schematron e.sch in.xml");
+    assert!(status == 1 && output.contains("assert: a (at") && errors == warning, "{output}{errors}");
 }
 
 #[test]
@@ -191,6 +205,12 @@ fn choices_of_the_host() {
     );
     files.gives("xslt --unescaped --html-version 4.01 --language fr-CA raw.xsl in.xml", "<html><fr-CA</html>");
     assert_eq!(files.run("xslt --language ? raw.xsl in.xml").0, 2);
+    for wrong in ["x", "0", "6", "NaN"] {
+        assert_eq!(files.run(&format!("xslt --html-version {wrong} raw.xsl in.xml")).0, 2, "{wrong}");
+    }
+    for wrong in ["1p=urn:p", "xmlns=urn:p", "p:q=urn:p", "xml=urn:p"] {
+        assert_eq!(files.run(&format!("xslt --namespace {wrong} raw.xsl in.xml")).0, 2, "{wrong}");
+    }
     let twice = "<xsl:mode streamable='yes'/><xsl:template match='/'>{count(//a), count(//b)}</xsl:template>";
     std::fs::write(files.0.join("twice.xsl"), sheet(twice)).unwrap();
     assert_eq!(files.run("xslt twice.xsl in.xml").0, 0);
@@ -240,6 +260,13 @@ fn streaming() {
     assert!(status == 1 && errors.contains("FOAR0001"), "{errors}");
     let (status, _, errors) = files.run("xslt --stream copy.xsl none.xml");
     assert!(status == 3 && errors.contains("NMLT0004"), "{errors}");
+    // Mistakes in the document have their place, whether it is read in pieces or not.
+    write("broken.xml", "<r>\n<n>1</n>\n<n></r>");
+    for arguments in ["--stream copy.xsl", "--stream still.xsl", "copy.xsl"] {
+        let (status, _, errors) = files.run(&format!("xslt {arguments} broken.xml"));
+        assert!(status != 0 && errors.contains("(line 3, column "), "{arguments}: {errors}");
+        assert!(errors.trim_end().ends_with("/broken.xml)"), "{arguments}: {errors}");
+    }
     // The result must not replace what is being read.
     let (status, _, errors) = files.run("xslt --stream -o in.xml copy.xsl in.xml");
     assert!(status == 1 && errors.contains("XTDE1500"), "{errors}");
@@ -318,4 +345,56 @@ fn streams_do_not_write_to_their_source() {
     }
     let (status, _, error) = files.run("xslt --stream copy.xsl none.xml");
     assert!(status == 3 && error.contains("NMLT0004"), "{status} {error}");
+}
+
+/// What was ignored without a word, or did something else than expected.
+#[test]
+fn arguments_that_mean_something() {
+    let files = Files::new("xslt-arguments");
+    files.gives("xslt -p $a=5 -n p=urn:p -p $p:b=6 main.xsl in.xml", "<o>r56y</o>");
+    files.gives("xslt -o - main.xsl in.xml", "<o>r12y</o>");
+    assert!(!files.0.join("-").exists());
+    let (status, _, error) = files.run("xslt -o - many.xsl in.xml");
+    assert!(status == 3 && error.contains("needs the option --output"), "{error}");
+    // A schema is checked also if nothing is validated.
+    std::fs::write(
+        files.0.join("bad.xsd"),
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r' type='q'/></xs:schema>",
+    )
+    .unwrap();
+    let (status, _, error) = files.run("xslt -s bad.xsd -t t main.xsl");
+    assert!(status == 3 && error.contains("src-resolve"), "{error}");
+    files.gives("xslt -s s.xsd -t t main.xsl", "named");
+    let warning = "warning: the stylesheet has no parameter Q{urn:p}a\nwarning: the stylesheet has no parameter nope\n";
+    let expected = (0, "<o>r12y</o>".to_owned(), warning.to_owned());
+    assert_eq!(files.run("xslt -p nope=5 -n q=urn:p -p q:a=1 main.xsl in.xml"), expected);
+    files.gives("xslt -p s=7 static.xsl in.xml", "seven");
+}
+
+/// Windows has other names for a directory, which are not those in URIs.
+#[test]
+#[cfg(windows)]
+fn results_beside_a_file_with_a_long_path() {
+    let files = Files::new("verbatim");
+    let directory = files.0.canonicalize().unwrap();
+    let directory = directory.display().to_string();
+    assert!(directory.starts_with(r"\\?\"), "{directory}");
+    let run =
+        |href: &str| files.run(&format!(r"xslt --param to={href} --output {directory}\out\a.txt many.xsl in.xml"));
+    assert_eq!(run("sub/b.xml"), (0, String::new(), String::new()));
+    assert_eq!(std::fs::read_to_string(files.0.join("out/sub/b.xml")).unwrap(), "<b/>");
+    assert_eq!(run("a%20b.xml").0, 0);
+    assert!(files.0.join("out/a b.xml").exists());
+    for href in [
+        "../b.xml",
+        "file:///C:/b.xml",
+        "x%2F..%2F..%2Fb.xml",
+        "x%5C..%5C..%5Cb.xml",
+        "C%3A/b.xml",
+        "sub/nul",
+        "b.xml%00",
+    ] {
+        let (status, _, said) = run(href);
+        assert!(status == 3 && said.contains("NMLT0004"), "{href}: {status} {said}");
+    }
 }

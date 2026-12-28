@@ -25,15 +25,15 @@ pub(crate) struct Schemas<'a> {
 impl Schemas<'_> {
     /// The schema for the imports of a module.
     pub fn load(&self, imports: &[Import], base: Option<&str>) -> Result<Option<Schema>> {
-        let mut documents: Vec<Document> = Vec::new();
+        let (mut documents, mut fallbacks) = (Vec::new(), Vec::new());
         for import in imports {
-            let found = self.find(import, base).map_err(|e| e.with_span(import.span))?;
+            let found = self.find(import, base, &mut fallbacks).map_err(|e| e.with_span(import.span))?;
             documents.extend(found);
         }
-        if documents.is_empty() {
+        if documents.is_empty() && fallbacks.is_empty() {
             return Ok(None);
         }
-        let key: Vec<u64> = documents.iter().map(Document::id).collect();
+        let key: Vec<u64> = documents.iter().chain(&fallbacks).map(Document::id).collect();
         if let Some((_, schema)) = self.loaded.borrow().iter().find(|(k, _)| *k == key) {
             return Ok(Some(schema.clone()));
         }
@@ -43,6 +43,9 @@ impl Schemas<'_> {
         }
         for document in self.registered {
             builder = builder.available(document);
+        }
+        for document in &fallbacks {
+            builder = builder.fallback(document);
         }
         let resources = Arc::clone(self.resources);
         let schema = builder
@@ -58,8 +61,8 @@ impl Schemas<'_> {
         Ok(Some(schema))
     }
 
-    /// The documents that an import stands for.
-    fn find(&self, import: &Import, base: Option<&str>) -> Result<Vec<Document>> {
+    /// The documents that an import stands for, or one for `fallbacks` that every processor knows.
+    fn find(&self, import: &Import, base: Option<&str>, fallbacks: &mut Vec<Document>) -> Result<Vec<Document>> {
         let mut found: Vec<Document> = Vec::new();
         for location in &import.locations {
             let absolute = base.and_then(|base| uri::resolve(base, location)).unwrap_or_else(|| location.to_string());
@@ -83,7 +86,10 @@ impl Schemas<'_> {
             found.extend(self.registered.iter().filter(fits).cloned());
         }
         if found.is_empty() {
-            found.extend(nimloth_xsd::known_schema(&import.namespace)?);
+            if let Some(document) = nimloth_xsd::known_schema(&import.namespace)? {
+                fallbacks.push(document);
+                return Ok(found);
+            }
         }
         // The built-in types are always there.
         if found.is_empty() && *import.namespace != *namespaces::XS {
@@ -129,7 +135,7 @@ fn parse(
 ) -> Result<Document> {
     let bytes = bytes.map_err(|e| Error::new("XQST0059", e))?;
     let options = resources.parse_options().document_uri(uri.to_owned());
-    nimloth_xml::parse_document_within(&bytes, &options, budget)
+    nimloth_xml::parse_document_within(&bytes, &options, budget).map_err(|e| e.in_document(uri))
 }
 
 /// The target namespace of a schema document.

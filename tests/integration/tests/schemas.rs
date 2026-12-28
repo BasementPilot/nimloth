@@ -372,7 +372,20 @@ fn one_report_for_a_schema_and_rules() {
     let report = validator.run(&number("<n>x</n>")).unwrap();
     assert!(!report.conforms_to_schema() && report.problems().len() == 1 && report.rule_reports().is_empty());
     assert_eq!(report.problems()[0].code(), Some("cvc-datatype-valid"));
+    assert_eq!(report.warnings().count(), 0);
     assert!(validator.rules_always(true).run(&number("<n>x</n>")).unwrap_err().is("FORG0001"));
+    // An error in a context hides what the rule would find, so it is told.
+    let context = nimloth::schematron::Schema::parse(
+        "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><pattern><rule context='n[. > 5]'>\
+         <assert test='false()'>no</assert></rule></pattern></schema>",
+    )
+    .unwrap();
+    let validator = nimloth::Validator::new().rules(rules("true()")).rules(context);
+    let report = validator.run(&number("<n>x</n>")).unwrap();
+    assert!(report.is_valid());
+    let warnings: Vec<_> = report.warnings().collect();
+    assert!(warnings.len() == 1 && warnings[0].contains("[FORG0001]"), "{warnings:?}");
+    assert_eq!(validator.run(&number("<n>7</n>")).unwrap().warnings().count(), 0);
 }
 
 /// Documents of a resolver need not have a URI: parts of them are found all the same, and read once.
@@ -437,4 +450,61 @@ fn documents_without_a_uri_that_come_twice() {
     let schema = Schema::builder().schema(&main).resolver(resolver).build().unwrap();
     assert!(schema.validate(&Document::parse("<e>1</e>").unwrap()).is_ok());
     assert!(schema.validate(&Document::parse("<e>x</e>").unwrap()).is_err());
+}
+
+/// Errors in files name the file and the line, also in one that another one includes.
+#[test]
+fn programs_and_documents_in_files() {
+    use nimloth::xslt::{Stylesheet, Transformation};
+    let xsl = |content: &str| {
+        format!(
+            "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>{content}</xsl:stylesheet>"
+        )
+    };
+    let files = Files::new(
+        "programs",
+        &[
+            ("main.xsl", &xsl("<xsl:include href='sub/part.xsl'/>")),
+            (
+                "sub/part.xsl",
+                &xsl("\n<xsl:template match='/'><o><xsl:value-of select='count(//n)'/></o></xsl:template>"),
+            ),
+            ("wrong.xsl", &xsl("<xsl:include href='sub/wrong.xsl'/>")),
+            ("sub/wrong.xsl", &xsl("\n\n<xsl:template match='/'><xsl:value-of select='1 +'/></xsl:template>")),
+            ("broken.xsl", "<a>\n </b>"),
+            ("includes broken.xsl", &xsl("<xsl:include href='broken.xsl'/>")),
+            ("rules.sch", "<schema xmlns='http://purl.oclc.org/dsdl/schematron'>\n<pattern><rule/></pattern></schema>"),
+            ("in.xml", "<r><n/><n/></r>"),
+        ],
+    );
+    let path = |name: &str| files.0.join(name);
+    let sheet = Stylesheet::from_file(path("main.xsl")).unwrap();
+    let source = Document::from_file(path("in.xml")).unwrap();
+    let results = Transformation::new(&sheet).source(source.root()).run().into_result().unwrap();
+    assert!(results.principal().serialize().unwrap().ends_with("<o>2</o>"));
+    let place = |error: &nimloth::Error| {
+        let origin = error.origin().unwrap_or_else(|| panic!("{error}"));
+        let module = origin.module.as_deref().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_owned();
+        (error.code().local_name().to_owned(), module, origin.line)
+    };
+    let error = Stylesheet::from_file(path("wrong.xsl")).unwrap_err();
+    assert_eq!(place(&error), ("XPST0003".into(), "wrong.xsl".into(), Some(3)));
+    for error in [
+        Stylesheet::from_file(path("broken.xsl")).unwrap_err(),
+        Document::from_file(path("broken.xsl")).unwrap_err(),
+        nimloth::schematron::Schema::from_file(path("broken.xsl")).unwrap_err(),
+    ] {
+        assert_eq!(place(&error), ("NMLT0003".into(), "broken.xsl".into(), Some(2)));
+        assert_eq!(error.location().map(|l| l.line), Some(2));
+        assert!(error.to_string().ends_with("broken.xsl)"), "{error}");
+    }
+    let error = Stylesheet::from_file(path("includes broken.xsl")).unwrap_err();
+    assert!(error.to_string().contains("broken.xsl"), "{error}");
+    let error = nimloth::schematron::Schema::from_file(path("rules.sch")).unwrap_err();
+    assert!(error.to_string().contains("line 2"), "{error}");
+    let error = Stylesheet::from_file(path("none.xsl")).unwrap_err();
+    assert_eq!(error.code().local_name(), "NMLT0004");
+    // From a text, there is no file, and nothing is read.
+    let text = xsl("<xsl:include href='sub/part.xsl'/>");
+    assert!(Stylesheet::parse(&text).unwrap_err().is("XTSE0165"));
 }

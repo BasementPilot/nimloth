@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nimloth_functions::{FunctionDefinition, FunctionLibrary, FunctionSignature, Resources};
 use nimloth_xdm::chars::is_xml_whitespace;
+use nimloth_xdm::node::construct::Offered;
 use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{
@@ -28,7 +29,7 @@ pub(crate) use check::check_attributes;
 use crate::ir::*;
 use crate::loader::{Loader, Module, Top, is_limit, static_context};
 use crate::profile::ProfileKind;
-use crate::tree::{Elem, Scope, XSL, error};
+use crate::tree::{Elem, Scope, XSL, error, locate_at};
 
 /// A package that stylesheets can use.
 #[derive(Clone)]
@@ -61,10 +62,15 @@ pub(crate) struct Shared<'a> {
     /// Whether the lowest version of a package is chosen.
     pub lowest_packages: bool,
     pub warnings: Vec<String>,
+    /// The locations of `xsl:import-schema` where there is no schema.
+    pub missing_schemas: Vec<String>,
     /// What was compiled so far that asks for the size of the focus.
     pub size: SizeUse,
     /// The packages that are being compiled, by name.
     pub open: Vec<String>,
+    /// The packages that were compiled, and the nodes in those that were compiled again.
+    pub compiled: HashSet<Node>,
+    pub repeated: usize,
     /// The next import precedence.
     pub precedence: usize,
     pub order: usize,
@@ -137,6 +143,8 @@ pub(crate) struct Compiler<'a, 's> {
     statics: HashMap<QName, Sequence>,
     /// Aliases of namespaces (§11.1.4): the URI and prefix to use instead.
     aliases: HashMap<String, (Option<String>, String)>,
+    /// The namespaces that literal result elements get, by the addresses of their scopes, which are kept with them.
+    literal_scopes: HashMap<usize, (Rc<Scope>, Arc<[Offered]>)>,
     /// Whether modes must be declared.
     declared_modes: bool,
     all_modes: Vec<Rule>,
@@ -289,6 +297,7 @@ pub(crate) fn compile(shared: &mut Shared<'_>, element: &Node) -> Result<usize> 
         package,
         statics,
         aliases: HashMap::new(),
+        literal_scopes: HashMap::new(),
         declared_modes,
         all_modes: Vec::new(),
         original: None,
@@ -317,16 +326,7 @@ pub(crate) fn locate(error: Error, elem: &Elem) -> Error {
 
 /// The same for an error in an expression.
 pub(crate) fn locate_in(error: Error, elem: &Elem, expression: Option<&str>) -> Error {
-    if error.origin().is_some() || matches!(error.category(), ErrorCategory::Limit) {
-        return error;
-    }
-    let message = if error.message().contains("xsl:") {
-        error.message().to_owned()
-    } else {
-        format!("{} (in {})", error.message(), elem.describe())
-    };
-    let expression = expression.map(|text| (Arc::from(text), error.span()));
-    Error::custom(error.code().clone(), message).with_origin(&Arc::new(Origin { expression, ..elem.origin() }))
+    locate_at(error, &elem.node, expression)
 }
 
 impl Compiler<'_, '_> {
@@ -447,12 +447,18 @@ impl Compiler<'_, '_> {
                     })
                     .collect::<Result<_>>()?;
                 self.shared.size.here |= compiled.reads_size();
+                compiled.set_origin(self.origin(elem));
                 let compiled = Arc::new(compiled);
                 let key = (ProfileKind::Expression, Arc::as_ptr(&compiled) as usize);
-                self.shared.program.places.add(key, compiled.source(), elem.module().as_deref(), elem.node.line());
+                self.shared.program.places.add(
+                    key,
+                    compiled.shared_source(),
+                    elem.module().as_deref(),
+                    elem.node.line(),
+                );
                 Ok(Xp::Expression(compiled, variables, self.index))
             }
-            Err(e) if self.is_deferred(elem, &e) => {
+            Err(e) if self.is_deferred(elem, &e, source) => {
                 let e = if e.is("XPST0017") { Error::new("XTDE1425", e.message()) } else { e };
                 let e = locate_in(e, elem, Some(source));
                 if let Some(problems) = &mut self.shared.problems {
@@ -469,10 +475,10 @@ impl Compiler<'_, '_> {
 
     /// Type errors only count if the expression is evaluated; with the
     /// rules of XSLT 1.0 that is also true for unknown functions (§10.4).
-    fn is_deferred(&self, elem: &Elem, error: &Error) -> bool {
+    fn is_deferred(&self, elem: &Elem, error: &Error, source: &str) -> bool {
         (error.category() == ErrorCategory::Type && !error.is("XPTY0019"))
             || error.category() == ErrorCategory::Dynamic && !error.is("XPDY0130")
-            || error.is("XPST0017") && elem.scope.is_backwards()
+            || error.is("XPST0017") && elem.scope.is_backwards() && !names_standard_function(elem, error, source)
     }
 
     /// A required attribute with an expression.
@@ -568,9 +574,9 @@ impl Compiler<'_, '_> {
     /// in expressions.
     fn type_name(&self, elem: &Elem, name: &str) -> Result<QName> {
         if name.contains(':') || name.contains('{') {
-            return elem.scope.qname(name, "XTSE1520");
+            return elem.name_or(name, "XTSE1520");
         }
-        let name = elem.scope.qname(name, "XTSE1520")?;
+        let name = elem.name_or(name, "XTSE1520")?;
         Ok(QName::new(elem.scope.xpath_namespace.as_deref(), name.local_name()))
     }
 
@@ -613,11 +619,12 @@ impl Compiler<'_, '_> {
     }
 
     /// The library for a function in `xsl:override`, which can call the one that it replaces.
-    fn with_original(&mut self, complete: &FunctionLibrary, original: usize) -> Result<()> {
+    fn with_original(&mut self, complete: &FunctionLibrary, original: usize, name: QName) -> Result<()> {
         let Some(signature) = self.signature(original) else { return Ok(()) };
         let mut library = complete.clone();
-        let name = QName::with_prefix(Some("xsl"), Some(XSL), "original");
-        library.register(function_definition(name, signature, original, self.index).never_found())?;
+        // `fn:function-name` gives the name of the function that was overridden (§3.5.3.4).
+        let known_as = QName::with_prefix(Some("xsl"), Some(XSL), "original");
+        library.register_as(known_as, function_definition(name, signature, original, self.index).never_found())?;
         self.package.library = Arc::new(library);
         Ok(())
     }
@@ -626,6 +633,21 @@ impl Compiler<'_, '_> {
         let index = *self.shared.program.function_symbols.get(symbol)?;
         let function = self.shared.program.functions.get(index)?;
         Some((function.params.clone(), function.ty.clone().unwrap_or_else(SequenceType::any)))
+    }
+}
+
+/// Whether an error for an unknown function is about the namespace of the standard functions, which are the same
+/// everywhere (§3.9.1).
+fn names_standard_function(elem: &Elem, error: &Error, source: &str) -> bool {
+    let Some(text) = error.span().and_then(|span| source.get(span.start..)) else { return false };
+    if let Some(rest) = text.strip_prefix("Q{") {
+        return rest.split('}').next().is_some_and(|uri| uri.trim() == namespaces::FN);
+    }
+    let is_name = |c: char| c == ':' || c == '.' || nimloth_xdm::chars::is_ncname(&format!("a{c}"));
+    let name = text.split(|c| !is_name(c)).next().unwrap_or_default();
+    match name.split_once(':') {
+        Some((prefix, _)) => elem.scope.namespace(prefix) == Some(namespaces::FN),
+        None => !name.is_empty(),
     }
 }
 

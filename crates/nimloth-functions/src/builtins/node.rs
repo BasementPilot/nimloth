@@ -1,7 +1,7 @@
 //! Functions on nodes (F&O 3.1 §13).
 
 use nimloth_xdm::node::Axis;
-use nimloth_xdm::{AtomicValue, Item, Node, NodeKind, Sequence, namespaces};
+use nimloth_xdm::{AtomicValue, Item, Node, NodeKind, Result, Sequence, WorkBudget, namespaces};
 
 use super::Registrar;
 use super::util::{context_node, opt_node, string_arg};
@@ -24,10 +24,11 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("innermost", &["node()*"], "node()*", |_, a| Ok(innermost(&a[0])));
     r.add("outermost", &["node()*"], "node()*", |_, a| Ok(outermost(&a[0])));
     r.add_focus("lang", &["xs:string?"], "xs:boolean", |ctx, a| {
-        Ok(Sequence::from(lang(&string_arg(&a[0]), &context_node(ctx)?)))
+        Ok(Sequence::from(lang(&string_arg(&a[0]), &context_node(ctx)?, ctx.budget())?))
     });
-    r.add("lang", &["xs:string?", "node()"], "xs:boolean", |_, a| {
-        Ok(Sequence::from(opt_node(&a[1]).is_some_and(|n| lang(&string_arg(&a[0]), n))))
+    r.add("lang", &["xs:string?", "node()"], "xs:boolean", |ctx, a| {
+        let Some(node) = opt_node(&a[1]) else { return Ok(Sequence::from(false)) };
+        Ok(Sequence::from(lang(&string_arg(&a[0]), node, ctx.budget())?))
     });
 }
 
@@ -80,20 +81,22 @@ fn outermost(seq: &Sequence) -> Sequence {
 
 /// `fn:lang`: compares the nearest `xml:lang` value case-insensitively,
 /// also accepting it when it starts with `$testlang` followed by `-`.
-fn lang(test: &str, node: &Node) -> bool {
-    let value = node.axis(Axis::AncestorOrSelf).find_map(|n| {
+fn lang(test: &str, node: &Node, budget: &WorkBudget) -> Result<bool> {
+    let mut visited = 0_usize;
+    let value = node.axis(Axis::AncestorOrSelf).inspect(|_| visited += 1).find_map(|n| {
         if n.kind() == NodeKind::Element {
             n.attribute(Some(namespaces::XML), "lang").map(|a| a.string_value())
         } else {
             None
         }
     });
-    match value {
+    budget.spend_items(visited / 32)?;
+    Ok(match value {
         None => false,
         Some(v) => {
             let v = v.to_ascii_lowercase();
             let t = test.to_ascii_lowercase();
             v == t || v.strip_prefix(&t).is_some_and(|rest| rest.starts_with('-'))
         }
-    }
+    })
 }

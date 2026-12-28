@@ -203,11 +203,11 @@ impl Parser<'_> {
         self.budget.spend(1)?;
         self.depth += 1;
         if self.depth > MAX_NESTING || self.guard.exhausted() {
-            return Err(Error::limit_of(
-                nimloth_xdm::LimitKind::Depth,
-                format!("expression nesting exceeds {MAX_NESTING} levels"),
-            )
-            .with_span(self.span()));
+            let message = match self.depth > MAX_NESTING {
+                true => format!("expression nesting exceeds {MAX_NESTING} levels"),
+                false => format!("the stack budget permits no more than {} levels of nesting here", self.depth - 1),
+            };
+            return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, message).with_span(self.span()));
         }
         Ok(())
     }

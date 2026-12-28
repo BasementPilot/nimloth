@@ -79,6 +79,12 @@ impl Parser<'_> {
         result
     }
 
+    /// Whether what is read is in the external subset or in a parameter entity, also an internal one: that is what
+    /// `standalone` is about (XML §2.9, §4.1).
+    pub(super) fn in_external_markup(&self) -> bool {
+        self.s.place.external_markup || self.s.entity_stack.iter().any(|name| name.starts_with('%'))
+    }
+
     /// Enters an entity of the DTD; returns the previous place.
     fn enter_markup(&mut self, expansion: &Expansion) -> Place {
         let place = match expansion.uri() {
@@ -434,10 +440,14 @@ impl Parser<'_> {
         }
         // The first declaration is binding (§4.2); predefined entities keep
         // their built-in meaning.
-        let entity = Entity { content, external_markup: self.s.place.external_markup };
-        if parameter {
-            self.s.parameter_entities.entry(name).or_insert(entity);
-        } else if predefined_entity(&name).is_none() && !self.s.entities.contains_key(&name) {
+        let entity = Entity { content, external_markup: self.in_external_markup() };
+        let known = if parameter { self.s.parameter_entities.get_mut(&name) } else { self.s.entities.get_mut(&name) };
+        if let Some(known) = known {
+            // For standalone documents it is enough that one of them is not in external markup (§4.1).
+            known.external_markup &= entity.external_markup;
+        } else if parameter {
+            self.s.parameter_entities.insert(name, entity);
+        } else if predefined_entity(&name).is_none() {
             if let Some(unparsed) = unparsed {
                 self.sink.unparsed_entity(&name, unparsed)?;
             }
@@ -517,16 +527,42 @@ impl Parser<'_> {
                 Presence::Implied
             } else if c.eat("#FIXED") {
                 self.require_ws(c)?;
-                Presence::Fixed(self.attribute_value(c)?.into_owned())
+                Presence::Fixed(self.default_value(c)?)
             } else {
-                Presence::Default(self.attribute_value(c)?.into_owned())
+                Presence::Default(self.default_value(c)?)
             };
             // The first declaration of an attribute is binding (XML §3.3).
             if !self.s.ignoring && self.s.declared_attributes.insert((element.clone(), name.clone())) {
-                let external = self.s.place.external_markup;
+                let external = self.in_external_markup();
                 let declaration = AttributeDeclaration { name, kind, presence, external };
                 self.check_attribute_declaration(c, &element, &declaration);
                 self.s.attributes.entry(element.clone()).or_default().add(declaration);
+            }
+        }
+    }
+
+    /// The default value of an attribute. If the declaration does not count (XML §5.1), only the form of the value
+    /// matters, as nobody knows what the entities in it are.
+    fn default_value(&mut self, c: &mut Cursor<'_>) -> Result<String> {
+        if !self.s.ignoring {
+            return Ok(self.attribute_value(c)?.into_owned());
+        }
+        let Some(quote) = c.peek().filter(|q| matches!(q, '"' | '\'')) else {
+            return Err(self.error(c, "expected a quoted attribute value"));
+        };
+        c.bump();
+        loop {
+            match c.bump() {
+                None => return Err(self.error(c, "unterminated attribute value")),
+                Some('<') => return Err(self.error(c, "'<' is not allowed in attribute values")),
+                Some('&') if c.eat("#") => {
+                    self.char_reference(c)?;
+                }
+                Some('&') => {
+                    self.entity_name(c)?;
+                }
+                Some(ch) if ch == quote => return Ok(String::new()),
+                Some(_) => {}
             }
         }
     }

@@ -38,12 +38,18 @@ date-095f
 = F&O 3.1 §9.8.4.7: the output for the halves of a day is implementation-defined. Here the names are padded to the minimum width, by the rules for names in §9.8.4.3.
 date-064
 
+= The test expects that 2026-12-23T13:13:00 is in the future. Until that day it passed.
+date-018
+
 = The rules of Unicode CLDR for German ordinal numbers write the whole number as one word.
 number-0813
 number-0828
 
 = F&O 3.1 §6.1 [ERR FORG0002]: a reference with a space is not valid by RFC 3986 or RFC 3987. Which extensions are accepted is implementation-defined.
 type-functions-0304
+
+= XSLT 3.0 §11.1.4: a namespace that has an alias and that another alias leads to is copied; "the second of these rules takes precedence". The suite permits a comparison with fn:deep-equal, which does not see it.
+namespace-alias-1006
 
 = XSLT 3.0 [ERR XTTE1540]: the code for a value that is not valid against the type attribute; XTTE1555 is for the constraints of whole documents.
 validation-0006

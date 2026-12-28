@@ -25,8 +25,9 @@ impl DtdValidation {
     }
 
     /// The document, valid or not. It is the same that the parser gives
-    /// without validation, but references to undeclared entities, which the
-    /// parser rejects and which are violations here, leave no text.
+    /// without validation, except after references to undeclared entities, which
+    /// are violations here: those in the document leave no text, and the
+    /// declarations after one of a parameter entity still count.
     pub fn document(&self) -> &Document {
         &self.document
     }

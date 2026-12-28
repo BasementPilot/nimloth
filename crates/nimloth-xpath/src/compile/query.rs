@@ -31,12 +31,16 @@ pub(crate) enum QueryIr {
         clauses: Vec<ClauseIr>,
         body: Ir,
     },
-    /// The same value each time that it is evaluated with the same start of its path. That
+    /// The same value each time that it is evaluated with the same start of its path, and the same variables. That
     /// expression is repeated here, so it is no child.
     Kept {
         id: u64,
         start: Ir,
+        /// The variables that it has as well.
+        variables: Vec<Ir>,
         expr: Ir,
+        /// Whether evaluating it takes the same steps as without this.
+        free: bool,
     },
     /// A comparison with nodes beside the context node.
     Beside(Box<BesideIr>),
@@ -117,7 +121,7 @@ pub(crate) struct ElementIr {
     pub name: NameIr,
     pub namespaces: Vec<Namespace>,
     /// The declarations around the constructor.
-    pub offered: Vec<Namespace>,
+    pub offered: Arc<[Namespace]>,
     pub attributes: Vec<(QName, Vec<PartIr>)>,
     pub content: Vec<PartIr>,
     /// The static context of what is in it, if it declares namespaces.
@@ -382,14 +386,11 @@ impl Compiler<'_> {
         if self.declared.len() > MANY_NAMESPACES {
             self.budget.spend_items(self.declared.len())?;
         }
-        let mut offered: Vec<Namespace> = Vec::new();
-        let mut known: HashSet<&Option<Arc<str>>> = namespaces.iter().map(|(p, _)| p).collect();
-        for (prefix, uri) in self.declared.iter().rev() {
-            if known.insert(prefix) {
-                offered.push((prefix.clone(), Arc::clone(uri)));
-            }
-        }
-        offered.retain(|(_, uri)| !uri.is_empty());
+        let offered = match &self.offered {
+            Some(offered) if namespaces.is_empty() => Arc::clone(offered),
+            _ => self.offered_beside(namespaces),
+        };
+        self.offered = namespaces.is_empty().then(|| Arc::clone(&offered));
         let mut outer = None;
         if !namespaces.is_empty() {
             self.declared.extend(namespaces.iter().cloned());
@@ -408,11 +409,27 @@ impl Compiler<'_> {
             outer = Some(std::mem::replace(&mut self.stat, Arc::new(part)));
         }
         let result = self.element_parts(attributes, content);
-        self.declared.truncate(before);
+        if !namespaces.is_empty() {
+            self.declared.truncate(before);
+            self.offered = None;
+        }
         let stat = outer.map(|outer| std::mem::replace(&mut self.stat, outer));
         let (attributes, content) = result?;
         let namespaces = namespaces.to_vec();
         Ok(QueryIr::Element(Box::new(ElementIr { name, namespaces, offered, attributes, content, stat })))
+    }
+
+    /// The namespaces of the constructors around an element, except for the prefixes that it declares itself.
+    fn offered_beside(&self, namespaces: &[Namespace]) -> Arc<[Namespace]> {
+        let mut offered: Vec<Namespace> = Vec::new();
+        let mut known: HashSet<&Option<Arc<str>>> = namespaces.iter().map(|(p, _)| p).collect();
+        for (prefix, uri) in self.declared.iter().rev() {
+            if known.insert(prefix) {
+                offered.push((prefix.clone(), Arc::clone(uri)));
+            }
+        }
+        offered.retain(|(_, uri)| !uri.is_empty());
+        offered.into()
     }
 
     #[allow(clippy::type_complexity)]
@@ -590,10 +607,11 @@ impl Inference<'_> {
         Ok(match ir {
             QueryIr::Raise(_) => StaticType::any(),
             QueryIr::Flwor { clauses, body } => {
-                for clause in clauses.iter_mut() {
-                    self.clause(clause, focus)?;
-                }
-                self.visit(body, focus)?;
+                let loops = self.loops;
+                let clauses = clauses.iter_mut().try_for_each(|clause| self.clause(clause, focus));
+                let visited = clauses.and_then(|()| self.visit(body, focus));
+                self.loops = loops;
+                visited?;
                 StaticType::many(body.ty.item.clone())
             }
             // Made here, when the types in it were known.
@@ -721,6 +739,7 @@ impl Inference<'_> {
                 self.visit(input, focus)?;
                 let item = input.ty.item.clone();
                 self.lookup(lookup, &item, focus);
+                self.loops += 1;
                 self.set_variable(*slot, if *allow_empty { StaticType::optional(item) } else { StaticType::one(item) });
                 if let Some(position) = position {
                     self.set_variable(*position, integer());
@@ -733,6 +752,7 @@ impl Inference<'_> {
             ClauseIr::Window(window) => {
                 self.visit(&mut window.input, focus)?;
                 let item = window.input.ty.item.clone();
+                self.loops += 1;
                 for condition in std::iter::once(&mut window.start).chain(&mut window.end) {
                     for slot in [condition.current, condition.previous, condition.next].into_iter().flatten() {
                         self.set_variable(slot, StaticType::optional(item.clone()));
@@ -750,7 +770,11 @@ impl Inference<'_> {
                 for key in keys.iter_mut() {
                     if let Some(value) = &mut key.value {
                         self.visit(value, focus)?;
+                        self.set_variable(key.slot, value.ty.clone());
                     }
+                }
+                // Up to here, the variables have the values before the clause.
+                for key in keys.iter() {
                     self.set_variable(key.slot, StaticType::optional(ItemKind::AnyAtomic));
                 }
                 // The other variables have the values of all tuples of their

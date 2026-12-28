@@ -16,7 +16,9 @@ impl Compiler<'_> {
     pub(super) fn function_expr(&mut self, expr: &Expr) -> Result<IrKind> {
         match &expr.kind {
             ExprKind::NamedFunctionRef { name, arity } => self.named_function_ref(name, *arity),
-            ExprKind::PartialCall { name, args } => self.partial_call(name, args, expr.span),
+            ExprKind::PartialCall { name, args, at } => {
+                self.partial_call(name, args, expr.span).map_err(|e| e.with_span(*at))
+            }
             ExprKind::DynamicCall { function, args } => self.dynamic_call(function, args),
             ExprKind::InlineFunction { params, result, body } => self.inline_function(params, result.as_deref(), body),
             ExprKind::MapConstructor(entries) => self.map_constructor(entries),
@@ -54,6 +56,11 @@ impl Compiler<'_> {
 
     /// `name#arity` (XPath 3.1 §3.1.6).
     pub(super) fn named_function_ref(&mut self, name: &QName, arity: usize) -> Result<IrKind> {
+        self.function_ref(name, arity, false)
+    }
+
+    /// The same for the function of a static call with placeholders (`is_partial`).
+    fn function_ref(&mut self, name: &QName, arity: usize, is_partial: bool) -> Result<IrKind> {
         if let Some(target) = self.any_constructor_target(name) {
             if arity != 1 {
                 return Err(Error::new("XPST0017", format!("constructor function {name} has arity 1, not {arity}")));
@@ -62,7 +69,7 @@ impl Compiler<'_> {
             return Ok(IrKind::Const(Box::new(Sequence::one(Item::Function(Arc::new(item))))));
         }
         let library = self.context.functions().clone();
-        match library.lookup(name, arity) {
+        match library.lookup(name, arity).map(|f| if is_partial { f } else { f.referred() }) {
             // References to functions that read the focus, the clock or the
             // implicit timezone are created at run time (so they are never
             // constant-folded and capture the focus of their evaluation).
@@ -97,7 +104,7 @@ impl Compiler<'_> {
         args: &[Option<Expr>],
         span: nimloth_xdm::Span,
     ) -> Result<IrKind> {
-        let reference = self.named_function_ref(name, args.len())?;
+        let reference = self.function_ref(name, args.len(), true)?;
         let function = Box::new(Ir::new(reference, span));
         let args = args.iter().map(|a| a.as_ref().map(|e| self.compile(e)).transpose()).collect::<Result<_>>()?;
         Ok(IrKind::DynamicCall { function, args })
@@ -131,6 +138,7 @@ impl Compiler<'_> {
             result: result.cloned().unwrap_or(any),
             body,
             slots: frame.next_slot,
+            text: Arc::clone(&self.text),
         };
         // The body is where the variables are needed: errors name that place.
         let captures = frame.captures.into_iter().map(|(_, outer, slot)| (Ir { span, ..outer }, slot)).collect();

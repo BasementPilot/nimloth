@@ -254,8 +254,14 @@ pub(crate) fn verify(text: &str, version: Version, head: usize, at: &mut Locatio
                 malformed(format!("illegal character U+{:04X}", u32::from(c))).with_location(Location { line, column })
             );
         }
+        // One that is followed by another line end is a part of it.
+        let is_return = c == '\r'
+            && !matches!(
+                (version, rest.as_bytes().get(plain + 1..)),
+                (_, Some([b'\n', ..])) | (Version::V1_1, Some([0xC2, 0x85, ..]))
+            );
         convert |= c == '\r' || is_line_end;
-        if c == '\n' || is_line_end {
+        if c == '\n' || is_line_end || is_return {
             line += 1;
             column = 1;
         } else {

@@ -183,7 +183,11 @@ pub fn resolve(base: &str, reference: &str) -> Option<String> {
 /// The URI has no `.` and `..`, so that it is the same as that of a reference to the file from
 /// another document (RFC 3986 §5.2.4). Windows removes them from absolute paths, other systems do not.
 pub fn file_path_to_uri(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
+    // Elsewhere, a file can have `\` in its name.
+    let is_windows = cfg!(windows)
+        || path.starts_with("\\\\")
+        || matches!(path.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
+    let normalized = if is_windows { path.replace('\\', "/") } else { path.to_owned() };
     let normalized = normalized.strip_prefix("//?/").unwrap_or(&normalized);
     let mut out = String::from("file://");
     if !normalized.starts_with('/') {
@@ -226,20 +230,26 @@ pub fn file_uri_to_path(uri: &str) -> Option<String> {
     Some(path)
 }
 
+/// What follows the scheme of a `file:` URI. Schemes can have capital letters (RFC 3986 §3.1).
+pub fn after_file_scheme(uri: &str) -> Option<&str> {
+    uri.split_at_checked(5).filter(|(scheme, _)| scheme.eq_ignore_ascii_case("file:")).map(|(_, rest)| rest)
+}
+
 fn decode_file_path(uri: &str) -> Option<String> {
-    let rest = match uri.strip_prefix("file://") {
+    let rest = after_file_scheme(uri)?;
+    let rest = match rest.strip_prefix("//") {
         Some(rest) => rest.strip_prefix("localhost").filter(|r| r.starts_with('/')).unwrap_or(rest),
-        None => uri.strip_prefix("file:")?,
+        None => rest,
     };
     if !rest.starts_with('/') {
         return None;
     }
-    // `file:///C:/x` → `C:/x` on Windows; keep the leading slash elsewhere.
-    let rest = match rest.as_bytes() {
-        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => &rest[1..],
-        _ => rest,
-    };
-    percent_decode(rest)
+    let mut path = percent_decode(rest)?;
+    // `file:///C:/x` → `C:/x` on Windows, also with `%3A`; keep the leading slash elsewhere.
+    if matches!(path.as_bytes(), [b'/', d, b':', ..] if d.is_ascii_alphabetic()) {
+        path.remove(0);
+    }
+    Some(path)
 }
 
 /// Replaces `%hh` by the bytes it stands for, or `None` if that is not UTF-8
@@ -312,6 +322,9 @@ mod tests {
         assert_eq!(file_path_to_uri("/a/tests/../b/./x..y/.z"), "file:///a/b/x..y/.z");
         assert_eq!(file_path_to_uri("/../../x"), "file:///x");
         assert_eq!(file_path_to_uri("/a/.."), "file:///");
+        let expected = if cfg!(windows) { "file:///a/b" } else { "file:///a%5Cb" };
+        assert_eq!(file_path_to_uri("/a\\b"), expected);
+        assert_eq!(file_uri_to_path("file:///a%5Cb").as_deref(), Some("/a\\b"));
         assert_eq!(file_path_to_uri("\\\\?\\D:\\..\\a\\..\\x.xml"), "file:///D:/x.xml");
         assert!(is_absolute("file:///x"));
         assert!(!is_absolute("a/b"));
@@ -320,8 +333,14 @@ mod tests {
     #[test]
     fn file_paths() {
         assert_eq!(file_uri_to_path("file:///C:/a%20b/c.txt").as_deref(), Some("C:/a b/c.txt"));
+        assert_eq!(file_uri_to_path("file:///C%3A/x").as_deref(), Some("C:/x"));
+        assert_eq!(file_uri_to_path("file:///%43:/x").as_deref(), Some("C:/x"));
+        assert_eq!(file_uri_to_path("file:///CC:/x").as_deref(), Some("/CC:/x"));
         assert_eq!(file_uri_to_path("file:///tmp/x").as_deref(), Some("/tmp/x"));
         assert_eq!(file_uri_to_path("file:/tmp/x").as_deref(), Some("/tmp/x"));
+        assert_eq!(file_uri_to_path("FILE:///tmp/X").as_deref(), Some("/tmp/X"));
+        assert_eq!(file_uri_to_path("File:/C:/x").as_deref(), Some("C:/x"));
+        assert_eq!(file_uri_to_path("fil\u{e9}:/x"), None);
         assert_eq!(file_uri_to_path("file://localhost/tmp/x").as_deref(), Some("/tmp/x"));
         for rejected in [
             "http://x/y",

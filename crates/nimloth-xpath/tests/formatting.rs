@@ -422,3 +422,36 @@ fn northern_polish_and_portuguese_names() {
     assert_eval("format-date(xs:date('2026-03-07'), '[Fn]', 'nn', (), ())", "laurdag");
     assert_eval("format-date(xs:date('2026-03-07'), '[Fn]', 'no', (), ())", "lørdag");
 }
+
+/// §9.8.4.8: the name of a calendar is an EQName, with a prefix that is declared.
+#[test]
+fn names_of_calendars() {
+    let format = |calendar: &str| format!("format-date(xs:date('2023-03-05'), '[D]', 'en', {calendar}, ())");
+    for calendar in ["'AD'", "' AD '", "'Q{}AD'", "()"] {
+        assert_eval(&format(calendar), "5");
+    }
+    // One in a namespace is not known here, which the result says.
+    assert_eval(&format("'fn:AH'"), "[Calendar: AD]5");
+    assert_eval(&format("'Q{urn:x}AH'"), "[Calendar: AD]5");
+    for calendar in ["''", "' '", "'nope:AH'", "'fn:'", "':AH'", "'Q{urn:x'", "'Q{}'", "'XX'", "'1'"] {
+        assert_error(&format(calendar), "FOFD1340");
+    }
+    assert_eval("count(format-date((), '[D]', 'en', 'nope:AH', ()))", "0");
+}
+
+/// XPath 3.1 §3.3.1.1: the left side of `/` is evaluated first, and has nodes only.
+#[test]
+fn steps_after_values_that_are_not_nodes() {
+    for path in
+        ["1/a", "(1 to 3)/a", "map{}/a", "[1]/a", "abs#1/a", "('a'[. = 'a'])/@b", "(1, 2)[1]/..", "tokenize('a b')/a/b"]
+    {
+        assert_error(path, "XPTY0019");
+    }
+    for path in ["(1 to 0)/a", "('a'[. = 'b'])/a", "()/a"] {
+        assert_eval(&format!("count({path})"), "0");
+    }
+    // The context item is another thing.
+    assert_error("1 ! a", "XPTY0020");
+    assert_error("(1, 2)[a]", "XPTY0020");
+    assert_error("map{} is map{}", "XPTY0004");
+}

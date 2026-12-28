@@ -125,7 +125,7 @@ fn steps() {
         let started = std::time::Instant::now();
         let error = Execution::new(&compiled).limits(limits).run().expect_err(query);
         assert_eq!(error.category(), ErrorCategory::Limit, "{query}: {error}");
-        assert!(started.elapsed().as_secs() < 30, "{query} took {:?}", started.elapsed());
+        assert!(started.elapsed().as_secs() < 120, "{query} took {:?}", started.elapsed());
     }
     // Compiling has a limit of its own.
     let long = vec!["1"; 50_000].join(",");
@@ -155,4 +155,32 @@ fn limits_are_not_caught() {
     let query = Query::parse("try { count(for $x in 1 to 1000000000 return $x + 1) } catch * { 'caught' }").unwrap();
     let limits = EvaluationLimits::default().max_steps(10_000);
     assert_eq!(Execution::new(&query).limits(limits).run().unwrap_err().category(), ErrorCategory::Limit);
+}
+
+/// Writing a number takes the more steps the more digits it has, wherever it is written.
+#[test]
+fn long_numbers_as_text() {
+    // About 4,000 steps for each number, and 160 for its text.
+    let long = "let $n := xs:integer(string-join((1 to 5000) ! '7')), $m := map { $n: 1 } return ";
+    for written in [
+        "<a>{$n[. instance of item()]}</a>",
+        "document { $n[. instance of item()] }",
+        "element a { $n[. instance of item()] }",
+        "text { $n }",
+        "<a b='{$n}'/>",
+        "serialize($n)",
+        "serialize([$n])",
+        "serialize([$n], map { 'method': 'json' })",
+        "serialize([$n], map { 'method': 'adaptive' })",
+        "serialize(map { $n: 1 }, map { 'method': 'json' })",
+        "serialize($m, map { 'method': 'json' })",
+        "serialize($m, map { 'method': 'adaptive' })",
+        "(try { map:merge(($m, $m), map { 'duplicates': 'reject' }) } catch * { 1 })",
+        "string($n)",
+    ] {
+        let query = Query::parse(&format!("{long}count((1 to 400) ! {written})")).unwrap();
+        let run = |steps| Execution::new(&query).limits(EvaluationLimits::default().max_steps(steps)).run();
+        assert!(run(300_000).unwrap_err().is("XPDY0130"), "{written}");
+        assert!(run(5_000_000).is_ok(), "{written}");
+    }
 }

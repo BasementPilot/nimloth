@@ -15,7 +15,8 @@ Indexes are built while the program runs, where the same work comes again. There
 options and no declarations.
 
 - `=` with a sequence of at least 16 items (`crates/nimloth-xpath/src/eval/index.rs`): from the second
-  comparison with the same sequence on, a set of its values answers. The last 8 sequences are
+  comparison with the same sequence on, a set of its values answers. It is one of integers and decimals, of `xs:double`, or of
+  strings; for lists that mix them otherwise, all pairs are compared. The last 32 sequences are
   remembered by weak references. `some $x in $s satisfies $x = E` is compiled to `$s = E`.
 - Steps with a predicate such as `[@id = E]`, where `E` does not depend on the context item: the third
   time the step is taken from the same node, its nodes are put into a map by their keys.
@@ -26,8 +27,9 @@ options and no declarations.
   also stays where it is: an operand of `and`, in predicates and `where`; a `where` after `let` or other `for`
   clauses; FLWOR expressions with `order by`, `group by` or `count` after the `where`; `some $x in P/a satisfies`.
   An index leaves out the items that do not satisfy the hint. Without one the hint is true for all.
+- A condition inside of a condition, as in `b[c[@id = E]]` or `where exists($x/c[@id = E][1])`, implies `c/@id = E`, which becomes such a hint (`implied`).
 - `$s[$i]`, `$s[1]` and `$s[position() > n]` go to the place.
-- `count(preceding-sibling::a)` continues from the sibling that was asked last.
+- `count(preceding-sibling::a)` continues from the sibling that was asked last, for each of the last 32 tests and parents.
 - Patterns with positions (`crates/nimloth-xslt/src/run/pattern.rs`) remember what the last steps
   selected: at least 8 of them, all for a few places, and as many as there is room for.
 
@@ -56,8 +58,15 @@ index and not one for each `group`. `Origin` in `eval/index.rs` says where the n
 start of a path counts as the parent, so that siblings share an index.
 
 Keys may be typed by a schema, or computed from the item with casts, operators, constants and standard functions that
-cannot see the focus, as in `xs:date(@from)`, `@id/string()` or `concat(@a, '|', @b)`. Only what is below the item counts,
-so that it has the same keys every time. Items may be atomic values too.
+cannot see the focus, as in `xs:date(@from)`, `@id/string()` or `concat(@a, '|', @b)`. Items may be atomic values too.
+Paths in keys lead to children, attributes, and up: to the parent and to ancestors, and from there down again, as in `../@id` or
+`../../head/@date`. A tree does not change, so that an item has the same keys every time. `ancestor::x` in a value comparison
+(`eq`) has no index: whether there are several of them, which is an error, differs from item to item.
+
+Items that are maps or arrays have keys as well: `$rows[?id = $x]` and `$data?orders?*[?customer = $x]`. The sequence is that of a variable, or
+what constant lookups find in one (`Origin::Entry`). A sequence that is made anew each time by such a lookup is the same one if the map or
+array that it comes from is (`Item::identity`, a weak reference). Keys of such items are `?name`, `?1`, `map:get(., 'name')` and what can be
+computed from them.
 
 An index computes keys for all items and values before the other conditions, also where these would keep the plain
 evaluation from getting there. So keys never call functions of the program, which could take long or run the same join
@@ -71,12 +80,27 @@ More forms of a condition that lead to an index:
 - `A = B or C = D`: the index has both keys and finds the items of both. Only for two conditions with `=`.
 - `every $x in E satisfies not(C)`: only an item that satisfies `C` can decide.
 - An input `(E, F)`, `E | F`, `E except F` or `E intersect F` has the hint in its parts.
-- `(a/b)[@id = $x]` becomes `a/b[@id = $x]`, as no position is asked for. Positions may follow: `b[@id = $x][1]`.
+- `(a/b)[@id = $x]` becomes `a/b[@id = $x]`, as no position is asked for. Positions may follow: `b[@id = $x][1]`. `//b[@id = $x][1]` is
+  the first one below each parent: what the index of the whole path finds is counted per parent (`places_by_parent`). Only the conditions in
+  front of the first position can lead to an index.
 
 An operand of a comparison that is a fixed path from `/` or a variable, such as `/r/k/@id` in `/r/o[@c = /r/k/@id]`,
 or `max`, `min`, `sum`, `avg`, `count`, `distinct-values` or `data` of one, is evaluated twice for a start and then kept
-(`QueryIr::Kept`). The set for the long sequence then answers the comparisons. 16 such values are kept at most, and none while
-documents are read.
+(`QueryIr::Kept`). The set for the long sequence then answers the comparisons. Such calls are kept wherever they are, as in
+`for $o in //order return $o/@sum div sum(//order/@sum)`, and so is the input of a predicate that selects by place, as in `(//a)[$i]` and
+`$s[@b][$i + 1]`. The predicates of such a path may have variables. Their values
+belong to what the kept value is for (`Origin::With`), if they can be compared at once: nodes, sequences, maps and arrays by their identity, and short
+strings, integers, doubles and booleans. A global variable is only looked at after the expression itself has needed it, as finding its value
+can be work or an error. 64 such values are kept at most, those that were used last, and 32 of one expression, so that a loop over many starts does
+not drive out the others. After 64 evaluations of an expression with variables without a known value, only one of 16 is remembered, until one is known again.
+None is kept while documents are read.
+A path may also start at the parent, a grandparent or an ancestor, as in `@qty div sum(../../order/item/@qty)` and `count(ancestor::orders//item)`:
+all items below that element have the value in common. The start is found first, and says which value it is. This is worth it only if
+many items have the same start, so `compile/infer.rs` counts the loops around an expression, and nothing is kept that depends on
+the variable of the innermost one.
+
+A predicate whose value cannot depend on the item, or that compares `position()` with such values, is calculated once and selects the items by
+their places (`eval/places.rs`): `$s[$i - 1]`, `$s[position() = $i to $j]`, `$s[position() > $i][1]`. Without items it is not evaluated at all.
 
 For `<`, `<=`, `>` and `>=`, and for keys that are no strings, the index is sorted (`eval/order.rs`). It is searched with the
 function that the operators themselves use (`nimloth_xdm::atomic::compare`), so that there is no second definition of
@@ -126,8 +150,9 @@ put in one place when somebody looks at the items. The steps are the same as bef
 ## Consequences
 
 - Building an index takes steps of the budget for every value, like one pass without it.
-- An index needs memory like the values it is for, until the evaluation ends or 8 others
-  were needed.
+- An index needs memory like the values it is for, until the evaluation ends or others were needed more recently. The last 64 steps, paths and
+  loops are remembered: 32 of one expression that have no index yet, and those from the last 16 documents, sequences, maps and arrays. Those of sequences, maps and arrays that are gone are removed with the next one. A loop over more
+  starts in turn, such as a table with 40 columns that each look in another element, compares all pairs.
 - No index for keys computed by functions of the program, for `!=`, `is`, `or` of more than two conditions or with `<`, arithmetic that has both sides of the join
   (`$a/@n - $b/@n = 0`), for keys of types without an order
   (`xs:QName`, `xs:gYear`), for numbers with hundreds of digits, with other collations than that of codepoints, for paths with variables in the predicates before the last step (then each step has

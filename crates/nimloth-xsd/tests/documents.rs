@@ -523,3 +523,77 @@ fn annotations_of_several_documents() {
     }
     assert_eq!(s.annotations().iter().filter(|a| a.component().is_none()).count(), 1);
 }
+
+/// Names in `notQName` get the namespace of the including schema as well (§4.2.3).
+#[test]
+fn excluded_names_in_included_schemas() {
+    let head = format!("<xs:schema {XS} xmlns:t='urn:t' targetNamespace='urn:t'>");
+    let included = |namespace: &str| {
+        format!(
+            "<xs:schema {XS}><xs:element name='no' type='xs:string'/><xs:complexType name='c'><xs:sequence>\
+             <xs:any {namespace} notQName='no' processContents='lax'/></xs:sequence><xs:anyAttribute notQName='no' processContents='lax'/></xs:complexType></xs:schema>"
+        )
+    };
+    for change in ["include", "redefine", "override"] {
+        for namespace in ["", "namespace='##targetNamespace'"] {
+            let main =
+                format!("{head}<xs:{change} schemaLocation='i.xsd'/><xs:element name='r' type='t:c'/></xs:schema>");
+            let s = build(&[("main.xsd", main), ("i.xsd", included(namespace))]).unwrap();
+            no(&s, "<t:r xmlns:t='urn:t'><t:no/></t:r>", "cvc-complex-type");
+            no(&s, "<t:r xmlns:t='urn:t' t:no=''><t:yes/></t:r>", "cvc-complex-type");
+            ok(&s, "<t:r xmlns:t='urn:t' no=''><t:yes/></t:r>");
+            if namespace.is_empty() {
+                ok(&s, "<t:r xmlns:t='urn:t'><no/></t:r>");
+            }
+        }
+    }
+    // Without a target namespace, and with a prefix.
+    let alone = build(&[
+        (
+            "main.xsd",
+            format!("<xs:schema {XS}><xs:include schemaLocation='i.xsd'/><xs:element name='r' type='c'/></xs:schema>"),
+        ),
+        ("i.xsd", included("")),
+    ])
+    .unwrap();
+    no(&alone, "<r><no/></r>", "cvc-complex-type");
+    ok(&alone, "<r><no xmlns='urn:t'/></r>");
+}
+
+/// Documents that override each other several times are read again for each of the ways, but not without end.
+#[test]
+fn overrides_in_many_ways() {
+    let int = |name: &str| format!("<xs:element name='{name}' type='xs:int'/>");
+    let over =
+        |location: String, content: &str| format!("<xs:override schemaLocation='{location}'>{content}</xs:override>");
+    // The next one twice: 2^n ways.
+    let twice = |count: usize| -> Vec<(String, String)> {
+        let content = |i: usize| match i + 1 == count {
+            true => format!("{}<xs:element name='end' type='xs:string'/>", int("x")),
+            false => ["a", "b"].map(|part| over(format!("d{}.xsd", i + 1), &int(&format!("{part}{i}")))).concat(),
+        };
+        (0..count).map(|i| (format!("d{i}.xsd"), format!("<xs:schema {XS}>{}</xs:schema>", content(i)))).collect()
+    };
+    // Each one all others.
+    let circle = |count: usize| -> Vec<(String, String)> {
+        let others = |i: usize| (0..count).filter(move |k| *k != i);
+        let content =
+            |i: usize| others(i).map(|k| over(format!("d{k}.xsd"), &int(&format!("e{k}")))).collect::<String>();
+        (0..count)
+            .map(|i| {
+                (format!("d{i}.xsd"), format!("<xs:schema {XS}>{}{}</xs:schema>", content(i), int(&format!("e{i}"))))
+            })
+            .collect()
+    };
+    let build = |documents: Vec<(String, String)>| {
+        let documents: Vec<_> = documents.iter().map(|(name, text)| (name.as_str(), text.clone())).collect();
+        build(&documents)
+    };
+    ok(&build(twice(6)).unwrap(), "<end>x</end>");
+    for count in [4, 12] {
+        assert!(build(circle(count)).unwrap_err().message().starts_with("sch-props-correct.2"));
+    }
+    let error = build(twice(40)).unwrap_err();
+    assert_eq!(error.category(), nimloth_xdm::ErrorCategory::Limit, "{error}");
+    assert!(error.message().contains("too often"), "{error}");
+}

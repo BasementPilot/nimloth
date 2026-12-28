@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use nimloth::{AtomicType, Error, FunctionCall, FunctionHost, Item, NimlothCode, QName, Result, Sequence};
-use nimloth_xdm::atomic::cast_from_str;
+use nimloth::{AtomicType, AtomicValue, Error, FunctionCall, FunctionHost, Item, NimlothCode, QName, Result, Sequence};
+use nimloth_xdm::atomic::{Decimal, cast_from_str};
 use nimloth_xdm::chars::is_ncname;
 
 use crate::convert::{Exporter, sequence};
@@ -37,7 +37,7 @@ pub(crate) fn declarations<'a>(
         function.finish()?;
         found.push(Declaration { name: name(text, namespaces)?, parameters, result });
     }
-    let results = found.iter().map(|f| ((f.name.clone(), f.parameters.len()), atomic_type(f.result)));
+    let results = found.iter().map(|f| ((f.name.clone(), f.parameters.len()), atomic_type(f.result, namespaces)));
     let declared = Arc::new(results.collect());
     Ok((found, declared))
 }
@@ -46,9 +46,14 @@ pub(crate) fn declarations<'a>(
 /// stands for any other type.
 pub(crate) type Declared = Arc<HashMap<(QName, usize), Option<AtomicType>>>;
 
-fn atomic_type(text: &str) -> Option<AtomicType> {
-    let local = text.trim().trim_end_matches(['?', '*', '+']).trim_end().strip_prefix("xs:")?;
-    AtomicType::from_qname(&QName::new(Some(nimloth_xdm::namespaces::XS), local))
+fn atomic_type(text: &str, namespaces: &[(&str, &str)]) -> Option<AtomicType> {
+    let written = text.trim().trim_end_matches(['?', '*', '+']).trim_end();
+    let name = match name(written, namespaces) {
+        Ok(name) => name,
+        // Programs know this prefix without a declaration.
+        Err(_) => QName::new(Some(nimloth_xdm::namespaces::XS), written.strip_prefix("xs:")?),
+    };
+    AtomicType::from_qname(&name)
 }
 
 /// The nodes and functions of responses, by the number of the response.
@@ -147,13 +152,20 @@ fn typed(item: &Item, ty: AtomicType) -> Result<Item> {
         }
         _ => false,
     };
+    // `Math.round(-0.2)` is the negative zero.
+    if ty.derives_from(AtomicType::Integer) && matches!(value, AtomicValue::Double(number) if *number == 0.0) {
+        return cast_from_str("0", ty).map(Item::Atomic);
+    }
     if !converts || own == ty {
         return Ok(item.clone());
     }
-    let text = value.string_value();
-    // A large double has an exponent, which a decimal number does not.
-    let converted = cast_from_str(&text, ty).or_else(|e| nimloth_xdm::atomic::cast(value, ty).map_err(|_| e))?;
-    Ok(Item::Atomic(converted))
+    // The digits that JavaScript shows, and not those of the binary fraction.
+    if let (AtomicValue::Double(number), AtomicType::Decimal) = (value, ty) {
+        if let Some(decimal) = Decimal::from_f64(*number) {
+            return Ok(Item::Atomic(AtomicValue::Decimal(decimal)));
+        }
+    }
+    cast_from_str(&value.string_value(), ty).map(Item::Atomic)
 }
 
 /// Which error of JavaScript ended a call, by its number.
@@ -188,8 +200,6 @@ fn failure(answer: &Value) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use nimloth::AtomicValue;
-
     use super::*;
 
     #[test]
@@ -200,6 +210,10 @@ mod tests {
         for (item, ty, expected) in [
             (number(0.1), "xs:decimal", Some("0.1")),
             (number(1e21), "xs:decimal?", Some("1000000000000000000000")),
+            (number(1.5e-7), "xs:decimal", Some("0.00000015")),
+            (number(1e-7), "s:decimal", Some("0.0000001")),
+            (number(1.5e300), "xs:float", Some("INF")),
+            (text("2026-12-19"), "Q{http://www.w3.org/2001/XMLSchema}date?", Some("2026-12-19")),
             (number(f64::NAN), "xs:decimal", None),
             (integer(3), "xs:double", Some("3")),
             (integer(-1), "xs:nonNegativeInteger", None),
@@ -207,8 +221,11 @@ mod tests {
             (text("2026-12-19"), "xs:date *", Some("2026-12-19")),
             (text("soon"), "xs:date", None),
             (text("42"), "xs:integer", Some("42")),
+            (number(-0.0), "xs:integer", Some("0")),
+            (number(-0.0), "xs:double", Some("-0")),
+            (number(-0.0), "xs:positiveInteger", None),
         ] {
-            let Some(ty) = atomic_type(ty) else { panic!("{ty}") };
+            let Some(ty) = atomic_type(ty, &[("s", nimloth_xdm::namespaces::XS)]) else { panic!("{ty}") };
             let result = typed(&item, ty);
             match expected {
                 None => assert!(result.is_err(), "{item:?} {ty:?}"),
@@ -221,6 +238,10 @@ mod tests {
         // Digits after the point do not get lost: the type of the result is wrong.
         let Ok(Item::Atomic(value)) = typed(&number(3.5), AtomicType::Integer) else { panic!() };
         assert_eq!(value.atomic_type(), AtomicType::Double);
-        assert_eq!(atomic_type("element()*"), None);
+        for other in ["element()*", "s:date", "item()", "map(*)"] {
+            assert_eq!(atomic_type(other, &[]), None, "{other}");
+        }
+        // The prefix can stand for something else.
+        assert_eq!(atomic_type("xs:date", &[("xs", "urn:x")]), None);
     }
 }

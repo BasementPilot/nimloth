@@ -81,6 +81,10 @@ pub mod vocabulary {
 #[doc(hidden)]
 pub const ORIGIN: &str = "urn:nimloth:origin";
 
+/// How warnings about errors in patterns begin.
+#[doc(hidden)]
+pub const PATTERN_ERROR: &str = "a pattern does not match because of an error: ";
+
 pub use function::TransformFunction;
 pub use output::{ResultOpener, ResultTree};
 pub use profile::{Profile, ProfileEntry, ProfileKind};

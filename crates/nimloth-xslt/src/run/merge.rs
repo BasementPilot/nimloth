@@ -294,8 +294,13 @@ impl Runtime {
             let uris = self.merge_uris(source, cx, frame)?;
             let size = uris.len();
             for (i, uri) in uris.iter().enumerate() {
-                let node = self.read_document(uri, source.base.as_deref(), source.package, &source.validate)?;
-                self.accumulators.borrow_mut().restrict(&node, &source.accumulators);
+                let node = self.read_document(
+                    uri,
+                    source.base.as_deref(),
+                    source.package,
+                    &source.validate,
+                    &source.accumulators,
+                )?;
                 inputs.push(self.eval(&source.select, &outer.focused(Item::Node(node), i + 1, size), frame)?);
             }
         } else {

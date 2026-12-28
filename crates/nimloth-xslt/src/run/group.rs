@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nimloth_functions::Collation;
-use nimloth_xdm::atomic::{ComparisonOp, compare, value_compare};
+use nimloth_xdm::atomic::{ComparisonOp, cast, common_numeric_type, compare, value_compare};
+use nimloth_xdm::budget::number_cost;
 use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{AtomicType, AtomicValue, Error, Item, Result, Sequence, namespaces, uri};
 
@@ -34,6 +35,22 @@ pub(super) enum SortValue {
     /// A string as its collation key.
     Text(String),
     Value(AtomicValue),
+}
+
+/// Casts the numbers in a column to the type in which all of them are compared (§13.1.2).
+fn promote_values<T>(rows: &mut [(Vec<SortValue>, T)], column: usize) -> Result<()> {
+    let number = |value: &SortValue| matches!(value, SortValue::Value(value) if value.is_numeric());
+    let values = rows.iter().filter_map(|(keys, _)| match keys.get(column)? {
+        SortValue::Value(value) => Some(value),
+        _ => None,
+    });
+    let Some(target) = common_numeric_type(values) else { return Ok(()) };
+    for (keys, _) in rows {
+        if let Some(SortValue::Value(value)) = keys.get_mut(column).filter(|value| number(value)) {
+            *value = cast(value, target)?;
+        }
+    }
+    Ok(())
 }
 
 /// The collation of an instruction.
@@ -185,9 +202,11 @@ impl Runtime {
 
     /// Compares two values of the same sort key.
     pub(super) fn sort_compare(&self, a: &SortValue, b: &SortValue, order: &Order, code: &str) -> Result<Ordering> {
-        let wrong = |a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
-            Error::new(code, format!("the sort key values {a:?} and {b:?} cannot be compared"))
+        let shown = |value: &SortValue| match value {
+            SortValue::Value(value) => Item::Atomic(value.clone()).describe(),
+            _ => "a string".to_owned(),
         };
+        let wrong = || Error::new(code, format!("{} cannot be compared with {} for sorting", shown(a), shown(b)));
         let ordering = match (a, b) {
             (SortValue::Empty, SortValue::Empty) => Ordering::Equal,
             (SortValue::Empty, _) => Ordering::Less,
@@ -196,20 +215,21 @@ impl Runtime {
             (SortValue::Value(a), SortValue::Value(b)) => {
                 if a.is_nan() || b.is_nan() {
                     if !a.is_numeric() || !b.is_numeric() {
-                        return Err(wrong(a, b));
+                        return Err(wrong());
                     }
                     // Not a number comes before all numbers.
                     b.is_nan().cmp(&a.is_nan())
                 } else {
                     let timezone = self.xpath.implicit_timezone;
-                    if value_compare(a, b, ComparisonOp::Lt, timezone).map_err(|_| wrong(a, b))? {
+                    self.budget().spend(number_cost(a, b))?;
+                    if value_compare(a, b, ComparisonOp::Lt, timezone).map_err(|_| wrong())? {
                         Ordering::Less
                     } else {
                         compare(a, b, timezone)?.unwrap_or(Ordering::Equal)
                     }
                 }
             }
-            (a, b) => return Err(wrong(a, b)),
+            _ => return Err(wrong()),
         };
         Ok(if order.descending { ordering.reverse() } else { ordering })
     }
@@ -239,10 +259,13 @@ impl Runtime {
     /// Sorts rows by their values; those that are equal keep their order.
     pub(super) fn sort_rows<T>(
         &self,
-        rows: Vec<(Vec<SortValue>, T)>,
+        mut rows: Vec<(Vec<SortValue>, T)>,
         orders: &[Order],
         code: &str,
     ) -> Result<Vec<(Vec<SortValue>, T)>> {
+        for column in 0..orders.len() {
+            promote_values(&mut rows, column)?;
+        }
         merge_sort(rows, &mut |a: &Vec<SortValue>, b: &Vec<SortValue>| {
             self.budget().spend(1)?;
             for ((a, b), order) in a.iter().zip(b).zip(orders) {

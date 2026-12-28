@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nimloth_xdm::chars::collapse_whitespace;
-use nimloth_xdm::schema::ValueContext;
+use nimloth_xdm::schema::{ParsedText, ValueContext};
 use nimloth_xdm::{
     AtomicType, AtomicValue, Error, ErrorCategory, Node, NodeKind, QName, Result, SchemaType, WorkBudget, namespaces,
 };
@@ -24,7 +24,7 @@ use crate::model::{
     Term, TypeId, ValueConstraint, ValueName,
 };
 use crate::syntax::{is_schema_element, local, schema_children, schema_error};
-use crate::wildcard::{Namespace, NamespaceSet, Process, Wildcard};
+use crate::wildcard::{Intersection, Namespace, NamespaceSet, Process, Wildcard};
 
 /// `{extension, restriction}`
 pub(super) const DERIVED: Derivations = Derivations::EXTENSION.union(Derivations::RESTRICTION);
@@ -36,6 +36,11 @@ pub(super) fn is_true(node: &Node, name: &str) -> bool {
 fn is_type(node: &Node) -> bool {
     matches!(local(node).as_str(), "simpleType" | "complexType")
 }
+
+/// A chain of attribute groups is followed from each of them.
+const GROUPS_PER_STEP: usize = 8;
+/// The same for names that a wildcard excludes.
+const NAMES_PER_STEP: usize = 64;
 
 /// Splits an attribute value that is a list.
 fn words(text: &str) -> Vec<String> {
@@ -73,9 +78,11 @@ impl Builder<'_> {
         let resolve = |p: Option<&str>| node.lookup_namespace(p);
         let parsed = self.with_value(|budget| {
             let context = ValueContext::new(&resolve, budget);
-            Ok((ty.parse(text, &context)?, ty.normalize(text, &context)))
+            let parsed = ty.parse_whole(text, &context)?;
+            let is_same = ty.accepts_again(text, &parsed, &context)?;
+            Ok((parsed, (!is_same).then(|| text.to_owned())))
         })?;
-        let (values, text) = parsed.map_err(|e| {
+        let (ParsedText { values, text, .. }, source) = parsed.map_err(|e| {
             if e.category() == ErrorCategory::Limit {
                 return Error::limit(e.message());
             }
@@ -94,7 +101,7 @@ impl Builder<'_> {
             _ => None,
         });
         let names = names.collect();
-        Ok(ValueConstraint { fixed, text, key: values_key(&values), names })
+        Ok(ValueConstraint { fixed, text, source, key: values_key(&values), names })
     }
 
     /// The `default` or `fixed` attribute.
@@ -489,17 +496,11 @@ impl Builder<'_> {
                 "##defined" => out.not_defined = true,
                 "##definedSibling" if !is_attribute => out.not_sibling = true,
                 w => {
-                    let (prefix, name) = w.split_once(':').map_or((None, w), |(p, l)| (Some(p), l));
                     if !nimloth_xdm::chars::is_qname(w) {
                         let message = format!("'{w}' is not allowed in notQName");
                         return Err(schema_error("s4s-att-invalid-value", message, node));
                     }
-                    let uri = node.lookup_namespace(prefix);
-                    if prefix.is_some() && uri.is_none() {
-                        let message = format!("undeclared namespace prefix in '{w}'");
-                        return Err(schema_error("src-resolve", message, node));
-                    }
-                    let name = QName::new(uri.as_deref(), name);
+                    let name = self.name_in(scope, node, w)?;
                     if !out.namespaces.allows(name.namespace()) {
                         let message = format!("notQName excludes {}, which is not allowed anyway", name.readable());
                         return Err(schema_error("w-props-correct.4", message, node));
@@ -765,6 +766,7 @@ impl Builder<'_> {
                 pending.insert(0, Rc::new(parts));
             }
         }
+        let mut wildcard = Intersection::default();
         // The serial numbers of the uses by name.
         let mut known: HashMap<QName, u32> = HashMap::new();
         while let Some(parts) = pending.pop() {
@@ -786,20 +788,22 @@ impl Builder<'_> {
                 }
             }
             if let Some(w) = &parts.wildcard {
-                out.wildcard = Some(match &out.wildcard {
-                    Some(known) => known.intersect(w),
-                    None => w.clone(),
-                });
+                self.budget().spend((w.not_names.len() / NAMES_PER_STEP) as u64)?;
+                wildcard.add(w);
             }
             let mut groups = Vec::new();
             for (node, scope) in &parts.groups {
                 if visited.insert((node.clone(), scope.document)) {
+                    if visited.len() % GROUPS_PER_STEP == 0 {
+                        self.budget().spend(1)?;
+                    }
                     groups.push(self.attribute_parts(node, scope)?);
                 }
             }
             groups.reverse();
             pending.extend(groups);
         }
+        out.wildcard = wildcard.finish();
         Ok(out)
     }
 

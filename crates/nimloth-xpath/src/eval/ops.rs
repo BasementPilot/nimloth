@@ -1,6 +1,7 @@
 //! Evaluation of individual expression kinds (one method per IR variant).
 
 use nimloth_xdm::atomic::{ArithmeticOp, ComparisonOp, arithmetic, cast, cast_from_str, negate, value_compare};
+use nimloth_xdm::budget::number_cost;
 use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, Node, Result, Sequence, WorkBudget};
 
@@ -8,6 +9,7 @@ use super::{Evaluator, Focus, compare, index, path};
 use crate::ast::CastTarget;
 use crate::compile::infer::reads_size;
 use crate::compile::ir::{Compatibility, Ir, IrKind, Lookup, NodeComparison, SetOp, StepKey};
+use crate::compile::keys::goes_beside;
 
 type Value = Result<Sequence>;
 
@@ -111,9 +113,14 @@ impl Evaluator<'_> {
         if let Some(item) = self.item_of_range(base, predicate, focus)? {
             return Ok(item);
         }
+        if let Some(items) = self.selected_items(base, predicate, focus)? {
+            return Ok(items);
+        }
         // `(path)[3]` and `(path)[position() < 4]` need only a prefix.
         let needed = match predicate.kind {
             IrKind::LocalVar { .. } => path::selected_position(&self.eval(predicate, None)?).flatten(),
+            // What is behind the place is not read.
+            IrKind::ExternalVar { .. } if self.may_read() => self.position_in(predicate)?.flatten(),
             _ => path::needed_prefix(predicate),
         };
         if let Some(needed) = needed {
@@ -141,6 +148,11 @@ impl Evaluator<'_> {
     /// The number of nodes that a path selects, without collecting them.
     #[inline(never)]
     fn count_nodes(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<usize>> {
+        if let IrKind::Path { lhs, rhs } = &ir.kind {
+            if let Some(count) = self.count_behind(lhs, rhs, focus)? {
+                return Ok(Some(count));
+            }
+        }
         if let Some(count) = self.count_preceding(ir, focus)? {
             return Ok(Some(count));
         }
@@ -165,6 +177,22 @@ impl Evaluator<'_> {
         self.note_count(ir, focus, self.env.budget.spent() - before);
         self.check_length(count)?;
         Ok(Some(count))
+    }
+
+    /// The same for `$node/preceding-sibling::*` and other steps beside a node, which there are lists for.
+    #[inline(never)]
+    fn count_behind(&mut self, lhs: &Ir, step: &Ir, focus: Option<&Focus>) -> Result<Option<usize>> {
+        let fits = match &step.kind {
+            IrKind::Step { axis, predicates, .. } => goes_beside(*axis) && predicates.is_empty(),
+            _ => false,
+        };
+        if !fits || !matches!(lhs.kind, IrKind::LocalVar { .. }) || self.may_read() {
+            return Ok(None);
+        }
+        match self.eval(lhs, focus)?.as_slice() {
+            [item @ Item::Node(_)] => self.count_nodes(step, Some(&Focus { item: item.clone(), position: 1, size: 1 })),
+            _ => Ok(None),
+        }
     }
 
     /// The items at the places that a predicate names without a look at the items.
@@ -275,7 +303,8 @@ impl Evaluator<'_> {
             return Ok(None);
         }
         let limits = self.comparison_limits();
-        self.env.documents.indexes.contains(long, || limits.atomize(short), self.env.budget)
+        let many = short.len() >= index::MIN_LENGTH;
+        self.env.documents.indexes.contains(long, many, || limits.atomize(short), self.env.budget)
     }
 
     /// A general comparison with the rules of XPath 1.0 (§3.7.2).
@@ -283,7 +312,8 @@ impl Evaluator<'_> {
     pub(super) fn compatible_comparison(&mut self, op: ComparisonOp, a: &Ir, b: &Ir, focus: Option<&Focus>) -> Value {
         let l = self.eval(a, focus)?;
         let r = self.eval(b, focus)?;
-        let boolean = |s: &Sequence| matches!(s.as_slice(), [Item::Atomic(AtomicValue::Boolean(_))]);
+        let boolean =
+            |s: &Sequence| matches!(s.as_slice(), [Item::Atomic(a)] if matches!(a.plain(), AtomicValue::Boolean(_)));
         if boolean(&l) || boolean(&r) {
             let truth = |s: &Sequence| s.effective_boolean_value().map(|b| AtomicValue::Double(f64::from(u8::from(b))));
             let (l, r) = (truth(&l)?, truth(&r)?);
@@ -297,12 +327,28 @@ impl Evaluator<'_> {
         let equality = matches!(op, ComparisonOp::Eq | ComparisonOp::Ne);
         let (left, right) = (self.atomize(&l)?, self.atomize(&r)?);
         let tz = self.env.implicit_timezone;
+        // Most comparisons are of two values.
+        if let ([a], [b]) = (&*left, &*right) {
+            if !equality || a.is_numeric() || b.is_numeric() {
+                self.spend(1)?;
+                let (a, b) = (number(a), number(b));
+                self.env.budget.spend(number_cost(&a, &b))?;
+                return value_compare(&a, &b, op, tz).map(Sequence::from);
+            }
+        }
+        // Each value is converted once, if at all.
+        let mut numbers = None;
         for a in &left {
-            for b in &right {
+            let mut converted = None;
+            for (i, b) in right.iter().enumerate() {
                 self.spend(1)?;
                 let numeric = !equality || a.is_numeric() || b.is_numeric();
                 let holds = if numeric {
-                    value_compare(&number(a), &number(b), op, tz)?
+                    let a = converted.get_or_insert_with(|| number(a));
+                    let numbers = numbers.get_or_insert_with(|| right.iter().map(number).collect::<Vec<_>>());
+                    let Some(b) = numbers.get(i) else { continue };
+                    self.env.budget.spend(number_cost(a, b))?;
+                    value_compare(a, b, op, tz)?
                 } else {
                     let (a, b) = (Sequence::from(a.clone()), Sequence::from(b.clone()));
                     let resolve = |prefix: Option<&str>| self.namespace(prefix);

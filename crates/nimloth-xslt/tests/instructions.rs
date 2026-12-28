@@ -292,7 +292,8 @@ fn forwards_and_backwards() {
     yields("<a xsl:version='9.0'><xsl:new use-when='false()'/></a>", "<r/>", "<a/>");
     refuses(&version("x", ""), "<r/>", "XTSE0110");
     yields("<a xsl:version='1.0'><xsl:value-of select='1, 2'/></a>", "<r/>", "<a>1</a>");
-    yields("<a xsl:version='1.0'>{\"3\" + 1}</a>", "<r/>", "<a>4</a>");
+    yields("<a xsl:version='1.0' b='{&quot;3&quot; + 1}'/>", "<r/>", "<a b=\"4\"/>");
+    refuses("<a xsl:version='1.0'>{\"3\" + 1}</a>", "<r/>", "XPTY0004");
     refuses("<f:x xsl:extension-element-prefixes='f'/>", "<r/>", "XTDE1450");
     yields(
         "{element-available('xsl:if')}{element-available('xsl:new')}{function-available('f:x')}{function-available('abs')}",

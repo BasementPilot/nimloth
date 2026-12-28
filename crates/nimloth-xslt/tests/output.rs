@@ -76,7 +76,7 @@ fn result_documents() {
     refuses("x<xsl:result-document>y</xsl:result-document>", "<r/>", "XTDE1490");
     refuses("<xsl:variable name='v'><xsl:result-document href='a'/></xsl:variable>{$v}", "<r/>", "XTDE1480");
     refuses("<xsl:result-document href='a' format='{\"none\"}'/>", "<r/>", "XTDE1460");
-    refuses("<xsl:result-document href='a' method='{\"none\"}'/>", "<r/>", "XTSE1570");
+    refuses("<xsl:result-document href='a' method='{\"none\"}'/>", "<r/>", "XTDE0030");
     fails(
         "<xsl:function name='f:f'><xsl:result-document href='a'/></xsl:function><xsl:template match='/'>{f:f()}</xsl:template>",
         "<r/>",

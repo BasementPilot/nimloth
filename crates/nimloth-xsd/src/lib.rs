@@ -135,8 +135,10 @@ impl Schema {
         self.annotations.iter().filter(move |a| !a.is_nested() && a.component() == Some((kind, name)))
     }
 
-    /// The errors that [`SchemaBuilder::allow_undeclared`] permitted. There are
-    /// none without that option.
+    /// The errors that [`SchemaBuilder::allow_undeclared`] permitted, the
+    /// locations of [`SchemaBuilder::located_by`] that lead nowhere, and simple
+    /// types that are not in the schema as they have a facet of another
+    /// namespace, which Nimloth does not know (Structures §3.16.2).
     pub fn warnings(&self) -> &[Error] {
         &self.warnings
     }
@@ -179,6 +181,7 @@ pub struct SchemaBuilder {
     schemas: Vec<Document>,
     available: Vec<Document>,
     instances: Vec<Document>,
+    fallbacks: Vec<Document>,
     by_uri: HashMap<String, Document>,
     resolver: Option<Box<SchemaResolver>>,
     max_steps: Option<u64>,
@@ -219,13 +222,22 @@ impl SchemaBuilder {
     /// `xsi:noNamespaceSchemaLocation` in `document` name, for namespaces
     /// that the documents given with [`SchemaBuilder::schema`] and their
     /// imports do not cover. They are found like those of `xs:import`;
-    /// locations that lead nowhere are ignored.
+    /// [`Schema::warnings`] names the locations that lead nowhere.
     ///
     /// Whoever wrote the document then chooses what it is validated against,
     /// and which URIs the resolver is asked for.
     #[must_use]
     pub fn located_by(mut self, document: &Document) -> Self {
         self.instances.push(document.clone());
+        self
+    }
+
+    /// Adds a schema document, unless there is another one for its target
+    /// namespace: that of [`known_schema`], where the author of a schema can
+    /// have another version.
+    #[must_use]
+    pub fn fallback(mut self, document: &Document) -> Self {
+        self.fallbacks.push(document.clone());
         self
     }
 
@@ -291,11 +303,19 @@ impl SchemaBuilder {
             loader.add(&self, schema)?;
         }
         loader.add_located(&self, &self.instances)?;
+        for document in &self.fallbacks {
+            loader.add_fallback(&self, document)?;
+        }
+        if loader.imports_functions {
+            loader.add_fallback(&self, &functions_document()?)?;
+        }
         if loader.needs_schemas_document() {
             loader.add(&self, &schemas_document()?)?;
         }
         let annotations = annotations::collect(&loader)?.into();
-        let (components, warnings) = build::build(loader, self.allow_undeclared)?;
+        let mut warnings = std::mem::take(&mut loader.missing);
+        let (components, permitted) = build::build(loader, self.allow_undeclared)?;
+        warnings.extend(permitted);
         Ok(Schema { components: Arc::new(components), annotations, warnings: warnings.into() })
     }
 }
@@ -309,19 +329,21 @@ impl loader::Source for SchemaBuilder {
     }
 
     fn for_namespace(&self, namespace: Option<&str>) -> Option<Document> {
-        let target = |d: &&Document| {
-            let root = d.root().children().find(|n| n.kind() == NodeKind::Element);
-            root.is_some_and(|r| {
-                syntax::is_schema_element(&r, "schema")
-                    && r.attribute(None, "targetNamespace").map(|a| a.string_value()).as_deref() == namespace
-            })
-        };
-        let registered = self.available.iter().find(target).cloned();
-        match namespace {
-            Some(namespaces::FN) if registered.is_none() => functions_document().ok(),
-            _ => registered,
-        }
+        self.available.iter().find(|d| is_for(d, namespace)).cloned()
     }
+
+    fn has_fallback(&self, namespace: Option<&str>) -> bool {
+        namespace == Some(namespaces::FN) || self.fallbacks.iter().any(|d| is_for(d, namespace))
+    }
+}
+
+/// Whether this is a schema document with the target namespace `namespace`.
+fn is_for(document: &Document, namespace: Option<&str>) -> bool {
+    let root = document.root().children().find(|n| n.kind() == NodeKind::Element);
+    root.is_some_and(|r| {
+        syntax::is_schema_element(&r, "schema")
+            && r.attribute(None, "targetNamespace").map(|a| a.string_value()).as_deref() == namespace
+    })
 }
 
 /// The examples in README.md are tests.

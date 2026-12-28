@@ -55,7 +55,7 @@ pub use regex::SchemaPattern;
 #[doc(hidden)]
 #[cfg(windows)]
 pub use resources::is_same_file;
-pub use resources::{FileKey, file_keys};
+pub use resources::{FileKey, file_keys, unusable_document};
 pub use resources::{ModuleLoader, ResourceReader, Resources, Transformer, decode_text};
 pub use signature::{FunctionSignature, parse_sequence_type};
 pub use unicode::{UNICODE_VERSION, is_alphanumeric};

@@ -13,7 +13,7 @@ use nimloth::{
 };
 
 use super::json::Json;
-use super::project::{Language, Project, Source, XSD, normalized, resolved, schemas_of};
+use super::project::{Entities, Language, Project, Source, XSD, normalized, resolved, schemas_of};
 use super::scan::{Attribute, split, unescape};
 use super::text::word_length;
 use super::{names, query};
@@ -71,12 +71,32 @@ enum Compiled {
 pub(crate) struct Checker {
     /// Schemas for documents, by what they are made of and whether they are rules.
     schemas: HashMap<(bool, Vec<String>), Compiled>,
+    /// The URIs of all their parts, also of those that are not there.
+    parts: HashSet<String>,
+}
+
+/// Files in the folder of a document, and what editors have of them.
+struct Near {
+    files: FileResolver,
+    folder: String,
+    entities: Entities,
+}
+
+impl ResourceResolver for Near {
+    fn load(&self, uri: &str, public_id: Option<&str>) -> Result<Option<Vec<u8>>> {
+        let open = self.entities.bytes(uri).filter(|_| normalized(uri).starts_with(&self.folder));
+        if open.is_some() { Ok(open) } else { self.files.load(uri, public_id) }
+    }
 }
 
 /// How documents are parsed, with the files in the same folder for entities.
 fn options(source: &Source) -> ParseOptions {
     let path = nimloth::uri::file_uri_to_path(&source.uri);
-    let resolver = path.and_then(|path| FileResolver::new(Path::new(&path).parent()?).ok());
+    let resolver = path.and_then(|path| {
+        let files = FileResolver::new(Path::new(&path).parent()?).ok()?;
+        let folder = source.uri.get(..=source.uri.rfind('/')?)?.to_owned();
+        Some(Near { files, folder, entities: source.entities.clone() })
+    });
     ParseOptions::default()
         .document_uri(source.uri.clone())
         .line_numbers(true)
@@ -97,10 +117,13 @@ fn resources(project: &Project) -> Arc<Resources> {
     resources.set_skip_unknown_entities(true);
     resources.set_spelling(normalized);
     for source in project.open_documents() {
-        if source.language == Language::XQuery {
-            resources.add_text(&source.uri, source.text.as_str().as_bytes().to_vec());
+        if matches!(source.language, Language::XQuery | Language::Entity) {
+            resources.add_string(&source.uri, source.text.as_str());
         } else if let Ok(document) = parse(&source) {
             resources.add_document(&source.uri, document.as_xdm().clone());
+        } else {
+            // Not the file, which is another text: who needs it finds the same mistake.
+            resources.add_text(&source.uri, source.text.as_str().as_bytes().to_vec());
         }
     }
     Arc::new(resources)
@@ -110,17 +133,20 @@ impl Checker {
     /// Forgets the schemas, after one of them could have changed.
     pub fn forget(&mut self) {
         self.schemas.clear();
+        self.parts.clear();
     }
 
-    /// Whether one of the schemas is made of this document as well.
-    pub fn has_part(&self, project: &mut Project, uri: &str) -> bool {
-        self.schemas.keys().any(|(_, uris)| uris.iter().any(|main| project.closure(main).iter().any(|p| p.uri == uri)))
+    /// Whether one of the schemas is made of this document as well, or was when it was compiled.
+    pub fn has_part(&self, uri: &str) -> bool {
+        self.parts.contains(uri)
     }
 
     /// The problems of a document that is not a part of another, with those in its parts.
     pub fn check(&mut self, project: &mut Project, main: &Rc<Source>) -> Vec<Problem> {
-        if main.language == Language::XQuery {
-            return check_query(project, main);
+        match main.language {
+            Language::XQuery => return check_query(project, main),
+            Language::Entity => return Vec::new(),
+            _ => {}
         }
         let mut problems = Vec::new();
         for part in project.closure(&main.uri).iter().filter(|p| p.is_open || p.uri == main.uri) {
@@ -142,7 +168,7 @@ impl Checker {
         let errors = match main.language {
             Language::Xslt => {
                 let mut builder = xslt::Stylesheet::builder().resources(resources(project)).max_steps(MAX_STEPS);
-                for package in project.packages(main) {
+                for package in project.packages(&main.uri) {
                     if let Ok(package) = parse(&package) {
                         builder = builder.package(package.root());
                     }
@@ -156,7 +182,7 @@ impl Checker {
                 let built = schema_builder(project).schema(&document).allow_undeclared(true).build();
                 built.map_or_else(|e| vec![e], |schema| schema.warnings().to_vec())
             }
-            Language::XQuery | Language::Xml => return self.validate(project, main, &document),
+            _ => return self.validate(project, main, &document),
         };
         for error in &errors {
             let module = error.origin().and_then(|o| o.module.as_deref());
@@ -221,6 +247,9 @@ impl Checker {
             Some(known) => return known.clone(),
             None => compile(project, is_rules, &uris),
         };
+        for uri in &uris {
+            self.parts.extend(project.reach(uri).1);
+        }
         self.schemas.insert((is_rules, uris), compiled.clone());
         compiled
     }
@@ -285,7 +314,9 @@ fn undefined(parts: &[Rc<Source>], problems: &mut Vec<Problem>) {
                 continue;
             }
             // The compiler names it with its namespace, and only knows the element.
-            let same = format!("Q{} is not defined", reference.key);
+            let (uri, local) = namespace.unwrap_or(("", &reference.key));
+            let name = nimloth::QName::new(Some(uri).filter(|uri| !uri.is_empty()), local);
+            let same = format!(" {} is not defined", name.readable());
             let first = problems.iter_mut().find(|p| p.uri == source.uri && p.message.ends_with(&same));
             if let Some(first) = first.filter(|_| !is_found) {
                 is_found = true;
@@ -335,7 +366,9 @@ fn schema_builder(project: &Project) -> SchemaBuilder {
 }
 
 fn check_query(project: &Project, source: &Source) -> Vec<Problem> {
-    let text = source.text.as_str();
+    // A byte order mark is not part of a query. A space in its place keeps the columns.
+    let marked = source.text.as_str().strip_prefix('\u{FEFF}').map(|rest| format!(" {rest}"));
+    let text = marked.as_deref().unwrap_or(source.text.as_str());
     let builder = xquery::Query::builder().resources(resources(project)).base_uri(&source.uri).max_steps(MAX_STEPS);
     let error = match query::library_namespace(text) {
         None => builder.compile(text).err(),

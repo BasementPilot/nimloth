@@ -115,6 +115,9 @@ pub(crate) fn from_map(ctx: &dyn FunctionContext, options: &Sequence, p: &mut Ou
             *slot = string(&v);
         }
     }
+    if let Some(version) = &mut p.version {
+        *version = version.trim_matches(is_xml_whitespace).to_owned();
+    }
     if let Some(v) = get("encoding", "xs:string?")? {
         if let Some(e) = string(&v) {
             p.encoding = e;

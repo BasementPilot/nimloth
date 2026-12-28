@@ -38,7 +38,7 @@ pub(crate) enum Place {
     Value(usize, usize),
     /// In the content of an element, or outside of all.
     Content(Option<usize>),
-    /// In a comment, CDATA section or the like.
+    /// In a comment or the like.
     Other,
 }
 
@@ -48,7 +48,9 @@ pub(crate) struct Scan {
     pub text: String,
     pub elements: Vec<Element>,
     /// Comments, processing instructions and the like.
-    others: Vec<Range<usize>>,
+    pub others: Vec<Range<usize>>,
+    /// The text in CDATA sections.
+    sections: Vec<Range<usize>>,
     /// The names in end tags, with their element.
     ends: Vec<(Range<usize>, usize)>,
 }
@@ -107,7 +109,10 @@ impl Scan {
                 scan.others.push(start..pos);
             } else if rest.starts_with("<![CDATA[") {
                 pos = until("]]>");
-                scan.others.push(start..pos);
+                let inner = start + "<![CDATA[".len();
+                let end = if rest.contains("]]>") { pos - "]]>".len() } else { pos };
+                scan.others.extend([start..inner, end..pos]);
+                scan.sections.push(inner..end);
             } else if rest.starts_with("<?") {
                 pos = until("?>");
                 scan.others.push(start..pos);
@@ -254,6 +259,16 @@ impl Scan {
             .collect()
     }
 
+    /// The text around an offset in the content of an element: from the end of the child before it to the next markup.
+    pub fn text_around(&self, element: usize, offset: usize) -> Range<usize> {
+        let inner = self.children(Some(element)).filter_map(|i| self.elements.get(i)).map(|e| e.end);
+        let start = inner.filter(|end| *end <= offset).max();
+        let start = start.or(self.elements.get(element).map(|e| e.content)).unwrap_or(offset);
+        let section = self.sections.iter().find(|s| s.start <= offset && offset <= s.end);
+        let rest = self.text.get(offset..).unwrap_or_default();
+        start..section.map_or_else(|| rest.find('<').map_or(self.text.len(), |i| offset + i), |s| s.end)
+    }
+
     /// What is at an offset.
     pub fn place(&self, offset: usize) -> Place {
         if self.others.iter().any(|r| r.start < offset && offset < r.end) {
@@ -290,7 +305,7 @@ pub(crate) fn split(name: &str) -> (&str, &str) {
 
 fn name_end(text: &str, start: usize) -> usize {
     let rest = text.get(start..).unwrap_or_default();
-    start + rest.find(|c: char| !super::text::is_name_char(c)).unwrap_or(rest.len())
+    start + rest.find(|c: char| !nimloth::editor::is_name_char(c)).unwrap_or(rest.len())
 }
 
 /// The start tag at `start`, and whether the element is empty. A tag that is not complete ends where the next begins.

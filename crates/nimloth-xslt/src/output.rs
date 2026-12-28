@@ -15,6 +15,7 @@ use nimloth_xml::{ItemWriter, Method, OutputParams, PartWriter, serialize_sequen
 use nimloth_xpath::PartSink;
 
 use crate::ir::{OutputDefinition, Package, ResultDocument as Instruction, Validation};
+use crate::loader::is_limit;
 use crate::run::exec::{duplicate_key, not_a_map};
 use crate::run::tree::{Out, Tree, XSLT_RESULT};
 use crate::run::{Cx, Frame, Runtime};
@@ -100,6 +101,7 @@ impl Place {
     fn put(&mut self, bytes: &[u8]) -> Result<()> {
         if let (None, Target::Open(opener)) = (&self.out, &self.destination.target) {
             self.rt.check_unread(self.uri.as_deref())?;
+            self.rt.opened.borrow_mut().extend(self.uri.clone());
             self.out = Some(open(&**opener, self.uri.as_deref())?);
         }
         match &mut self.out {
@@ -730,6 +732,7 @@ impl Runtime {
             format.build_tree = self.build_trees;
         }
         format.params.default_html_version.clone_from(&self.html_version);
+        format.params.max_length = self.xpath.limits.max_string_length;
         format
     }
 
@@ -778,7 +781,14 @@ impl Runtime {
             self.warn(format!("the parameter document '{href}' cannot be found"));
             return Ok(());
         }
-        let document = crate::loader::read_document(resources, &absolute, self.budget())?;
+        // One that is not well-formed is a serialization error, and there is none for this alone.
+        let document = crate::loader::read_document(resources, &absolute, self.budget()).map_err(|e| {
+            if is_limit(&e) {
+                return e;
+            }
+            let message = format!("cannot read the parameter document '{href}': {}", e.message());
+            Error::new("SEPM0017", message).with_cause(e)
+        })?;
         match crate::loader::document_element(&document) {
             Some(element) => format.apply_document(&element),
             None => Ok(()),
@@ -820,7 +830,11 @@ impl Runtime {
             if **name == *"parameter-document" {
                 document = Some(value);
             } else {
-                format.set(name, &value, &names)?;
+                format.set(name, &value, &names).map_err(|e| match e.is("SEPM0016") || e.is("XTSE1570") {
+                    // The value of an attribute value template (§5.6.1).
+                    true => Error::new("XTDE0030", e.message()),
+                    false => e,
+                })?;
             }
         }
         if let Some(package) = self.program.packages.get(i.package) {
@@ -889,7 +903,8 @@ impl Runtime {
         self.bind_branch();
         let format = self.format_for(i, cx, frame)?;
         let href = self.optional_avt(&i.href, cx, frame)?.unwrap_or_default();
-        let href = trim_xml_whitespace(&href);
+        // Characters that need to be escaped are (§5.8).
+        let href = &*trim_xml_whitespace(&href).replace(' ', "%20");
         if !uri::is_valid_reference(href) {
             return Err(Error::new("FODC0005", format!("'{href}' is not a URI reference")));
         }
@@ -916,6 +931,7 @@ impl Runtime {
             text: None,
         };
         self.results.borrow_mut().push(tree);
+        self.result_uris.borrow_mut().insert(uri.clone());
         let output_uri = uri.as_deref().map(Rc::from);
         let cx = cx.with(|d| d.output_uri = output_uri);
         let mut own = format.out(builds_tree, uri.as_deref());
@@ -941,7 +957,7 @@ impl Runtime {
     }
 
     fn check_uri(&self, uri: Option<&str>) -> Result<()> {
-        if self.results.borrow().iter().any(|r| r.uri.as_deref() == uri) {
+        if self.result_uris.borrow().contains(&uri.map(str::to_owned)) {
             let name = uri.unwrap_or("the principal result");
             return Err(Error::new("XTDE1490", format!("there are two results with the URI '{name}'")));
         }

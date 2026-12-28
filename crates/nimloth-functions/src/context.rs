@@ -239,6 +239,16 @@ pub trait FunctionContext {
     fn prepare_document(&self, document: nimloth_xdm::Node) -> Result<nimloth_xdm::Node> {
         Ok(document)
     }
+    /// Tells the host that a function such as `fn:unparsed-text` looks for the text at an absolute URI, and again when
+    /// it `has_read` it.
+    ///
+    /// # Errors
+    ///
+    /// Any error ends the call of the function (XSLT: `err:XTDE1500` for a result).
+    fn reads_text(&self, uri: &str, has_read: bool) -> Result<()> {
+        let _ = (uri, has_read);
+        Ok(())
+    }
     /// The in-scope schema definitions, if the host is schema-aware.
     fn schema(&self) -> Option<&dyn nimloth_xdm::SchemaComponents> {
         None

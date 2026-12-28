@@ -86,6 +86,13 @@ impl Node {
         Node { doc: self.doc.detached(), ..self }
     }
 
+    /// The same node in another tree that is equal to this one. A node of a document that is being read stays
+    /// as it is.
+    #[must_use]
+    pub fn duplicate(&self) -> Node {
+        Node { doc: self.doc.duplicate(), ..*self }
+    }
+
     /// The tree containing this node.
     pub fn document(&self) -> &Document {
         &self.doc
@@ -383,7 +390,7 @@ impl Node {
 
     /// Whether the node has children.
     pub fn has_children(&self) -> bool {
-        self.children().next().is_some()
+        self.has_children_to_read().unwrap_or_else(|| self.children().next().is_some())
     }
 
     /// The in-scope namespaces of an element as `(prefix, uri)` pairs,
@@ -497,29 +504,50 @@ impl Node {
     /// Relative `xml:base` values are resolved against the parent's base
     /// URI; when no absolute base is known the relative value is kept.
     pub fn base_uri(&self) -> Option<String> {
+        self.base_uri_within(&WorkBudget::unlimited()).unwrap_or_default()
+    }
+
+    /// Like [`Node::base_uri`], but takes its steps from `budget`: there can be many ancestors, and many of them can
+    /// have `xml:base`.
+    ///
+    /// # Errors
+    ///
+    /// `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008` if it was cancelled.
+    pub fn base_uri_within(&self, budget: &WorkBudget) -> Result<Option<String>> {
         let element = match self.kind() {
             NodeKind::Element => Some(self.clone()),
-            NodeKind::Document => return self.doc.base_uri().map(str::to_owned),
-            NodeKind::Namespace => return None,
+            NodeKind::Document => None,
+            NodeKind::Namespace => return Ok(None),
             NodeKind::ProcessingInstruction if self.entity_base_uri().is_some() => {
-                return self.entity_base_uri().map(str::to_owned);
+                return Ok(self.entity_base_uri().map(str::to_owned));
             }
             _ => self.parent(),
         };
         let Some(element) = element else {
-            return self.doc.base_uri().map(str::to_owned);
+            return Ok(self.doc.base_uri().map(str::to_owned));
         };
         // Collect xml:base values from the element up to the root, then
         // resolve them outermost first (iteratively: documents may be deep).
         let mut values = Vec::new();
         let mut base = self.doc.base_uri().map(str::to_owned);
         let mut current = Some(element);
+        let mut visited = 0_usize;
         while let Some(e) = current {
             if e.kind() != NodeKind::Element {
                 break;
             }
+            visited += 1;
+            if visited % 32 == 0 {
+                budget.spend(1)?;
+            }
             if let Some(attr) = e.attribute(Some(namespaces::XML), "base") {
-                values.push(attr.string_value());
+                let value = attr.string_value();
+                let is_absolute = crate::uri::is_absolute(&value);
+                values.push(value);
+                if is_absolute {
+                    // What is outside of it does not matter.
+                    break;
+                }
             }
             if let Some(uri) = e.entity_base_uri() {
                 base = Some(uri.to_owned());
@@ -528,12 +556,30 @@ impl Node {
             current = e.parent();
         }
         for value in values.into_iter().rev() {
+            budget.spend_text(base.as_ref().map_or(0, String::len))?;
             base = match base.as_deref().and_then(|b| crate::uri::resolve(b, &value)) {
                 Some(resolved) => Some(resolved),
                 None => Some(value),
             };
         }
-        base
+        Ok(base)
+    }
+
+    /// The base URI that `xml:base` of this element is relative to. A copy with the same attributes needs this
+    /// one for a tree of its own. For other nodes it is their base URI.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Node::base_uri_within`].
+    pub fn outer_base_uri_within(&self, budget: &WorkBudget) -> Result<Option<String>> {
+        if self.kind() != NodeKind::Element || self.attribute(Some(namespaces::XML), "base").is_none() {
+            return self.base_uri_within(budget);
+        }
+        match (self.entity_base_uri(), self.parent()) {
+            (Some(uri), _) => Ok(Some(uri.to_owned())),
+            (None, Some(parent)) => parent.base_uri_within(budget),
+            (None, None) => Ok(self.doc.base_uri().map(str::to_owned)),
+        }
     }
 
     /// The URI of the external entity that this element or processing

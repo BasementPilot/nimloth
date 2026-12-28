@@ -5,9 +5,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use nimloth_xdm::budget::atomic_cost;
+use nimloth_xdm::budget::{atomic_cost, digits_cost};
 use nimloth_xdm::chars::{is_ncname, trim_xml_whitespace};
 use nimloth_xdm::node::Axis;
+use nimloth_xdm::node::construct::namespace_steps;
 use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, Origin, QName, Result, Sequence, XdmMap, namespaces};
 use nimloth_xpath::{Host, Joining, PartSink};
 
@@ -39,6 +40,22 @@ pub(crate) struct LastCall {
     pub template: usize,
     pub passed: Passed,
     pub cx: Cx,
+    /// Where the instruction is.
+    pub place: Option<Arc<Origin>>,
+}
+
+/// The base URI of an element that is constructed on its own.
+#[derive(Clone, Copy)]
+pub(super) struct Bases<'a> {
+    pub usual: Option<&'a str>,
+    /// What `xml:base` is relative to, if the element gets it.
+    pub of_attribute: Option<&'a str>,
+}
+
+impl<'a> Bases<'a> {
+    fn of(base: Option<&'a str>) -> Self {
+        Self { usual: base, of_attribute: base }
+    }
 }
 
 impl Runtime {
@@ -128,7 +145,9 @@ impl Runtime {
                     other => return Ok(other),
                 },
                 Instr::Failure(error) => return Err(error.clone()),
-                Instr::CallTemplate(i) if leave_call => return self.last_call(i.0, &i.1, i.2, cx, frame),
+                Instr::CallTemplate(i) if leave_call => {
+                    return self.last_call((i.0, &i.1, i.2), *place, cx, frame);
+                }
                 other => self.instruction(other, cx, frame, out)?,
             }
         }
@@ -138,15 +157,15 @@ impl Runtime {
     #[inline(never)]
     fn last_call(
         self: &Rc<Self>,
-        symbol: usize,
-        params: &[WithParam],
-        streamable: bool,
+        (symbol, params, streamable): (usize, &[WithParam], bool),
+        place: Option<&Arc<Origin>>,
         cx: &Cx,
         frame: &mut Frame,
     ) -> Result<Flow> {
         let passed = self.passed(params, cx, frame)?;
         let template = self.program.template_symbols.get(symbol).copied().unwrap_or(usize::MAX);
-        Ok(Flow::Call(Box::new(LastCall { template, passed, cx: cx.for_call(streamable) })))
+        let place = place.cloned();
+        Ok(Flow::Call(Box::new(LastCall { template, passed, cx: cx.for_call(streamable), place })))
     }
 
     #[inline(never)]
@@ -182,7 +201,7 @@ impl Runtime {
             Instr::Attribute(i) => self.attribute(i, cx, frame, out),
             Instr::Namespace(i) => self.namespace(&i.0, &i.1, cx, frame, out),
             Instr::Comment(content) => self.comment(content, cx, frame, out),
-            Instr::ProcessingInstruction(i) => self.processing_instruction(&i.0, &i.1, cx, frame, out),
+            Instr::ProcessingInstruction(i) => self.processing_instruction(i, cx, frame, out),
             Instr::Document(i) => self.document(&i.0, &i.1, (i.2.as_deref().map(str::to_owned), None), cx, frame, out),
             Instr::Copy(i) => self.copy(i, cx, frame, out),
             Instr::CopyOf(i) => self.copy_of(i, cx, frame, out),
@@ -445,7 +464,7 @@ impl Runtime {
         name: &QName,
         inherit: bool,
         validate: &Validate,
-        base: Option<&str>,
+        base: Bases<'_>,
         out: &mut Out,
         content: &mut dyn FnMut(&mut Out) -> Result<()>,
     ) -> Result<()> {
@@ -471,14 +490,15 @@ impl Runtime {
         name: &QName,
         inherit: bool,
         validate: &Validate,
-        base: Option<&str>,
+        base: Bases<'_>,
         out: &mut Out,
         content: &mut dyn FnMut(&mut Out) -> Result<()>,
     ) -> Result<()> {
         let keeps_types = !matches!(validate.how, Validation::Strip);
         let validates = keeps_types && !matches!(validate.how, Validation::Preserve);
-        let mut own = Out::element(base);
+        let mut own = Out::element(base.usual);
         if let Out::Tree(tree) = &mut own {
+            tree.outer_base(base.of_attribute);
             if let Out::Held(held) = out {
                 let (sink, size) = held.meter();
                 tree.write_to(sink, size);
@@ -502,13 +522,18 @@ impl Runtime {
 
     #[inline(never)]
     fn literal_element(self: &Rc<Self>, i: &LiteralElement, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
-        self.construct(&i.name, i.inherit, &i.validate, i.base.as_deref(), out, &mut |out| {
-            for (prefix, uri) in &i.namespaces {
-                // The default namespace of another vocabulary.
-                if prefix.is_none() && i.name.namespace().is_none() {
-                    continue;
+        self.construct(&i.name, i.inherit, &i.validate, Bases::of(i.base.as_deref()), out, &mut |out| {
+            // The default namespace of another vocabulary.
+            let is_foreign = |prefix: &Option<Arc<str>>| prefix.is_none() && i.name.namespace().is_none();
+            match out {
+                Out::Tree(tree) if !i.namespaces.iter().any(|(prefix, _)| is_foreign(prefix)) => {
+                    tree.namespaces(&i.namespaces, self.budget())?;
                 }
-                out.namespace(prefix.as_deref(), uri)?;
+                _ => {
+                    for (prefix, uri) in i.namespaces.iter().filter(|(prefix, _)| !is_foreign(prefix)) {
+                        out.namespace(prefix.as_deref(), uri)?;
+                    }
+                }
             }
             self.attribute_sets(&i.sets, cx, out)?;
             for (name, value) in &i.attributes {
@@ -538,7 +563,11 @@ impl Runtime {
                 return Err(Error::new(namespace, format!("'{uri}' cannot be a namespace")));
             }
         }
-        if let (Some(uri), false) = (&uri, text.starts_with("Q{")) {
+        // There is another attribute for the namespace (§5.1.1).
+        if text.starts_with("Q{") {
+            return Err(Error::new(invalid, format!("'{text}' is not a name with a prefix or without one")));
+        }
+        if let Some(uri) = &uri {
             let (prefix, local) = match text.split_once(':') {
                 Some((prefix, local)) => (Some(prefix), local),
                 None => (None, text),
@@ -559,12 +588,12 @@ impl Runtime {
         });
         let found = found.map_err(|e| {
             let unbound = text.split_once(':').is_some_and(|(p, l)| is_ncname(p) && is_ncname(l));
-            if unbound && !text.starts_with("Q{") { Error::new(undeclared, e.message()) } else { e }
+            if unbound { Error::new(undeclared, e.message()) } else { e }
         })?;
         if found.namespace() == Some(XMLNS) {
             return Err(Error::new(namespace, format!("'{XMLNS}' cannot be a namespace")));
         }
-        if found.namespace().is_none() && default && !text.starts_with("Q{") {
+        if found.namespace().is_none() && default {
             if let Some(uri) = name.namespaces.get("").filter(|u| !u.is_empty()) {
                 return Ok(QName::new(Some(uri), found.local_name()));
             }
@@ -575,7 +604,7 @@ impl Runtime {
     #[inline(never)]
     fn element(self: &Rc<Self>, i: &Element, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         let name = self.computed_name(&i.name, ["XTDE0820", "XTDE0830", "XTDE0835"], true, cx, frame)?;
-        self.construct(&name, i.inherit, &i.validate, i.base.as_deref(), out, &mut |out| {
+        self.construct(&name, i.inherit, &i.validate, Bases::of(i.base.as_deref()), out, &mut |out| {
             self.attribute_sets(&i.sets, cx, out)?;
             self.exec(&i.body, cx, frame, out).map(|_| ())
         })
@@ -685,8 +714,7 @@ impl Runtime {
     #[inline(never)]
     fn processing_instruction(
         self: &Rc<Self>,
-        name: &Avt,
-        content: &Content,
+        (name, content, base): &(Avt, Content, Option<Arc<str>>),
         cx: &Cx,
         frame: &mut Frame,
         out: &mut Out,
@@ -698,7 +726,7 @@ impl Runtime {
         }
         let text = self.simple_content(content, Some(" "), cx, frame)?;
         let text = text.trim_start_matches(nimloth_xdm::chars::is_xml_whitespace).replace("?>", "? >");
-        out.processing_instruction(name, &text, None)
+        out.processing_instruction(name, &text, base.as_deref())
     }
 
     #[inline(never)]
@@ -749,18 +777,24 @@ impl Runtime {
         let Item::Node(node) = &item else { return out.item(&item, self.budget()) };
         match node.kind() {
             NodeKind::Document => {
-                let source = (node.base_uri(), Some(node));
+                let source = (node.base_uri_within(self.budget())?, Some(node));
                 self.document(&i.body, &i.validate, source, cx, frame, out)
             }
             NodeKind::Element => {
                 let Some(name) = node.name() else { return Ok(()) };
                 // Only an element that is on its own needs a base URI.
-                let base = if matches!(out, Out::Tree(_)) && !validates(&i.validate) { None } else { node.base_uri() };
-                self.construct(name, i.inherit, &i.validate, base.as_deref(), out, &mut |out| {
+                let (usual, outer) = match matches!(out, Out::Tree(_)) && !validates(&i.validate) {
+                    true => (None, None),
+                    false => (node.base_uri_within(self.budget())?, node.outer_base_uri_within(self.budget())?),
+                };
+                let base = Bases { usual: usual.as_deref(), of_attribute: i.base.as_deref().or(outer.as_deref()) };
+                self.construct(name, i.inherit, &i.validate, base, out, &mut |out| {
                     if let (true, Out::Tree(tree)) = (i.namespaces, &mut *out) {
                         tree.scope_of(node, self.budget())?;
                     } else if i.namespaces {
-                        for (prefix, uri) in node.in_scope_namespaces() {
+                        let namespaces = node.in_scope_namespaces();
+                        self.budget().spend(namespace_steps(namespaces.len()))?;
+                        for (prefix, uri) in namespaces {
                             out.namespace(prefix.as_deref(), &uri)?;
                         }
                     }
@@ -875,7 +909,7 @@ impl Runtime {
     #[inline(never)]
     fn iterate(self: &Rc<Self>, i: &Iterate, cx: &Cx, frame: &mut Frame, out: &mut Out) -> Result<()> {
         for param in &i.params {
-            let default = self.value(&param.value, cx, frame)?;
+            let default = self.default_value(param, cx, frame)?;
             if let Some(place) = frame.get_mut(param.slot) {
                 *place = default;
             }
@@ -903,7 +937,7 @@ impl Runtime {
         for (name, value) in given {
             let Some(param) = i.params.iter().find(|p| p.name == name) else { continue };
             let value = match &param.ty {
-                Some(ty) => self.convert(value, ty, "XTTE0590")?,
+                Some(ty) => self.convert_param(value, ty, &param.name)?,
                 None => value,
             };
             if let Some(place) = frame.get_mut(param.slot) {
@@ -934,7 +968,8 @@ impl Runtime {
     fn matched_parts(self: &Rc<Self>, i: &AnalyzeString, cx: &Cx, frame: &mut Frame) -> Result<Vec<Part>> {
         let value = self.eval(&i.select, cx, frame)?;
         let input = match &*self.atomize(&value)? {
-            [] => return Ok(Vec::new()),
+            // The same as an empty string, which the expression may match (§17.1).
+            [] => String::new(),
             [one]
                 if matches!(
                     one.plain(),
@@ -1096,6 +1131,7 @@ impl Runtime {
             number += 1;
             number <= results || r.complete
         });
+        *self.result_uris.borrow_mut() = self.results.borrow().iter().map(|r| r.uri().map(str::to_owned)).collect();
         let atom = |value: AtomicValue| Sequence::one(Item::Atomic(value));
         let origin = error.origin().or(place.map(|p| &**p));
         let module = origin.and_then(|o| o.module.as_deref());
@@ -1138,6 +1174,7 @@ impl Runtime {
             for (key, value) in entries.entries() {
                 self.budget().spend(1)?;
                 if !map.insert_new(key.clone(), value.clone()) {
+                    self.budget().spend(digits_cost(key))?;
                     return Err(duplicate_key(key));
                 }
             }
@@ -1264,27 +1301,36 @@ impl Runtime {
                 });
             }
         }
-        let node = self.read_document(&href, i.base.as_deref(), i.package, &i.validate)?;
-        self.accumulators.borrow_mut().restrict(&node, &i.accumulators);
+        let node = self.read_document(&href, i.base.as_deref(), i.package, &i.validate, &i.accumulators)?;
         let cx = cx.without_rule().focused(Item::Node(node), 1, 1);
         self.exec(&i.body, &cx, frame, out).map(|_| ())
     }
 
-    /// Reads a document as `fn:doc` does, with validation.
+    /// Reads a document as `fn:doc` does, with validation. Only the given accumulators apply to it.
     pub fn read_document(
         self: &Rc<Self>,
         href: &str,
         base: Option<&str>,
         package: usize,
         validate: &Validate,
+        accumulators: &[usize],
     ) -> Result<Node> {
         let (uri, fragment) = absolute(href, base)?;
-        let node = crate::loader::read_document(&self.xpath.resources, &uri, self.budget())?;
+        let resources = &self.xpath.resources;
+        self.reads_text(&uri, false)?;
+        let mut node = crate::loader::doc(resources, &uri, self.budget())?;
+        self.reads_text(&uri, true)?;
+        if self.lacks_accumulators(accumulators) && resources.document(&uri).is_some() {
+            // `fn:doc` returns the same document of the host, and has all of them.
+            self.budget().spend(node.document().node_count() as u64)?;
+            node = node.duplicate();
+        }
         let node = match validate.how {
             Validation::Strict | Validation::Lax | Validation::Type(_) => self.validate(&node, validate)?,
             _ => node,
         };
         let node = self.strip(node, package)?;
+        self.restrict_accumulators(&node, accumulators);
         Ok(match fragment {
             Some(pointer) if !pointer.is_empty() => crate::loader::fragment(&node, &pointer, self.budget())?
                 .ok_or_else(|| Error::new("XTDE1160", format!("there is no element '{pointer}'")))?,
@@ -1303,7 +1349,8 @@ pub(crate) fn duplicate_key(key: &AtomicValue) -> Error {
 }
 
 pub(super) fn absolute(href: &str, base: Option<&str>) -> Result<(String, Option<String>)> {
-    let href = trim_xml_whitespace(href);
+    // Characters that need to be escaped are (§5.8).
+    let href = &*trim_xml_whitespace(href).replace(' ', "%20");
     if !nimloth_xdm::uri::is_valid_reference(href) {
         return Err(Error::new("FODC0005", format!("'{href}' is not a valid URI reference")));
     }
@@ -1367,10 +1414,15 @@ fn flattened(item: &Item) -> Vec<Item> {
     out
 }
 
+/// Whether the text of a value is empty. That of a long number is not made for this.
+fn is_empty_text(value: &AtomicValue) -> bool {
+    digits_cost(value) == 0 && value.string_value().is_empty()
+}
+
 /// Whether an item adds nothing to the content of a node (§8.4.2).
 fn is_vacuous(item: &Item) -> bool {
     match item {
-        Item::Atomic(value) => value.string_value().is_empty(),
+        Item::Atomic(value) => is_empty_text(value),
         Item::Node(node) => match node.kind() {
             NodeKind::Text => node.string_value().is_empty(),
             NodeKind::Document => !node.has_children(),
@@ -1384,7 +1436,7 @@ fn is_vacuous(item: &Item) -> bool {
 /// Whether `xsl:where-populated` keeps an item (§8.4.1).
 fn is_populated(item: &Item) -> bool {
     match item {
-        Item::Atomic(value) => !value.string_value().is_empty(),
+        Item::Atomic(value) => !is_empty_text(value),
         Item::Node(node) => match node.kind() {
             NodeKind::Document | NodeKind::Element => node.has_children(),
             _ => node.axis(Axis::SelfAxis).any(|n| !n.string_value().is_empty()),

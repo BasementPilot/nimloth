@@ -159,6 +159,17 @@ impl AtomicValue {
         }
     }
 
+    /// The position that a numeric value stands for: a positive integer that is equal to it, if there is one. Numbers of
+    /// any length take the same time.
+    pub fn to_position(&self) -> Option<i128> {
+        let position = match self.plain() {
+            AtomicValue::Integer(i, _) => i.to_i128(),
+            AtomicValue::Decimal(d) => d.as_integer()?.to_i128(),
+            other => other.to_f64().filter(|f| f.fract() == 0.0 && *f < 1.0e30).map(|f| f as i128),
+        };
+        position.filter(|position| *position >= 1)
+    }
+
     /// The canonical string value (the result of casting to `xs:string`).
     pub fn string_value(&self) -> String {
         self.string_value_cow().into_owned()

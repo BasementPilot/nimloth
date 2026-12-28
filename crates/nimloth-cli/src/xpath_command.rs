@@ -10,7 +10,8 @@ use nimloth::{
 use crate::Status;
 use crate::args::{Spec, parse};
 use crate::input::{
-    load, load_schema, name_and_value, options, reads_input_twice, warn_skipped, warn_undeclared, working_directory,
+    load, load_schema, name_and_value, options, reads_input_twice, told, warn_skipped, warn_skipped_in,
+    warn_undeclared, working_directory,
 };
 
 pub(crate) const HELP: &str = "\
@@ -112,7 +113,7 @@ fn usage_error(stderr: &mut dyn Write, message: &str) -> Status {
 }
 
 pub(crate) fn report(stderr: &mut dyn Write, error: &nimloth::Error) -> Status {
-    let _ = writeln!(stderr, "error: {error}");
+    let _ = writeln!(stderr, "error: {}", told(error));
     match error.category() {
         ErrorCategory::Input => Status::Input,
         _ if matches!(error.code().local_name(), "NMLT0004" | "NMLT0006" | "NMLT0007") => Status::Input,
@@ -194,6 +195,9 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     };
     let schemas: Vec<&str> =
         parsed.options.iter().filter(|(name, _)| name == "--schema").map(|(_, path)| path.as_str()).collect();
+    if schemas.is_empty() && flag("--allow-undeclared") {
+        return usage_error(stderr, "--allow-undeclared needs --schema");
+    }
     let schema = match schemas.is_empty() {
         true => None,
         false => match load_schema(schemas, None, &parsing, flag("--allow-undeclared")) {
@@ -208,21 +212,24 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         builder = builder.schema(s);
     }
     let mut variables = Vec::new();
-    for (option, value) in parsed.options.iter().filter(|(name, _)| name == "--namespace" || name == "--var") {
-        let Some((name, value)) = name_and_value(value) else {
-            return usage_error(stderr, &format!("{option} expects NAME=VALUE, got '{value}'"));
-        };
-        let result = match option.as_str() {
-            "--namespace" => builder.namespace(name, value),
-            _ => {
-                variables.push((name.to_owned(), value.to_owned()));
-                builder.variable(name)
-            }
-        };
-        builder = match result {
-            Ok(b) => b,
-            Err(e) => return report(stderr, &e),
-        };
+    // The names of variables can have prefixes that are declared after them.
+    for kind in ["--namespace", "--var"] {
+        for (_, value) in parsed.options.iter().filter(|(name, _)| name == kind) {
+            let Some((name, value)) = name_and_value(value) else {
+                return usage_error(stderr, &format!("{kind} expects NAME=VALUE, got '{value}'"));
+            };
+            let result = match kind {
+                "--namespace" => builder.namespace(name, value),
+                _ => {
+                    variables.push((name.to_owned(), value.to_owned()));
+                    builder.variable(name)
+                }
+            };
+            builder = match result {
+                Ok(b) => b,
+                Err(e) => return usage_error(stderr, &format!("{kind} {name}: {}", e.message())),
+            };
+        }
     }
 
     let compiled = match builder.compile(expression) {
@@ -251,14 +258,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     let limits =
         nimloth::EvaluationLimits::default().max_stack_bytes(STACK_BUDGET).max_depth(100_000).max_steps(max_steps);
     // The command line may read files and see the process environment.
-    let mut resources = nimloth::Resources::new();
-    resources.allow_file_access(true);
+    let mut resources = crate::input::resources(&parsing);
     resources.expose_process_environment();
-    resources.set_entity_resolver(parsing.resolver.clone());
-    resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
-    resources.set_skip_element_whitespace(parsing.skip_element_whitespace);
-    resources.set_xinclude(parsing.xinclude);
-    resources.set_xinclude_fixup(parsing.xinclude_fixup);
     if let Some((_, language)) = parsed.options.iter().rev().find(|(name, _)| name == "--language") {
         if let Err(message) = set_language(&mut resources, language) {
             return usage_error(stderr, &message);
@@ -266,7 +267,8 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     }
     resources.set_transformer(Some(std::sync::Arc::new(nimloth::xslt::TransformFunction::new())));
     resources.set_module_loader(Some(std::sync::Arc::new(nimloth::xquery::ModuleFunction::new())));
-    let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::new(resources)).trace(trace);
+    let resources = std::sync::Arc::new(resources);
+    let mut evaluation = compiled.context().limits(limits).resources(std::sync::Arc::clone(&resources)).trace(trace);
     if let Some(d) = &document {
         evaluation = evaluation.document(d);
     }
@@ -276,11 +278,15 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             Err(e) => return report(stderr, &e),
         };
     }
-    match evaluation.evaluate() {
+    let result = evaluation.evaluate();
+    warn_skipped_in(&resources, document.as_ref(), stderr);
+    match result {
         Ok(result) => match output {
             None => {
                 // What cannot be written is told in the end.
-                let _ = result.iter().try_for_each(|item| writeln!(stdout, "{}", line(item)));
+                let mut lines = std::io::BufWriter::new(stdout);
+                let _ =
+                    result.iter().try_for_each(|item| writeln!(lines, "{}", line(item))).and_then(|()| lines.flush());
                 Status::Success
             }
             Some(params) => match encoded(&result, params) {

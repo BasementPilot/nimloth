@@ -46,6 +46,7 @@ pub(crate) fn compile(
     expr: &Expr,
     context: &StaticContext,
     stat: &Arc<StaticPart>,
+    text: &Arc<ir::SourceText>,
     budget: &WorkBudget,
     scope: &Scope<'_>,
 ) -> Result<Compiled> {
@@ -54,7 +55,9 @@ pub(crate) fn compile(
     let mut compiler = Compiler {
         context,
         stat: Arc::clone(stat),
+        text: Arc::clone(text),
         declared: Vec::new(),
+        offered: None,
         frames,
         externals: Vec::new(),
         depth: 0,
@@ -112,8 +115,12 @@ struct Compiler<'a> {
     context: &'a StaticContext,
     /// The static context at the current place.
     stat: Arc<StaticPart>,
+    /// What is compiled.
+    text: Arc<ir::SourceText>,
     /// The namespace declaration attributes around it.
     declared: Vec<crate::ast::query::Namespace>,
+    /// What elements without declarations of their own get from `declared`, once one of them is there.
+    offered: Option<Arc<[crate::ast::query::Namespace]>>,
     frames: Vec<Frame>,
     externals: Vec<QName>,
     depth: usize,
@@ -246,7 +253,9 @@ impl Compiler<'_> {
             | ExprKind::CastAs { .. }
             | ExprKind::CastableAs { .. } => self.typed(expr)?,
             ExprKind::Filter { .. } | ExprKind::Path { .. } | ExprKind::SimpleMap { .. } => self.pair(expr)?,
-            ExprKind::FunctionCall { name, args } => self.function_call(name, args)?,
+            ExprKind::FunctionCall { name, args, at } => {
+                self.function_call(name, args).map_err(|e| e.with_span(*at))?
+            }
             ExprKind::NamedFunctionRef { .. }
             | ExprKind::PartialCall { .. }
             | ExprKind::DynamicCall { .. }

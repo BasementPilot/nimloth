@@ -82,6 +82,11 @@ const ENDS: &[&str] = &[
     "!(position() || name())",
     "/namespace::*!string()",
     "/generate-id()!1",
+    "/copy-of()//a/b",
+    "!copy-of()//a//b",
+    "/copy-of()//*/(b | text())!string()",
+    "/snapshot()//*[1]/node()",
+    "!snapshot()//b/*[last()]/@n",
 ];
 const CALLS: &[&str] = &[
     "count(@)",
@@ -131,6 +136,17 @@ const CALLS: &[&str] = &[
     "@/(name() || accumulator-after('t'))",
     "serialize(@)",
     "xs:string(@[1])",
+    "copy-of(@)//*/b",
+    "count(copy-of(@)//a//*)",
+    "head(copy-of(@)//b/*)",
+    "head(@) | tail(@)",
+    "(head(@) | head(*))/@n",
+    "tail(@) except head(@)",
+    "subsequence(@, 1, 2) intersect tail(@)",
+    "(if (@n) then a else b) | (if (@n) then b else c)",
+    "accumulator-after('e')",
+    "@/accumulator-after('e')",
+    "(accumulator-before('e'), count(@), accumulator-after('e'))",
 ];
 
 fn pick<'a>(rng: &mut Rng, list: &[&'a str]) -> &'a str {
@@ -363,6 +379,8 @@ fn stylesheet(rng: &mut Rng) -> String {
          <xsl:accumulator name='c' streamable='yes' initial-value='0'><xsl:accumulator-rule match='*' select='$value + 1'/></xsl:accumulator>\
          <xsl:accumulator name='t' streamable='yes' initial-value=\"''\"><xsl:accumulator-rule match='text()' select='substring($value || ., 1, 20)'/>\
          <xsl:accumulator-rule match='b' phase='end' select=\"$value || '/'\"/></xsl:accumulator>\
+         <xsl:accumulator name='e' streamable='yes' initial-value='0'><xsl:accumulator-rule match='a' select=\"$value + accumulator-before('c')\"/>\
+         <xsl:accumulator-rule match='*' phase='end' select=\"$value * 2 + accumulator-after('c') + string-length(accumulator-after('t'))\"/></xsl:accumulator>\
          <xsl:template match='b' mode='s'><t>{template}</t></xsl:template>\
          {start}{main}{end}</xsl:stylesheet>"
     )

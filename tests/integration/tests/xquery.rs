@@ -51,6 +51,28 @@ fn stylesheets_from_queries() {
     assert_eq!(result.serialize().unwrap(), "<b>1</b>");
 }
 
+/// The line that `catch` gives is one of the module that it gives.
+#[test]
+fn places_of_errors_from_stylesheets() {
+    let sheet = "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:f='urn:f'>\n\
+        <xsl:function name='f:get' visibility='public'>\n<xsl:sequence select='function($x) { 1 idiv $x }'/></xsl:function>\n\
+        </xsl:stylesheet>";
+    let mut resources = Resources::new();
+    resources.add_text("http://example.com/s.xsl", sheet.as_bytes().to_vec());
+    resources.set_transformer(Some(Arc::new(TransformFunction::new())));
+    let resources = Arc::new(resources);
+    let query = "let $f := transform(map { 'stylesheet-location': 'http://example.com/s.xsl', 'delivery-format': 'raw',
+          'initial-function': QName('urn:f', 'get'), 'function-params': [] })?output
+        let $own := function($x) {\n 1 idiv $x }
+        for $f in ($f, $own) return try { $f(0) } catch * {
+          string-join(($err:code ! local-name-from-QName(.), $err:module, $err:line-number, $err:column-number), ' ') }";
+    let query =
+        Query::builder().base_uri("http://example.com/q.xq").resources(Arc::clone(&resources)).compile(query).unwrap();
+    let result = Execution::new(&query).resources(resources).run().unwrap();
+    let expected = "FOAR0001 http://example.com/s.xsl 3 FOAR0001 http://example.com/q.xq 4 2";
+    assert_eq!(result.serialize().unwrap(), expected);
+}
+
 #[test]
 fn typed_documents() {
     let schema = Schema::builder()

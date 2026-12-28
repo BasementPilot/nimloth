@@ -18,6 +18,8 @@ steps copied or looked at all items, so that the work grew with the square of th
 - `XdmArray` (`crates/nimloth-xdm/src/array.rs`) is one block up to 128 members, and a list of shared
   blocks above that. `append`, `put`, `tail` and `subarray` copy a block and the list of
   blocks, not the members.
+- A long sequence remembers for which of its parts a test of the type of all items succeeded, so that
+  a function that passes it on with a declared type does not look at all items in every call.
 - Values that already have the required type are passed on as they are. For `item()*` only the number
   of items matters, which is the type of parameters without a declaration.
 - Steps of the work budget (ADR 0014) are taken for what is done: these functions and calls of

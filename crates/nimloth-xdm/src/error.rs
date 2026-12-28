@@ -153,7 +153,7 @@ impl NimlothCode {
 }
 
 /// Where the code that failed is: an instruction of a stylesheet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Origin {
     /// The URI of the module.
     pub module: Option<Arc<str>>,
@@ -184,6 +184,8 @@ struct Inner {
     origin: Option<Arc<Origin>>,
     limit: Option<LimitKind>,
     is_global: bool,
+    /// Whether the location is one in the module of the origin, and not only in an expression.
+    in_module: bool,
 }
 
 impl Error {
@@ -282,6 +284,7 @@ impl Error {
                 origin: None,
                 limit: None,
                 is_global: false,
+                in_module: false,
             }),
         }
     }
@@ -373,13 +376,22 @@ impl Error {
         self
     }
 
-    /// The place of the instruction that failed, if the error comes from a
-    /// stylesheet. Then [`Error::location`] is relative to the expression.
+    /// The place of the instruction that failed, if the error comes from a stylesheet. Then
+    /// [`Error::location`] is relative to the expression. For a module of a query and for a document
+    /// that was read from a file, it is the file, and the location is one in it.
     pub fn origin(&self) -> Option<&Origin> {
-        self.inner.origin.as_deref()
+        self.inner.origin.as_deref().filter(|origin| **origin != Origin::default())
     }
 
-    /// Says that the error arose in the value of a global variable of a stylesheet, where no instruction
+    /// Says that the location is one in an expression that is no part of a stylesheet or query, unless there is a
+    /// place: whoever calls a function of the expression has another one.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn elsewhere(self) -> Self {
+        self.with_origin(&Arc::new(Origin::default()))
+    }
+
+    /// Says that the error arose in the value of a global variable of a stylesheet or query, where nothing
     /// that uses the variable can catch it.
     #[doc(hidden)]
     #[must_use]
@@ -388,7 +400,7 @@ impl Error {
         self
     }
 
-    /// Takes back [`Error::in_global`] where the error leaves the stylesheet.
+    /// Takes back [`Error::in_global`] where the error leaves the stylesheet or query.
     #[doc(hidden)]
     #[must_use]
     pub fn out_of_global(mut self) -> Self {
@@ -406,6 +418,36 @@ impl Error {
     pub fn with_origin(mut self, origin: &Arc<Origin>) -> Self {
         if self.inner.origin.is_none() {
             self.inner.origin = Some(Arc::clone(origin));
+        }
+        self
+    }
+
+    /// Says that the place is one in this text, a module of a query with this URI, unless one is already present.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn in_module(self, text: &str, uri: Option<&Arc<str>>) -> Self {
+        // A location that is there already is one in another text.
+        if self.inner.origin.is_some() || self.inner.location.is_some() {
+            return self;
+        }
+        let mut error = self.locate(text);
+        // A directory is what a query without a file is relative to.
+        if let (Some(uri), Some(location)) = (uri.filter(|uri| !uri.ends_with('/')), error.inner.location) {
+            let line = u32::try_from(location.line).ok();
+            error.inner.origin = Some(Arc::new(Origin { module: Some(Arc::clone(uri)), line, expression: None }));
+            error.inner.in_module = true;
+        }
+        error
+    }
+
+    /// Says that the place is one in the document with this URI, unless it is known where it is.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn in_document(mut self, uri: &str) -> Self {
+        if self.inner.origin.is_none() {
+            let line = self.inner.location.and_then(|location| u32::try_from(location.line).ok());
+            self.inner.origin = Some(Arc::new(Origin { module: Some(Arc::from(uri)), line, expression: None }));
+            self.inner.in_module = line.is_some();
         }
         self
     }
@@ -443,10 +485,14 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}] {}", self.inner.code.local_name(), self.inner.message)?;
         match (&self.inner.origin, self.inner.location) {
-            (Some(origin), _) if origin.line.is_some() || origin.module.is_some() => {
+            (Some(origin), location) if origin.line.is_some() || origin.module.is_some() => {
                 f.write_str(" (")?;
                 if let Some(line) = origin.line {
                     write!(f, "line {line}")?;
+                    // In a stylesheet the location is only that in the expression, and the line is that of the element.
+                    if let Some(within) = location.filter(|_| self.inner.in_module) {
+                        write!(f, ", column {}", within.column)?;
+                    }
                 }
                 if let Some(module) = &origin.module {
                     write!(f, "{}{module}", if origin.line.is_some() { " of " } else { "in " })?;

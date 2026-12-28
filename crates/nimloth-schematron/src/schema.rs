@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use nimloth_functions::{EvaluationLimits, Resources, SharedFunctionHost};
 use nimloth_xdm::stack::{PROGRAM_STACK, one_after_another};
-use nimloth_xdm::uri::file_path_to_uri;
 use nimloth_xdm::{CancellationToken, Document, Error, Item, NimlothCode, Node, QName, Result, Sequence, WorkBudget};
 use nimloth_xml::ParseOptions;
 use nimloth_xslt::{Stylesheet, StylesheetBuilder, Transformation};
@@ -73,13 +72,7 @@ impl Schema {
     /// `nmlt:NMLT0004` if the file cannot be read, parse errors, and those of
     /// [`SchemaBuilder::compile`].
     pub fn from_file(path: impl AsRef<Path>) -> Result<Schema> {
-        let path = path.as_ref();
-        let unread = |e| Error::nimloth(NimlothCode::Resource, format!("cannot read {}: {e}", path.display()));
-        let bytes = std::fs::read(path).map_err(unread)?;
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.into());
-        let uri = file_path_to_uri(&absolute.display().to_string());
-        let options = ParseOptions::default().document_uri(uri).line_numbers(true);
-        let document = nimloth_xml::parse_document(&bytes, &options)?;
+        let document = nimloth_xml::parse_file(path.as_ref(), &ParseOptions::default().line_numbers(true))?;
         let mut resources = Resources::new();
         resources.allow_file_access(true);
         Self::builder().resources(Arc::new(resources)).compile(&document.root())
@@ -436,8 +429,8 @@ impl<'s> Validation<'s> {
     ///
     /// # Errors
     ///
-    /// Only if validity cannot be decided: dynamic errors in expressions, limits,
-    /// documents that are missing, and `nmlt:NMLT0005` if the phase depends on the document and no
+    /// Only if validity cannot be decided: dynamic errors in expressions (but for those in the contexts of rules,
+    /// see [`Report::warnings`]), limits, documents that are missing, and `nmlt:NMLT0005` if the phase depends on the document and no
     /// condition holds.
     pub fn run(&self, document: &Node) -> Result<Report> {
         // There is a program for each pattern, and most of them take less time than a thread for it.
@@ -470,6 +463,7 @@ impl<'s> Validation<'s> {
             if let Some(profile) = outcome.profile() {
                 report.measured(profile.clone());
             }
+            report.warn(outcome.warnings());
             let results = outcome.into_result()?;
             report.add(&pattern.info, &pattern.outputs, results.principal().value())?;
         }
@@ -481,6 +475,7 @@ impl<'s> Validation<'s> {
             .initial_mode(Some(sheet::start_mode()))
             .source(source)
             .build_tree(false)
+            .strict_variables(true)
             .resources(Arc::clone(&self.resources))
             .limits(self.limits.clone().max_steps(steps));
         if let Some(token) = &self.cancellation {

@@ -1,5 +1,6 @@
 //! Functions on maps (F&O 3.1 §17.1).
 
+use nimloth_xdm::budget::digits_cost;
 use nimloth_xdm::{AtomicValue, Error, Item, Result, Sequence, XdmArray, XdmMap};
 
 use super::Registrar;
@@ -9,7 +10,7 @@ use crate::context::FunctionContext;
 
 pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("map:merge", &["map(*)*"], "map(*)", |ctx, a| merge(ctx, &a[0], Duplicates::UseFirst));
-    r.add("map:merge", &["map(*)*", "map(*)"], "map(*)", |ctx, a| merge(ctx, &a[0], duplicates_option(&a[1])?));
+    r.add("map:merge", &["map(*)*", "map(*)"], "map(*)", |ctx, a| merge(ctx, &a[0], duplicates_option(ctx, &a[1])?));
     r.add("map:size", &["map(*)"], "xs:integer", |_, a| Ok(Sequence::from(AtomicValue::from(map_arg(&a[0])?.len()))));
     r.add("map:keys", &["map(*)"], "xs:anyAtomicType*", |_, a| {
         Ok(map_arg(&a[0])?.entries().map(|(k, _)| Item::Atomic(k.clone())).collect())
@@ -59,16 +60,11 @@ enum Duplicates {
 }
 
 /// The `duplicates` option of `map:merge` (§17.1.1).
-fn duplicates_option(options: &Sequence) -> Result<Duplicates> {
-    let map = map_arg(options)?;
-    let Some(value) = map.get(&AtomicValue::string("duplicates")) else {
+fn duplicates_option(ctx: &dyn FunctionContext, options: &Sequence) -> Result<Duplicates> {
+    let Some(value) = super::json::option(ctx, Some(options), "duplicates", "xs:string")? else {
         return Ok(Duplicates::UseFirst);
     };
-    let text = match value.as_slice() {
-        [Item::Atomic(a)] if a.as_str().is_some() => string_arg(value),
-        _ => return Err(Error::new("XPTY0004", "the 'duplicates' option must be a string")),
-    };
-    Ok(match &*text {
+    Ok(match &*string_arg(&value) {
         "reject" => Duplicates::Reject,
         "use-first" => Duplicates::UseFirst,
         "use-last" => Duplicates::UseLast,
@@ -79,16 +75,24 @@ fn duplicates_option(options: &Sequence) -> Result<Duplicates> {
 }
 
 fn merge(ctx: &dyn FunctionContext, maps: &Sequence, duplicates: Duplicates) -> Result<Sequence> {
-    let mut out = XdmMap::new();
-    for item in maps.iter() {
+    // The first one shares its entries with the result: `fold-left` often adds a few to many.
+    let mut out = match maps.first() {
+        Some(Item::Map(first)) => first.clone(),
+        _ => XdmMap::new(),
+    };
+    for (i, item) in maps.iter().enumerate() {
         let Item::Map(map) = item else {
             return Err(Error::new("XPTY0004", "map:merge requires maps"));
         };
+        if i == 0 {
+            continue;
+        }
         for (k, v) in map.entries() {
             match out.get(k) {
                 None => out.insert(k.clone(), v.clone()),
                 Some(existing) => match duplicates {
                     Duplicates::Reject => {
+                        ctx.budget().spend(digits_cost(k))?;
                         return Err(Error::new("FOJS0003", format!("duplicate key {} in map:merge", k.string_value())));
                     }
                     Duplicates::UseFirst | Duplicates::UseAny => {}

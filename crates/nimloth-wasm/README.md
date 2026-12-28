@@ -47,7 +47,8 @@ query.execute(null, { variables: { n: 3 } }).text;
 ```
 
 `nimloth.transform(…)` and `nimloth.query(…)` do both at once. `nimloth.d.ts` describes
-every option; unknown ones are errors.
+every option; unknown ones are errors. (The parameters of `serialize` are those of `fn:serialize`, which
+ignores what it does not know.)
 
 `schema.validateStream(pieces)` and, for web streams and files, `await schema.validateStreamAsync(file.stream())` validate documents
 that do not fit the memory. With the option `profile`, transformations and rules also tell which part of the program took how long.
@@ -74,6 +75,7 @@ sheet.transform(xml, { functions: { "my:rate": (currency) => todaysRates[currenc
 - What a function throws is the `cause` of the `NimlothError`, unless the program catches it.
 - The same arguments must give the same result during a run. The instance can do nothing else in the meantime.
 - `streamAsync` waits for functions that return promises.
+- A stylesheet that `fn:transform` starts does not know them. A module that `fn:load-xquery-module` loads declares them as `external`.
 
 ### Values
 
@@ -82,7 +84,7 @@ sheet.transform(xml, { functions: { "my:rate": (currency) => todaysRates[currenc
 | sequence | array; `null` and `undefined` are empty sequences |
 | `xs:string`, `xs:untypedAtomic`, `xs:anyURI` | string |
 | `xs:boolean` | boolean |
-| `xs:double`, `xs:float`, `xs:integer` up to 2⁵³ | number |
+| `xs:double`, `xs:float`, `xs:integer` below 2⁵³ | number |
 | larger `xs:integer` | BigInt |
 | other atomic values | `Atomic` with `type` and `value` |
 | node | `Node` |
@@ -111,8 +113,8 @@ nimloth.compileStylesheet(xsl, { uri: "https://example.org/main.xsl", resources 
 ```
 
 With `entities: true`, documents can refer to the same files as external entities and DTDs.
-With `xinclude: true`, in the options of `parse` or in `resources`, `xi:include` elements are
-replaced by what they refer to there (XInclude 1.1).
+With `xinclude: true`, `xi:include` elements are replaced by what they refer to there (XInclude 1.1): in the options of
+`parse` for that document, and in `resources` for those that programs read and the source of a program, if it is text.
 
 ### Documents larger than the memory
 
@@ -171,13 +173,14 @@ See [docs/security.md](https://github.com/BasementPilot/nimloth/blob/main/docs/s
 
 The module keeps documents, results and programs until the garbage collector finds that
 nobody has them any more. It does not know how large they are, and it has no chance to
-run during a long loop: call `free()` there. WebAssembly never gives memory back to
-the system; `nimloth.close()` lets go of all of it.
+run during a long loop: call `free()` there, or declare them with `using`, which does so at
+the end of the block. WebAssembly never gives memory back to the system; `nimloth.close()`
+lets go of all of it.
 
 ### Stack
 
 The option `stack` of `load` says how deeply programs can recurse. The default of 576 KiB is
-enough for 200 to 350 nested calls of functions or templates, and safe with the stacks
+enough for 170 to 400 nested calls of functions or templates, and safe with the stacks
 that engines have by default. For more, the stack of the engine must be larger too:
 
 ```js

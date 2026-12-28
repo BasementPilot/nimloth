@@ -516,3 +516,36 @@ fn compiling_can_be_cancelled_from_another_thread() {
     assert!(start.elapsed() < SOON, "took {:?}", start.elapsed());
     thread.join().unwrap();
 }
+
+/// `base-uri` and `lang` look at all ancestors.
+#[test]
+fn ancestors_of_deep_documents() {
+    let depth = 3000;
+    let deep = |attribute: &str| {
+        let text = format!("{}{}", format!("<a {attribute}>").repeat(depth), "</a>".repeat(depth));
+        let options = ParseOptions::default().max_depth(depth + 1).base_uri(Some("http://h/".to_owned()));
+        Document::parse_with(&text, &options).unwrap()
+    };
+    let eval = |document: &Document, source: &str, max_steps| {
+        let start = Instant::now();
+        let result =
+            XPath::compile(source).unwrap().context().item(document.root()).limits(steps(max_steps)).evaluate();
+        assert!(start.elapsed() < SOON, "{source} took {:?}", start.elapsed());
+        result
+    };
+    let relative = deep("xml:base='x/'");
+    for (document, source) in [
+        (&relative, "count(//a ! base-uri(.))"),
+        (&deep("b='x'"), "count(//a ! base-uri(.))"),
+        (&deep("b='x'"), "count(//a[lang('de')])"),
+    ] {
+        let error = eval(document, source, 20_000).expect_err(source);
+        assert!(error.is("XPDY0130") && error.category() == ErrorCategory::Limit, "{source}: {error}");
+    }
+    // An absolute one ends the search.
+    let absolute = deep("xml:base='http://x/' xml:lang='de-AT'");
+    assert_eq!(text(&eval(&absolute, "distinct-values(//a ! base-uri(.))", 100_000).unwrap()), "http://x/");
+    assert_eq!(text(&eval(&absolute, "count(//a[lang('de')])", 100_000).unwrap()), depth.to_string());
+    let first = text(&eval(&relative, "base-uri(/a/a/a)", 100_000).unwrap());
+    assert_eq!(first, "http://h/x/x/x/");
+}

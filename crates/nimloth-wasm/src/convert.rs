@@ -16,7 +16,7 @@
 
 use nimloth::{AtomicType, AtomicValue, Error, Item, Node, QName, Result, Sequence, XdmArray, XdmMap};
 use nimloth_xdm::atomic::{Integer, cast_from_str};
-use nimloth_xdm::chars::is_xml11_char;
+use nimloth_xdm::chars::{is_ncname, is_xml11_char};
 
 use crate::functions::Thrown;
 use crate::request::{name, number, wrong};
@@ -300,6 +300,14 @@ fn typed(ty: &str, value: &Value) -> Result<AtomicValue> {
     }
     let plain = name(text, &[])?;
     Ok(AtomicValue::QName(match value.get("p") {
+        Some(Value::Text(prefix)) if prefix.is_empty() => plain,
+        Some(Value::Text(prefix)) if !is_ncname(prefix) => {
+            return Err(wrong(&format!("'{prefix}' is not a prefix")));
+        }
+        // As for fn:QName.
+        Some(Value::Text(prefix)) if plain.namespace().is_none() => {
+            return Err(wrong(&format!("the name {prefix}:{} has no namespace", plain.local_name())));
+        }
         Some(Value::Text(prefix)) => QName::with_prefix(Some(prefix), plain.namespace(), plain.local_name()),
         _ => plain,
     }))

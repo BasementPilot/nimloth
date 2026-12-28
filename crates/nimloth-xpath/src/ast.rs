@@ -166,6 +166,8 @@ pub enum ExprKind {
         name: Box<QName>,
         /// Arguments; `None` for placeholders.
         args: Vec<Option<Expr>>,
+        /// The place without what is in front of the name.
+        at: Span,
     },
     /// `map { k : v, ... }`
     MapConstructor(Vec<(Expr, Expr)>),
@@ -200,6 +202,8 @@ pub enum ExprKind {
         name: Box<QName>,
         /// The arguments.
         args: Vec<Expr>,
+        /// The place without what is in front of the name, which is the first argument in `a => f()`.
+        at: Span,
     },
     /// A predicate applied to a non-step expression.
     Filter {

@@ -185,3 +185,27 @@ fn keys_obey_the_limit_of_lengths() {
         assert_eq!(result.is_ok(), fits, "{length}");
     }
 }
+
+/// Writing a number takes the more steps the more digits it has, wherever it is written.
+#[test]
+fn long_numbers_as_text() {
+    let sheet = |mode: &str, content: &str| {
+        format!(
+            "{mode}<xsl:template match='/'><xsl:variable name='n' select='xs:integer(string-join((1 to 5000) ! 7))'/>
+             <xsl:for-each select='1 to 400'>{content}</xsl:for-each></xsl:template>"
+        )
+    };
+    let text_only = "<xsl:mode on-no-match='text-only-copy'/>";
+    for (mode, content) in [
+        ("", "<a><xsl:sequence select='$n'/></a>"),
+        ("", "<a><xsl:copy-of select='$n'/></a>"),
+        ("", "<a><xsl:value-of select='$n'/></a>"),
+        ("", "<xsl:message select='$n'/>"),
+        (text_only, "<a><xsl:apply-templates select='$n'/></a>"),
+        ("", "<a><xsl:where-populated><xsl:sequence select='$n'/></xsl:where-populated></a>"),
+    ] {
+        let sheet = sheet(mode, content);
+        let limits = |steps| EvaluationLimits::default().max_steps(steps);
+        assert_eq!(category(&sheet, limits(300_000)), ErrorCategory::Limit, "{content}");
+    }
+}

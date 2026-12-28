@@ -198,8 +198,15 @@ impl Compiler<'_> {
             }
             Place::Uri(uri) => {
                 let unreadable = |message: String| Error::new("XQST0059", format!("cannot read '{uri}': {message}"));
-                let bytes = self.resources.bytes(uri).ok_or_else(|| unreadable("there is no such module".into()))?;
-                let text = decode(&bytes.map_err(unreadable)?, version).map_err(|e| unreadable(e.message().into()))?;
+                let text = match self.resources.string(uri) {
+                    // What is decoded already has no encoding any more, whatever it declares.
+                    Some(text) => text.to_owned(),
+                    None => {
+                        let bytes = self.resources.bytes(uri);
+                        let bytes = bytes.ok_or_else(|| unreadable("there is no such module".into()))?;
+                        decode(&bytes.map_err(unreadable)?, version).map_err(|e| unreadable(e.message().into()))?
+                    }
+                };
                 ModuleSource {
                     text: Arc::from(normalize_line_ends(&text, version)),
                     uri: Some(Arc::from(uri.as_str())),
@@ -231,7 +238,10 @@ impl Compiler<'_> {
             for import in &imports {
                 let found = self.find(&import.namespace, &import.locations, base.as_deref())?;
                 if found.is_empty() {
-                    let message = format!("there is no module '{}'", import.namespace);
+                    let mut message = format!("there is no module '{}'", import.namespace);
+                    if !import.locations.is_empty() {
+                        message = format!("{message} at '{}'", import.locations.join("', '"));
+                    }
                     return Err(locate(Error::new("XQST0059", message).with_span(import.span), &source));
                 }
                 for place in found {
@@ -274,6 +284,12 @@ impl Compiler<'_> {
             }));
         }
         program.schemas = self.schemas.loaded.take().into_iter().map(|(_, schema)| schema).collect();
+        for warning in program.schemas.iter().flat_map(Schema::warnings) {
+            // Modules with other imports have schemas of their own.
+            if program.warnings.iter().all(|known| known != warning.message()) {
+                program.warnings.push(warning.message().to_owned());
+            }
+        }
         program.schemas.extend(self.scope.cloned());
         Ok((program, self.units))
     }
@@ -305,8 +321,7 @@ impl Compiler<'_> {
                 let host = unit.module.context.functions().lookup(&function.name, arity);
                 let twice = || {
                     let message = format!("the function {}#{arity} is there twice", function.name);
-                    let error = Error::new("XQST0034", message);
-                    if other == index { error.with_span(function.span) } else { error }
+                    locate(Error::new("XQST0034", message).with_span(function.span), &from.source)
                 };
                 if !names.insert((function.name.clone(), arity)) || (arity == 1 && constructs(&function.name)) {
                     return Err(twice());
@@ -316,7 +331,7 @@ impl Compiler<'_> {
                     (None, Some(_)) => continue,
                     (None, None) => {
                         let message = format!("there is no external function {}#{arity}", function.name);
-                        return Err(Error::new("XPST0017", message).with_span(function.span));
+                        return Err(locate(Error::new("XPST0017", message).with_span(function.span), &from.source));
                     }
                     (Some(_), Some(_)) => return Err(twice()),
                     (Some(_), None) => {}
@@ -330,7 +345,7 @@ impl Compiler<'_> {
                 }
                 if visible.insert(variable.name.clone(), from.globals + i).is_some() {
                     let error = Error::new("XQST0049", format!("the variable ${} is there twice", variable.name));
-                    return Err(if other == index { error.with_span(variable.span) } else { error });
+                    return Err(locate(error.with_span(variable.span), &from.source));
                 }
             }
         }
@@ -378,9 +393,11 @@ impl Compiler<'_> {
             program.functions.push(Function { name: function.name.clone(), result: function.result.clone(), body });
         }
         if let Some(item) = &unit.module.context_item {
-            program.context_item.types.extend(item.ty.clone());
+            let place = || (item.span, Arc::clone(&unit.source));
+            program.context_item.types.extend(item.ty.clone().map(|ty| (ty, place())));
             if is_main {
-                let value = item.value.as_ref().map(|value| code(value, &[])).transpose()?;
+                let value =
+                    item.value.as_ref().map(|value| code(value, &[]).map(|code| (code, place()))).transpose()?;
                 let types = std::mem::take(&mut program.context_item.types);
                 program.context_item = ContextItem { types, value, external: item.external };
             }
@@ -415,18 +432,59 @@ fn definition(function: &nimloth_xpath::ast::query::FunctionDeclaration, index: 
 ///
 /// `FOUT1190` and `FOUT1200` if the text is not in that encoding.
 pub fn decode(bytes: &[u8], version: XmlVersion) -> Result<String> {
-    decode_text(bytes, None, version).or_else(|error| {
-        let start: String = bytes.iter().take(200).map(|b| char::from(*b)).collect();
-        let named = start.split_once("encoding").and_then(|(_, rest)| {
-            let rest = rest.trim_start();
-            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-            rest[1..].split_once(quote).map(|(name, _)| name.to_owned())
-        });
-        match named {
-            Some(name) => decode_text(bytes, Some(&name), version),
-            None => Err(error),
+    const MARKS: [&[u8]; 3] = [b"\xEF\xBB\xBF", b"\xFE\xFF", b"\xFF\xFE"];
+    let has_mark = MARKS.iter().any(|mark| bytes.starts_with(mark));
+    // Names that cannot be names of encodings are an error of the parser.
+    let is_name = |name: &String| {
+        let mut bytes = name.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let named = declared_encoding(bytes).filter(|name| !has_mark && is_name(name));
+    decode_text(bytes, named.as_deref(), version)
+}
+
+/// The encoding in the version declaration (§4.1) of a module, whose characters before that are ASCII.
+fn declared_encoding(bytes: &[u8]) -> Option<String> {
+    let mut rest = bytes;
+    let mut word = || {
+        rest = after_comments(rest)?;
+        let length = rest.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+        let (word, after) = rest.split_at(length);
+        // The other thing that can be there is a string.
+        if word.is_empty() {
+            let (quote, after) = rest.split_first().filter(|(b, _)| matches!(b, b'"' | b'\''))?;
+            let length = after.iter().position(|b| b == quote)?;
+            let (text, after) = after.split_at(length);
+            rest = after.get(1..)?;
+            return Some(text.iter().map(|b| char::from(*b)).collect::<String>());
         }
-    })
+        rest = after;
+        Some(word.iter().map(|b| char::from(*b)).collect())
+    };
+    if word()? != "xquery" {
+        return None;
+    }
+    let mut keyword = word()?;
+    if keyword == "version" {
+        word()?;
+        keyword = word()?;
+    }
+    if keyword == "encoding" { word() } else { None }
+}
+
+/// What follows white space and comments, which can be nested.
+fn after_comments(mut bytes: &[u8]) -> Option<&[u8]> {
+    let mut depth = 0usize;
+    loop {
+        (bytes, depth) = match (bytes, depth) {
+            ([b'(', b':', rest @ ..], _) => (rest, depth + 1),
+            ([b':', b')', rest @ ..], 1..) => (rest, depth - 1),
+            ([_, rest @ ..], 1..) | ([b' ' | b'\t' | b'\r' | b'\n', rest @ ..], 0) => (rest, depth),
+            ([_, ..], 0) => return Some(bytes),
+            ([], _) => return None,
+        };
+    }
 }
 
 /// The documents that the host has registered, for [`Schemas`].

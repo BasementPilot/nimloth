@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nimloth_xdm::chars::{is_ncname, is_xml_whitespace, trim_xml_whitespace};
-use nimloth_xdm::{Error, Node, NodeKind, Origin, QName, Result, XmlVersion, namespaces};
+use nimloth_xdm::{Error, ErrorCategory, Node, NodeKind, Origin, QName, Result, XmlVersion, namespaces};
 use nimloth_xpath::PreparedContext;
 
 /// The XSLT namespace.
@@ -23,7 +23,7 @@ pub(crate) fn error(code: &str, message: impl Into<String>) -> Error {
 /// What elements inherit from the elements around them.
 pub(crate) struct Scope {
     /// Namespaces by prefix, `""` for the default namespace.
-    pub namespaces: HashMap<String, String>,
+    pub namespaces: Arc<HashMap<String, String>>,
     pub base: Option<String>,
     /// The version of XML that expressions follow.
     pub xml_version: XmlVersion,
@@ -36,8 +36,8 @@ pub(crate) struct Scope {
     /// Whether `default-validation` is `preserve`.
     pub preserve: bool,
     pub expand_text: bool,
-    pub excluded: HashSet<String>,
-    pub extensions: HashSet<String>,
+    pub excluded: Arc<HashSet<String>>,
+    pub extensions: Arc<HashSet<String>>,
     /// Which global variables some names mean here, or that they mean none (see [`crate::ORIGIN`]).
     pub variables: Option<Rc<HashMap<QName, Option<QName>>>>,
     /// The context for compiling expressions.
@@ -48,7 +48,7 @@ impl Scope {
     /// The scope around the outermost element of a module.
     pub fn outermost(base: Option<String>, xml_version: XmlVersion) -> Self {
         Self {
-            namespaces: HashMap::new(),
+            namespaces: Arc::default(),
             base,
             xml_version,
             version: 300,
@@ -57,8 +57,8 @@ impl Scope {
             default_mode: None,
             preserve: false,
             expand_text: false,
-            excluded: HashSet::new(),
-            extensions: HashSet::new(),
+            excluded: Arc::default(),
+            extensions: Arc::default(),
             variables: None,
             prepared: OnceCell::new(),
         }
@@ -66,7 +66,7 @@ impl Scope {
 
     pub fn copy(&self) -> Self {
         Self {
-            namespaces: self.namespaces.clone(),
+            namespaces: Arc::clone(&self.namespaces),
             base: self.base.clone(),
             xml_version: self.xml_version,
             version: self.version,
@@ -75,11 +75,28 @@ impl Scope {
             default_mode: self.default_mode.clone(),
             preserve: self.preserve,
             expand_text: self.expand_text,
-            excluded: self.excluded.clone(),
-            extensions: self.extensions.clone(),
+            excluded: Arc::clone(&self.excluded),
+            extensions: Arc::clone(&self.extensions),
             variables: self.variables.clone(),
             prepared: OnceCell::new(),
         }
+    }
+
+    /// Whether both say the same, as far as that is quick to see. Then one of them is enough, with one context for
+    /// expressions.
+    pub fn is_like(&self, other: &Scope) -> bool {
+        Arc::ptr_eq(&self.namespaces, &other.namespaces)
+            && Arc::ptr_eq(&self.excluded, &other.excluded)
+            && Arc::ptr_eq(&self.extensions, &other.extensions)
+            && (self.variables.is_none() && other.variables.is_none())
+            && self.version == other.version
+            && self.xml_version == other.xml_version
+            && self.preserve == other.preserve
+            && self.expand_text == other.expand_text
+            && self.default_mode == other.default_mode
+            && self.xpath_namespace == other.xpath_namespace
+            && self.collation == other.collation
+            && self.base == other.base
     }
 
     /// Whether unknown constructs are tolerated (§3.10).
@@ -148,13 +165,44 @@ pub(crate) enum Child {
     Text(String),
 }
 
+/// The URI of the document with an element.
+fn module(node: &Node) -> Option<Cow<'_, str>> {
+    match node.attribute(Some(crate::ORIGIN), "module") {
+        Some(module) => Some(Cow::Owned(module.string_value())),
+        None => node.document().document_uri().map(Cow::Borrowed),
+    }
+}
+
+/// How messages call an element.
+fn describe(name: &QName) -> String {
+    match name.namespace() == Some(XSL) {
+        true => format!("xsl:{}", name.local_name()),
+        false => format!("<{}>", name.lexical()),
+    }
+}
+
+/// Where an element is, for messages.
+pub(crate) fn origin(node: &Node) -> Origin {
+    Origin { module: module(node).map(Arc::from), line: node.line(), expression: None }
+}
+
+/// Adds the position in the stylesheet to the message of an error, which can be one in an expression.
+pub(crate) fn locate_at(error: Error, node: &Node, expression: Option<&str>) -> Error {
+    if error.origin().is_some() || matches!(error.category(), ErrorCategory::Limit) {
+        return error;
+    }
+    let message = match node.name() {
+        Some(name) if !error.message().contains("xsl:") => format!("{} (in {})", error.message(), describe(name)),
+        _ => error.message().to_owned(),
+    };
+    let expression = expression.map(|text| (Arc::from(text), error.span()));
+    Error::custom(error.code().clone(), message).with_origin(&Arc::new(Origin { expression, ..origin(node) }))
+}
+
 impl Elem {
     /// The URI of the document with the element.
     pub fn module(&self) -> Option<Cow<'_, str>> {
-        match self.node.attribute(Some(crate::ORIGIN), "module") {
-            Some(module) => Some(Cow::Owned(module.string_value())),
-            None => self.node.document().document_uri().map(Cow::Borrowed),
-        }
+        module(&self.node)
     }
 
     /// The local name, if this is an element of XSLT.
@@ -190,10 +238,7 @@ impl Elem {
 
     /// How messages call the element.
     pub fn describe(&self) -> String {
-        match self.xsl() {
-            Some(name) => format!("xsl:{name}"),
-            None => format!("<{}>", self.name.lexical()),
-        }
+        describe(&self.name)
     }
 
     pub fn error(&self, code: &str, message: impl AsRef<str>) -> Error {
@@ -202,12 +247,26 @@ impl Elem {
 
     /// Where the element is, for messages.
     pub fn origin(&self) -> Origin {
-        Origin { module: self.module().map(Arc::from), line: self.node.line(), expression: None }
+        origin(&self.node)
     }
 
     /// Expands the name in an attribute.
     pub fn qname(&self, value: &str) -> Result<QName> {
-        self.scope.qname(value, "XTSE0020")
+        self.name_or(value, "XTSE0020")
+    }
+
+    /// The same with another code for what is no name.
+    pub fn name_or(&self, value: &str, code: &str) -> Result<QName> {
+        self.scope.qname(value, code).map_err(|e| locate_at(e, &self.node, None))
+    }
+
+    /// Expands the name of a mode, which cannot be in a reserved namespace (§5.1.3).
+    pub fn mode_name(&self, value: &str, code: &str) -> Result<QName> {
+        let name = self.name_or(value, code)?;
+        if name.namespace().is_some_and(|n| crate::compile::RESERVED.contains(&n)) {
+            return Err(self.error("XTSE0080", format!("the namespace of '{}' is reserved", name.lexical())));
+        }
+        Ok(name)
     }
 
     /// Expands the names in an attribute.

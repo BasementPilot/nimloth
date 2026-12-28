@@ -17,8 +17,13 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("tokenize", &["xs:string?"], "xs:string*", fn_tokenize_space);
     r.add("tokenize", &["xs:string?", "xs:string"], "xs:string*", fn_tokenize);
     r.add("tokenize", &["xs:string?", "xs:string", "xs:string"], "xs:string*", fn_tokenize);
-    r.add("analyze-string", &["xs:string?", "xs:string"], "element()", fn_analyze_string);
-    r.add("analyze-string", &["xs:string?", "xs:string", "xs:string"], "element()", fn_analyze_string);
+    r.add("analyze-string", &["xs:string?", "xs:string"], "element(fn:analyze-string-result)", fn_analyze_string);
+    r.add(
+        "analyze-string",
+        &["xs:string?", "xs:string", "xs:string"],
+        "element(fn:analyze-string-result)",
+        fn_analyze_string,
+    );
     r.add("normalize-unicode", &["xs:string?"], "xs:string", fn_normalize_unicode);
     r.add("normalize-unicode", &["xs:string?", "xs:string"], "xs:string", fn_normalize_unicode);
 }
@@ -74,31 +79,24 @@ fn replacement(s: &str, groups: usize) -> Result<Vec<Part>> {
                 _ => return Err(bad()),
             },
             '$' => {
-                let mut digits = String::new();
-                while let Some(d) = chars.peek().filter(|d| d.is_ascii_digit()) {
-                    digits.push(*d);
-                    chars.next();
-                }
-                if digits.is_empty() {
-                    return Err(bad());
-                }
-                // Strip trailing digits (as literals) while N > S and N > 9.
-                let mut tail = String::new();
-                loop {
-                    let n: usize = digits.parse().unwrap_or(usize::MAX);
-                    if n <= groups || n <= 9 || digits.len() == 1 {
-                        if !literal.is_empty() {
-                            parts.push(Part::Literal(std::mem::take(&mut literal)));
-                        }
-                        // Groups above S (up to 9) are replaced by nothing.
-                        parts.push(Part::Group(if n <= groups { n } else { usize::MAX }));
+                // As many digits as give a group that exists or a number up to 9; the others are literals.
+                let mut group = None;
+                while let Some(digit) = chars.peek().and_then(|d| d.to_digit(10)) {
+                    let next = group.unwrap_or(0) * 10 + digit as usize;
+                    if group.is_some() && next > groups.max(9) {
                         break;
                     }
-                    if let Some(last) = digits.pop() {
-                        tail.insert(0, last);
-                    }
+                    group = Some(next);
+                    chars.next();
                 }
-                literal.push_str(&tail);
+                let group = group.ok_or_else(bad)?;
+                // Groups above S (up to 9) are replaced by nothing.
+                if group <= groups {
+                    if !literal.is_empty() {
+                        parts.push(Part::Literal(std::mem::take(&mut literal)));
+                    }
+                    parts.push(Part::Group(group));
+                }
             }
             c => literal.push(c),
         }

@@ -132,7 +132,8 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
 - Built-in functions: `crates/nimloth-functions/src/builtins/` (register in `mod.rs`;
   list of all spec function names in `known.rs`)
 - XPath grammar: `crates/nimloth-xpath/src/parser/`; IR/compiler: `src/compile/`;
-  evaluator: `src/eval/` (small expressions without it: `short.rs`, which must take the same steps; first items without the rest: `stream.rs`, ADR 0021; streamed documents:
+  evaluator: `src/eval/` (small expressions without it: `short.rs`, which must take the same steps; first items without the rest: `stream.rs`, ADR 0021; positions
+  that are the same for all items: `places.rs`; streamed documents:
   `reading.rs`, ADR 0031; indexes:
   `index.rs`, `order.rs`, `beside.rs` and `src/compile/keys.rs`, for template rules `src/requirement.rs` and `crates/nimloth-xslt/src/run/candidates.rs`, ADR 0029; functions that cannot see the focus are listed there)
 - Regex engine: `crates/nimloth-functions/src/regex/`; Unicode tables:
@@ -151,7 +152,8 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   knows `SchemaType` and the `SchemaComponents` trait (`nimloth-xdm/src/schema.rs`)
 - XSLT: `crates/nimloth-xslt/src/` (ADR 0022): `loader.rs` (modules, static
   expressions), `syntax.rs` (which elements and attributes there are), `compile/`
-  (declarations, instructions, patterns, packages; `stream/`: streamability, ADR 0030) to `ir.rs`, `run/` (execution),
+  (declarations, instructions, patterns, packages; `stream/`: streamability, ADR 0030) to `ir.rs`, `run/` (execution;
+  `trees.rs`: what was computed for a tree, as long as the tree is there),
   `output.rs` (result documents), `transform.rs` (API), `function.rs`
   (`fn:transform`), `home.rs` (function items that leave a transformation)
 - XQuery (ADR 0023): the expressions are in `crates/nimloth-xpath/src/` (`ast/query.rs`,
@@ -178,7 +180,8 @@ THIRD-PARTY.md; add an entry with every new table or file of that kind.
   the session, the types and the tests. One stack for nested programs:
   `nimloth_xdm::stack::on_this_stack`
 - Language server (ADR 0037): `crates/nimloth-cli/src/lsp/`: `mod.rs` (protocol, when to check), `check.rs` (errors and their places), `scan.rs`
-  (XML that is not complete), `project.rs` (documents and how they refer to each other), `names.rs`, `complete.rs`, `query.rs`. What it needs from the
+  (XML that is not complete), `project.rs` (documents and how they refer to each other), `names.rs`, `complete.rs`, `query.rs`, `scopes.rs` (variables of expressions,
+  and what in a text is one). What it needs from the
   crates: `nimloth::editor`, not promised. Extension for VS Code: `editors/vscode/` (its README.md has the test; run it after changes of either)
 - What hosts give to evaluations (ADR 0034, for other programs than expressions 0035): `crates/nimloth-functions/src/clock.rs` (time) and `src/host.rs` (functions that are only
   declared); analysis of expressions: `crates/nimloth-xpath/src/uses.rs`. The facade has features for XSD, XSLT, XQuery and Schematron: what

@@ -1,7 +1,7 @@
 //! The function conversion rules (XPath 3.1 §3.1.5.2).
 
 use nimloth_xdm::atomic::cast;
-use nimloth_xdm::budget::atomic_cost;
+use nimloth_xdm::budget::{atomic_cost, cast_cost};
 use std::sync::Arc;
 
 use nimloth_xdm::schema::{ValueContext, Variety};
@@ -72,7 +72,10 @@ fn convert_value(
                     Err(type_mismatch(&value, expected))
                 };
             }
-            atomize(&value)?.convert(|a| convert_atomic(a, target))?
+            atomize(&value)?.convert(|a| {
+                budget.spend(cast_cost(&a, target))?;
+                convert_atomic(a, target)
+            })?
         }
         Some(ItemType::Schema(target)) => {
             let mut out = Vec::with_capacity(value.len());

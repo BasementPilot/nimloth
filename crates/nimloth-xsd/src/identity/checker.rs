@@ -346,6 +346,8 @@ impl<P: Clone> Keys<P> {
             self.problems.push((false, number, rule, message, place.clone()));
         };
         let mut sequence = String::new();
+        // A later field can still select more than one node, which is wrong whatever the others select (§3.11.4).
+        let mut is_complete = true;
         for (i, field) in fields.into_iter().enumerate() {
             let name = || constraint.name.readable();
             for _ in 0..if is_key { field.nillable } else { 0 } {
@@ -359,14 +361,20 @@ impl<P: Clone> Keys<P> {
                 }
                 return Ok(());
             }
-            let Some(value) = field.value else {
-                if is_key && !unassessed {
-                    let message = format!("field {} of the key {} has no value", i + 1, name());
-                    problem("cvc-identity-constraint.4.2.1", message);
+            match field.value {
+                Some(value) if is_complete => sequence.push_str(&format!("{}:{value}", value.len())),
+                Some(_) => {}
+                None => {
+                    if is_key && !unassessed && is_complete {
+                        let message = format!("field {} of the key {} has no value", i + 1, name());
+                        problem("cvc-identity-constraint.4.2.1", message);
+                    }
+                    is_complete = false;
                 }
-                return Ok(());
-            };
-            sequence.push_str(&format!("{}:{value}", value.len()));
+            }
+        }
+        if !is_complete {
+            return Ok(());
         }
         if matches!(constraint.kind, ConstraintKind::Keyref(_)) {
             self.references.push((number, sequence, place));

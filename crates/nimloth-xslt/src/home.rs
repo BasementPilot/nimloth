@@ -194,6 +194,7 @@ impl Home {
             evaluate_enabled: self.evaluate_enabled,
             assertions: self.assertions,
             silent: self.silent,
+            strict_variables: false,
             build_trees: None,
             html_version: None,
             destination: None,

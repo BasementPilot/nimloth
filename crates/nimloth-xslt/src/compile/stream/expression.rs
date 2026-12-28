@@ -169,7 +169,7 @@ impl Analysis<'_, '_, '_> {
             ExprKind::Filter { base, predicate } => self.filter(expr, base, predicate, env),
             ExprKind::Sequence(all) => self.sequence(expr, all, env),
             ExprKind::Binary { op, lhs, rhs } => self.binary(expr, *op, lhs, rhs, env),
-            ExprKind::FunctionCall { name, args } => self.function_call(expr, name, args, env),
+            ExprKind::FunctionCall { name, args, .. } => self.function_call(expr, name, args, env),
             ExprKind::If { condition, then_branch, else_branch } => {
                 self.conditional(expr, condition, [then_branch, else_branch], env)
             }
@@ -234,7 +234,7 @@ impl Analysis<'_, '_, '_> {
             ExprKind::CurlyArray(members) => self.array(expr, std::slice::from_ref(members), env),
             ExprKind::Lookup { base, key } => self.lookup(expr, base.as_deref(), key, env),
             ExprKind::DynamicCall { function, args } => self.dynamic_call(expr, function, args, env),
-            ExprKind::PartialCall { name, args } => self.partial_call(expr, name, args, env),
+            ExprKind::PartialCall { name, args, .. } => self.partial_call(expr, name, args, env),
             ExprKind::NamedFunctionRef { name, arity } => Ok(self.function_reference(expr, name, *arity, env)),
             ExprKind::InlineFunction { .. } => self.inline_function(expr, env),
             _ => Ok(self.unstreamable(expr, Kinds::ANY, "is not known")),
@@ -357,8 +357,8 @@ impl Analysis<'_, '_, '_> {
         match &expr.kind {
             ExprKind::ContextItem | ExprKind::Step { .. } | ExprKind::Root => return Ok(true),
             ExprKind::Lookup { base: None, .. } => return Ok(true),
-            ExprKind::FunctionCall { name, args } if self.reads_focus(name, args.len()) => return Ok(true),
-            ExprKind::PartialCall { name, args } if self.reads_focus(name, args.len()) => return Ok(true),
+            ExprKind::FunctionCall { name, args, .. } if self.reads_focus(name, args.len()) => return Ok(true),
+            ExprKind::PartialCall { name, args, .. } if self.reads_focus(name, args.len()) => return Ok(true),
             ExprKind::NamedFunctionRef { name, arity } => return Ok(self.reads_focus(name, *arity)),
             _ => {}
         }
@@ -669,7 +669,7 @@ impl Analysis<'_, '_, '_> {
                 Some(Rc::new(ItemType::TypedFunction(Box::new(signature))))
             }
             ExprKind::NamedFunctionRef { name, arity } => self.signature_of(name, *arity).map(Rc::new),
-            ExprKind::FunctionCall { name, args } => {
+            ExprKind::FunctionCall { name, args, .. } => {
                 let definition = self.compiler.package.library.lookup(name, args.len())?;
                 Type::declared(Some(&definition.signature().return_type)).item
             }

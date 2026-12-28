@@ -16,8 +16,8 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     r.add("data", &["item()*"], "xs:anyAtomicType*", |ctx, args| atomized(ctx, &args[0]));
     r.add_focus("node-name", &[], "xs:QName?", |ctx, _| Ok(node_name(Some(&context_node(ctx)?))));
     r.add("node-name", &["node()?"], "xs:QName?", |_, args| Ok(node_name(opt_node(&args[0]))));
-    r.add_focus("base-uri", &[], "xs:anyURI?", |ctx, _| Ok(base_uri(Some(&context_node(ctx)?))));
-    r.add("base-uri", &["node()?"], "xs:anyURI?", |_, args| Ok(base_uri(opt_node(&args[0]))));
+    r.add_focus("base-uri", &[], "xs:anyURI?", |ctx, _| base_uri(ctx, Some(&context_node(ctx)?)));
+    r.add("base-uri", &["node()?"], "xs:anyURI?", |ctx, args| base_uri(ctx, opt_node(&args[0])));
     r.add_focus("document-uri", &[], "xs:anyURI?", |ctx, _| Ok(document_uri(Some(&context_node(ctx)?))));
     r.add("document-uri", &["node()?"], "xs:anyURI?", |_, args| Ok(document_uri(opt_node(&args[0]))));
 }
@@ -38,11 +38,10 @@ fn node_name(node: Option<&nimloth_xdm::Node>) -> Sequence {
     }
 }
 
-fn base_uri(node: Option<&nimloth_xdm::Node>) -> Sequence {
-    match node.and_then(|n| n.base_uri()) {
-        Some(u) => Sequence::from(AtomicValue::AnyUri(u.as_str().into())),
-        None => Sequence::empty(),
-    }
+fn base_uri(ctx: &dyn FunctionContext, node: Option<&nimloth_xdm::Node>) -> Result<Sequence> {
+    let Some(node) = node else { return Ok(Sequence::empty()) };
+    let uri = node.base_uri_within(ctx.budget())?;
+    Ok(uri.map_or_else(Sequence::empty, |uri| Sequence::from(AtomicValue::AnyUri(uri.as_str().into()))))
 }
 
 fn document_uri(node: Option<&nimloth_xdm::Node>) -> Sequence {

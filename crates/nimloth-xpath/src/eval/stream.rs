@@ -8,6 +8,7 @@
 use nimloth_xdm::{Error, Item, Result, Sequence};
 
 use super::index::Filtered;
+use super::places::selection;
 use super::range::integer;
 use super::{Evaluator, Focus, path};
 use crate::compile::infer::{reads_position, reads_size};
@@ -26,7 +27,7 @@ type Stop<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, Item) -> Result<bool>;
 /// Whether [`Evaluator::visit_items`] does better than evaluating all of it.
 fn streams(ir: &Ir) -> bool {
     matches!(
-        ir.kind,
+        ir.unkept().kind,
         IrKind::Range(..)
             | IrKind::Sequence(_)
             | IrKind::For { .. }
@@ -43,6 +44,9 @@ impl<'a> Evaluator<'a> {
     pub(super) fn first_items(&mut self, ir: &Ir, focus: Option<&Focus>, limit: usize) -> Result<Option<Vec<Item>>> {
         if limit == 0 {
             return Ok(None);
+        }
+        if let IrKind::Query(query) = &ir.kind {
+            return self.first_kept(query, focus, limit);
         }
         if let Some(nodes) = self.first_nodes(ir, focus, limit)? {
             return Ok(Some(nodes));
@@ -62,6 +66,7 @@ impl<'a> Evaluator<'a> {
     /// Whether an expression yields an item; `None` as for
     /// [`Evaluator::first_items`].
     pub(super) fn nonempty(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<bool>> {
+        let ir = if self.may_read() { ir.unkept() } else { ir };
         match self.nonempty_path(ir, focus)? {
             None if streams(ir) || self.reads(ir, focus)? => {
                 self.visit_items(ir, focus, &mut |_, _| Ok(true)).map(Some)
@@ -73,13 +78,15 @@ impl<'a> Evaluator<'a> {
     /// Calls `stop` with the items of an expression until it returns true.
     /// Returns whether it did.
     pub(crate) fn visit_items(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<bool> {
+        // What is read is not kept.
+        let ir = if self.may_read() { ir.unkept() } else { ir };
         self.enter(ir)?;
         let result = self.env.budget.spend(1).and_then(|()| self.visit_streamed(ir, focus, stop));
         self.depth -= 1;
         result.map_err(|e| e.with_span(ir.span))
     }
 
-    fn visit_streamed(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<bool> {
+    pub(super) fn visit_streamed(&mut self, ir: &Ir, focus: Option<&Focus>, stop: Stop<'_, 'a>) -> Result<bool> {
         if let Some(stopped) = self.visit_reading(ir, focus, stop)? {
             return Ok(stopped);
         }
@@ -113,11 +120,15 @@ impl<'a> Evaluator<'a> {
                 self.visit_focused(lhs, focus, self.needs_size(rhs), &mut |ev, f| ev.visit_items(rhs, Some(&f), stop))
             }
             IrKind::Filter { base, predicate, key } if !path::selects_position(predicate) => {
+                if let Some(stopped) = self.visit_selected(base, predicate, focus, stop)? {
+                    return Ok(stopped);
+                }
                 match self.visit_keyed(base, predicate, key.as_ref(), focus, stop)? {
                     Some(stopped) => Ok(stopped),
                     None => self.visit_filtered(base, predicate, focus, stop),
                 }
             }
+            IrKind::Query(query) if streams(ir) => self.visit_kept(query, focus, stop),
             _ => {
                 if let Some(stopped) = self.visit_keyed_path(ir, focus, stop)? {
                     return Ok(stopped);
@@ -131,6 +142,47 @@ impl<'a> Evaluator<'a> {
                 Ok(false)
             }
         }
+    }
+
+    /// Visits the items that a predicate selects by their places, if it does.
+    #[inline(never)]
+    fn visit_selected(
+        &mut self,
+        base: &Ir,
+        predicate: &Ir,
+        focus: Option<&Focus>,
+        stop: Stop<'_, 'a>,
+    ) -> Result<Option<bool>> {
+        if path::is_last(predicate) && !matches!(base.kind, IrKind::Range(..)) {
+            let items = self.eval(base, focus)?;
+            // The steps for asking for each item.
+            self.spend(items.len().saturating_mul(2))?;
+            return items.last().map_or(Ok(false), |item| stop(self, item.clone())).map(Some);
+        }
+        let Some(selection) = selection(predicate) else { return Ok(None) };
+        if let (IrKind::Query(query), false) = (&base.kind, selection.needs_size) {
+            if let Some(items) = self.known_value(query, focus)? {
+                let Some(places) = self.places(&selection, None)? else { return Ok(None) };
+                self.spend(1)?;
+                return self.visit_part(&items, &places, stop).map(Some);
+            }
+        }
+        if !selection.needs_size && (streams(base) || self.reads(base, focus)?) {
+            let Some(places) = self.places(&selection, None)? else { return Ok(None) };
+            return self.visit_places(base, &places, focus, stop).map(Some);
+        }
+        if !selection.needs_size && matches!(base.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. }) {
+            let Some(places) = self.places(&selection, None)? else { return Ok(None) };
+            let items = self.eval(base, focus)?;
+            return self.visit_part(&items, &places, stop).map(Some);
+        }
+        let Some(items) = self.selected_items(base, predicate, focus)? else { return Ok(None) };
+        for item in items.iter() {
+            if stop(self, item.clone())? {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
     }
 
     /// Visits the items of the input of a loop with their places, counted from 1, until

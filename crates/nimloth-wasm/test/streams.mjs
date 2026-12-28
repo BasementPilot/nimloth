@@ -149,6 +149,23 @@ export const streamTests = ({ equal, fails }) => {
       const seen = collector();
       equal(fails("FODC0002", () => sheet.stream(broken, { output: seen.output })).cause === boom, true);
       equal(seen.results.map(([, , state]) => state), ["aborted"]);
+      // The program can catch that. A later error has nothing to do with it.
+      const catching = nimloth.compileStylesheet(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        xmlns:xs="http://www.w3.org/2001/XMLSchema"><xsl:template match="/"><r><xsl:try><xsl:sequence select="doc('urn:bad')"/>
+        <xsl:catch select="'caught'"/></xsl:try><xsl:value-of select="1 idiv xs:integer(count(/*/*))"/></r></xsl:template></xsl:stylesheet>`);
+      const streams = { "urn:bad": () => { throw boom; } };
+      const caught = collector();
+      catching.stream("<a><b/></a>", { output: caught.output, streams });
+      equal(caught.results[0][1].includes("caught"), true);
+      equal(fails("FOAR0001", () => catching.stream("<a/>", { output: collector().output, streams })).cause, undefined);
+      // Whatever its text is.
+      for (const text of ["", "e", "division by zero"]) {
+        const odd = { "urn:bad": () => { throw new Error(text); } };
+        equal(fails("FOAR0001", () => catching.stream("<a/>", { output: collector().output, streams: odd })).cause, undefined);
+      }
+      const silent = new Error("");
+      const source = (function* () { throw silent; })();
+      equal(fails("FODC0002", () => sheet.stream(source, { output: collector().output })).cause === silent, true);
       // What is not well-formed ends the reading and the result.
       let left = 0;
       const bad = collector();

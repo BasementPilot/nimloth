@@ -69,20 +69,19 @@ impl Parser<'_> {
             }
         }
         let name = self.eqname(NameKind::Element)?;
-        if name.is(Some(namespaces::XS), "numeric") {
-            return Ok(ItemType::Numeric);
-        }
-        if name.is(Some(namespaces::XS), "error") {
-            return Ok(ItemType::NoValue(name));
-        }
         self.atomic_item_type(&name, self.last_span())
     }
 
     /// An `AtomicOrUnionType`: a built-in or user-defined generalized
     /// atomic type.
     fn atomic_item_type(&self, name: &QName, span: Span) -> Result<ItemType> {
-        if name.is(Some(namespaces::XS), "NOTATION") {
-            return Ok(ItemType::Atomic(AtomicType::Notation));
+        if name.namespace() == Some(namespaces::XS) {
+            match name.local_name() {
+                "NOTATION" => return Ok(ItemType::Atomic(AtomicType::Notation)),
+                "numeric" => return Ok(ItemType::Numeric),
+                "error" => return Ok(ItemType::NoValue(name.clone())),
+                _ => {}
+            }
         }
         match self.context.schema_type(name) {
             Some(t) if name.namespace() != Some(namespaces::XS) => {

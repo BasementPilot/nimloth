@@ -14,6 +14,7 @@ pub(crate) mod pattern;
 mod rules;
 pub(crate) mod stream;
 pub(crate) mod tree;
+pub(crate) mod trees;
 pub(crate) mod validate;
 
 use std::any::Any;
@@ -24,7 +25,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use nimloth_functions::{FileKey, FunctionContext, Transformer, convert_argument};
+use nimloth_functions::{FileKey, FunctionContext, FunctionLibrary, Transformer, convert_argument};
 use nimloth_xdm::node::WeakDocument;
 use nimloth_xdm::stack::MAX_TAIL_CALLS;
 use nimloth_xdm::types::SequenceType;
@@ -202,12 +203,28 @@ pub(crate) struct Passed {
     pub tunnel: Tunnel,
 }
 
+/// Names the parameter whose value has another type. An error with a place is one of a call in the value.
+fn of_param(error: Error, name: &QName) -> Error {
+    match error.is("XTTE0590") && error.origin().is_none() {
+        true => Error::new("XTTE0590", format!("the parameter ${}: {}", name.lexical(), error.message())),
+        false => error,
+    }
+}
+
+/// Whether a value that cannot be computed fails in the same way whoever needs it. What depends on itself is only wrong
+/// from there, and limits depend on what else there is to do.
+fn is_lasting(error: &Error) -> bool {
+    !error.is("XTDE0640") && !is_limit(error)
+}
+
 #[derive(Clone)]
 enum GlobalState {
     New,
     /// Its value is being computed.
     Busy,
     Done(Sequence),
+    /// Every use has the same error.
+    Failed(Error),
 }
 
 /// A message of `xsl:message`.
@@ -248,18 +265,29 @@ pub(crate) struct Runtime {
     /// A context where everything is absent.
     blank: Rc<Dynamic>,
     counted: RefCell<number::Counted>,
+    trees: RefCell<trees::Trees>,
     /// Memory for variables that nobody uses at the moment.
     spare_slots: RefCell<Vec<Vec<Sequence>>>,
     /// The rules for the names of elements that came last.
     named_rules: RefCell<rules::NamedRules>,
     /// What steps of patterns with positions selected last.
     siblings: RefCell<pattern::Siblings>,
+    /// The functions for `xsl:evaluate`, by package.
+    evaluation_libraries: RefCell<HashMap<usize, Arc<FunctionLibrary>>>,
     pub keys: RefCell<keys::Indexes>,
     pub accumulators: RefCell<accumulate::Computed>,
     calls: RefCell<HashMap<Call, Sequence>>,
     pub messages: RefCell<Vec<MessageRecord>>,
     pub warnings: RefCell<Vec<String>>,
+    /// The addresses of patterns with errors, for which there was a warning.
+    doubtful: RefCell<HashSet<usize>>,
+    /// Whether errors in global variables count where patterns use them.
+    strict_variables: bool,
     pub results: RefCell<Vec<ResultTree>>,
+    /// Their URIs.
+    pub result_uris: RefCell<HashSet<Option<String>>>,
+    /// The URIs of results of which a part is written already, also the principal one.
+    pub opened: RefCell<HashSet<String>>,
     /// The URIs of documents that were read.
     pub read: RefCell<HashSet<String>>,
     /// Those that were looked up, and what identifies their files.
@@ -330,12 +358,20 @@ impl Host for Runtime {
 
     fn prepare_document(&self, document: Node) -> Result<Node> {
         if let Some(uri) = document.document_uri() {
-            self.read.borrow_mut().insert(uri.to_owned());
-            if self.results.borrow().iter().any(|r| r.uri() == Some(uri)) {
-                return Err(Error::new("XTDE1500", "a document that was written cannot be read"));
-            }
+            self.reads_text(uri, true)?;
         }
         self.strip(document, self.package.get())
+    }
+
+    fn reads_text(&self, uri: &str, has_read: bool) -> Result<()> {
+        // What is not there is not read, and can be written later.
+        if has_read && !self.read.borrow().contains(uri) {
+            self.read.borrow_mut().insert(uri.to_owned());
+        }
+        match self.opened.borrow().contains(uri) || self.result_uris.borrow().contains(&Some(uri.to_owned())) {
+            true => Err(Error::new("XTDE1500", "a document that was written cannot be read")),
+            false => Ok(()),
+        }
     }
 }
 
@@ -396,6 +432,8 @@ pub(crate) struct Setup {
     pub assertions: bool,
     /// Whether functions that leave the transformation keep their messages to themselves.
     pub silent: bool,
+    /// Whether errors in global variables count where patterns use them.
+    pub strict_variables: bool,
     pub build_trees: Option<bool>,
     /// The version of HTML if the stylesheet does not say it.
     pub html_version: Option<String>,
@@ -431,17 +469,23 @@ impl Runtime {
             globals: RefCell::new(globals),
             blank: Rc::new(Dynamic { temporary: true, ..Dynamic::default() }),
             counted: RefCell::default(),
+            trees: RefCell::default(),
             spare_slots: RefCell::default(),
             keys: RefCell::default(),
             accumulators: RefCell::default(),
             calls: RefCell::default(),
             messages: RefCell::default(),
             warnings: RefCell::default(),
+            doubtful: RefCell::default(),
+            strict_variables: setup.strict_variables,
             results: RefCell::default(),
+            result_uris: RefCell::default(),
+            opened: RefCell::default(),
             read: RefCell::default(),
             read_files: RefCell::default(),
             prepared_documents: setup.documents,
             siblings: RefCell::default(),
+            evaluation_libraries: RefCell::default(),
             named_rules: RefCell::default(),
             streams: RefCell::default(),
             streamed: Cell::default(),
@@ -619,6 +663,17 @@ impl Runtime {
             .map_err(|e| if e.is("XPTY0004") || e.is("FORG0001") { Error::new(code, e.message()) } else { e })
     }
 
+    /// The same for the value of a parameter, which the error names.
+    pub fn convert_param(&self, value: Sequence, ty: &SequenceType, name: &QName) -> Result<Sequence> {
+        self.convert(value, ty, "XTTE0590").map_err(|e| of_param(e, name))
+    }
+
+    /// The default value of a parameter. Its errors are those of the declaration, and not of the call.
+    #[inline(never)]
+    pub fn default_value(self: &Rc<Self>, param: &Param, cx: &Cx, frame: &mut Frame) -> Result<Sequence> {
+        self.value(&param.value, cx, frame).map_err(|e| of_param(e, &param.name).with_origin(&param.place))
+    }
+
     /// The items that a sequence constructor yields.
     #[inline(never)]
     pub fn body(self: &Rc<Self>, body: &Body, cx: &Cx, frame: &mut Frame) -> Result<Sequence> {
@@ -666,6 +721,7 @@ impl Runtime {
         let state = self.globals.borrow().get(index).cloned();
         match state {
             Some(GlobalState::Done(value)) => return Ok(value),
+            Some(GlobalState::Failed(error)) => return Err(error),
             Some(GlobalState::New) => {}
             Some(GlobalState::Busy) | None => {
                 let name = self.program.globals.get(index).map(|g| g.name.lexical()).unwrap_or_default();
@@ -677,13 +733,19 @@ impl Runtime {
             return Ok(value);
         }
         self.set_global(index, GlobalState::Busy);
-        let value = self.measured((ProfileKind::Variable, index), || self.compute_global(index));
+        let key = (ProfileKind::Variable, index);
+        let value =
+            self.measured(key, || self.compute_global(index)).map_err(|e| match self.program.places.origin(key) {
+                Some(origin) => e.with_origin(&origin),
+                None => e,
+            });
         let value = value.map_err(Error::in_global).map(|value| match self.home.get() {
             Some(home) => home.remember(index, value),
             None => value,
         });
         let state = match &value {
             Ok(value) => GlobalState::Done(value.clone()),
+            Err(error) if is_lasting(error) => GlobalState::Failed(error.clone()),
             Err(_) => GlobalState::New,
         };
         self.set_global(index, state);
@@ -714,10 +776,10 @@ impl Runtime {
         if let Some(value) = &global.fixed {
             return Ok(value.clone());
         }
-        if global.is_param && global.package == self.main {
+        if global.is_open {
             if let Some(value) = self.parameters.get(&global.name) {
                 return match &global.value.ty {
-                    Some(ty) => self.convert(value.clone(), ty, "XTTE0590"),
+                    Some(ty) => self.convert_param(value.clone(), ty, &global.name),
                     None => Ok(value.clone()),
                 };
             }
@@ -741,9 +803,9 @@ impl Runtime {
         for symbol in &symbols {
             let index = self.program.global_symbols.get(*symbol).copied().unwrap_or(usize::MAX);
             // Those of used packages count when they are needed.
-            let own = |g: &&Global| g.is_param && g.package == self.main;
-            let Some(global) = self.program.globals.get(index).filter(own) else { continue };
-            if global.required && global.fixed.is_none() && !self.parameters.contains_key(&global.name) {
+            let Some(global) = self.program.globals.get(index).filter(|g| g.is_open) else { continue };
+            let is_own = global.package == self.main;
+            if is_own && global.required && global.fixed.is_none() && !self.parameters.contains_key(&global.name) {
                 let message = format!("there is no value for the parameter ${}", global.name.lexical());
                 return Err(Error::new("XTDE0050", message));
             }
@@ -752,6 +814,17 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    /// Says which parameters of the host the stylesheet does not have (they are no error, §9.5).
+    pub fn warn_of_unknown_parameters(&self) {
+        let is_known = |name: &QName| self.program.globals.iter().any(|g| g.is_open && g.name == *name);
+        let mut unknown: Vec<String> =
+            self.parameters.keys().filter(|name| !is_known(name)).map(|name| name.readable()).collect();
+        unknown.sort_unstable();
+        for name in unknown {
+            self.warn(format!("the stylesheet has no parameter {name}"));
+        }
     }
 
     /// Calls a stylesheet function (§10.3).
@@ -813,7 +886,7 @@ impl Runtime {
             })?,
         };
         if let Some(ty) = &function.ty {
-            value = self.convert(value, ty, "XTTE0780")?;
+            value = self.convert(value, ty, "XTTE0780").map_err(|e| self.of_result(e, index))?;
         }
         if let Some(key) = key {
             if let Some(home) = self.home.get() {
@@ -822,6 +895,20 @@ impl Runtime {
             self.calls.borrow_mut().insert((index, key), value.clone());
         }
         Ok(value)
+    }
+
+    /// Names the function whose result has another type, and says where it is.
+    #[cold]
+    fn of_result(&self, error: Error, index: usize) -> Error {
+        let key = (ProfileKind::Function, index);
+        let (Some(name), Some(origin)) = (self.program.places.text(key), self.program.places.origin(key)) else {
+            return error;
+        };
+        let error = match error.is("XTTE0780") {
+            true => Error::new("XTTE0780", format!("the result of {name}: {}", error.message())),
+            false => error,
+        };
+        error.with_origin(&origin)
     }
 
     /// Executes a template (§10.1) and writes its result.
@@ -844,7 +931,13 @@ impl Runtime {
                     "templates call each other without end",
                 ));
             }
-            call = self.next_template(next.template, next.passed, &next.cx, join.lend(), out)?;
+            call = self.next_template(next.template, next.passed, &next.cx, join.lend(), out).map_err(|e| {
+                // The instruction is long over.
+                match &next.place {
+                    Some(place) => e.with_origin(place),
+                    None => e,
+                }
+            })?;
         }
         Ok(())
     }
@@ -965,13 +1058,13 @@ impl Runtime {
                 passed.plain.iter().find(|(n, _)| *n == param.name).map(|(_, v)| v)
             };
             let value = match (given, &param.ty) {
-                (Some(value), Some(ty)) => self.convert(value.clone(), ty, "XTTE0590")?,
+                (Some(value), Some(ty)) => self.convert_param(value.clone(), ty, &param.name)?,
                 (Some(value), None) => value.clone(),
                 (None, _) if param.required => {
                     let message = format!("there is no value for the parameter ${}", param.name.lexical());
                     return Err(Error::new("XTDE0700", message));
                 }
-                (None, _) => self.value(&param.value, cx, frame)?,
+                (None, _) => self.default_value(param, cx, frame)?,
             };
             if let Some(place) = frame.get_mut(param.slot) {
                 *place = value;
@@ -986,7 +1079,7 @@ impl Runtime {
         let mut plain = Vec::new();
         let mut tunnel = Rc::clone(&cx.dynamic.tunnel);
         for param in params {
-            let value = self.value(&param.value, cx, frame)?;
+            let value = self.value(&param.value, cx, frame).map_err(|e| of_param(e, &param.name))?;
             if param.tunnel {
                 Rc::make_mut(&mut tunnel).insert(param.name.clone(), value);
             } else {

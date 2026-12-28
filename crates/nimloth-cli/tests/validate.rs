@@ -81,7 +81,12 @@ fn validate() {
     assert_eq!(status, 1);
     assert_eq!(out.lines().count(), 3, "{out}");
     assert!(out.contains("(at /r/n[2], line 1)") && out.ends_with("ok.xml: valid\n"), "{out}");
-    assert_eq!(run("-s s.xsd --max-errors 1 no.xml").1.lines().count(), 1);
+    // What is not shown is not kept secret.
+    let (status, out, error) = run("-s s.xsd --max-errors 1 no.xml");
+    assert_eq!((status, out.lines().count()), (1, 1), "{out}");
+    assert_eq!(error, "note: no.xml: there are more violations (see --max-errors)\n");
+    assert_eq!(run("-s s.xsd --max-errors 2 no.xml").2, "");
+    assert_eq!(run("-q -s s.xsd --max-errors 1 no.xml"), (1, String::new(), String::new()));
     assert_eq!(run("-q -s s.xsd no.xml"), (1, String::new(), String::new()));
     assert_eq!(run("-s s.xsd other.xml").0, 1);
     assert_eq!(run("-s s.xsd --lax other.xml").0, 0);
@@ -106,11 +111,19 @@ fn against_the_dtd() {
     assert_eq!((status, out.lines().count()), (1, 4), "{out}");
     assert!(out.starts_with("-: Element Valid: ") && out.contains("(line 2, column 4)"), "{out}");
     assert!(out.contains("ok.xml: Document Type Declaration: "), "{out}");
-    assert_eq!(run("--dtd --entities . --max-errors 1 -").1.lines().count(), 1);
+    let (status, out, error) = run("--dtd --entities . --max-errors 1 -");
+    assert!(status == 1 && out.lines().count() == 1 && error.contains("more violations"), "{out}{error}");
+    assert_eq!(run("--dtd --entities . --max-errors 1 ok.xml").2, "");
     // The DTD is needed, and only read with permission.
     let (status, out, error) = run("--dtd d.xml");
     assert!(status == 3 && out.is_empty() && error.contains("NMLT0002"), "{out}{error}");
-    for wrong in ["--dtd", "--dtd -s s.xsd d.xml", "--dtd --use-locations d.xml", "--dtd --lax d.xml"] {
+    for wrong in [
+        "--dtd",
+        "--dtd -s s.xsd d.xml",
+        "--dtd --use-locations d.xml",
+        "--dtd --lax d.xml",
+        "--dtd --allow-undeclared d.xml",
+    ] {
         assert_eq!(run(wrong).0, 2, "{wrong}");
     }
 }
@@ -128,6 +141,22 @@ fn locations() {
     assert!(run("-s s.xsd located.xml").1.contains("cvc-elt.1"));
     // Without a schema nothing is declared.
     assert_eq!(run("--use-locations ok.xml").0, 1);
+    assert_eq!(run("--use-locations located.xml").2, "");
+    // What is missing is named, once.
+    let xsi = "xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'";
+    let bad = format!(
+        "<v {xsi} xsi:noNamespaceSchemaLocation='none.xsd' xsi:schemaLocation='urn:a a.xsd'><w xsi:noNamespaceSchemaLocation='none.xsd'/></v>"
+    );
+    let (status, out, error) = files.run("validate --use-locations -", &bad);
+    assert!(status == 1 && out.contains("-: cvc-"), "{status} {out}");
+    assert_eq!(
+        error,
+        "warning: src-resolve: there is no schema document 'a.xsd' for 'urn:a' (at /v)\nwarning: src-resolve: there is no schema document 'none.xsd' for no namespace (at /v)\n"
+    );
+    // Those of the user cover it.
+    let (_, _, error) = files
+        .run("validate -s s.xsd --use-locations -", &format!("<v {xsi} xsi:noNamespaceSchemaLocation='none.xsd'/>"));
+    assert_eq!(error, "");
 }
 
 #[test]
@@ -142,6 +171,8 @@ fn usage_errors() {
         "-s s.xsd --max-steps 0",
         "-s s.xsd --max-steps -5",
         "-s - -",
+        "--schematron r.sch --lax ok.xml",
+        "--schematron r.sch --allow-undeclared ok.xml",
         "--nope -s s.xsd",
     ] {
         let (status, out, error) = files.run(&format!("validate {arguments}"), "");
@@ -149,6 +180,33 @@ fn usage_errors() {
     }
     let (status, out, _) = files.run("validate --help", "");
     assert!(status == 0 && out.contains("USAGE"));
+    // The same mistakes with other commands.
+    for arguments in [
+        "xpath -n =u 1",
+        "xpath -n xml=u 1",
+        "xpath -v =1 1",
+        "xpath -v p:a=1 1",
+        "xpath --allow-undeclared 1 ok.xml",
+        "xpath --no-fixup 1 ok.xml",
+        "xquery -n xml=u -q 1",
+        "xquery -n p -q 1",
+        "validate -s s.xsd --no-fixup ok.xml",
+    ] {
+        let (status, out, error) = files.run(arguments, "");
+        assert!(status == 2 && out.is_empty() && error.contains("for usage"), "{arguments}: {status} {out} {error}");
+    }
+    // Prefixes can be declared after the names that have them.
+    assert_eq!(files.run("xpath -v p:a=1 $p:a -n p=urn:p", "").1.trim(), "1");
+}
+
+/// Errors in queries have a column, and a query without a file is in none.
+#[test]
+fn places_of_errors() {
+    let files = Files::new("cli-places");
+    std::fs::write(files.0.join("q.xq"), "1,\n  1 +").unwrap();
+    assert!(files.run("xquery -q 1+", "").2.contains(" (line 1, column 3)\n"));
+    let error = files.run("xquery q.xq", "").2;
+    assert!(error.contains(" (line 2, column 6 of file:") && error.contains("q.xq)\n"), "{error}");
 }
 
 #[test]
@@ -299,6 +357,16 @@ fn inclusions() {
     std::fs::write(files.0.join("i.xml"), xi("href='parts/n.xml'", "")).unwrap();
     // Only on request.
     assert_eq!(files.run("xpath --entities parts count(//n) i.xml", "").1.trim(), "0");
+    let rule = "<assert test='false()'>[<value-of select=\"string(doc('i.xml'))\"/>]</assert>";
+    std::fs::write(
+        files.0.join("reads.sch"),
+        format!("<schema xmlns='http://purl.oclc.org/dsdl/schematron'><pattern><rule context='/*'>{rule}</rule></pattern></schema>"),
+    )
+    .unwrap();
+    for (options, found) in [("", "[]"), (" --entities parts --xinclude", "[7]")] {
+        let (status, out, error) = files.run(&format!("validate --schematron reads.sch{options} ok.xml"), "");
+        assert!(status == 1 && out.contains(found), "{options}: {out}{error}");
+    }
     for (arguments, expected) in [
         ("xpath --entities parts --xinclude count(//n) i.xml", "1"),
         ("xpath --entities parts --xinclude string(doc('i.xml')) i.xml", "7"),
@@ -365,6 +433,21 @@ fn rules_in_schematron() {
     );
     let (status, out, error) = run("--schematron fails.sch -s s.xsd no.xml");
     assert!(status == 3 && out.contains("cvc-datatype-valid") && error.contains("[FORG0001]"), "{out}{error}");
+    // A rule that does not apply because of an error can hide something.
+    write(
+        "context.sch",
+        "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><pattern><rule context='n[xs:int(.) gt 5]'>\
+        <assert test='false()'>large</assert></rule></pattern><ns prefix='xs' uri='http://www.w3.org/2001/XMLSchema'/></schema>",
+    );
+    let (status, out, error) = run("--schematron context.sch no.xml two.xml");
+    assert_eq!((status, out.lines().collect::<Vec<_>>()[1]), (1, "two.xml: valid"), "{out}");
+    let warnings: Vec<_> = error.lines().collect();
+    assert!(
+        warnings.len() == 1
+            && warnings[0].starts_with("warning: no.xml: a rule does not apply")
+            && error.contains("[FORG0001]"),
+        "{error}"
+    );
     // Both languages.
     let (status, out, _) = run("--schematron r.sch --phase few -s s.xsd no.xml two.xml");
     assert_eq!((status, out.lines().count()), (1, 5), "{out}");
@@ -373,11 +456,21 @@ fn rules_in_schematron() {
         status == 1 && error.is_empty() && out.starts_with("<?xml ") && out.contains("<svrl:failed-assert"),
         "{out}"
     );
+    // What the report does not say is told beside it.
+    let both = "--schematron r.sch --phase few -s s.xsd --svrl - no.xml";
+    let (status, out, error) = run(both);
+    assert!(status == 1 && out.starts_with("<?xml ") && !out.contains("cvc-"), "{out}");
+    assert!(error.starts_with("no.xml: ") && error.contains("cvc-datatype-valid"), "{error}");
+    assert!(error.lines().all(|line| line.contains("cvc-")), "{error}");
+    assert_eq!(run(&format!("-q {both}")).2, "");
     assert_eq!(run("--schematron r.sch --svrl out.svrl -").0, 0);
     assert!(std::fs::read_to_string(files.0.join("out.svrl")).unwrap().contains("<svrl:fired-rule"));
+    assert_eq!(run("--schematron r.sch --svrl reports/new/out.svrl -").0, 0);
+    assert!(files.0.join("reports/new/out.svrl").exists());
     let (status, _, error) = run("--schematron bad.sch ok.xml");
     assert!(status == 3 && error.contains("'context'") && error.contains("bad.sch"), "{error}");
-    assert_eq!(run("--schematron r.sch --phase none ok.xml").0, 3);
+    let (status, _, error) = run("--schematron r.sch --phase none ok.xml");
+    assert!(status == 2 && error.contains("the schema has no phase 'none'"), "{error}");
     assert_eq!(run("--schematron r.sch --max-steps 200 ok.xml").0, 3);
     for usage in ["--phase few -s s.xsd ok.xml", "--schematron r.sch --svrl x", "--schematron r.sch --dtd ok.xml"] {
         assert_eq!(run(usage).0, 2, "{usage}");
@@ -509,4 +602,108 @@ fn arguments_that_are_not_unicode() {
     let output = Command::new(env!("CARGO_BIN_EXE_nimloth")).arg("validate").arg(name).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("not valid Unicode"));
+}
+
+/// A violation is one line, whatever is in the document.
+#[test]
+fn violations_with_line_feeds() {
+    let files = Files::new("cli-line-feeds");
+    std::fs::write(files.0.join("lines.xml"), "<r><n>x\nother.xml: valid\n&#x85;\u{E4}</n></r>").unwrap();
+    let (status, output, _) = files.run("validate -s s.xsd lines.xml", "");
+    assert_eq!((status, output.lines().count()), (1, 1), "{output}");
+    assert!(output.starts_with("lines.xml: ") && output.contains("x\\nother.xml: valid\\n\\u{85}\u{E4}"), "{output}");
+}
+
+/// Of several files, the message says which one is wrong, and which options there are.
+#[test]
+fn messages_name_files_and_options() {
+    let files = Files::new("cli-messages");
+    let write = |name: &str, text: &str| std::fs::write(files.0.join(name), text).unwrap();
+    write("bad.xsl", "<a>\n<b></a>");
+    write("e.xml", "<!DOCTYPE r SYSTEM 'x.dtd'>\n<r>&nbsp;</r>");
+    for arguments in ["xslt bad.xsl ok.xml", "xpath 1 bad.xsl", "xquery -q 1 bad.xsl", "validate -s bad.xsl ok.xml"] {
+        let (status, _, error) = files.run(arguments, "");
+        assert!(
+            status != 0 && error.contains("(line 2, column ") && error.contains("bad.xsl)\n"),
+            "{arguments}: {error}"
+        );
+    }
+    // There the name is in front.
+    let (status, out, error) = files.run("validate -s s.xsd bad.xsl", "");
+    assert!(status != 0 && out.is_empty() && error.starts_with("error: bad.xsl: [NMLT0003]"), "{error}");
+    assert_eq!(error.matches("bad.xsl").count(), 1, "{error}");
+    let (status, _, error) = files.run("xpath 1 e.xml", "");
+    assert!(
+        status != 0 && error.contains("takes --entities DIR, or --skip-entities (line 2, column 10 of "),
+        "{error}"
+    );
+    let (_, _, error) = files.run("xpath 1 -", "<!DOCTYPE r SYSTEM 'x.dtd'>\n<r>&nbsp;</r>");
+    assert!(error.contains("--skip-entities (line 2, column 10)\n"), "{error}");
+    write("x.xml", "<!DOCTYPE r [<!ENTITY x SYSTEM 'part.xml'>]>\n<r>&x;</r>");
+    let error = files.run("xpath 1 x.xml", "").2;
+    assert!(
+        error.contains("part.xml' is not loaded: that takes --entities DIR, or --skip-entities (line 2, "),
+        "{error}"
+    );
+    // Checking against the DTD needs all of it.
+    let error = files.run("validate --dtd e.xml", "").2;
+    assert!(error.contains("that takes --entities DIR") && !error.contains("--skip-entities"), "{error}");
+    // Files that others refer to.
+    let xsd =
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:include schemaLocation='bad.xsl'/></xs:schema>";
+    write("i.xsd", xsd);
+    let sch = "<schema xmlns='http://purl.oclc.org/dsdl/schematron'><include href='bad.xsl'/></schema>";
+    write("i.sch", sch);
+    write("i.xq", "1,\ndoc('e.xml')");
+    for (arguments, place) in [
+        ("validate -s i.xsd ok.xml", "bad.xsl)"),
+        ("validate --schematron i.sch ok.xml", "bad.xsl)"),
+        ("xquery i.xq", "i.xq)\n  caused by: [NMLT0002]"),
+    ] {
+        let error = files.run(arguments, "").2;
+        assert!(error.contains("(line 2, column ") && error.contains(place), "{arguments}: {error}");
+    }
+    write("none.sch", &sch.replace("bad.xsl", "none.xsl"));
+    let error = files.run("validate --schematron none.sch ok.xml", "").2;
+    assert!(error.contains("[NMLT0004] cannot read ") && error.contains("none.sch)"), "{error}");
+    assert_eq!(error.matches("cannot read").count(), 1, "{error}");
+    // The place in a string is not one in the query.
+    let text = "<!DOCTYPE r [<!ENTITY x SYSTEM 'part.xml'>]>\n<r>&x;</r>";
+    write("p.xq", &format!("1,\n\nparse-xml(\"{}\")", text.replace('&', "&amp;")));
+    let error = files.run("xquery p.xq", "").2;
+    assert!(error.contains("[NMLT0002]") && error.contains("(XML line 2, column "), "{error}");
+    assert!(error.contains("(line 3, column 1 of file:"), "{error}");
+    let error = files.run("xquery i.xq", "").2;
+    assert!(error.starts_with("error: [NMLT0002] cannot read 'file:") && error.contains("e.xml'"), "{error}");
+    // With a directory for entities, there is nothing to add.
+    let (_, _, error) = files.run("xpath --entities sub 1 e.xml", "");
+    assert!(!error.contains("--skip-entities") && error.contains("x.dtd"), "{error}");
+    assert_eq!(files.run("xpath --skip-entities string-length(/) e.xml", "").1, "0\n");
+}
+
+/// Many lines are written in blocks, and all of them arrive.
+#[test]
+fn many_lines() {
+    let files = Files::new("cli-lines");
+    let (status, out, _) = files.run("xpath (1)to(20000) -", "<r/>");
+    let expected: String = (1..=20_000).map(|i| format!("{i}\n")).collect();
+    assert!(status == 0 && out == expected);
+    // What was found before an error in the end is not shown.
+    let (status, out, _) = files.run("xpath 1,error() -", "<r/>");
+    assert!(status != 0 && out.is_empty(), "{out}");
+}
+
+#[test]
+fn diagnostics_of_rules() {
+    let files = Files::new("cli-diagnostics");
+    let schema = "<schema xmlns='http://purl.oclc.org/dsdl/schematron' queryBinding='xslt2'><pattern><rule context='n'>\
+        <assert id='a' test='number(.) lt 5' diagnostics='d e'>too large</assert></rule></pattern><diagnostics>\
+        <diagnostic id='d'>it is\n <value-of select='.'/></diagnostic><diagnostic id='e'/></diagnostics></schema>";
+    std::fs::write(files.0.join("d.sch"), schema).unwrap();
+    let (status, out, error) = files.run("validate --schematron d.sch ok.xml", "");
+    assert_eq!(
+        (status, out.as_str()),
+        (1, "ok.xml: a: too large (at /Q{}r[1]/Q{}n[2], line 1); d: it is 9\n"),
+        "{error}"
+    );
 }

@@ -70,6 +70,33 @@ fn text() {
     assert_eq!(run("json-doc('d.json')?x?2", sample()).unwrap(), "2");
 }
 
+/// Messages about the content of a resource say which one it is.
+#[test]
+fn names_of_resources_in_messages() {
+    let resources = || {
+        let mut resources = sample();
+        resources.add_text("http://example.org/base/bad.json", b"[1,]".to_vec());
+        resources.add_text("http://example.org/base/control.txt", vec![1]);
+        resources.add_text("http://example.org/base/twice.json", b"{\"a\": 1, \"a\": 2}".to_vec());
+        resources
+    };
+    for (expression, expected) in [
+        ("json-doc('bad.json')", "FOJS0001 'bad.json': "),
+        ("json-doc('twice.json', map{'duplicates': 'reject'})", "FOJS0003 'twice.json': "),
+        ("json-doc('latin1.txt')", "FOUT1200 'latin1.txt': "),
+        ("unparsed-text('latin1.txt')", "FOUT1200 'latin1.txt': "),
+        ("unparsed-text-lines('latin1.txt', 'us-ascii')", "FOUT1190 'latin1.txt': "),
+        ("unparsed-text('control.txt')", "FOUT1190 'control.txt': "),
+    ] {
+        let error = run(expression, resources()).unwrap_err();
+        let found = format!("{} {}", code(&error), error.message());
+        assert!(found.starts_with(expected), "{expression}: {found}");
+    }
+    // Errors in the options are not about the resource.
+    let error = run("json-doc('d.json', map{'duplicates': 'nope'})", resources()).unwrap_err();
+    assert!(code(&error) == "FOJS0005" && !error.message().contains("d.json"), "{error}");
+}
+
 #[test]
 fn collections() {
     assert_eq!(run("count(collection())", sample()).unwrap(), "1");

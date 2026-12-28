@@ -97,7 +97,7 @@ XSLT:
 use nimloth::Document;
 use nimloth::xslt::{Stylesheet, Transformation};
 
-let sheet = Stylesheet::builder().compile(&Document::from_file("books.xsl")?.root())?;
+let sheet = Stylesheet::from_file("books.xsl")?;
 let books = Document::from_file("books.xml")?;
 let results = Transformation::new(&sheet).source(books.root()).run().into_result()?;
 println!("{}", results.principal().serialize()?);
@@ -136,7 +136,7 @@ nimloth xpath "1 + 2"
 nimloth xpath "//book/title" books.xml
 nimloth xpath "count(//book)" books.xml
 nimloth xpath --namespace lib=urn:library "//lib:book" books.xml
-nimloth xpath --var min=20 "//book[@price > $min]" books.xml
+nimloth xpath --var min=20 '//book[@price > number($min)]' books.xml
 nimloth xpath --explain "//book"
 nimloth xpath --encoding UTF-16 / books.xml
 nimloth xpath --schema books.xsd "sum(//price)" books.xml
@@ -159,7 +159,8 @@ cat books.xml | nimloth xpath "//title" -
 `nimloth lsp` shows errors in stylesheets, rules, schemas and queries in your editor while you write them:
 [how to set it up](docs/editors.md).
 
-Exit codes: 0 success, 1 error in an expression, query or stylesheet, or invalid document, 2 usage error, 3 input error.
+Exit codes: 0 success, 1 error in an expression, query or stylesheet, or a document that `validate` finds not valid, 2 usage error,
+3 input error, such as a document that is malformed or not valid for `--schema` of the other commands.
 
 ## JavaScript
 

@@ -1,7 +1,7 @@
 //! Running queries: variables, functions and the context item.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,7 +10,9 @@ use nimloth_functions::{FunctionContext, HostClosure, ModuleLoader, convert_argu
 use nimloth_xdm::node::construct::XQUERY;
 use nimloth_xdm::stack::MAX_TAIL_CALLS;
 use nimloth_xdm::types::SequenceType;
-use nimloth_xdm::{AtomicValue, Error, Item, Node, QName, Result, SchemaComponents, Sequence, WorkBudget};
+use nimloth_xdm::{
+    AtomicValue, Error, Item, Node, NodeKind, QName, Result, SchemaComponents, Sequence, WorkBudget, namespaces,
+};
 use nimloth_xpath::ast::query::ValidationMode;
 use nimloth_xpath::{Evaluated, Focus, Host, ProgramContext};
 use nimloth_xsd::{NodeValidation, Schema, ValidationCodes};
@@ -27,6 +29,20 @@ enum Lazy<T> {
     /// It is being computed.
     Busy,
     Done(T),
+    /// Every use has the same error.
+    Failed(Error),
+}
+
+impl<T: Clone> Lazy<T> {
+    /// What to remember. That something depends on itself is only wrong from there, and limits depend on what else
+    /// there is to do.
+    fn of(result: &Result<T>) -> Self {
+        match result {
+            Ok(value) => Lazy::Done(value.clone()),
+            Err(error) if error.is("XQDY0054") || is_limit(error) => Lazy::New,
+            Err(error) => Lazy::Failed(error.clone()),
+        }
+    }
 }
 
 /// The state of a query.
@@ -41,8 +57,6 @@ pub(crate) struct Runtime {
     pub loader: Arc<ModuleFunction>,
     globals: RefCell<Vec<Lazy<Sequence>>>,
     context_item: RefCell<Lazy<Option<Item>>>,
-    /// Whether a global variable has no value because of an error.
-    failed: Cell<bool>,
     /// For functions that leave the query.
     pub home: HomeCell,
 }
@@ -60,10 +74,6 @@ impl Host for Runtime {
         Runtime::export(self, value)
     }
 
-    fn has_failed(&self) -> bool {
-        self.failed.get()
-    }
-
     /// §3.21
     fn validate(&self, node: &Node, how: &ValidationMode, schema: Option<&Arc<dyn SchemaComponents>>) -> Result<Node> {
         let how = match how {
@@ -71,6 +81,13 @@ impl Host for Runtime {
             ValidationMode::Lax => NodeValidation::Lax,
             ValidationMode::Type(ty) => NodeValidation::Type(Arc::clone(ty)),
         };
+        if let NodeValidation::Type(ty) = &how {
+            let is_untyped = ty.name.as_ref().is_some_and(|n| n.is(Some(namespaces::XS), "untypedAtomic"));
+            if is_untyped && node.kind() == NodeKind::Element && node.children().any(|c| c.kind() == NodeKind::Element)
+            {
+                return Err(Error::new("XPTY0004", "an element of the type xs:untypedAtomic has no children"));
+            }
+        }
         let codes = ValidationCodes {
             invalid: "XQDY0027",
             undeclared: "XQDY0084",
@@ -106,7 +123,6 @@ impl Runtime {
             loader: setup.loader,
             globals: RefCell::new(globals),
             context_item: RefCell::new(Lazy::New),
-            failed: Cell::new(false),
             home: HomeCell::new(),
         })
     }
@@ -232,18 +248,17 @@ impl Runtime {
         Err(Error::dynamic_limit_of(nimloth_xdm::LimitKind::Depth, "functions call each other without end"))
     }
 
-    /// The value of a global variable. If it has none, the query fails for
-    /// good: `try` around a reference does not catch errors in the
-    /// declaration (§3.17).
+    /// The value of a global variable. Its errors are marked: `try` around a
+    /// reference does not catch errors in the declaration (§3.17).
     pub fn global(self: &Rc<Self>, index: usize) -> Result<Sequence> {
         let state = self.globals.borrow().get(index).cloned();
         match state {
             Some(Lazy::Done(value)) => return Ok(value),
+            Some(Lazy::Failed(error)) => return Err(error),
             Some(Lazy::New) => {}
             Some(Lazy::Busy) | None => {
                 let name = self.program.globals.get(index).map(|g| g.name.to_string()).unwrap_or_default();
-                self.failed.set(true);
-                return Err(Error::new("XQDY0054", format!("the value of ${name} depends on itself")));
+                return Err(Error::new("XQDY0054", format!("the value of ${name} depends on itself")).in_global());
             }
         }
         if let Some(value) = self.home.get().and_then(|home| home.global(index)) {
@@ -251,17 +266,11 @@ impl Runtime {
             return Ok(value);
         }
         self.set_global(index, Lazy::Busy);
-        let value = self.compute_global(index).map(|value| match self.home.get() {
+        let value = self.compute_global(index).map_err(Error::in_global).map(|value| match self.home.get() {
             Some(home) => home.remember(index, value),
             None => value,
         });
-        match &value {
-            Ok(value) => self.set_global(index, Lazy::Done(value.clone())),
-            Err(_) => {
-                self.failed.set(true);
-                self.set_global(index, Lazy::New);
-            }
-        }
+        self.set_global(index, Lazy::of(&value));
         value
     }
 
@@ -317,15 +326,13 @@ impl Runtime {
         let state = self.context_item.borrow().clone();
         match state {
             Lazy::Done(item) => return Ok(item),
+            Lazy::Failed(error) => return Err(error),
             Lazy::New => {}
             Lazy::Busy => return Err(Error::new("XQDY0054", "the context item depends on itself")),
         }
         self.context_item.replace(Lazy::Busy);
         let item = self.compute_item();
-        self.context_item.replace(match &item {
-            Ok(item) => Lazy::Done(item.clone()),
-            Err(_) => Lazy::New,
-        });
+        self.context_item.replace(Lazy::of(&item));
         item
     }
 
@@ -333,13 +340,13 @@ impl Runtime {
         let program = Arc::clone(&self.program);
         let declaration = &program.context_item;
         let item = match &declaration.value {
-            Some(code) if !declaration.external || self.given_item.is_none() => {
+            Some((code, (span, source))) if !declaration.external || self.given_item.is_none() => {
                 let value = self.eval(code, None, &[])?;
                 match value.as_slice() {
                     [item] => Some(item.clone()),
                     items => {
                         let message = format!("the context item has {} values", items.len());
-                        return Err(Error::new("XPTY0004", message));
+                        return Err(locate(Error::new("XPTY0004", message).with_span(*span), source));
                     }
                 }
             }
@@ -347,10 +354,11 @@ impl Runtime {
         };
         if let Some(item) = &item {
             let value = Sequence::one(item.clone());
-            for ty in &declaration.types {
+            for (ty, (span, source)) in &declaration.types {
                 let ty = SequenceType::one(ty.clone());
                 if !ty.matches_within(&value, self.budget())? {
-                    return Err(Error::new("XPTY0004", format!("the context item is not of the type {ty}")));
+                    let error = Error::new("XPTY0004", format!("the context item is not of the type {ty}"));
+                    return Err(locate(error.with_span(*span), source));
                 }
             }
         }

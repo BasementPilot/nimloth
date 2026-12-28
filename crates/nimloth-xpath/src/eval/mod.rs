@@ -15,6 +15,8 @@ mod ops;
 mod order;
 pub(crate) mod parts;
 pub(crate) mod path;
+mod places;
+pub(crate) use places::is_calculated;
 mod query;
 mod range;
 pub(crate) mod reading;
@@ -27,7 +29,7 @@ use std::sync::Arc;
 
 use nimloth_functions::{EvaluationLimits, convert_argument};
 use nimloth_xdm::atomic::{cast, cast_string_to_qname};
-use nimloth_xdm::budget::atomic_cost;
+use nimloth_xdm::budget::{atomic_cost, cast_cost};
 use nimloth_xdm::schema::ValueContext;
 use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::types::SequenceType;
@@ -195,6 +197,15 @@ pub trait Host: 'static {
     fn prepare_document(&self, document: nimloth_xdm::Node) -> Result<nimloth_xdm::Node> {
         Ok(document)
     }
+    /// A function such as `fn:unparsed-text` looks for the text at an absolute URI, and again when it `has_read` it.
+    ///
+    /// # Errors
+    ///
+    /// Any error ends the call of the function.
+    fn reads_text(&self, uri: &str, has_read: bool) -> Result<()> {
+        let _ = (uri, has_read);
+        Ok(())
+    }
     /// The processor for `fn:transform`; `given` is that of the resources.
     fn transformer(
         &self,
@@ -217,11 +228,6 @@ pub trait Host: 'static {
     /// Exceeded limits.
     fn export(&self, value: Sequence) -> Result<Sequence> {
         Ok(value)
-    }
-    /// Whether the program has failed for good, so that `try` does not catch
-    /// errors any more: a global variable has no value.
-    fn has_failed(&self) -> bool {
-        false
     }
     /// A validated copy of a document or element (XQuery 3.1 §3.21).
     ///
@@ -460,7 +466,10 @@ impl<'a> Evaluator<'a> {
             Query(query) => self.query(query, focus),
             Const(value) => Ok((**value).clone()),
             LocalVar { slot, .. } => Ok(self.locals.get(*slot).cloned().unwrap_or_default()),
-            ExternalVar { index, .. } => (self.env.externals)(*index),
+            ExternalVar { index, .. } => {
+                self.env.documents.kept.note_variable();
+                (self.env.externals)(*index)
+            }
             Compatible(rule, operand) => self.compatible(*rule, operand, focus),
             CompatibleCompare(op, a, b) => self.compatible_comparison(*op, a, b, focus),
             ContextItem => Self::context_item(focus),
@@ -595,6 +604,7 @@ impl<'a> Evaluator<'a> {
                 };
             }
         };
+        self.env.budget.spend(cast_cost(&v, target))?;
         if target == AtomicType::QName {
             if let AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) = &v {
                 return cast_string_to_qname(s, &resolve).map(Sequence::from);

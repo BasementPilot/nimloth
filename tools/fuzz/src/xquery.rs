@@ -225,6 +225,114 @@ impl Setting {
     }
 }
 
+/// What constructors can contain that has no parts.
+const CONTENTS: &[&str] = &[
+    "1",
+    "'a'",
+    "''",
+    "()",
+    "text { 't' }",
+    "text { '' }",
+    "attribute a { 1 }",
+    "attribute b { 2 }",
+    "attribute { QName('urn:z', 'z:a') } { 3 }",
+    "namespace p { 'urn:p' }",
+    "comment { 'c' }",
+    "//b",
+    "/",
+    "//b/@n",
+    "[1, <x/>, 'b']",
+    "<p:x xmlns:p='urn:q' p:y='1'/>",
+    "<x xmlns='urn:d'/>",
+    "<p:x xmlns:p='urn:q' xmlns=''><c/></p:x>",
+    "<q:x xmlns:q='urn:r'><x/><q:c/></q:x>",
+    "<x xml:base='x/y' xml:space='preserve'/>",
+    "$given",
+];
+
+/// Expressions with parts, for which there are further ones in place of `#`.
+const PARTS: &[&str] = &[
+    "<x>{#}</x>",
+    "<x>t{#} {#}</x>",
+    "<x xmlns='urn:e' xmlns:p='urn:p' p:a='1'>{#}</x>",
+    "<x xmlns:q='urn:p'><q:y>{#}</q:y></x>",
+    "element y { # }",
+    "element { QName('urn:z', 'p:y') } { #, # }",
+    "document { # }",
+    "(#, #)",
+    "(#, #, #)",
+    "if (//b[2]) then # else #",
+    "for $i in 1 to 2 return #",
+    "for $i in //b return (#, $i)",
+    "for $i at $p in //b order by $p descending return #",
+    "for $i in 1 to 3 let $k := # group by $g := $i mod 2 return ($g, $k, #)",
+    "for tumbling window $w in 1 to 4 start at $s when $s mod 2 = 1 return (#, $w)",
+    "let $k := # return ($k, #)",
+    "//b ! #",
+    "(1, 2) ! (#, .)",
+    "switch (count(//b)) case 1 return # default return #",
+    "typeswitch (//b) case element(b)+ return # default return 1",
+    "try { # } catch * { 'caught' }",
+    "#[last()]",
+    "(#)/.",
+];
+
+/// A random expression for the content of an element.
+fn content(rng: &mut Rng, depth: usize) -> String {
+    if depth == 0 || rng.below(5) == 0 {
+        return (*rng.pick(CONTENTS)).to_owned();
+    }
+    let mut out = String::new();
+    for (i, part) in rng.pick(PARTS).split('#').enumerate() {
+        if i > 0 {
+            out.push_str(&content(rng, depth - 1));
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Whether content that is made in place is the same as copies of it.
+fn check_contents(setting: &Setting, rng: &mut Rng) -> Result<bool, String> {
+    let mut prolog = String::from(HEADER);
+    for declaration in [
+        "declare copy-namespaces no-preserve, inherit; ",
+        "declare copy-namespaces preserve, no-inherit; ",
+        "declare construction strip; ",
+        "declare default element namespace 'urn:e'; ",
+    ] {
+        if rng.below(4) == 0 {
+            prolog.push_str(declaration);
+            if rng.below(2) == 0 {
+                break;
+            }
+        }
+    }
+    prolog.push_str("declare variable $given := <g xmlns:g='urn:g' g:a='1'><h/></g>/h; ");
+    let content = content(rng, 4);
+    // The order of declarations is not part of the result.
+    let show = "return (replace(serialize($made), ' xmlns(:[^=]*)?=\"[^\"]*\"', ''), $made/descendant-or-self::*/string-join((\
+                name(), namespace-uri(), base-uri(), \
+                for $p in sort(in-scope-prefixes(.)) return $p || '=' || namespace-uri-for-prefix($p, .)), '|'), deep-equal($made, $made/.))";
+    let run = |made: &str| {
+        let text = format!("{prolog}let $made := {made} {show}");
+        let query = setting.builder.clone().compile(&text)?;
+        setting.run(&query, MAX_STEPS)
+    };
+    // Declared in `w` itself, the namespace would be one of those in the constructors in it (§3.9.1.4).
+    let outer = ["w", "{ QName('urn:e', 'w') }", "{ QName('urn:q', 'p:w') }"][rng.below(3)];
+    let around = ["namespace z { 'urn:zz' }", "namespace q { 'urn:q' }, namespace z { 'urn:zz' }", "()"][rng.below(3)];
+    let in_place = run(&format!("element {outer} {{ {around}, ({content}) }}"));
+    let copied = run(&format!("(let $copied := ({content}) return element {outer} {{ {around}, $copied }})"));
+    match (in_place, copied) {
+        (Ok((a, _)), Ok((b, _))) if a == b => Ok(true),
+        // Which of several errors is found first depends on the order.
+        (Err(_), Err(_)) => Ok(false),
+        (Err(e), _) | (_, Err(e)) if is_limit(&e) => Ok(false),
+        (a, b) => Err(format!("{a:?} in place instead of {b:?} for {prolog}{content}")),
+    }
+}
+
 pub fn run(iterations: usize, seed: u64) -> usize {
     start_watch();
     std::panic::set_hook(Box::new(|_| {}));
@@ -296,6 +404,17 @@ pub fn run(iterations: usize, seed: u64) -> usize {
         *current = None;
     }
     println!("{checked} queries checked");
+    let mut compared = 0;
+    for _ in 0..iterations / 4 {
+        match check_contents(&setting, &mut rng) {
+            Ok(both) => compared += usize::from(both),
+            Err(message) => {
+                problems += 1;
+                println!("CONTENT {message}");
+            }
+        }
+    }
+    println!("{compared} contents of constructors compared");
     problems
 }
 

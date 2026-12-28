@@ -9,10 +9,11 @@
 //! all other elements nothing stays but IDs, references to them that had no
 //! target yet, and the key sequences of identity constraints.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
+use nimloth_xdm::node::construct::XSLT;
 use nimloth_xdm::node::{NodeKind, Outline};
 use nimloth_xdm::{
     AtomicValue, AttributeType, CancellationToken, DocumentBuilder, Error, Node, NodeEvent, NodeHandle, NodeSource,
@@ -24,7 +25,7 @@ use crate::identity::checker::{self, Checker, Problem};
 use crate::model::{Components, TypeId};
 use crate::nodes::{NodeValidation, ValidationCodes};
 use crate::validate::{
-    Binding, Frame, Output, PostCheck, Progress, Started, Validator, Violation, has_assertions, path_of,
+    Binding, Frame, Output, Paths, PostCheck, Progress, Started, Validator, Violation, has_assertions, path_of,
 };
 use crate::{Schema, ValidationOptions};
 
@@ -68,7 +69,7 @@ struct State {
 
 impl Schema {
     /// Validates the document of `source` while it is read, with the result of
-    /// [`Schema::validate_node`] for its document node. `steps` limits the work
+    /// [`Schema::validate_node`] in XSLT for its document node. `steps` limits the work
     /// in addition to that of `source`.
     ///
     /// The error for a document that is not valid takes the place of the part
@@ -85,7 +86,8 @@ impl Schema {
         codes: &ValidationCodes,
         budget: &WorkBudget,
     ) -> Result<Validating> {
-        let (options, strict) = how.options(true);
+        let (mut options, strict) = how.options(true);
+        options.types_skipped = XSLT.types_skipped;
         let outline = Outline::new(document_uri, None);
         let root = outline.document()?;
         let setup = Setup {
@@ -428,7 +430,7 @@ impl Parts {
                     let elements = Vec::new();
                     let mut builder = DocumentBuilder::new();
                     builder.parentless();
-                    if let Some(base) = node.base_uri() {
+                    if let Some(base) = node.outer_base_uri_within(budget)? {
                         builder.set_base_uri(&base);
                     }
                     builder.event(with_scope(event.clone(), &node, budget)?)?;
@@ -455,6 +457,7 @@ impl Parts {
                         options: &setup.options,
                         budget,
                         damaged: HashSet::new(),
+                        paths: Paths::default(),
                     };
                     let mut elements = tree.elements;
                     elements.retain(|(_, _, source)| !broken.contains(source));
@@ -488,7 +491,7 @@ impl Output for Parts {
         Spot { line: node.line(), path: Arc::from(short_path(node)) }
     }
 
-    fn path(place: &Spot) -> String {
+    fn path(place: &Spot, _: &mut Paths) -> String {
         place.path.to_string()
     }
 
@@ -496,7 +499,8 @@ impl Output for Parts {
         place.line
     }
 
-    fn path_of(node: &Node) -> String {
+    /// The elements before the node may be gone by now.
+    fn path_of(node: &Node, _: &mut Paths) -> String {
         path_of(node)
     }
 
@@ -606,16 +610,20 @@ impl Output for Parts {
         let declaration = element.declaration.map(|id| (id, schema.element(id)));
         let ty = element.ty.map(|ty| &schema.type_def(ty).xdm);
         let values = &self.values;
-        let recent = RefCell::new(&mut self.path);
+        let (recent, spot) = (RefCell::new(&mut self.path), OnceCell::new());
         let start = checker::Start {
             declaration: declaration.filter(|(_, d)| !d.constraints.is_empty()).map(|(id, _)| id),
             name,
+            // Several scopes can select the same element.
             place: &|| {
-                let (path, mut recent) = (short_path(element.source), recent.borrow_mut());
-                if ***recent != *path {
-                    **recent = Arc::from(path);
-                }
-                Spot { line: element.source.line(), path: Arc::clone(&recent) }
+                let find = || {
+                    let (path, mut recent) = (short_path(element.source), recent.borrow_mut());
+                    if ***recent != *path {
+                        **recent = Arc::from(path);
+                    }
+                    Spot { line: element.source.line(), path: Arc::clone(&recent) }
+                };
+                spot.get_or_init(find).clone()
             },
             skipped: ty.is_none_or(|t| t.name.as_ref().is_some_and(|n| n.is(Some(namespaces::XS), "untyped"))),
             simple: ty.is_some_and(|t| t.text_type().is_some()),

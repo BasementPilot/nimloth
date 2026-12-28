@@ -86,6 +86,10 @@ const CONSTANT_TIME: &[&str] = &[
     "array:tail",
 ];
 
+/// Functions that put an argument into their result as it is, and which one. A program that groups with `map:put`
+/// does so with sequences that grow.
+const STORING: &[(&str, usize)] = &[("map:put", 2), ("map:entry", 1), ("array:append", 1), ("array:put", 2)];
+
 pub(crate) struct Registrar<'a> {
     library: &'a mut FunctionLibrary,
     failures: Vec<String>,
@@ -117,6 +121,9 @@ impl Registrar<'_> {
     fn insert(&mut self, mut definition: FunctionDefinition) {
         if CONSTANT_TIME.contains(&definition.name().lexical().as_str()) {
             definition = definition.constant_time();
+        }
+        if let Some((_, argument)) = STORING.iter().find(|(name, _)| *name == definition.name().lexical().as_str()) {
+            definition = definition.storing(*argument);
         }
         let name = definition.signature().to_string();
         if let Err(e) = self.library.register(definition) {

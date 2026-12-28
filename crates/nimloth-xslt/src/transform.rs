@@ -1,7 +1,8 @@
 //! The programming interface: compiling stylesheets and running them.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -48,7 +49,8 @@ impl std::fmt::Debug for Stylesheet {
 }
 
 impl Stylesheet {
-    /// Starts compiling a stylesheet that needs other resources.
+    /// Starts compiling a stylesheet that needs other resources. Errors have lines if the document is
+    /// parsed with [`ParseOptions::line_numbers`].
     pub fn builder() -> StylesheetBuilder {
         StylesheetBuilder::default()
     }
@@ -60,6 +62,19 @@ impl Stylesheet {
     /// Parse errors and static errors.
     pub fn parse(text: &str) -> Result<Stylesheet> {
         Self::builder().compile(&nimloth_xml::parse_str(text, &ParseOptions::default().line_numbers(true))?.root())
+    }
+
+    /// Compiles a stylesheet from a file. Modules that it includes or imports are read from the file
+    /// system as well, but never from the network. Errors name the file and the line.
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0004` if the file cannot be read, parse errors and static errors.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Stylesheet> {
+        let document = nimloth_xml::parse_file(path.as_ref(), &ParseOptions::default().line_numbers(true))?;
+        let mut resources = Resources::new();
+        resources.allow_file_access(true);
+        Self::builder().resources(Arc::new(resources)).compile(&document.root())
     }
 
     /// What is suspicious about the stylesheet, but not an error.
@@ -434,8 +449,11 @@ impl StylesheetBuilder {
             lowest_packages: self.lowest_packages,
             guard: StackGuard::new(stack),
             warnings: Vec::new(),
+            missing_schemas: Vec::new(),
             size: Default::default(),
             open: Vec::new(),
+            compiled: HashSet::new(),
+            repeated: 0,
             precedence: 0,
             order: 0,
             problems: self.problems.as_ref().map(|_| Vec::new()),
@@ -448,13 +466,20 @@ impl StylesheetBuilder {
         if let Some(all) = &self.problems {
             *all.lock().unwrap_or_else(PoisonError::into_inner) = found;
         }
-        let main = main?;
+        let main = main.map_err(|e| with_missing_schemas(e, &shared.missing_schemas))?;
         if let Some(failure) = failure {
             return Err(failure);
         }
         shared.program.uses_size = shared.size.here;
         if let Some(package) = shared.program.packages.get(main) {
             check_executable(package)?;
+            // Parameters of used packages are public in those that use them (§9.5).
+            for (symbol, _) in package.variables.values() {
+                let index = shared.program.global_symbols.get(*symbol).copied().unwrap_or(usize::MAX);
+                if let Some(global) = shared.program.globals.get_mut(index) {
+                    global.is_open = global.is_param;
+                }
+            }
         }
         Ok(Stylesheet {
             program: Arc::new(shared.program),
@@ -462,6 +487,19 @@ impl StylesheetBuilder {
             warnings: shared.warnings.into(),
             transformer: Arc::new(self.transformer()),
         })
+    }
+}
+
+/// Says which schemas were not found: what refers to them is an error then, not that they are not there (§3.15).
+fn with_missing_schemas(e: Error, missing: &[String]) -> Error {
+    if missing.is_empty() || crate::loader::is_limit(&e) {
+        return e;
+    }
+    let message = format!("{} (there is no schema at {})", e.message(), missing.join(", "));
+    let changed = Error::custom(e.code().clone(), message);
+    match e.origin() {
+        Some(origin) => changed.with_origin(&Arc::new(origin.clone())),
+        None => changed,
     }
 }
 
@@ -513,6 +551,7 @@ pub struct Transformation<'s> {
     evaluate_enabled: bool,
     assertions: bool,
     silent: bool,
+    strict_variables: bool,
     max_stack_bytes: usize,
     profile: bool,
 }
@@ -550,6 +589,7 @@ impl<'s> Transformation<'s> {
             evaluate_enabled: true,
             assertions: false,
             silent: false,
+            strict_variables: false,
             max_stack_bytes: PROGRAM_STACK,
             profile: false,
         }
@@ -655,8 +695,7 @@ impl<'s> Transformation<'s> {
     #[must_use]
     pub fn source(mut self, node: Node) -> Self {
         self.global_item = Some(Item::Node(node.clone()));
-        self.selection = Some(Sequence::one(Item::Node(node)));
-        self
+        self.selection(Sequence::one(Item::Node(node)))
     }
 
     /// Transforms the document at an absolute URI of the
@@ -675,9 +714,10 @@ impl<'s> Transformation<'s> {
         self
     }
 
-    /// Sets the initial match selection.
+    /// Sets the initial match selection. It replaces a [source](Self::source_uri).
     #[must_use]
     pub fn selection(mut self, items: Sequence) -> Self {
+        self.source_uri = None;
         self.selection = Some(items);
         self
     }
@@ -711,7 +751,8 @@ impl<'s> Transformation<'s> {
         self
     }
 
-    /// Sets a stylesheet parameter.
+    /// Sets a stylesheet parameter. If the stylesheet has none with this name, that is
+    /// a [warning](Outcome::warnings).
     #[must_use]
     pub fn parameter(mut self, name: QName, value: Sequence) -> Self {
         self.parameters.insert(name, value);
@@ -725,6 +766,7 @@ impl<'s> Transformation<'s> {
         if tunnel {
             self.tunnel.insert(name, value);
         } else {
+            self.passed.retain(|(known, _)| *known != name);
             self.passed.push((name, value));
         }
         self
@@ -844,6 +886,15 @@ impl<'s> Transformation<'s> {
         self
     }
 
+    /// Whether an error in the value of a global variable is one of the transformation also where only a pattern uses
+    /// the variable. By default, the pattern does not match then (§5.5.4).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn strict_variables(mut self, strict: bool) -> Self {
+        self.strict_variables = strict;
+        self
+    }
+
     /// Limits the stack for templates and functions that call each other.
     #[must_use]
     pub fn max_stack_bytes(mut self, bytes: usize) -> Self {
@@ -906,6 +957,7 @@ impl<'s> Transformation<'s> {
             evaluate_enabled: self.evaluate_enabled,
             assertions: self.assertions,
             silent: self.silent,
+            strict_variables: self.strict_variables,
             build_trees: self.build_trees,
             html_version: self.html_version.clone(),
             output_change: self.output_change.clone(),
@@ -915,6 +967,7 @@ impl<'s> Transformation<'s> {
             documents: PreparedDocuments::default(),
             profile: self.profile,
         });
+        rt.warn_of_unknown_parameters();
         let result = self.execute(&rt).map_err(Error::out_of_global);
         let messages = rt.messages.borrow_mut().drain(..).map(Message::from).collect();
         let warnings = rt.warnings.borrow_mut().drain(..).collect();
@@ -973,7 +1026,8 @@ impl<'s> Transformation<'s> {
             }
         }
         let options = options.document_uri(uri.clone()).line_numbers(true);
-        let source = Item::Node(crate::loader::read_document_with(&rt.xpath.resources, uri, &options, rt.budget())?);
+        let source = crate::loader::read_document_with(&rt.xpath.resources, uri, &options, rt.budget());
+        let source = Item::Node(source.map_err(|error| error.in_document(uri))?);
         self.execute_with(rt, mode.is_none().then_some(&source), Some(&Sequence::one(source.clone())))
     }
 
@@ -1150,7 +1204,7 @@ impl<'s> Transformation<'s> {
                 // §18.2.2: the mode says which accumulators the documents have.
                 if let Some(mode) = program.modes.get(mode) {
                     for node in selection.iter().filter_map(Item::as_node).filter(|n| !n.is_streamed()) {
-                        rt.accumulators.borrow_mut().restrict(node, &mode.accumulators);
+                        rt.restrict_accumulators(node, &mode.accumulators);
                     }
                 }
                 rt.apply(&selection, mode, &passed, &cx, out)

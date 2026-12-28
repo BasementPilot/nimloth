@@ -78,14 +78,14 @@ export type Source = string | Uint8Array | ArrayBuffer | Node;
 
 /**
  * An item of a result. Strings, untyped values and URIs are strings; doubles,
- * floats and integers up to 2⁵³ are numbers; larger integers are BigInts; maps
+ * floats and integers below 2⁵³ are numbers; larger integers are BigInts; maps
  * have sequences as values. The other atomic values are {@link Atomic}.
  */
 export type Item = string | number | bigint | boolean | Atomic | Node | XdmArray | XdmFunction | Map<Item, Item[]>;
 
 /**
  * A value for an expression. Arrays are sequences, also within each other,
- * and `null` and `undefined` are empty ones. Whole numbers up to 2⁵³ become
+ * and `null` and `undefined` are empty ones. Whole numbers below 2⁵³ become
  * `xs:integer`, other numbers `xs:double`, `Date` `xs:dateTime`, `Uint8Array`
  * `xs:base64Binary`, plain objects and `Map` maps.
  */
@@ -126,9 +126,17 @@ export class XdmArray implements Iterable<Input[]> {
   [Symbol.iterator](): Iterator<Item[]>;
 }
 
-/** What an instance holds. The garbage collector frees it, or `free` at once. */
+/** What an instance holds. The garbage collector frees it, `free` at once, or `using` at the end of the block. */
 interface Held {
   free(): void;
+  [Symbol.dispose](): void;
+}
+
+declare global {
+  /** As in the library `esnext.disposable` of TypeScript, for programs that do not have it. */
+  interface SymbolConstructor {
+    readonly dispose: unique symbol;
+  }
 }
 
 /** A node. All nodes of one result are freed together. */
@@ -164,6 +172,7 @@ export class Node implements Held {
   serialize(parameters?: SerializationParameters): string;
   toString(): string;
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 /** A function. It can be passed on as a variable. */
@@ -172,6 +181,7 @@ export class XdmFunction implements Held {
   readonly name: string | null;
   readonly arity: number;
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 export class NimlothError extends Error {
@@ -247,19 +257,20 @@ export interface ResourceOptions {
    * also the language of number words, months and so on if programs name none.
    */
   defaultLanguage?: string;
-  /** The option of `parse` for the documents that programs read. */
+  /** The option of `parse` for the documents that programs read, and for the source of a program if it is text. */
   skipUnknownEntities?: boolean;
-  /** The option of `parse` for the documents that programs read. */
+  /** The option of `parse` for the documents that programs read, and for the source of a program if it is text. */
   skipElementWhitespace?: boolean;
-  /** The option of `parse` for the documents that programs read. */
+  /** The option of `parse` for the documents that programs read, and for the source of a program if it is text. */
   xinclude?: boolean;
-  /** The option of `parse` for the documents that programs read. */
+  /** The option of `parse` for the documents that programs read, and for the source of a program if it is text. */
   xincludeFixup?: boolean;
 }
 
 export class Resources implements Held {
   private constructor();
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 /** Settings for compiling. */
@@ -346,6 +357,7 @@ export class Expression implements Held {
   private constructor();
   evaluate(context?: Input, options?: EvaluateOptions): Item[];
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 export interface SchemaOptions {
@@ -363,7 +375,7 @@ export interface SchemaOptions {
 
 export class Schema implements Held {
   private constructor();
-  /** What `allowUndeclared` permitted. */
+  /** What `allowUndeclared` permitted, and simple types that are not in the schema because of a facet that is not known. */
   readonly warnings: string[];
   validate(document: Source, options?: ValidateOptions): Validation;
   /**
@@ -375,6 +387,7 @@ export class Schema implements Held {
   /** The same, where the source may take its time (see {@link canStreamAsync}). */
   validateStreamAsync(source: AsyncStreamSource, options?: ValidateOptions): Promise<StreamValidation>;
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 export interface StreamValidation {
@@ -492,6 +505,7 @@ export class Schematron implements Held {
   readonly warnings: string[];
   validate(document: Source, options?: SchematronValidateOptions): SchematronReport;
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 export interface SchematronValidateOptions {
@@ -511,6 +525,11 @@ export interface SchematronReport {
   /** Whether nothing was found. Schemas can use findings for hints; see `role`, `flags` and `severity`. */
   valid: boolean;
   findings: Finding[];
+  /**
+   * Errors in the contexts of rules, one for each context: such a rule does not apply to the node, which can hide what
+   * it would have found.
+   */
+  warnings: string[];
   /** How many times a rule was applied. With 0 the schema may be for other documents. */
   firedRules: number;
   /** The phase, also the one that the document has chosen. */
@@ -594,6 +613,7 @@ export class Stylesheet implements Held {
    */
   streamAsync(source: AsyncStreamSource | null | undefined, options: AsyncStreamOptions): Promise<StreamResult>;
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 /** Whether {@link Stylesheet.streamAsync} works in this engine (JavaScript Promise Integration). */
@@ -698,6 +718,7 @@ export interface TransformOptions extends RunOptions {
 export interface Message {
   content: Node;
   text: string;
+  /** The code as an expanded name, such as `Q{http://www.w3.org/2005/xqt-errors}XTMM9000`. */
   code: string | null;
   terminate: boolean;
 }
@@ -717,6 +738,7 @@ export class TransformResult implements Held {
   readonly text: string;
   toString(): string;
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 /** What one part of a stylesheet or a schema of Schematron took. What took most by itself is the first in a list. */
@@ -748,8 +770,11 @@ export interface QueryOptions extends CompileOptions {
 
 export class Query implements Held {
   private constructor();
+  /** What is suspicious about the schemas that it imports. */
+  readonly warnings: string[];
   execute(context?: Input, options?: EvaluateOptions): Result;
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 /** A result of a stylesheet or a query. */
@@ -765,6 +790,7 @@ export class Result implements Held {
   readonly bytes: Uint8Array;
   toString(): string;
   free(): void;
+  [Symbol.dispose](): void;
 }
 
 /** The parameters of XSLT and XQuery Serialization 3.1, for example `omitXmlDeclaration`. */

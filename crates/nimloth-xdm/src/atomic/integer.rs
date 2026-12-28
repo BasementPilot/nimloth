@@ -31,6 +31,8 @@ impl Integer {
     pub const ONE: Integer = Integer(Repr::Small(1));
     /// Maximum magnitude in bits.
     pub const MAX_BITS: u64 = 1 << 20;
+    /// How many digits the largest value has.
+    const MAX_DIGITS: u64 = Self::MAX_BITS * 30_103 / 100_000 + 1;
 
     /// The size in 32-bit words if the value does not fit an `i128`, else 0.
     pub(crate) fn words(&self) -> u64 {
@@ -84,7 +86,12 @@ impl Integer {
     pub fn to_f64(&self) -> f64 {
         match &self.0 {
             Repr::Small(v) => *v as f64,
-            Repr::Big(b) => b.to_string().parse().unwrap_or(f64::NAN),
+            Repr::Big(b) => {
+                let (top, exponent) = b.leading_bits();
+                // More than the 53 bits that are kept, so that this rounds once.
+                let value = top as f64 * 2f64.powi(exponent.min(2000));
+                if b.is_negative() { -value } else { value }
+            }
         }
     }
 
@@ -92,7 +99,11 @@ impl Integer {
     pub fn to_f32(&self) -> f32 {
         match &self.0 {
             Repr::Small(v) => *v as f32,
-            Repr::Big(b) => b.to_string().parse().unwrap_or(f32::NAN),
+            Repr::Big(b) => {
+                let (top, exponent) = b.leading_bits();
+                let value = top as f32 * 2f32.powi(exponent.min(2000));
+                if b.is_negative() { -value } else { value }
+            }
         }
     }
 
@@ -145,7 +156,8 @@ impl Integer {
         if let Ok(v) = s.parse::<i128>() {
             return Ok(Integer::from_i128(v));
         }
-        if digits.trim_start_matches('0').len() as u64 > Self::MAX_BITS * 3 / 10 {
+        // What is a little longer is too large as well: see below.
+        if digits.trim_start_matches('0').len() as u64 > Self::MAX_DIGITS {
             return Err(true);
         }
         let big = BigInt::parse_digits(s).ok_or(false)?;
@@ -157,7 +169,7 @@ impl Integer {
         if n <= 38 {
             return Some(Integer::from_i128(10i128.pow(n)));
         }
-        if u64::from(n) * 10 / 3 > Self::MAX_BITS {
+        if u64::from(n) >= Self::MAX_DIGITS {
             return None;
         }
         Integer::from_big(BigInt::pow10(n))
@@ -292,6 +304,21 @@ mod tests {
 
     fn i(s: &str) -> Integer {
         Integer::parse(s).unwrap()
+    }
+
+    #[test]
+    fn as_long_as_the_limit() {
+        // 2^(2^20) - 1 has 315,653 digits.
+        let largest = Integer::from_big(BigInt::parse_digits(&"9".repeat(315_652)).unwrap()).unwrap();
+        let text = largest.to_string();
+        assert_eq!(text.len(), 315_652);
+        assert!(Integer::parse(&text).unwrap() == largest);
+        assert_eq!(Integer::parse(&format!("-{text}")).unwrap().to_string().len(), 315_653);
+        assert!(Integer::parse(&format!("1{}", "0".repeat(315_652))).is_ok());
+        assert_eq!(Integer::parse(&"9".repeat(315_653)).map(|_| ()), Err(true));
+        assert_eq!(Integer::parse(&format!("1{}", "0".repeat(315_653))).map(|_| ()), Err(true));
+        assert_eq!(Integer::pow10(315_652).unwrap().to_string().len(), 315_653);
+        assert!(Integer::pow10(315_653).is_none());
     }
 
     #[test]

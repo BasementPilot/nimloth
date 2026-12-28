@@ -10,8 +10,7 @@ can change with every minor version.
 With the crate `nimloth`:
 
 ```rust,ignore
-let sheet = nimloth::Document::from_file("books.xsl")?;
-let sheet = nimloth::xslt::Stylesheet::builder().compile(&sheet.root())?;
+let sheet = nimloth::xslt::Stylesheet::from_file("books.xsl")?;
 let books = nimloth::Document::from_file("books.xml")?;
 let results = nimloth::xslt::Transformation::new(&sheet).source(books.root()).run().into_result()?;
 println!("{}", results.principal().serialize()?);

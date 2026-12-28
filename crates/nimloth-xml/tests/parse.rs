@@ -292,3 +292,23 @@ fn names_that_look_like_declarations() {
         assert!(error.contains(message), "{text}: {error}");
     }
 }
+
+/// A carriage return on its own ends a line (§2.11), also where the text is not converted yet.
+#[test]
+fn lines_of_characters_that_are_not_allowed() {
+    let place = |text: &str| {
+        let error = parse_str(text, &ParseOptions::default()).unwrap_err();
+        let place = error.location().unwrap();
+        (place.line, place.column)
+    };
+    for (text, expected) in [
+        ("<a>\r\r  \u{1}</a>", (3, 3)),
+        ("<a>\r\n\r\n  \u{1}</a>", (3, 3)),
+        ("<a>\n\r \u{1}</a>", (3, 2)),
+        ("<a>\r\n\u{1}</a>", (2, 1)),
+        ("<?xml version='1.1'?><a>\r\u{85} \u{1}</a>", (2, 2)),
+        ("<?xml version='1.1'?><a>\r\u{2028} \u{1}</a>", (3, 2)),
+    ] {
+        assert_eq!(place(text), expected, "{text:?}");
+    }
+}

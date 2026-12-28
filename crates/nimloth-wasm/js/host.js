@@ -8,13 +8,35 @@ const MAX_FAILURES = 1000;
 /** What the strings of an error cannot have: half of a surrogate pair, and control characters. */
 const UNKNOWN = /[\p{Surrogate}\0-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/gu;
 
+/** The text of what has been thrown, which can be anything. */
+function reason(error) {
+  for (const text of [() => error?.message ?? error, () => error]) {
+    try {
+      return String(text()).replace(UNKNOWN, "\uFFFD");
+    } catch {
+      // It has no text, or its own methods throw as well.
+    }
+  }
+  return "something without a text was thrown";
+}
+
+/** What an error of Nimloth says, or `null` for others. */
+function own(error) {
+  try {
+    if (error?.name !== "NimlothError" || typeof error.code !== "string") return null;
+    return { error: reason(error.reason), code: error.code, namespace: error.namespace };
+  } catch {
+    return null;
+  }
+}
+
 /** Answers the questions of one request. */
 export class Host {
   #waits;
   #wrong;
   #calls;
-  /** What a source or a place for results has thrown first. */
-  failure = null;
+  /** What sources and places for results have thrown, with the texts that the module got. */
+  broken = [];
   /** What functions have thrown, by number. */
   failures = [];
 
@@ -68,21 +90,16 @@ export class Host {
     try {
       return encode({ ok: what === "call" ? yield* this.#call(value) : yield* this.perform(what, number, value) });
     } catch (error) {
-      const answer = { error: String(error?.message ?? error).replace(UNKNOWN, "\uFFFD") };
+      const answer = { error: reason(error) };
       if (what !== "call") {
-        if (what !== "leave") this.failure ??= error;
+        if (what !== "leave" && this.broken.length < MAX_FAILURES) this.broken.push({ error, text: answer.error });
         return encode(answer);
       }
       if (this.failures.length < MAX_FAILURES) {
         this.failures.push(error);
         answer.failure = this.failures.length - 1;
       }
-      if (error?.name === "NimlothError" && typeof error.code === "string") {
-        answer.error = String(error.reason).replace(UNKNOWN, "\uFFFD");
-        answer.code = error.code;
-        answer.namespace = error.namespace;
-      }
-      return encode(answer);
+      return encode({ ...answer, ...own(error) });
     }
   }
 

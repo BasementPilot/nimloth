@@ -119,7 +119,8 @@ pub fn arithmetic(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue, implicit_t
         2 => {
             let (x, y) = (promoted_to_float(&a), promoted_to_float(&b));
             match op {
-                ArithmeticOp::IntegerDivide => float_idiv(f64::from(x), f64::from(y)),
+                // The quotient is an xs:float as well: 0.5 idiv 0.1 is 5 (F&O §4.2.5).
+                ArithmeticOp::IntegerDivide => float_idiv(f64::from(x), f64::from(y), f64::from(x / y)),
                 _ => Ok(AtomicValue::Float(float_op(op, x, y))),
             }
         }
@@ -127,10 +128,30 @@ pub fn arithmetic(op: ArithmeticOp, a: &AtomicValue, b: &AtomicValue, implicit_t
             let x = a.to_f64().unwrap_or(f64::NAN);
             let y = b.to_f64().unwrap_or(f64::NAN);
             match op {
-                ArithmeticOp::IntegerDivide => float_idiv(x, y),
+                ArithmeticOp::IntegerDivide => float_idiv(x, y, x / y),
                 _ => Ok(AtomicValue::Double(double_op(op, x, y))),
             }
         }
+    }
+}
+
+/// The type to which numbers are cast before they are ordered together, as by `fn:max` (F&O 3.1 §14.4.3) and
+/// `order by` (XQuery 3.1 §3.12.8): `xs:double` or `xs:float`, or `None` if they have the same primitive type.
+/// Comparing two of them in the type that these two have in common is not transitive.
+pub fn common_numeric_type<'v>(values: impl IntoIterator<Item = &'v AtomicValue>) -> Option<AtomicType> {
+    let (mut exact, mut float, mut double) = (false, false, false);
+    for value in values {
+        match value.plain() {
+            AtomicValue::Integer(..) | AtomicValue::Decimal(_) => exact = true,
+            AtomicValue::Float(_) => float = true,
+            AtomicValue::Double(_) => double = true,
+            _ => {}
+        }
+    }
+    match (exact, float, double) {
+        (true, _, true) | (_, true, true) => Some(AtomicType::Double),
+        (true, true, false) => Some(AtomicType::Float),
+        _ => None,
     }
 }
 
@@ -212,15 +233,14 @@ fn float_op(op: ArithmeticOp, a: f32, b: f32) -> f32 {
 }
 
 /// `op:numeric-integer-divide` for float and double operands.
-fn float_idiv(a: f64, b: f64) -> Result<AtomicValue> {
+fn float_idiv(a: f64, b: f64, quotient: f64) -> Result<AtomicValue> {
     if b == 0.0 {
         return Err(division_by_zero());
     }
     if a.is_nan() || b.is_nan() || a.is_infinite() {
         return Err(Error::new("FOAR0002", "idiv operand is NaN or the dividend is infinite"));
     }
-    let q = (a / b).trunc();
-    double_to_integer(q).map(AtomicValue::integer).map_err(|_| overflow())
+    double_to_integer(quotient.trunc()).map(AtomicValue::integer).map_err(|_| overflow())
 }
 
 /// Unary minus (`op:numeric-unary-minus`).

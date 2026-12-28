@@ -133,6 +133,19 @@ fn order(a: &AtomicValue, b: &AtomicValue, zone: i16) -> Option<Ordering> {
     compare(a, b, zone).ok().flatten()
 }
 
+/// Whether an untyped value is another string if it becomes an `xs:anyURI`, as general comparisons with one make it.
+pub(super) fn changes_as_uri(text: &str) -> bool {
+    let mut after_space = true;
+    for byte in text.bytes() {
+        match byte {
+            b'\t' | b'\n' | b'\r' => return true,
+            b' ' if after_space => return true,
+            byte => after_space = byte == b' ',
+        }
+    }
+    after_space && !text.is_empty()
+}
+
 /// The string of a value that compares as such with untyped values.
 fn text(value: &AtomicValue) -> Option<&Arc<str>> {
     match value.plain() {
@@ -184,6 +197,8 @@ pub(super) struct Group {
     kind: Kind,
     /// Whether the keys are untyped, so that they take the type of what they are compared with.
     untyped: bool,
+    /// Whether some of them are URIs, or untyped and other strings as such.
+    uris: bool,
     /// The places of strings, if they are only compared for equality.
     places: HashMap<Arc<str>, Vec<u32>>,
     /// The orders of the keys, and of untyped ones converted to other types. Nothing if they
@@ -340,7 +355,12 @@ impl Collected {
 impl Group {
     fn new(number: usize, keys: Keyring, equality: bool, zone: i16, budget: &WorkBudget) -> Result<Group> {
         let Keyring { kind, untyped, keys } = keys;
-        let mut group = Group { number, kind, untyped, places: HashMap::new(), orders: RefCell::default(), zone };
+        let uris = keys.iter().any(|(key, _)| match key {
+            AtomicValue::AnyUri(_) => true,
+            AtomicValue::UntypedAtomic(s) => changes_as_uri(s),
+            _ => false,
+        });
+        let mut group = Group { number, kind, untyped, uris, places: HashMap::new(), orders: RefCell::default(), zone };
         if equality && kind == Kind::Text {
             for (key, place) in &keys {
                 let Some(key) = text(key) else { continue };
@@ -369,6 +389,14 @@ impl Group {
         let own = self.kind;
         let Some(other) = Kind::of(value) else { return Ok(None) };
         budget.spend(1 + atomic_cost(value))?;
+        let is_other_uri = match value {
+            AtomicValue::AnyUri(_) => self.untyped,
+            AtomicValue::UntypedAtomic(s) => !self.untyped && changes_as_uri(s),
+            _ => false,
+        };
+        if own == Kind::Text && self.uris && is_other_uri && !single {
+            return Ok(None);
+        }
         if own == Kind::Text && other == Kind::Text && op == ComparisonOp::Eq && !self.places.is_empty() {
             let places = text(value).and_then(|value| self.places.get(value));
             return Ok(Some(Matches::Places(places.map_or(&[], Vec::as_slice))));

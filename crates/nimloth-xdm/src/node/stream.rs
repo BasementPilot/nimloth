@@ -201,6 +201,8 @@ enum Progress {
 struct Open {
     node: Node,
     progress: Progress,
+    /// Whether it has children, once that is known.
+    has_children: Option<bool>,
     /// Where to go back to if somebody wants the content again, and whether
     /// that is the last time.
     again: Option<(Mark, bool)>,
@@ -208,7 +210,7 @@ struct Open {
 
 impl Open {
     fn new(node: Node, progress: Progress) -> Self {
-        Self { node, progress, again: None }
+        Self { node, progress, has_children: None, again: None }
     }
 }
 
@@ -418,6 +420,34 @@ impl Reader {
         Ok(Some((node, Mark { id, place: inner.tapes.mark(), nodes: inner.nodes })))
     }
 
+    /// Whether an open node has children, from the next event if its content was not read yet. That stays the next
+    /// one. `None` if the node is not open any more.
+    fn has_children(&self, node: &Node) -> Option<bool> {
+        let mut inner = self.lock();
+        let inner = &mut *inner;
+        let place = inner.open.iter().rposition(|o| o.node == *node)?;
+        let open = inner.open.get(place)?;
+        let is_next = open.progress == Progress::Fresh && place + 1 == inner.open.len() && inner.error.is_none();
+        if open.has_children.is_some() || !is_next {
+            return open.has_children;
+        }
+        let mark = inner.tapes.mark();
+        let event = inner.tapes.next_event();
+        inner.tapes.rewind(mark);
+        inner.tapes.release(mark);
+        let any = match event {
+            Ok(event) => !matches!(event, None | Some(NodeEvent::End)),
+            Err(error) => {
+                inner.fail(&error);
+                false
+            }
+        };
+        if let Some(open) = inner.open.get_mut(place) {
+            open.has_children = Some(any);
+        }
+        Some(any)
+    }
+
     /// The children of a node are wanted.
     fn start(self: &Arc<Self>, node: &Node) -> Result<()> {
         self.check()?;
@@ -446,9 +476,10 @@ impl Reader {
         open.progress = Progress::Reading;
         let watched = self.watched.load(Ordering::Relaxed);
         if to_end && !watched {
-            inner.skip()?;
+            let any = inner.skip()?;
             if let Some(open) = inner.open.get_mut(place) {
                 open.progress = Progress::Ended;
+                open.has_children.get_or_insert(any);
             }
             return Ok(Step::End);
         }
@@ -457,6 +488,7 @@ impl Reader {
             None | Some(NodeEvent::End) => {
                 if let Some(open) = inner.open.get_mut(place) {
                     open.progress = Progress::Ended;
+                    open.has_children.get_or_insert(false);
                 }
                 Ok(Step::End)
             }
@@ -470,6 +502,9 @@ impl Reader {
     /// The node for an event, which becomes the innermost one.
     fn enter(self: &Arc<Self>, inner: &mut Inner, parent: &Node, event: NodeEvent) -> Result<Node> {
         let is_element = matches!(event, NodeEvent::Start(_));
+        if let Some(open) = inner.open.last_mut().filter(|o| o.node == *parent) {
+            open.has_children = Some(true);
+        }
         let node = self.part(parent, event, inner.before)?;
         if is_element || self.watched.load(Ordering::Relaxed) {
             let progress = if is_element { Progress::Fresh } else { Progress::Ended };
@@ -556,17 +591,20 @@ impl Inner {
     }
 
     /// Reads up to the end of the innermost node.
-    fn skip(&mut self) -> Result<()> {
+    /// Whether there was something before that.
+    fn skip(&mut self) -> Result<bool> {
         let mut depth = 1_usize;
+        let mut any = false;
         while depth > 0 {
             match self.next_event()? {
-                None => return Ok(()),
+                None => return Ok(any),
                 Some(NodeEvent::End) => depth -= 1,
                 Some(NodeEvent::Start(_)) => depth += 1,
                 Some(_) => {}
             }
+            any |= depth > 0;
         }
-        Ok(())
+        Ok(any)
     }
 }
 
@@ -695,13 +733,13 @@ impl StreamedDocument {
         document_uri: Option<&str>,
         base_uri: Option<&str>,
     ) -> Result<StreamedDocument> {
-        let mut source = Box::new(Ahead { source, next: None });
-        source.next = Some(source.source.next_event()?);
+        let document_uri: Option<Arc<str>> = document_uri.map(Arc::from);
+        let mut source = Box::new(Ahead { source, next: None, uri: document_uri.clone() });
+        source.next = Some(source.next_event()?);
         let mut builder = DocumentBuilder::new();
         for (name, entity) in source.unparsed_entities() {
             builder.unparsed_entity(&name, entity);
         }
-        let document_uri: Option<Arc<str>> = document_uri.map(Arc::from);
         let failed = Arc::new(AtomicBool::new(false));
         let reader = Arc::new(Reader {
             inner: Mutex::new(Inner {
@@ -893,13 +931,18 @@ impl fmt::Debug for Again {
 struct Ahead {
     source: Box<dyn NodeSource>,
     next: Option<Option<NodeEvent>>,
+    /// Of the document, for errors.
+    uri: Option<Arc<str>>,
 }
 
 impl NodeSource for Ahead {
     fn next_event(&mut self) -> Result<Option<NodeEvent>> {
         match self.next.take() {
             Some(known) => Ok(known),
-            None => self.source.next_event(),
+            None => self.source.next_event().map_err(|error| match &self.uri {
+                Some(uri) => error.in_document(uri),
+                None => error,
+            }),
         }
     }
 
@@ -1031,6 +1074,12 @@ impl Node {
     pub(crate) fn with_content(&self) -> Option<Node> {
         let rest = self.open_part()?.rest(self)?;
         Some(Node::new(rest.clone(), self.id()))
+    }
+
+    /// Whether this node has children, if its content is not in memory: that does not read it.
+    pub(crate) fn has_children_to_read(&self) -> Option<bool> {
+        let part = self.open_part().filter(|p| p.rest.get().is_none())?;
+        part.reader.as_ref()?.has_children(self)
     }
 
     /// Reads the content of this node into memory, unless it is there.

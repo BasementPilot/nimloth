@@ -167,7 +167,9 @@ fn check_integer_bounds(i: Integer, target: AtomicType) -> Result<AtomicValue> {
     let below = min.is_some_and(|m| i < Integer::from_i128(m));
     let above = max.is_some_and(|m| i > Integer::from_i128(m));
     if below || above {
-        return Err(Error::new("FORG0001", format!("{i} is out of range for xs:{}", target.local_name())));
+        // Writing down a large number takes much longer than comparing it.
+        let number = if i.words() > 32 { "a number with hundreds of digits".to_owned() } else { i.to_string() };
+        return Err(Error::new("FORG0001", format!("{number} is out of range for xs:{}", target.local_name())));
     }
     Ok(AtomicValue::Integer(i, target))
 }

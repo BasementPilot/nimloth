@@ -1099,3 +1099,489 @@ fn predicates_that_ask_for_nodes() {
     );
     assert_eq!(run(&format!("{small} count($d//b[c/2]), count($d//b[c/string()])")).unwrap(), "2 0");
 }
+
+/// XPath 3.1 §3.3.1.1: a path gives nodes in the order of the document, and each of them once, also as a key.
+#[test]
+fn sequences_behind_the_variable_of_a_join() {
+    let documents = "declare variable $d := document { <r>{ for $i in 1 to 60 return
+        <a><b>{$i mod 3}</b><c>{$i mod 5}</c></a> }</r> }; ";
+    let found = |query: &str| run(&format!("{documents}{query}")).unwrap_or_else(|e| panic!("{query}: {e}"));
+    for (condition, values, expected) in [
+        ("count($x/(b, b)) = $y", "1, 2", "60 0"),
+        ("count($x/(b, b)) = $y", "2, 1", "0 60"),
+        ("$x/(b, b) eq $y", "'0', '1'", "20 20"),
+        ("string-join($x/(c, b)) = $y", "'01', '10'", "4 4"),
+        ("$x/(b, b)/string-length(.) = $y", "1", "60"),
+        ("count($x/(b, .)) = $y", "1, 2", "0 60"),
+        ("count($x/(b ! (., .))) = $y", "1, 2", "60 0"),
+        ("count($x ! (b, b)) = $y", "1, 2", "0 60"),
+        ("count($x/(if (true()) then (b, b) else ())) = $y", "1, 2", "60 0"),
+    ] {
+        let join = format!("for $y in ({values}) return count(for $x in $d/r/a where {condition} return $x)");
+        assert_eq!(found(&join), expected, "{condition}");
+        // An index comes into being when the same is asked for several times.
+        let some = |values: &str| {
+            format!("string-join(for $y in ({values}) return string(some $x in $d/r/a satisfies {condition}), ' ')")
+        };
+        let once: Vec<String> = values.split(", ").map(|value| found(&some(value))).collect();
+        let (many, all) = ([values; 8].join(", "), vec![once.join(" "); 8].join(" "));
+        assert_eq!(found(&some(&many)), all, "{condition}");
+    }
+}
+
+/// What every turn of a loop needs, however it is written: the first form is kept or looked up, the second
+/// one is not. The work of the first does not grow with the square of the input.
+#[test]
+fn values_that_every_turn_needs() {
+    for (body, plain) in [
+        ("for $o in $d/r/o return $o/count(//o)", "for $o in $d/r/o return $o/count((//o, ()))"),
+        ("for $o in $d/r/o return count($d//k)", "for $o in $d/r/o return count(($d//k, ()))"),
+        ("for $o in $d/r/o return $o/count(../o)", "for $o in $d/r/o return $o/count((../o, ()))"),
+        ("$d//z/count(../../k/z)", "$d//z/count((../../k/z, ()))"),
+        ("$d//z/sum(ancestor::r//@f)", "$d//z/sum((ancestor::r//@f, ()))"),
+        ("$d//z/avg(ancestor::*[2]/k/@f)", "$d//z/avg((ancestor::*[2]/k/@f, ()))"),
+        ("for $o in $d/r/o return $o/sum(../k/@id)", "for $o in $d/r/o return $o/sum((../k/@id, ()))"),
+        ("for $o in $d/r/o return $o/max(../../r/k/@f)", "for $o in $d/r/o return $o/max((../../r/k/@f, ()))"),
+        ("for $o in $d//(o | z) return $o/count(../*)", "for $o in $d//(o | z) return $o/count((../*, ()))"),
+        ("let $s := $d/r/k for $o in $d/r/o return avg($s/@f)", "for $o in $d/r/o return avg(($d/r/k/@f, ()))"),
+        (
+            "let $s := $d/r/k for $o in $d/r/o return count($s[@f > 9]/z)",
+            "for $o in $d/r/o return count(($d/r/k[@f > 9]/z, ()))",
+        ),
+        (
+            "let $s := $d/r/k/xs:integer(@f) return $s[. eq max($s)]",
+            "let $s := $d/r/k/xs:integer(@f) return $s[. eq max(($s, ()))]",
+        ),
+        (
+            "for $o in $d/r/o return count($o/preceding-sibling::*)",
+            "for $o in $d/r/o return count(($o/preceding-sibling::*, ()))",
+        ),
+        (
+            "for $o in $d/r/o return count($o/following-sibling::k)",
+            "for $o in $d/r/o return count(($o/following-sibling::k, ()))",
+        ),
+        ("for $o in $d//z return count($o/preceding::n)", "for $o in $d//z return count(($o/preceding::n, ()))"),
+        ("for $i in 1 to count($d//k) return string(($d//k)[$i]/@id)", "$d//k/string(@id)"),
+        ("for $i in 1 to count($d//k) return string(($d//k)[$i + 1]/@id)", "($d//k/string(@id)[. != '1'], '')"),
+        ("let $s := $d//k for $i in 1 to count($s) return string($s[@f > 0][$i]/@id)", "$d//k/string(@id)"),
+        (
+            "let $s := $d//k for $i in 1 to count($s) - 1 return $s[position() = ($i, $i + 1)][2]/string(@id)",
+            "$d//k[position() > 1]/string(@id)",
+        ),
+        (
+            "let $s := $d//k for $i in 1 to count($s) return exists($s[position() > $i])",
+            "$d//k ! (position() < last())",
+        ),
+        (
+            "let $s := $d//k for $i in 1 to count($s) return string($s[position() >= $i][position() <= 2][1]/@id)",
+            "$d//k/string(@id)",
+        ),
+        ("for $i in 1 to 20 return string($d/r/k[position() > $i][1]/@id)", "(2 to 21) ! string()"),
+        ("$d//k/@id = $d//o/string(@d)", "true()"),
+        ("$d//k/@id/concat('y', .) = $d//o/string(@d)", "false()"),
+    ] {
+        let found = run(&form(body, 60)).unwrap_or_else(|e| panic!("{body}: {e}"));
+        assert_eq!(found, run(&form(plain, 60)).unwrap(), "{body}");
+        let query = Query::parse(&form(&format!("count(({body}))"), 4000)).unwrap();
+        let limits = EvaluationLimits::default().max_steps(1_500_000);
+        Execution::new(&query).limits(limits).run().unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+}
+
+/// Values in maps and arrays are not gone through when they are stored or found.
+#[test]
+fn long_values_in_maps() {
+    let groups = "fold-left(1 to N, map {}, function($m, $i) { map:put($m, $i mod 3, ($m($i mod 3), $i)) })";
+    let programs = [
+        (format!("let $m := {groups} return (map:keys($m) ! count($m(.)), $m(1)[last()], $m?2[1])"), "34 33 33 100 2"),
+        (
+            "let $a := fold-left(1 to N, [()], function($a, $i) { array:put($a, 1, ($a(1), $i)) }) return $a?1[last()]"
+                .to_owned(),
+            "100",
+        ),
+        ("let $m := map { 'k': 1 to N } return sum(for $i in 1 to N return $m?k[$i])".to_owned(), "5050"),
+        ("let $m := map { 'k': 1 to N } return sum(for $i in 1 to N return $m?('k')[$i])".to_owned(), "5050"),
+        ("let $m := map { 7: 1 to N } return sum(for $i in 1 to N return $m?7[$i])".to_owned(), "5050"),
+        ("let $a := [0, 1 to N] return sum(for $i in 1 to N return $a?2[$i])".to_owned(), "5050"),
+        ("let $a := [0, 1 to N] return sum(for $i in 1 to N return $a?(xs:untypedAtomic('2'))[$i])".to_owned(), "5050"),
+        ("count((1 to N) ! map:entry('k', $s)) + count($s)".to_owned(), "200"),
+    ];
+    let prolog = |n: &str| {
+        format!(
+            "declare namespace array = 'http://www.w3.org/2005/xpath-functions/array'; declare variable $s := 1 to {n};"
+        )
+    };
+    for (program, expected) in programs {
+        assert_eq!(run(&(prolog("100") + &program.replace('N', "100"))).unwrap(), expected, "{program}");
+    }
+    // Looking up is as strict and as empty as before.
+    for (program, expected) in [
+        ("count(map { 'a': () }?a)", "0"),
+        ("count(map { 'a': 1 }?b)", "0"),
+        ("map { 'a': (1, 2) }?('a', 'a')", "1 2 1 2"),
+        ("(map { 'a': 1 }, map { 'a': 2 })?a", "1 2"),
+        ("[(), (1, 2)]?2", "1 2"),
+    ] {
+        assert_eq!(run(program).unwrap(), expected, "{program}");
+    }
+    for (program, code) in [
+        ("[1]?2", "FOAY0001"),
+        ("[1]?a", "XPTY0004"),
+        ("[1]?('a')", "XPTY0004"),
+        ("[1]?(0)", "FOAY0001"),
+        ("(1)?a", "XPTY0004"),
+        ("map { 'a': 1 }?(map {})", "FOTY0013"),
+    ] {
+        assert!(run(program).unwrap_err().is(code), "{program}");
+    }
+}
+
+/// The first items of a value that could be kept are enough where no others are needed: neither the work for the
+/// others nor their errors count, however often it is evaluated.
+#[test]
+fn first_items_of_values_that_could_be_kept() {
+    // The last item cannot be compared.
+    let items = "declare variable $s := ((1 to 300) ! string(), 4); declare variable $t := true();
+        declare variable $big := (1 to 1000000) ! 7; ";
+    for (body, expected) in [
+        ("for $i in 1 to 3 return head($s[. != '1'][$i])", "2 3 4".to_owned()),
+        ("sum(for $i in 1 to 2000 return xs:integer(head($s[. != '1'][$i mod 9 + 1])))", "11995".to_owned()),
+        ("count(for $i in 1 to 2000 return head($s[. != '1'][$t]))", "2000".to_owned()),
+        ("count(for $i in 1 to 2000 return $s[. != '1'][position() > $i mod 9][1])", "2000".to_owned()),
+        ("(for $i in 1 to 2000 return exists($s[. != '1'][position() > $i mod 9]))[2000]", "true".to_owned()),
+        (
+            "(for $i in 1 to 2000 return exists($s[. != '1'][position() > $i mod 9 and position() < 200]))[9]",
+            "true".to_owned(),
+        ),
+    ] {
+        let found = run(&format!("{items} {body}")).unwrap_or_else(|e| panic!("{body}: {e}"));
+        assert_eq!(found, expected, "{body}");
+    }
+    // The error is still there where the last item is needed, also after that.
+    for body in [
+        "count($s[. != '1'][$t])",
+        "(for $i in 1 to 2000 return head($s[. != '1'][$i mod 9 + 1])), count($s[. != '1'])",
+        "for $i in 1 to 3 return $s[. != '1'][300 + $i]",
+        "for $i in 1 to 3 return count($s[. != '1'][position() > $i])",
+    ] {
+        assert!(run(&format!("{items} {body}")).unwrap_err().is("XPTY0004"), "{body}");
+        let caught = format!("for $j in 1 to 3 return try {{ {body} }} catch * {{ 'caught' }}");
+        assert_eq!(run(&format!("{items} {caught}")).unwrap(), "caught caught caught", "{body}");
+    }
+    let steps = |body: &str| {
+        let query = Query::parse(&format!("{items} {body}")).unwrap();
+        let limits = EvaluationLimits::default().max_steps(5_000_000);
+        let all = Execution::new(&query).limits(limits).run().unwrap_or_else(|e| panic!("{body}: {e}"));
+        all.steps()
+    };
+    let least = steps("count($big)");
+    for body in [
+        "for $i in 1 to 5 return $big[. = 7][$i]",
+        "for $i in 1 to 5 return $big[. = 7][$i + 1]",
+        "for $i in 1 to 5 return $big[. = 7][position() > $i][1]",
+        "for $i in 1 to 5 return exists($big[. = 7][position() > $i])",
+    ] {
+        let more = steps(body) - least;
+        assert!(more < 1_000, "{body}: {more}");
+    }
+}
+
+/// Lookups that select a place among the nodes that they find, that compare something of a parent, or that are in maps
+/// and arrays: each takes about the same time however much there is to search. What is in `#(` and `)#` is hidden in a
+/// function for the comparison, and an empty sequence is added to what is in `~(` and `)~`.
+#[test]
+fn lookups_of_places_parents_and_entries() {
+    let prolog = "declare namespace map = 'http://www.w3.org/2005/xpath-functions/map'; \
+        declare function local:hidden($c) { boolean($c) }; \
+        let $d := document { <r>{ for $i in 1 to N return <g id='{$i}' k='{$i idiv 4}' l='{$i mod 3}'><x id='{$i}'/>\
+            <x id='{$i + 1}' b=''/><h><x id='{$i}'/></h></g> }</r> }, \
+        $rows := (1 to N) ! map { 'id': ., 'k': . idiv 4, 'name': 'n' || ., 'in': map { 'id': . + 1 } }, \
+        $m := map { 'rows': array { $rows }, 'list': $rows }, $a := array { $rows }, $five := string($rows[5]?id) return ";
+    for body in [
+        "for $g in $d//g return $d//x[#(@id = $g/@id)#][1]/../concat(name(), @id)",
+        "for $g in $d//g return $d//x[#(@id = $g/@id)#][last()]/concat(name(..), ../@id)",
+        "for $g in $d//g return $d/r/g[#(@k = $g/@k)#][2]/@id/string()",
+        "for $g in $d//g return $d//x[#(@id = $g/@id)#][@b]/../@id/string()",
+        "for $g in $d//g return $d//x[@id][#(@id = $g/@id)#][position() = last()]/string(@id)",
+        "for $g in $d//g return $d//x/@id[#(. = $g/@id)#][1]/name(..)",
+        "for $g in $d//g return string($d//g[@l = '1'][#(@k = $g/@k)#][1]/@id)",
+        "for $g in $d//g return count($d//x[#(@id = $g/@id)#][position() < 3])",
+        "for $g in $d//g return count($d//x[#(../@id = $g/@id)#])",
+        "for $g in $d//g return $d//x[#(ancestor::g/@id = $g/@id)#]/@id/string()",
+        "for $g in $d//g return $d//x[#(parent::g/@id eq $g/@id)#][last()]/@id/string()",
+        "for $g in $d//g, $x in $d//x where #($x/../@id = $g/@id)# return string($x/@id)",
+        "for $g in $d//g return $rows[#(?id = xs:integer($g/@id))#]?name",
+        "for $g in $d//g return $m?rows?*[#(?id = xs:integer($g/@id))#]?name",
+        "for $g in $d//g return $a?*[#(?in?id = xs:integer($g/@id))#][1]?name",
+        "for $x in $m?rows?*, $y in $m?list where #($x?id = $y?in?id)# return $y?name",
+        "for $x in $rows, $y in $rows where #(map:get($y, 'k') eq $x?id)# return $y?name",
+        "for $x in $rows where some $y in $m?rows?* satisfies #($y?k = $x?id)# return $x?name",
+        "for $x in $rows return $x?id idiv max(~($m?rows?*?id)~)",
+        "for $x in $rows return count(~($rows?k)~) - count(~($a?*?in?id)~)",
+        "for $g in $d//g return count(~($g/../g)~)",
+        // Values that depend on a parent do not take the place of others, nor do steps from ever new nodes.
+        "$d//x[../@l = '0'][#(@id = max(~($d//x/@id/number())~))#]/@id/string()",
+        "$d//x/(count(~(../x/@id)~) + count(~(../h/x)~) + sum(~(//g/@l)~) + count(~(../../../r/g)~) + max(~($rows?id)~))",
+        "$d//g/(count(x[#(@id = $five)#]), $d//x[#(@id = $five)#][1]/string(@id))",
+    ] {
+        let fast = body.replace("#(", "(").replace(")#", ")").replace("~(", "(").replace(")~", ")");
+        let plain = body.replace("#(", "local:hidden(").replace(")#", ")").replace("~(", "((), ").replace(")~", ")");
+        let small = |body: &str| run(&(prolog.replace('N', "60") + body)).unwrap_or_else(|e| panic!("{body}: {e}"));
+        assert!(!small(&fast).trim().is_empty(), "{body}");
+        assert_eq!(small(&fast), small(&plain), "{body}");
+        let query = Query::parse(&(prolog.replace('N', "4000") + &format!("count(({fast}))"))).unwrap();
+        let limits = EvaluationLimits::default().max_steps(3_000_000);
+        Execution::new(&query).limits(limits).run().unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+}
+
+/// An index for what several predicates and lookups say has the errors of the plain evaluation.
+#[test]
+fn errors_behind_lookups() {
+    let prolog = "let $rows := ((1 to 40) ! map { 'id': ., 'k': 'a' }, map { 'id': 'x' }), $a := array { $rows }, \
+        $three := $rows[3]?id, $k := $rows[1]?k return ";
+    for (body, expected) in [
+        // The last one is no number, which matters if it is looked at.
+        ("(1 to 9) ! (try { count($rows[?id = $three]) } catch err:XPTY0004 { 'e' })", "e e e e e e e e e"),
+        ("(1 to 9) ! (try { $rows[?id = $three][1]?id } catch err:XPTY0004 { 'e' })", "3 3 3 3 3 3 3 3 3"),
+        ("(1 to 5) ! count($rows[?k = $k])", "40 40 40 40 40"),
+        ("(1 to 5) ! count($a?*[?none = $k])", "0 0 0 0 0"),
+        (
+            "for $i in 1 to 5 return try { count(($rows, 5)[?id = 'x' || $i]) } catch * { local-name-from-QName($err:code) }",
+            "XPTY0004 XPTY0004 XPTY0004 XPTY0004 XPTY0004",
+        ),
+        (
+            "for $i in 1 to 5 return try { count($a?rows[?id = $i]) } catch * { local-name-from-QName($err:code) }",
+            "XPTY0004 XPTY0004 XPTY0004 XPTY0004 XPTY0004",
+        ),
+        (
+            "for $i in 1 to 5 return try { count($a?99?*[?id = $i]) } catch * { local-name-from-QName($err:code) }",
+            "FOAY0001 FOAY0001 FOAY0001 FOAY0001 FOAY0001",
+        ),
+        (
+            "for $i in 1 to 5 return try { sum($a?*?k) } catch * { local-name-from-QName($err:code) }",
+            "FORG0006 FORG0006 FORG0006 FORG0006 FORG0006",
+        ),
+    ] {
+        assert_eq!(run(&(prolog.to_owned() + body)).unwrap_or_else(|e| panic!("{body}: {e}")), expected, "{body}");
+    }
+}
+
+/// Loops in which something that was calculated is needed again only after other things.
+#[test]
+fn work_that_is_needed_again_later() {
+    let prolog = "declare function local:hidden($c) { boolean($c) }; \
+        let $d := document { <r>{ for $i in 1 to 30 return <m n='{$i}'>{ for $j in 1 to N return <x id='{$j}'/> }</m>, \
+            <s>{ for $i in 1 to N return (if ($i mod 10 = 1) then <h1 t='{$i mod 3}'/> else (), <h2 t='{$i mod 3}'/>, <p k='{$i}'/>) }</s> }</r> }, \
+        $ids := $d/r/s/p[@k mod 2 = 0], $m := $d/r/m, $s := $d/r/s return ";
+    for (body, steps) in [
+        // One node after the other, and then the first again.
+        ("for $i in 1 to 60, $g in $m return count($g/x[#(@id = $i)#])", 4_000_000),
+        ("for $i in 1 to 60, $g in $m[position() < 13] return count($g/x[#(@id = $i)#])", 2_000_000),
+        // The same nodes for each comparison.
+        ("$d/r/m[1]/x[#(@id = $ids/@k)#]/@id/string()", 1_000_000),
+        ("$d/r/m[1]/x[#($ids/@k = @id)#]/@id/string()", 1_000_000),
+        ("for $x in $d/r/m[1]/x where #($ids/@k = $x/@id)# return string($x/@id)", 1_000_000),
+        // A condition inside of a condition.
+        ("for $x in $s/p return count($s/p[@k][exists(self::p[#(@k = $x/@k)#])])", 1_000_000),
+        ("for $x in $s/p return count($d/r/m[1]/x[self::x[#(@id = $x/@k)#]])", 1_000_000),
+        ("for $x in $s/p, $y in $d/r/m[1]/x/@id where exists($y/..[#(@id = $x/@k)#][1]) return string($y)", 1_000_000),
+        // The same nodes as long as a variable is the same.
+        (
+            "for $v in ('0', '1', '0', '1') return count($d/r/m[1]/x[@id = $s/h2[#(@t = $v)#]/following-sibling::p[1]/@k])",
+            2_000_000,
+        ),
+        ("let $v := '1' return sum($s/p ! count($s/h2[#(@t = $v)#]))", 1_000_000),
+        ("$d/r/m[1]/x[#(@id = max(parent::m/x/@id))#]/@id/string()", 1_000_000),
+        // Numbers that are not integers.
+        ("let $n := $s/p ! number(@k) return count($n[#(. = $n)#])", 1_000_000),
+        ("let $n := $s/p ! (xs:decimal(@k) div 8) return count($n[#(. = $n)#])", 1_000_000),
+        ("let $n := $s/p ! number(@k) return sum($n ! index-of($n, .))", 1_000_000),
+        // Numbers of several levels.
+        (
+            "$s/p/concat(count(preceding-sibling::h1), '.', count(preceding-sibling::h2), '.', count(preceding-sibling::p))",
+            1_000_000,
+        ),
+        ("$d//(m | p)/concat(count(preceding-sibling::m), '.', count(../preceding-sibling::m))", 1_000_000),
+        // Siblings with a constant.
+        ("$s/p/preceding-sibling::h2[#(@t = '0')#][1]/following-sibling::p[1]/@k/string()", 3_000_000),
+        ("$s/p[last()]/preceding-sibling::h1[#(@t = '1')#]/count(preceding-sibling::h2[#(@t = '2')#])", 3_000_000),
+        // The next one is found without all of the others.
+        ("$s/p/preceding-sibling::h2[#(@t = '0')#][1]/@t/string()", 1_000_000),
+        ("$s/p/following-sibling::h2[#(@t = ('0', '7'))#][1]/@t/string()", 1_000_000),
+        // The lists of a year in turn.
+        ("sum(for $i in 1 to N, $g in $m[position() < 13] return if (#($g/x/@id = $i)#) then $i else 0)", 2_000_000),
+        ("for $x in $s/p, $g in $m[position() < 13] return count($x[#(@k = $g/x/@id)#])", 2_000_000),
+    ] {
+        let fast = body.replace("#(", "(").replace(")#", ")");
+        let plain = body.replace("#(", "local:hidden(").replace(")#", ")");
+        let small =
+            |body: &str| run(&(prolog.to_owned() + body).replace('N', "60")).unwrap_or_else(|e| panic!("{body}: {e}"));
+        assert!(!small(&fast).trim().is_empty(), "{body}");
+        assert_eq!(small(&fast), small(&plain), "{body}");
+        let query = Query::parse(&format!("{prolog} count(({fast}))").replace('N', "2000")).unwrap();
+        let limits = EvaluationLimits::default().max_steps(steps);
+        Execution::new(&query).limits(limits).run().unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+}
+
+/// Values that are other ones for long, and then the same again.
+#[test]
+fn paths_with_variables_that_seldom_repeat() {
+    let prolog = "declare function local:hidden($c) { boolean($c) }; \
+        let $d := document { <r>{ for $i in 1 to 400 return <a k='{$i mod 200}' n='{$i}'/> }</r> } return ";
+    for values in ["1 to 400", "(1 to 90)[. mod 3 = 0], (1 to 300) ! 7", "(1 to 100), (1 to 200) ! (. mod 5), 1 to 100"]
+    {
+        let query = |open: &str| {
+            let path = format!("$d/r/a[{open}@k = $v)]/@n");
+            run(&format!(
+                "{prolog} string-join(for $v in ({values}) return concat(sum({path}), ':', ({path})[1]), ' ')"
+            ))
+            .unwrap()
+        };
+        assert_eq!(query("("), query("local:hidden("), "{values}");
+    }
+    // Then it is work that is done once.
+    let query =
+        format!("{prolog} sum(for $v in ((1 to 200), (1 to 5000) ! 7) return count($d/r/a[@k = $v or @n = $v]))");
+    let limits = EvaluationLimits::default().max_steps(1_000_000);
+    assert!(Execution::new(&Query::parse(&query).unwrap()).limits(limits).run().is_ok());
+}
+
+/// What is kept for a path with variables is for these values, and not for others that look alike.
+#[test]
+fn paths_with_variables_that_change() {
+    let prolog = "declare function local:hidden($c) { boolean($c) }; declare variable $unused := error(); \
+        let $d := document { <r>{ for $i in 1 to 60 return <a k='{$i mod 7}' n='{$i}'/> }<b k='1.0'/><b k='x'/></r> } return ";
+    for (values, path) in [
+        ("'1', '2', '1', '1.0', '1'", "$d//*[H(@k = $v)]/@n"),
+        ("'1', xs:untypedAtomic('1'), 1, '1', 1, 1e0", "$d//a[H(@k = $v)]/@n"),
+        ("xs:untypedAtomic('1.0'), 1, xs:untypedAtomic('1.0'), 1.0, 1e0, 1", "$d//a[H(@k = $v)]/@n"),
+        ("1, 2, 1, true(), 1, false()", "$d//a[H(boolean($v) and @k = '1')]/@n"),
+        ("$d//b, $d//b, $d//a[1], $d//b[1], $d//a[1]", "$d//a[H(@k = $v/@k)]/@n"),
+        ("map { 'k': 1 }, map { 'k': 2 }, map { 'k': 1 }", "$d//a[H(@k = $v?k)]/@n"),
+        ("[1, 2], [2, 3], [1, 2]", "$d//a[H(@k = $v?*)]/@n"),
+        ("xs:double('NaN'), 1, xs:double('NaN'), 0e0, -0e0", "$d//a[H(@k = $v)]/@n"),
+        ("1, 2, 1, 2", "$d//a[H(@k = string($v))][position() = $v]/@n"),
+    ] {
+        for body in ["count($d//a[@n = P])", "sum($d//a ! count(P))", "string-join($d//a[@n = P][1]/@n)"] {
+            let query = |marker: &str| {
+                let path = path.replace("H(", marker);
+                format!("{prolog} for $v in ({values}) return {}", body.replace('P', &path))
+            };
+            let plain = run(&query("local:hidden(")).unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert_eq!(run(&query("(")).unwrap_or_else(|e| panic!("{path}: {e}")), plain, "{body} {path}");
+        }
+    }
+    // The variable is only looked at if a node needs it.
+    for body in [
+        "$d//a[@n = $d//c[@k = $unused]/@n]",
+        "$d//a ! count($d//c[@k = $unused])",
+        "$d//c[@n = $d//a[@k = $unused]/@n]",
+    ] {
+        assert_eq!(run(&format!("{prolog} sum({body} ! number(.))")).unwrap(), "0", "{body}");
+    }
+    let failing = format!("{prolog} $d//a[@n = $d//a[@k = $unused]/@n]");
+    assert_eq!(run(&failing).unwrap_err().code().local_name(), "FOER0000");
+}
+
+/// Long lists of values with types, or of several kinds of numbers, are compared as pairs would be.
+#[test]
+fn lists_of_typed_values() {
+    let schema = nimloth_xml::parse_str(UNIONS, &nimloth_xml::ParseOptions::default()).unwrap();
+    let builder = Query::builder().schema(&schema.root());
+    let data = "import schema default element namespace ''; declare function local:hidden($c) { boolean($c) }; \
+        let $r := <r>{ for $i in 1 to 40 let $a := ($i * 37) mod 23 return
+            <x i='{$i}' s='{$a}' a='{$a}{('', '.0e0', '.0', '.5e0', '.5')[1 + $i mod 5]}' b='{$a}{('e0', '.5e0')[1 + $i mod 2]}' l='{$a} {$i}'
+               u='{($a, xs:date('2020-01-01') + $a * xs:dayTimeDuration('P1D'), 'n' || $a)[1 + $i mod 3]}'
+               h='{9007199254740990 + $i mod 7}{('', '.5', '.0e0')[1 + $i idiv 16]}'/> }</r>,
+        $g := validate { $r }, $xs := $g/x, $all := ($xs, $r/x) return ";
+    let mut values = 0;
+    for list in [
+        "$xs/@s",
+        "$xs/@a",
+        "$xs/@b",
+        "$xs/@l",
+        "$xs/@u",
+        "$xs/@h",
+        "$xs[@i < 16]/@h, $xs[@i < 9]/@s/xs:integer(.)",
+        "$all/@s",
+        "$all/@a",
+        "$r/x/@b",
+        "$xs/@b/xs:double(.)",
+        "$xs/@b/xs:decimal(string(number(.)))",
+        "$xs/@b/xs:float(.)",
+        "$xs/@i/xs:integer(.), 0.5, 7.0",
+        "$xs/@b/xs:double(.), xs:double('NaN')",
+        "$xs/@s, xs:double('NaN')",
+        "$xs/@h/xs:decimal(string(xs:decimal(.)))",
+        "$xs/@s/xs:integer(.), -0e0",
+        "$xs/@b/xs:double(.), -0e0",
+        "$xs/@a/xs:date('2020-01-01')",
+    ] {
+        for wanted in [
+            "@s",
+            "@a",
+            "@b",
+            "@l",
+            "@u",
+            "@h",
+            "xs:double(@b)",
+            "xs:float(@b)",
+            "xs:decimal(string(number(@b)))",
+            "xs:integer(@s)",
+            "string(@s)",
+            "xs:untypedAtomic(@b)",
+            "xs:double(@h)",
+            "xs:integer(@h) + 1",
+            "0",
+            "0e0",
+            "xs:double('NaN')",
+            "xs:date('2020-01-01')",
+        ] {
+            for body in [
+                format!("string-join($xs[#(({wanted}) = $n)#]/@i, ' ')"),
+                format!("string-join($r/x[#($n = ({wanted}))#]/@i, ' ')"),
+                format!("string-join($xs ! (for $w in data({wanted}) return INDEX), ' ')"),
+            ] {
+                let query = |open: &str, index: &str| {
+                    let body = body.replace("#(", open).replace(")#", ")").replace("INDEX", index);
+                    common::run_with(builder.clone(), &format!("{data} let $n := ({list}) return {body}"))
+                        .unwrap_or_else(|e| e.code().local_name().to_owned())
+                };
+                let found = query("(", "string-join(index-of($n, $w), ',')");
+                let plain = "string-join(for $v at $p in data($n) return if (exists(index-of(($v), $w))) then string($p) else (), ',')";
+                assert_eq!(found, query("local:hidden(", plain), "{list}: {body}");
+                values += usize::from(!found.starts_with("XP") && !found.starts_with("FO"));
+            }
+        }
+    }
+    assert!(values >= 700, "{values}");
+}
+
+/// Conditions around a step with predicates that do not need one of its nodes.
+#[test]
+fn conditions_that_do_not_need_a_node() {
+    let prolog = "declare function local:hidden($c) { boolean($c) }; \
+        let $d := document { <r>{ for $i in 1 to 60 return <a n='{$i}'><c k='{$i mod 7}'/></a> }</r> } \
+        for $v in ('1', '2', '9', '3', '1') return ";
+    for body in [
+        "count($d/r/a[exists(boolean(c[H(@k = $v)]))])",
+        "count($d/r/a[exists(exists(c[H(@k = $v)]))])",
+        "count(for $a in $d/r/a where exists(boolean($a/c[H(@k = $v)])) return $a)",
+        "count($d/r/a[not(c[H(@k = $v)])])",
+        "count($d/r/a[empty(c[H(@k = $v)])])",
+        "count($d/r/a[count(c[H(@k = $v)]) = 0])",
+        "count($d/r/a[boolean(boolean(c[H(@k = $v)]))])",
+        "count($d/r/a[boolean(exists(c[H(@k = $v)]))])",
+        "count($d/r/a[c[H(@k = $v)] or @n = '5'])",
+        "count($d/r/a[(c, c[H(@k = $v)])])",
+        "count($d/r/a[c[H(@k = $v)]/..])",
+        "count($d/r/a[c[not(H(@k = $v))]])",
+    ] {
+        let query = |marker: &str| {
+            run(&(prolog.to_owned() + &body.replace("H(", marker))).unwrap_or_else(|e| panic!("{body}: {e}"))
+        };
+        assert_eq!(query("("), query("local:hidden("), "{body}");
+    }
+}

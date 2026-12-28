@@ -15,12 +15,17 @@ use nimloth_xdm::{AtomicType, Error, NimlothCode, Node, NodeKind, Origin, Result
 /// The error for an invalid schema; `rule` names the violated constraint.
 pub(crate) fn schema_error(rule: &str, message: impl AsRef<str>, node: &Node) -> Error {
     let message = format!("{rule}: {} (at {})", message.as_ref(), describe_path(node));
+    Error::nimloth(NimlothCode::InvalidSchema, message).with_origin(&origin(node))
+}
+
+/// A fixed limit that `node` has reached.
+pub(crate) fn limit_at(error: &Error, node: &Node) -> Error {
+    Error::limit(format!("{} (at {})", error.message(), describe_path(node))).with_origin(&origin(node))
+}
+
+fn origin(node: &Node) -> Arc<Origin> {
     let module = node.document().document_uri().map(Arc::from);
-    Error::nimloth(NimlothCode::InvalidSchema, message).with_origin(&Arc::new(Origin {
-        module,
-        line: node.line(),
-        expression: None,
-    }))
+    Arc::new(Origin { module, line: node.line(), expression: None })
 }
 
 /// The path of an element for messages, with the names of components.
@@ -60,6 +65,28 @@ pub(crate) fn schema_children(node: &Node) -> Vec<Node> {
                 && c.kind() == NodeKind::Element
         })
         .collect()
+}
+
+/// A facet of a restriction that is not known: an element of another namespace.
+pub(crate) fn unknown_facet(restriction: &Node) -> Option<Node> {
+    let is_other =
+        |n: &Node| n.kind() == NodeKind::Element && n.name().is_some_and(|n| n.namespace() != Some(namespaces::XS));
+    restriction.children().find(is_other)
+}
+
+/// The same for a simple type with all types that are defined in it.
+pub(crate) fn unknown_facet_in(simple_type: &Node) -> Option<Node> {
+    let mut open = vec![simple_type.clone()];
+    while let Some(node) = open.pop() {
+        if is_schema_element(&node, "restriction") {
+            if let Some(facet) = unknown_facet(&node) {
+                return Some(facet);
+            }
+        }
+        let is_part = |n: &Node| ["simpleType", "restriction", "list", "union"].iter().any(|p| is_schema_element(n, p));
+        open.extend(node.children().filter(is_part));
+    }
+    None
 }
 
 const FACETS: &str = "(minExclusive|minInclusive|maxExclusive|maxInclusive|totalDigits|fractionDigits|length|minLength|maxLength|enumeration|whiteSpace|pattern|assertion|explicitTimezone|OTHER)*";
@@ -429,8 +456,10 @@ fn check_children(node: &Node) -> Result<()> {
             NodeKind::Element => {
                 let name = child.name().cloned();
                 let c = match name.as_ref().map(|n| (n.namespace(), n.local_name())) {
-                    Some((Some(namespaces::XS), local)) if local != "OTHER" => symbol(local),
-                    _ => symbol("OTHER"),
+                    // Facets of implementations are in other namespaces (Structures §3.16.2, `##other`).
+                    None | Some((None, _) | (Some(namespaces::XS), "OTHER")) => None,
+                    Some((Some(namespaces::XS), local)) => symbol(local),
+                    Some(_) => symbol("OTHER"),
                 };
                 let Some(c) = c else {
                     let message = format!("unexpected element {}", local(&child));

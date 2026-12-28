@@ -16,7 +16,7 @@ export const canStreamAsync = suspends;
 /** An error of a specification, or one of Nimloth itself (`NMLT…`). */
 export class NimlothError extends Error {
   constructor(message, details = {}) {
-    super(message, details.cause ? { cause: details.cause } : undefined);
+    super(message, details.cause === undefined ? undefined : { cause: details.cause });
     this.name = "NimlothError";
     this.code = details.code ?? null;
     this.namespace = details.namespace ?? null;
@@ -93,6 +93,16 @@ class Handle {
 
 const SECRET = Symbol("nimloth");
 
+/** `using` frees objects of this class, where the language has it. */
+function disposable(type) {
+  if (!Symbol.dispose) return;
+  Object.defineProperty(type.prototype, Symbol.dispose, {
+    value() {
+      this.free();
+    },
+  });
+}
+
 /** The base of what the module holds for JavaScript. */
 class Held {
   #handle;
@@ -130,13 +140,7 @@ class Held {
     this.#handle.free();
   }
 }
-if (Symbol.dispose) {
-  Object.defineProperty(Held.prototype, Symbol.dispose, {
-    value() {
-      this.free();
-    },
-  });
-}
+disposable(Held);
 
 /** A node. All nodes of one result are freed together. */
 export class Node extends Held {
@@ -270,7 +274,7 @@ export class Expression extends Held {
 export class Schema extends Held {
   constructor(secret, handle, warnings) {
     super(secret, handle);
-    /** What `allowUndeclared` permitted. */
+    /** What `allowUndeclared` permitted, and types that are left out. */
     this.warnings = warnings;
   }
 
@@ -308,7 +312,8 @@ export class Schema extends Held {
   }
 
   #inMemory(node, options) {
-    const { valid, violations } = this.validate(node, options);
+    const { valid, violations, document } = this.validate(node, options);
+    document?.free();
     return { valid, violations };
   }
 }
@@ -328,9 +333,9 @@ export class Schematron extends Held {
     const instance = Held.instanceOf(this);
     const { request, report, host } = instance.run(this, options);
     request.document = instance.source(document);
-    const { ok, scope, profile = null } = instance.call({ do: "check", ...request }, report, host);
+    const { ok, scope, warnings, profile = null } = instance.call({ do: "check", ...request }, report, host);
     const findings = ok.findings.map((finding) => ({ ...finding, node: instance.item(finding.node, scope) }));
-    return { ...ok, findings, svrl: instance.item(ok.svrl, scope), profile: entriesOf(profile) };
+    return { ...ok, findings, warnings, svrl: instance.item(ok.svrl, scope), profile: entriesOf(profile) };
   }
 }
 
@@ -388,8 +393,10 @@ export class TransformResult {
 
   free() {
     for (const result of [this.principal, ...this.secondary]) result?.free();
+    for (const { content } of this.messages) freeAll(content);
   }
 }
+disposable(TransformResult);
 
 /** A stylesheet. */
 export class Stylesheet extends Held {
@@ -438,10 +445,7 @@ export class Stylesheet extends Held {
       if (typeof source === "string" || source instanceof Uint8Array) return source;
       return source instanceof ArrayBuffer ? new Uint8Array(source) : streams.add(source);
     };
-    if (others !== undefined && others !== null && !(others instanceof Map) && !isPlain(others)) {
-      throw wrong("the option 'streams' must be an object or a Map");
-    }
-    request.streams = object(others ?? {}, given);
+    request.streams = object(others ?? {}, "streams", given);
     if (source instanceof Node) {
       request.source = instance.source(source);
     } else if (source !== undefined && source !== null) {
@@ -459,7 +463,10 @@ export class Stylesheet extends Held {
     }
     if (options.selection !== undefined) request.selection = instance.sequence(options.selection);
     if (options.globalContext !== undefined) request.globalContext = instance.context(options.globalContext);
-    if (options.arguments !== undefined) request.arguments = options.arguments.map((a) => instance.sequence(a));
+    if (options.arguments !== undefined) {
+      if (!Array.isArray(options.arguments)) throw wrong("the option 'arguments' must be an array");
+      request.arguments = options.arguments.map((argument) => instance.sequence(argument));
+    }
     return { request, ...others };
   }
 }
@@ -487,6 +494,11 @@ function entriesOf(profile) {
 
 /** A query. */
 export class Query extends Held {
+  constructor(secret, handle, warnings) {
+    super(secret, handle);
+    this.warnings = warnings;
+  }
+
   execute(context, options = {}) {
     const instance = Held.instanceOf(this);
     const { request, report, host } = instance.run(this, options);
@@ -761,7 +773,8 @@ class Instance {
       for (const [key, member] of entries) list.push(this.#single(key, depth + 1), nested(member));
       return { m: list };
     }
-    throw wrong(`an object of the class ${value.constructor?.name} is no value of the data model`);
+    const kind = value === null ? "null" : `an object of the class ${value.constructor?.name}`;
+    throw wrong(`${kind} is no value of the data model`);
   }
 
   /** A document for a request: text, bytes or a node. */
@@ -780,8 +793,7 @@ class Instance {
   /** Values by name. */
   named(values, key) {
     if (values === undefined || values === null) return null;
-    if (!(values instanceof Map) && !isPlain(values)) throw wrong(`the option '${key}' must be an object or a Map`);
-    return object(values, (value) => this.sequence(value));
+    return object(values, key, (value) => this.sequence(value));
   }
 
   resources(value) {
@@ -789,9 +801,11 @@ class Instance {
     if (value instanceof Resources) return Held.numberOf(value, this);
     if (!isPlain(value)) throw wrong("the option 'resources' must be an object");
     const request = { ...value };
-    if (value.files) request.files = object(value.files, (file) => this.source(file));
-    if (value.collections) request.collections = object(value.collections, (items) => this.sequence(items));
-    if (value.environment) request.environment = object(value.environment, String);
+    if (isGiven(value.files)) request.files = object(value.files, "files", (file) => this.source(file));
+    if (isGiven(value.collections)) {
+      request.collections = object(value.collections, "collections", (items) => this.sequence(items));
+    }
+    if (isGiven(value.environment)) request.environment = object(value.environment, "environment", String);
     return request;
   }
 
@@ -810,7 +824,7 @@ class Instance {
   compilation(options, functions) {
     const request = { ...options, resources: this.resources(options.resources) };
     request.functions = functions?.declarations;
-    if (options.namespaces) request.namespaces = object(options.namespaces, String);
+    if (isGiven(options.namespaces)) request.namespaces = object(options.namespaces, "namespaces", String);
     if (options.schemas) request.schemas = this.sources(options.schemas);
     if (options.schema) request.schema = held(options.schema, Schema, "schema", this);
     return request;
@@ -819,9 +833,10 @@ class Instance {
   /** What all programs have in common. */
   run(program, options) {
     const { onTrace, onMessage, onWarning, functions, ...request } = options;
+    handlers({ onTrace, onMessage, onWarning });
     request.program = Held.numberOf(program, this);
     request.resources = this.resources(options.resources);
-    if (options.namespaces) request.namespaces = object(options.namespaces, String);
+    if (isGiven(options.namespaces)) request.namespaces = object(options.namespaces, "namespaces", String);
     if (options.now instanceof Date) request.now = dateTime(options.now, options.timezone);
     if (onTrace) request.trace = true;
     const calls = this.#calls(Held.functionsOf(program), functions);
@@ -855,11 +870,25 @@ class Instance {
 }
 
 /** The error of a transformation, with what a source or a place for results has thrown. */
-function explained(error, { failure }) {
-  if (failure === null || !(error instanceof NimlothError)) return error;
-  if (failure instanceof NimlothError) return failure;
-  if (error.cause === undefined) Object.defineProperty(error, "cause", { value: failure, configurable: true, writable: true });
+function explained(error, { broken }) {
+  if (!(error instanceof NimlothError)) return error;
+  // The program can have caught an earlier one.
+  const found = broken.find(({ text }) => error.reason?.endsWith(`: ${text}`));
+  if (found === undefined) return error;
+  if (found.error instanceof NimlothError) return found.error;
+  if (error.cause === undefined) {
+    Object.defineProperty(error, "cause", { value: found.error, configurable: true, writable: true });
+  }
   return error;
+}
+
+/** Checks that what is to be called later can be called. */
+function handlers(given) {
+  for (const [key, handler] of Object.entries(given)) {
+    if (handler !== undefined && handler !== null && typeof handler !== "function") {
+      throw wrong(`the option '${key}' must be a function`);
+    }
+  }
 }
 
 function tooDeep(depth) {
@@ -891,11 +920,18 @@ function entries(values, key) {
   return Object.entries(values);
 }
 
+const isGiven = (value) => value !== undefined && value !== null;
+
 /** The entries of an object or a Map, with other values. */
-function object(values, change) {
+function object(values, option, change) {
   const result = Object.create(null);
-  for (const [key, value] of values instanceof Map ? values : Object.entries(values)) result[key] = change(value);
+  for (const [key, value] of entries(values, option)) result[key] = change(value);
   return result;
+}
+
+/** Frees the nodes and functions among items. */
+function freeAll(items) {
+  for (const item of Array.isArray(items) ? items : [items]) if (item instanceof Held) item.free();
 }
 
 /** A Date as `xs:dateTime` in a timezone, which is UTC by default. */
@@ -964,6 +1000,9 @@ export class Nimloth {
 
   /** Use `load`, or this with a module that is already compiled. */
   constructor(module, options = {}, program = new Program(module)) {
+    for (const key of Object.keys(options)) {
+      if (key !== "stack") throw wrong(`there is no option '${key}'`);
+    }
     this.#instance = new Instance(this, module, program, { stack: options.stack });
     const { version, unicode } = this.#instance.start();
     this.version = version;
@@ -1024,6 +1063,7 @@ export class Nimloth {
 
   compileSchema(documents, options = {}) {
     const instance = this.#instance;
+    if (documents === undefined || documents === null) throw wrong("there is no schema document");
     const request = { ...options, resources: instance.resources(options.resources) };
     const { ok, warnings } = instance.call({ do: "schema", ...request, documents: instance.sources(documents) });
     return new Schema(SECRET, new Handle(instance, ok), warnings);
@@ -1032,39 +1072,50 @@ export class Nimloth {
   /** Validates a document with a schema, with rules of Schematron, or with both, in one report. */
   validate(document, options = {}) {
     const instance = this.#instance;
-    const { schema = null, rules = [], hints = [], rulesAlways = false, ...others } = options;
-    for (const key of Object.keys(others)) {
+    // As elsewhere, `null` is an option that is not given.
+    const given = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== null));
+    const { schema = null, rules = [], hints = [], rulesAlways = false, ...others } = given;
+    for (const [key, value] of Object.entries(others)) {
       if (!["schemaOptions", "rulesOptions"].includes(key)) throw wrong(`there is no option '${key}'`);
+      if (value !== undefined && !isPlain(value)) throw wrong(`the option '${key}' must be an object`);
     }
     if (schema !== null) held(schema, Schema, "schema", instance);
+    if (typeof rulesAlways !== "boolean") throw wrong("the option 'rulesAlways' must be true or false");
     const programs = Array.isArray(rules) ? rules : [rules];
     for (const program of programs) held(program, Schematron, "rules", instance);
+    if (![hints].flat().every((hint) => typeof hint === "string")) throw wrong("the option 'hints' must have strings");
     // As in Rust, the case of letters does not matter.
     const word = (text) => text?.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
     const marks = new Set((Array.isArray(hints) ? hints : [hints]).map(word));
     const marked = ({ role, severity, flags }) => [role, severity, ...flags].some((text) => text && marks.has(word(text)));
-    // All of them look at the same document.
+    // All of them look at the same document. What nobody else can reach must not wait for the garbage collector.
     const node = document instanceof Node ? document : this.parse(document);
-    const problems = [];
-    if (schema !== null) {
-      for (const violation of schema.validate(node, others.schemaOptions).violations) {
-        const { rule: code, message, path: location, line } = violation;
-        problems.push({ source: "schema", code, message, location, line, isHint: false, rules: null, finding: null });
-      }
-    }
-    const conforms = problems.length === 0;
-    let reports = [];
-    if (conforms || rulesAlways) {
-      reports = programs.map((program) => program.validate(node, others.rulesOptions));
-      for (const [number, { findings }] of reports.entries()) {
-        for (const finding of findings) {
-          const { id: code, message, location, line } = finding;
-          const place = { message, location, line };
-          problems.push({ source: "rules", code, ...place, isHint: marked(finding), rules: number, finding });
+    try {
+      const problems = [];
+      if (schema !== null) {
+        const { violations, document: typed } = schema.validate(node, others.schemaOptions);
+        typed?.free();
+        for (const violation of violations) {
+          const { rule: code, message, path: location, line } = violation;
+          problems.push({ source: "schema", code, message, location, line, isHint: false, rules: null, finding: null });
         }
       }
+      const conforms = problems.length === 0;
+      let reports = [];
+      if (conforms || rulesAlways) {
+        reports = programs.map((program) => program.validate(node, others.rulesOptions));
+        for (const [number, { findings }] of reports.entries()) {
+          for (const finding of findings) {
+            const { id: code, message, location, line } = finding;
+            const place = { message, location, line };
+            problems.push({ source: "rules", code, ...place, isHint: marked(finding), rules: number, finding });
+          }
+        }
+      }
+      return { valid: problems.every(({ isHint }) => isHint), conforms, problems, reports };
+    } finally {
+      if (node !== document) node.free();
     }
-    return { valid: problems.every(({ isHint }) => isHint), conforms, problems, reports };
   }
 
   /** Compiles a schema of ISO Schematron. */
@@ -1079,6 +1130,7 @@ export class Nimloth {
   compileStylesheet(source, options = {}) {
     const instance = this.#instance;
     const { onWarning, ...others } = options;
+    handlers({ onWarning });
     const functions = instance.functions(options);
     const request = instance.compilation(others, functions);
     if (options.packages) request.packages = instance.sources(options.packages);
@@ -1104,8 +1156,8 @@ export class Nimloth {
   compileQuery(text, options = {}) {
     const instance = this.#instance;
     const functions = instance.functions(options);
-    const { ok } = instance.call({ do: "query", ...instance.compilation(options, functions), text });
-    return Held.declare(new Query(SECRET, new Handle(instance, ok)), functions);
+    const { ok, warnings } = instance.call({ do: "query", ...instance.compilation(options, functions), text });
+    return Held.declare(new Query(SECRET, new Handle(instance, ok), warnings), functions);
   }
 
   /** Runs a query. */

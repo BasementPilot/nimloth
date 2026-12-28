@@ -10,7 +10,9 @@ use nimloth::{AtomicValue, Error, EvaluationLimits, Item, NimlothCode, QName, Se
 
 use crate::Status;
 use crate::args::{Spec, parse};
-use crate::input::{load, load_schema, options, read, reads_input_twice, warn_skipped, working_directory};
+use crate::input::{
+    load, load_schema, options, read, reads_input_twice, warn_skipped, warn_skipped_in, working_directory,
+};
 use crate::xpath_command::{parse_steps, parse_version, report, report_input, set_language, trace};
 use crate::xslt_command::{Failure, Given, pair, write};
 
@@ -27,7 +29,7 @@ its document node is the context item.
 OPTIONS:
     -q, --query TEXT             The query itself instead of a file
     -o, --output FILE            Write the result to FILE instead of standard
-                                 output
+                                 output, which is also '-'
     -v, --var NAME=VALUE         Set the external variable $NAME to VALUE. It
                                  is converted to the declared type, or is
                                  xs:untypedAtomic
@@ -109,14 +111,8 @@ fn query(
     }
 
     // Queries may read files and see the process environment.
-    let mut resources = nimloth::Resources::new();
-    resources.allow_file_access(true);
+    let mut resources = crate::input::resources(&parsing);
     resources.expose_process_environment();
-    resources.set_entity_resolver(parsing.resolver.clone());
-    resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
-    resources.set_skip_element_whitespace(parsing.skip_element_whitespace);
-    resources.set_xinclude(parsing.xinclude);
-    resources.set_xinclude_fixup(parsing.xinclude_fixup);
     if let Some(language) = given.last("--language") {
         set_language(&mut resources, language).map_err(Failure::Usage)?;
     }
@@ -137,7 +133,8 @@ fn query(
     };
     for text in given.all("--namespace") {
         let (prefix, uri) = pair("--namespace", text)?;
-        builder = builder.namespace(prefix, uri)?;
+        let declared = builder.namespace(prefix, uri);
+        builder = declared.map_err(|e| Failure::Usage(format!("--namespace {prefix}: {}", e.message())))?;
     }
     for text in given.all("--module") {
         // Namespaces can have the character itself.
@@ -148,17 +145,24 @@ fn query(
         builder =
             builder.module(namespace, options.document_uri.as_deref(), &nimloth::xquery::decode(&bytes, version)?);
     }
-    for path in given.all("--schema") {
-        builder = builder.schema(&load(path, &modules)?.root());
-    }
+    let schemas: Vec<&str> = given.all("--schema").collect();
     let mut transformer = TransformFunction::new();
-    for path in given.all("--schema") {
-        transformer = transformer.schema(&load(path, &modules)?.root());
+    for path in &schemas {
+        let schema = load(path, &modules)?.root();
+        builder = builder.schema(&schema);
+        transformer = transformer.schema(&schema);
     }
+    let schema = match schemas.is_empty() {
+        true => None,
+        false => Some(load_schema(schemas, None, &parsing, false)?),
+    };
     resources.set_transformer(Some(Arc::new(transformer)));
     resources.set_module_loader(Some(Arc::new(ModuleFunction::of(builder.clone()))));
     let resources = Arc::new(resources);
     let compiled = builder.resources(Arc::clone(&resources)).compile(&text)?;
+    for warning in compiled.warnings() {
+        let _ = writeln!(stderr, "warning: {warning}");
+    }
     let cannot_write =
         |e: std::io::Error| Error::nimloth(NimlothCode::Resource, format!("cannot write the result: {e}")).into();
     if given.has("--explain") {
@@ -166,26 +170,29 @@ fn query(
     }
 
     let limits = EvaluationLimits::default().max_depth(100_000).max_steps(max_steps);
-    let mut run = Execution::new(&compiled).limits(limits).resources(resources).trace(trace);
+    let mut run = Execution::new(&compiled).limits(limits).resources(Arc::clone(&resources)).trace(trace);
     for (name, value) in variables {
         if !compiled.external_variables().any(|(known, _)| *known == name) {
             return Err(Failure::Usage(format!("the query has no external variable ${name}")));
         }
         run = run.variable(name, value);
     }
+    let mut loaded = None;
     if let Some(path) = source {
         let mut document = load(path, &parsing).map_err(Failure::Input)?;
         warn_skipped(&document, stderr);
-        let schemas: Vec<&str> = given.all("--schema").collect();
-        if !schemas.is_empty() {
-            document = load_schema(schemas, None, &parsing, false)?.validate(&document)?;
+        loaded = Some(document.clone());
+        if let Some(schema) = &schema {
+            document = schema.validate(&document)?;
         }
         run = run.source(document.root());
     }
-    let result = run.run()?.to_bytes()?;
+    let result = run.run();
+    warn_skipped_in(&resources, loaded.as_ref(), stderr);
+    let result = result?.to_bytes()?;
     match given.last("--output") {
-        Some(path) => Ok(write(Path::new(path), &result)?),
-        None => stdout.write_all(&result).map_err(cannot_write),
+        Some(path) if path != "-" => Ok(write(Path::new(path), &result)?),
+        _ => stdout.write_all(&result).map_err(cannot_write),
     }
 }
 

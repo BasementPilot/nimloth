@@ -1,11 +1,11 @@
 //! Indexes for `=` with a long operand, as in `$all[not(. = $some)]`, which would
 //! otherwise look at every item of `$some` for every item of `$all`.
 //!
-//! An index only exists for integers, or strings (with untyped values and URIs) under the
+//! An index only exists for integers and decimals, doubles, or strings (with untyped values and URIs) under the
 //! codepoint collation, and is not used when a comparison could fail. The result is
 //! therefore that of the comparison of all pairs (XPath 3.1 §3.7.2).
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,27 +13,45 @@ use std::sync::Arc;
 use nimloth_xdm::atomic::{ComparisonOp, cast_from_str};
 use nimloth_xdm::budget::atomic_cost;
 use nimloth_xdm::node::Axis;
-use nimloth_xdm::types::KindTest;
 use nimloth_xdm::{
-    AtomicType, AtomicValue, Atoms, ErrorCategory, Integer, Item, Node, Result, Sequence, SequenceIdentity, WorkBudget,
+    AtomicType, AtomicValue, Atoms, Decimal, ErrorCategory, Integer, Item, ItemIdentity, Node, Result, Sequence,
+    SequenceIdentity, WorkBudget,
 };
 
 use super::beside::{Beside, Window, top_beside};
-use super::order::{Collected, Keys, Matches, Ordered, Places, Tree};
+use super::order::{Collected, Keys, Matches, Ordered, Places, Tree, changes_as_uri};
 use super::path::matches;
 use super::{Evaluator, Focus};
 use crate::ast::NodeTest;
+use crate::compile::infer::position_independent;
 use crate::compile::ir::{Bound, Ir, IrKind, Lookup, StepKey};
-use crate::compile::keys::goes_beside;
+use crate::compile::keys::{goes_beside, is_constant};
+use crate::compile::query::QueryIr;
 
 /// Shorter sequences are gone through.
 pub(super) const MIN_LENGTH: usize = 16;
 
 /// How many sequences are remembered.
-const CAPACITY: usize = 8;
+const CAPACITY: usize = 32;
 
 /// How many steps, paths and loops are remembered.
-const STEPS: usize = 16;
+const STEPS: usize = 64;
+
+/// How many steps without an index can be of one expression, from as many nodes.
+const STEPS_OF_ONE: usize = 32;
+
+/// From how many documents, sequences, maps and arrays they can be, as those stay in memory.
+const SOURCES: usize = 16;
+
+/// How many values are kept that are the same each time.
+const VALUES: usize = 64;
+
+/// How many of them can be of one expression.
+const VALUES_OF_ONE: usize = 32;
+
+/// After how many evaluations of an expression without a known value only one of a few is remembered.
+const MISSES: u32 = 64;
+const FEW: u32 = 16;
 
 /// The values as doubles, for comparisons of untyped values with numbers: found when they
 /// are needed, and nothing if one of them has none.
@@ -49,40 +67,83 @@ fn double_key(value: f64) -> Option<u64> {
 #[derive(Debug)]
 enum Index {
     Integers(HashSet<Integer>, Doubles),
+    /// Together with integers.
+    Decimals(HashSet<Decimal>),
+    Doubles(HashSet<u64>),
     /// With the doubles if all of the strings are untyped.
-    Strings(HashSet<Arc<str>>, Option<Doubles>),
+    Strings(HashSet<Arc<str>>, Option<Doubles>, Uris),
     /// The comparison depends on the types.
     Unsuitable,
+}
+
+/// What matters for comparisons of untyped values with URIs, for which they lose white space.
+#[derive(Clone, Copy, Debug, Default)]
+struct Uris {
+    /// Whether there are URIs.
+    any: bool,
+    /// Whether there are untyped values that would change.
+    changing: bool,
+}
+
+/// The value of an item, if it is a single one. Nodes do not change.
+fn value_of(item: &Item, budget: &WorkBudget) -> Result<Option<AtomicValue>> {
+    match item {
+        Item::Atomic(value) => Ok(Some(value.plain().clone())),
+        Item::Node(node) if !node.document().is_typed() => node.untyped_value_within(budget).map(Some),
+        Item::Node(node) => match node.typed_value_within(budget) {
+            Ok(values) => Ok(<[AtomicValue; 1]>::try_from(values).ok().map(|[value]| value.plain().clone())),
+            Err(e) if e.category() == ErrorCategory::Limit => Err(e),
+            Err(_) => Ok(None),
+        },
+        _ => Ok(None),
+    }
 }
 
 impl Index {
     fn new(values: &Sequence, budget: &WorkBudget) -> Result<Index> {
         let mut integers = HashSet::new();
+        let mut decimals = HashSet::new();
+        let mut doubles = HashSet::new();
         let mut strings = HashSet::new();
         let mut untyped = true;
+        let mut uris = Uris::default();
         for item in values.iter() {
             budget.spend(1)?;
-            let value = match item {
-                Item::Atomic(value) => value.plain().clone(),
-                // Nodes do not change, and these have no type.
-                Item::Node(node) if !node.document().is_typed() => node.untyped_value_within(budget)?,
-                _ => return Ok(Index::Unsuitable),
-            };
+            let Some(value) = value_of(item, budget)? else { return Ok(Index::Unsuitable) };
             budget.spend(atomic_cost(&value))?;
             untyped &= matches!(value, AtomicValue::UntypedAtomic(_));
+            match &value {
+                AtomicValue::AnyUri(_) => uris.any = true,
+                AtomicValue::UntypedAtomic(s) => uris.changing |= changes_as_uri(s),
+                _ => {}
+            }
             match value {
                 AtomicValue::Integer(i, _) => integers.insert(i),
+                AtomicValue::Decimal(d) => decimals.insert(d),
+                AtomicValue::Double(d) => match double_key(d) {
+                    Some(key) => doubles.insert(key),
+                    None => return Ok(Index::Unsuitable),
+                },
                 AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => strings.insert(s),
                 _ => return Ok(Index::Unsuitable),
             };
-            if !integers.is_empty() && !strings.is_empty() {
+            let kinds = [!integers.is_empty() || !decimals.is_empty(), !doubles.is_empty(), !strings.is_empty()];
+            if kinds.iter().filter(|is_there| **is_there).count() > 1 {
                 return Ok(Index::Unsuitable);
             }
         }
-        Ok(if strings.is_empty() {
-            Index::Integers(integers, Doubles::new())
+        Ok(if !strings.is_empty() {
+            Index::Strings(strings, untyped.then(Doubles::new), uris)
+        } else if !doubles.is_empty() {
+            Index::Doubles(doubles)
+        } else if !decimals.is_empty() {
+            let Some(others) = integers.iter().map(Decimal::from_integer).collect::<Option<Vec<_>>>() else {
+                return Ok(Index::Unsuitable);
+            };
+            decimals.extend(others);
+            Index::Decimals(decimals)
         } else {
-            Index::Strings(strings, untyped.then(Doubles::new))
+            Index::Integers(integers, Doubles::new())
         })
     }
 
@@ -101,7 +162,23 @@ impl Index {
                     };
                     number.to_f64().and_then(double_key).is_some_and(|key| doubles.contains(&key))
                 }
-                (Index::Strings(known, Some(doubles)), number) if number.is_numeric() => {
+                (Index::Decimals(known), AtomicValue::Integer(i, _)) => match Decimal::from_integer(i) {
+                    Some(d) => known.contains(&d),
+                    None => return Ok(None),
+                },
+                (Index::Decimals(known), AtomicValue::Decimal(d)) => known.contains(d),
+                (Index::Doubles(known), AtomicValue::UntypedAtomic(s)) => {
+                    let Ok(number) = cast_from_str(s, AtomicType::Double) else { return Ok(None) };
+                    number.to_f64().and_then(double_key).is_some_and(|key| known.contains(&key))
+                }
+                (Index::Doubles(known), number) if number.is_numeric() => {
+                    number.to_f64().and_then(double_key).is_some_and(|key| known.contains(&key))
+                }
+                (Index::Strings(_, _, uris), AtomicValue::AnyUri(_)) if uris.changing => return Ok(None),
+                (Index::Strings(_, _, uris), AtomicValue::UntypedAtomic(s)) if uris.any && changes_as_uri(s) => {
+                    return Ok(None);
+                }
+                (Index::Strings(known, Some(doubles), _), number) if number.is_numeric() => {
                     if doubles.get().is_none() {
                         budget.spend_items(known.len())?;
                     }
@@ -112,7 +189,7 @@ impl Index {
                     number.to_f64().and_then(double_key).is_some_and(|key| doubles.contains(&key))
                 }
                 (
-                    Index::Strings(known, _),
+                    Index::Strings(known, ..),
                     AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s),
                 ) => known.contains(s),
                 _ => return Ok(None),
@@ -131,21 +208,29 @@ pub(crate) struct Indexes(RefCell<Vec<(SequenceIdentity, Option<Index>)>>);
 
 impl Indexes {
     /// Whether a value of `values` is equal to one of `sequence`. Nothing if the pairs
-    /// must be compared: an index is only worth its price from the second time on.
+    /// must be compared: an index is only worth its price from the second time on, or if there are `many` values.
     pub(crate) fn contains(
         &self,
         sequence: &Sequence,
+        many: bool,
         values: impl FnOnce() -> Result<Atoms>,
         budget: &WorkBudget,
     ) -> Result<Option<bool>> {
         let Some(identity) = sequence.identity() else { return Ok(None) };
         let mut entries = self.0.borrow_mut();
-        let Some(place) = entries.iter().position(|(known, _)| *known == identity) else {
-            if entries.len() == CAPACITY {
-                entries.remove(0);
+        let place = match entries.iter().position(|(known, _)| *known == identity) {
+            Some(place) => place,
+            None => {
+                entries.retain(|(known, _)| !known.is_empty());
+                if entries.len() == CAPACITY {
+                    entries.remove(0);
+                }
+                entries.push((identity, None));
+                if !many {
+                    return Ok(None);
+                }
+                entries.len() - 1
             }
-            entries.push((identity, None));
-            return Ok(None);
         };
         let Some((_, index)) = entries.get_mut(place) else { return Ok(None) };
         if index.is_none() {
@@ -211,13 +296,111 @@ impl<'i> Operands<'i> {
 
 /// The values of expressions that give the same for every item of a loop.
 #[derive(Debug, Default)]
-pub(crate) struct KeptValues(RefCell<Vec<KeptValue>>);
+pub(crate) struct KeptValues {
+    entries: RefCell<Vec<KeptValue>>,
+    uses: Cell<u64>,
+    /// How often no value was known for an expression since there was one.
+    misses: RefCell<HashMap<u64, u32>>,
+    /// How often global variables were looked at.
+    variables: Cell<u64>,
+}
+
+impl KeptValues {
+    /// Counts the uses, to know which was the last.
+    fn next_use(&self) -> u64 {
+        self.uses.set(self.uses.get() + 1);
+        self.uses.get()
+    }
+
+    /// Counts that a global variable is looked at.
+    pub fn note_variable(&self) {
+        self.variables.set(self.variables.get().wrapping_add(1));
+    }
+
+    /// Whether it is not worth to look for the value of an expression this time, as there was none for long: usually its
+    /// variables have other values each time. Now and then it is tried again.
+    fn passes(&self, id: u64) -> bool {
+        let mut misses = self.misses.borrow_mut();
+        let Some(count) = misses.get_mut(&id).filter(|count| **count >= MISSES) else { return false };
+        *count = if *count >= MISSES + FEW - 1 { MISSES } else { *count + 1 };
+        *count != MISSES
+    }
+
+    fn count_miss(&self, id: u64) {
+        let mut misses = self.misses.borrow_mut();
+        let count = misses.entry(id).or_default();
+        // From there on, `passes` counts.
+        *count = (*count).max((*count + 1).min(MISSES));
+    }
+
+    /// Whether something is known about an expression, for any start.
+    fn knows(&self, id: u64) -> bool {
+        self.entries.borrow().iter().any(|kept| kept.id == id)
+    }
+
+    /// What is known about an expression, if it was evaluated before.
+    fn find(&self, id: u64, origin: &Origin) -> Option<Progress> {
+        let mut entries = self.entries.borrow_mut();
+        let kept = entries.iter_mut().find(|kept| kept.id == id && kept.origin == *origin)?;
+        kept.used = self.next_use();
+        Some(kept.progress.clone())
+    }
+
+    /// Remembers what `change` makes of what is known.
+    fn note(&self, id: u64, origin: Origin, change: impl FnOnce(Option<&Progress>) -> Progress) {
+        let mut entries = self.entries.borrow_mut();
+        if let Some(kept) = entries.iter_mut().find(|kept| kept.id == id && kept.origin == origin) {
+            kept.progress = change(Some(&kept.progress));
+            return;
+        }
+        entries.retain(|kept| !kept.origin.is_gone());
+        // An expression that starts at another node each time does not take the places of others.
+        let is_crowded = entries.iter().filter(|kept| kept.id == id).count() >= VALUES_OF_ONE;
+        if is_crowded || entries.len() >= VALUES {
+            let of_these = entries.iter().enumerate().filter(|(_, kept)| !is_crowded || kept.id == id);
+            if let Some((oldest, _)) = of_these.min_by_key(|(_, kept)| kept.used) {
+                entries.swap_remove(oldest);
+            }
+        }
+        entries.push(KeptValue { id, origin, progress: change(None), used: self.next_use() });
+    }
+}
 
 #[derive(Debug)]
 struct KeptValue {
     id: u64,
     origin: Origin,
-    value: Option<Sequence>,
+    progress: Progress,
+    used: u64,
+}
+
+/// What is known about an expression that gives the same each time.
+#[derive(Clone, Debug)]
+enum Progress {
+    /// The steps that it has taken so far.
+    Work(u64),
+    /// Only its first items can be evaluated: there is an error behind them.
+    Error,
+    Value(Sequence),
+}
+
+/// How much there is where a path starts, which is less than what it takes to look at all of it.
+fn size_of(origin: &Origin) -> u64 {
+    match origin {
+        Origin::Node(node) => node.document().node_count() as u64,
+        Origin::Items(items) => items.len() as u64,
+        Origin::Entry(_, count) => *count as u64,
+        Origin::Path(start) | Origin::With(start, _) => size_of(start),
+    }
+}
+
+/// The number of entries of a map or an array.
+fn count_of(item: &Item) -> usize {
+    match item {
+        Item::Map(map) => map.len(),
+        Item::Array(array) => array.len(),
+        _ => 0,
+    }
 }
 
 /// What the nodes of an index are selected from.
@@ -226,8 +409,71 @@ pub(super) enum Origin {
     /// By a step from the node.
     Node(Node),
     Items(SequenceIdentity),
+    /// By lookups in the map or array, which has so many entries.
+    Entry(ItemIdentity, usize),
     /// By a whole path that starts there.
     Path(Box<Origin>),
+    /// By one that has variables as well.
+    With(Box<Origin>, Vec<Fixed>),
+}
+
+/// What the value of a variable is, if that takes no time to compare.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Fixed {
+    Nothing,
+    Node(Node),
+    Items(SequenceIdentity),
+    Entry(ItemIdentity),
+    /// Without a type if it is untyped.
+    Text(Arc<str>, Option<AtomicType>),
+    Integer(Integer, AtomicType),
+    Boolean(bool),
+    /// The bits of a number of type `xs:double`.
+    Double(u64),
+}
+
+impl Fixed {
+    /// Longer strings are not compared.
+    const MAX_TEXT: usize = 64;
+
+    fn new(value: &Sequence) -> Option<Fixed> {
+        let text = |s: &Arc<str>, ty| (s.len() <= Self::MAX_TEXT).then(|| Fixed::Text(Arc::clone(s), ty));
+        match value.as_slice() {
+            [] => Some(Fixed::Nothing),
+            [Item::Node(node)] => Some(Fixed::Node(node.clone())),
+            [Item::Atomic(value)] => match value {
+                AtomicValue::String(s, ty) => text(s, Some(*ty)),
+                AtomicValue::UntypedAtomic(s) => text(s, None),
+                AtomicValue::Integer(i, ty) => Some(Fixed::Integer(i.clone(), *ty)),
+                AtomicValue::Boolean(b) => Some(Fixed::Boolean(*b)),
+                AtomicValue::Double(d) => Some(Fixed::Double(d.to_bits())),
+                _ => None,
+            },
+            [item] => item.identity().map(Fixed::Entry),
+            _ => value.identity().map(Fixed::Items),
+        }
+    }
+}
+
+impl Origin {
+    /// Whether it cannot come again, so that nothing needs to be known about it.
+    fn is_gone(&self) -> bool {
+        match self {
+            Origin::Node(_) => false,
+            Origin::Items(items) => items.is_empty(),
+            Origin::Entry(item, _) => item.is_gone(),
+            Origin::Path(start) | Origin::With(start, _) => start.is_gone(),
+        }
+    }
+
+    /// Whether both are in the same document.
+    fn is_beside(&self, other: &Origin) -> bool {
+        match (self, other) {
+            (Origin::Path(path), other) | (other, Origin::Path(path)) => path.is_beside(other),
+            (Origin::Node(a), Origin::Node(b)) => a.document().ptr_eq(b.document()),
+            _ => false,
+        }
+    }
 }
 
 /// The items that were looked up, in their order.
@@ -289,18 +535,38 @@ impl Steps {
     /// Remembers that the step with the key `id` was taken from `origin`.
     fn note(&self, id: u64, origin: Origin) {
         let mut entries = self.0.borrow_mut();
-        match entries.iter_mut().find(|s| s.id == id && s.origin == origin) {
-            Some(step) => step.repetitions += 1,
+        match entries.iter().position(|s| s.id == id && s.origin == origin) {
+            Some(place) => {
+                // Behind those that were not used for longer.
+                let mut step = entries.remove(place);
+                step.repetitions += 1;
+                entries.push(step);
+            }
             None => {
-                if entries.len() == STEPS {
-                    // Steps from ever new nodes must not displace an index in use.
-                    let oldest = entries.iter().position(|s| s.keyed.is_none()).unwrap_or(0);
+                entries.retain(|s| !s.origin.is_gone());
+                // Steps from ever new nodes must not displace an index in use, nor others that repeat.
+                let is_new = |s: &Step| s.id == id && s.keyed.is_none();
+                if entries.iter().filter(|s| is_new(s)).count() >= STEPS_OF_ONE {
+                    if let Some(oldest) = entries.iter().position(is_new) {
+                        entries.remove(oldest);
+                    }
+                } else if entries.len() >= STEPS || is_from_too_many(&entries, &origin) {
+                    let oldest = entries.iter().position(is_new);
+                    let oldest = oldest.or_else(|| entries.iter().position(|s| s.keyed.is_none())).unwrap_or(0);
                     entries.remove(oldest);
                 }
                 entries.push(Step { id, origin, repetitions: 1, keyed: None });
             }
         }
     }
+}
+
+/// Whether there is no room for a step from another document or sequence.
+fn is_from_too_many(entries: &[Step], origin: &Origin) -> bool {
+    let is_first = |(i, step): &(usize, &Step)| !entries.iter().take(*i).any(|s| s.origin.is_beside(&step.origin));
+    entries.len() >= SOURCES
+        && !entries.iter().any(|s| s.origin.is_beside(origin))
+        && entries.iter().enumerate().filter(is_first).count() >= SOURCES
 }
 
 /// With the rules of XPath 1.0, booleans make booleans of what they are compared with.
@@ -317,7 +583,8 @@ pub(crate) struct PlacesOfValues(RefCell<Vec<(SequenceIdentity, Option<ValuePlac
 struct ValuePlaces {
     strings: HashMap<Arc<str>, Vec<usize>>,
     integers: HashMap<Integer, Vec<usize>>,
-    /// Whether there are numbers of other types, with which integers are compared as well.
+    doubles: HashMap<u64, Vec<usize>>,
+    /// Whether there are numbers of other types, with which these are compared as well.
     has_others: bool,
     unsuitable: bool,
 }
@@ -327,14 +594,18 @@ impl ValuePlaces {
         let mut places = ValuePlaces::default();
         for (i, item) in values.iter().enumerate() {
             budget.spend(1)?;
-            let value = match item {
-                Item::Atomic(value) => value.plain().clone(),
-                Item::Node(node) if !node.document().is_typed() => node.untyped_value_within(budget)?,
-                _ => return Ok(ValuePlaces { unsuitable: true, ..ValuePlaces::default() }),
+            let Some(value) = value_of(item, budget)? else {
+                return Ok(ValuePlaces { unsuitable: true, ..ValuePlaces::default() });
             };
             budget.spend(atomic_cost(&value))?;
             match value {
                 AtomicValue::Integer(v, _) => places.integers.entry(v).or_default().push(i + 1),
+                AtomicValue::Double(v) => {
+                    // The others are equal to nothing.
+                    if let Some(key) = double_key(v) {
+                        places.doubles.entry(key).or_default().push(i + 1);
+                    }
+                }
                 AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => {
                     places.strings.entry(s).or_default().push(i + 1);
                 }
@@ -348,7 +619,10 @@ impl ValuePlaces {
     fn of(&self, value: &AtomicValue) -> Option<&[usize]> {
         let found = match value.plain() {
             _ if self.unsuitable => return None,
-            AtomicValue::Integer(v, _) if !self.has_others => self.integers.get(v),
+            AtomicValue::Integer(v, _) if !self.has_others && self.doubles.is_empty() => self.integers.get(v),
+            number if number.is_numeric() && !self.has_others && self.integers.is_empty() => {
+                number.to_f64().and_then(double_key).and_then(|key| self.doubles.get(&key))
+            }
             AtomicValue::String(s, _) | AtomicValue::UntypedAtomic(s) | AtomicValue::AnyUri(s) => self.strings.get(s),
             _ => return None,
         };
@@ -366,6 +640,7 @@ impl PlacesOfValues {
         let Some(identity) = values.identity() else { return Ok(None) };
         let mut entries = self.0.borrow_mut();
         let Some(place) = entries.iter().position(|(known, _)| *known == identity) else {
+            entries.retain(|(known, _)| !known.is_empty());
             if entries.len() == CAPACITY {
                 entries.remove(0);
             }
@@ -377,11 +652,7 @@ impl PlacesOfValues {
             Some(index) => index,
             None => index.insert(ValuePlaces::new(values, budget)?),
         };
-        let wanted = match wanted {
-            Item::Atomic(value) => value.clone(),
-            Item::Node(node) if !node.document().is_typed() => node.untyped_value_within(budget)?,
-            _ => return Ok(None),
-        };
+        let Some(wanted) = value_of(wanted, budget)? else { return Ok(None) };
         budget.spend(1 + atomic_cost(&wanted))?;
         let Some(found) = index.of(&wanted) else { return Ok(None) };
         budget.spend_items(found.len())?;
@@ -389,9 +660,9 @@ impl PlacesOfValues {
     }
 }
 
-/// The last node whose preceding siblings were counted, with the test that they satisfy
-/// and their number.
-pub(crate) type Counted = RefCell<Option<(Node, NodeTest, usize)>>;
+/// The last nodes whose preceding siblings were counted, with the test that they satisfy
+/// and their number: one for each test and parent, as numbers can have several levels.
+pub(crate) type Counted = RefCell<Vec<(Node, NodeTest, usize)>>;
 
 impl Evaluator<'_> {
     /// `count(preceding-sibling::T)`: usually every sibling is asked in turn, so that the
@@ -403,7 +674,11 @@ impl Evaluator<'_> {
             return Ok(None);
         };
         let counted = &self.env.documents.counted;
-        let known = counted.borrow_mut().take().filter(|(_, t, _)| *t == **test);
+        let known = {
+            let mut counted = counted.borrow_mut();
+            let place = counted.iter().position(|(n, t, _)| *t == **test && n.parent() == node.parent());
+            place.map(|place| counted.remove(place))
+        };
         let mut count = 0;
         for sibling in node.axis_within(Axis::PrecedingSibling, self.env.budget)? {
             self.spend(1)?;
@@ -416,7 +691,11 @@ impl Evaluator<'_> {
             }
         }
         self.check_length(count)?;
-        *counted.borrow_mut() = Some((node.clone(), NodeTest::clone(test), count));
+        let mut counted = counted.borrow_mut();
+        if counted.len() >= CAPACITY {
+            counted.remove(0);
+        }
+        counted.push((node.clone(), NodeTest::clone(test), count));
         Ok(Some(count))
     }
 
@@ -478,13 +757,24 @@ impl Evaluator<'_> {
     }
 
     /// Where a path or variable starts: `None` if that is neither a node nor a sequence that
-    /// can be recognized.
-    fn start_of(&mut self, ir: &Ir, focus: Option<&Focus>) -> Result<Option<Origin>> {
+    /// can be recognized. Looking at a variable takes a step if it is `counted`.
+    fn start_of(&mut self, ir: &Ir, focus: Option<&Focus>, counted: bool) -> Result<Option<Origin>> {
         let mut head = ir;
         let mut steps = Vec::new();
-        while let IrKind::Path { lhs, rhs } = &head.kind {
-            steps.push(&**rhs);
-            head = lhs;
+        let mut is_entry = false;
+        loop {
+            head = match &head.kind {
+                IrKind::Path { lhs, rhs } => {
+                    steps.push(&**rhs);
+                    lhs
+                }
+                // What a lookup finds in a map is as much the same each time as the map.
+                IrKind::Lookup { base: Some(base), key } if is_constant(key) => {
+                    is_entry = true;
+                    base
+                }
+                _ => break,
+            };
         }
         let context = || focus.and_then(|f| f.item.as_node()).cloned();
         let start = match &head.kind {
@@ -495,9 +785,15 @@ impl Evaluator<'_> {
                 context()
             }
             _ => {
-                let value = self.eval(head, focus)?;
+                let is_variable = matches!(head.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. });
+                let is_free = is_variable && !counted;
+                let value = if is_free { self.eval_inner(head, focus)? } else { self.eval(head, focus)? };
                 match value.as_slice() {
-                    [Item::Node(node)] => Some(node.clone()),
+                    [Item::Node(node)] if !is_entry => Some(node.clone()),
+                    [item] => {
+                        let map = item.identity().map(|map| Origin::Entry(map, count_of(item)));
+                        return Ok(map.map(|map| Origin::Path(Box::new(map))));
+                    }
                     _ => return Ok(value.identity().map(|items| Origin::Path(Box::new(Origin::Items(items))))),
                 }
             }
@@ -505,10 +801,12 @@ impl Evaluator<'_> {
         let Some(mut node) = start else { return Ok(None) };
         // `../a` starts at the same place for all siblings.
         while let Some(IrKind::Step { axis: Axis::Parent, test, predicates, .. }) = steps.pop().map(|s| &s.kind) {
-            if !predicates.is_empty() || !matches!(**test, NodeTest::Kind(KindTest::AnyNode)) {
+            if !predicates.is_empty() {
                 break;
             }
-            let Some(parent) = node.parent() else { return Ok(None) };
+            let Some(parent) = node.parent().filter(|parent| matches(test, Axis::Parent, parent)) else {
+                return Ok(None);
+            };
             node = parent;
         }
         Ok(Some(Origin::Path(Box::new(Origin::Node(node)))))
@@ -521,7 +819,7 @@ impl Evaluator<'_> {
         if !key.whole || self.may_read() || self.stat.collation.is_some() {
             return Ok(None);
         }
-        Ok(self.start_of(lhs, focus)?.map(|origin| (*key, origin)))
+        Ok(self.start_of(lhs, focus, true)?.map(|origin| (*key, origin)))
     }
 
     /// The nodes of the path `lhs/rhs` in document order, if there is an index for it.
@@ -553,7 +851,9 @@ impl Evaluator<'_> {
             ev.keyed(nodes.into_iter().map(Item::Node), |_| true, key, operands)
         })?;
         let Some(mut found) = found else { return Ok(None) };
-        if !others.is_empty() {
+        if !others.iter().all(position_independent) {
+            found.places = self.places_by_parent(&found.keyed, found.places, others)?;
+        } else if !others.is_empty() {
             let mut kept = Vec::new();
             for place in found.places.by_ref() {
                 let Some(Item::Node(node)) = found.keyed.items.get(place as usize).cloned() else { continue };
@@ -566,42 +866,234 @@ impl Evaluator<'_> {
         Ok(Some(found))
     }
 
+    /// Selects nodes that were found below many nodes with predicates that count the children of each of them, such as
+    /// `//a[@b = $c][1]`.
+    fn places_by_parent(&mut self, keyed: &Keyed, found: Places, predicates: &[Ir]) -> Result<Places> {
+        let node_at = |place: u32| keyed.items.get(place as usize).and_then(Item::as_node);
+        let mut nodes: Vec<(Option<Node>, u32)> =
+            found.map(|place| (node_at(place).and_then(|node| node.parent()), place)).collect();
+        self.spend(nodes.len())?;
+        // They are in the order of the document, and stay so below each parent.
+        nodes.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut kept = Vec::new();
+        for siblings in nodes.chunk_by(|(a, _), (b, _)| a == b) {
+            let mut items: Vec<Item> =
+                siblings.iter().filter_map(|(_, place)| node_at(*place)).cloned().map(Item::Node).collect();
+            for predicate in predicates {
+                items = self.apply_predicate(items, predicate)?;
+            }
+            let mut selected = items.iter().filter_map(Item::as_node).peekable();
+            kept.extend(siblings.iter().map(|(_, place)| *place).filter(|place| {
+                let is_next = selected.peek().is_some_and(|node| node_at(*place) == Some(*node));
+                is_next && selected.next().is_some()
+            }));
+        }
+        kept.sort_unstable();
+        Ok(Places::sorted(kept))
+    }
+
     /// The value of an expression that depends on nothing but the place where its path starts.
     /// It is kept from the second time on, if it was work.
     #[inline(never)]
-    pub(super) fn kept(&mut self, id: u64, start: &Ir, expr: &Ir, focus: Option<&Focus>) -> Result<Sequence> {
+    pub(super) fn kept(&mut self, query: &QueryIr, focus: Option<&Focus>) -> Result<Sequence> {
+        let QueryIr::Kept { id, start, variables, expr, free } = query else { return Ok(Sequence::empty()) };
+        let (id, extra) = (*id, usize::from(!free));
         if self.may_read() {
-            return self.eval(expr, focus);
+            self.spend(extra)?;
+            return self.eval_inner(expr, focus);
         }
-        let Some(origin) = self.start_of(start, focus)? else { return self.eval(expr, focus) };
-        let place = |entries: &[KeptValue]| entries.iter().position(|kept| kept.id == id && kept.origin == origin);
-        let known = {
-            let entries = self.env.documents.kept.0.borrow();
-            place(&entries).and_then(|place| entries.get(place)).map(|kept| kept.value.clone())
-        };
-        if let Some(Some(value)) = known {
-            self.spend(1)?;
-            return Ok(value);
+        if !variables.is_empty() && self.env.documents.kept.passes(id) {
+            self.spend(extra)?;
+            return self.eval_inner(expr, focus);
         }
-        let before = self.env.budget.spent();
-        let value = self.eval(expr, focus)?;
-        // The variable of a loop is another start each time.
-        let least = if matches!(start.kind, IrKind::LocalVar { .. }) { MIN_LENGTH as u64 } else { 2 };
-        if self.env.budget.spent() - before < least {
-            return Ok(value);
+        if matches!(start.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. }) {
+            self.spend(extra)?;
         }
-        let mut entries = self.env.documents.kept.0.borrow_mut();
-        match place(&entries).and_then(|place| entries.get_mut(place)) {
-            Some(kept) => kept.value = Some(value.clone()),
-            None => {
-                if entries.len() == STEPS {
-                    let oldest = entries.iter().position(|kept| kept.value.is_none()).unwrap_or(0);
-                    entries.remove(oldest);
-                }
-                entries.push(KeptValue { id, origin, value: None });
+        let mut origin = None;
+        if self.can_look(id, variables) {
+            let Some((known, walked)) = self.start_of_kept(start, variables, focus)? else {
+                self.spend(extra)?;
+                return self.eval_inner(expr, focus);
+            };
+            if let Some(Progress::Value(value)) = self.env.documents.kept.find(id, &known) {
+                self.spend(walked + 1)?;
+                self.env.documents.kept.misses.borrow_mut().remove(&id);
+                return Ok(value);
             }
+            self.env.documents.kept.count_miss(id);
+            origin = Some(known);
+        }
+        let (before, asked) = (self.env.budget.spent(), self.env.documents.kept.variables.get());
+        self.spend(extra)?;
+        let value = self.eval_inner(expr, focus)?;
+        // The variable of a loop is another start each time, and so can be a parent.
+        let least = if matches!(start.kind, IrKind::Root | IrKind::ExternalVar { .. }) { 2 } else { MIN_LENGTH as u64 };
+        let steps = self.env.budget.spent() - before;
+        if steps >= least {
+            let origin = match origin {
+                None if self.env.documents.kept.variables.get() != asked => {
+                    self.start_of_kept(start, variables, focus)?.map(|(origin, _)| origin)
+                }
+                origin => origin,
+            };
+            let Some(origin) = origin else { return Ok(value) };
+            self.env.documents.kept.note(id, origin, |known| match known {
+                Some(_) => Progress::Value(value.clone()),
+                None => Progress::Work(steps),
+            });
         }
         Ok(value)
+    }
+
+    /// Whether the variables of an expression can be looked at. The value of a global one may still have to be found: that
+    /// can be work or an error, so an evaluation of the expression has to need it first.
+    fn can_look(&self, id: u64, variables: &[Ir]) -> bool {
+        !variables.iter().any(|ir| matches!(ir.kind, IrKind::ExternalVar { .. })) || self.env.documents.kept.knows(id)
+    }
+
+    /// Where an expression starts whose value is kept, with its variables, and how many nodes were on the way.
+    fn start_of_kept(
+        &mut self,
+        start: &Ir,
+        variables: &[Ir],
+        focus: Option<&Focus>,
+    ) -> Result<Option<(Origin, usize)>> {
+        let Some((origin, walked)) = self.start_without_variables(start, focus)? else { return Ok(None) };
+        if variables.is_empty() {
+            return Ok(Some((origin, walked)));
+        }
+        let mut values = Vec::with_capacity(variables.len());
+        for variable in variables {
+            let value = match self.eval_inner(variable, focus) {
+                Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
+                value => value.ok().as_ref().and_then(Fixed::new),
+            };
+            let Some(value) = value else { return Ok(None) };
+            values.push(value);
+        }
+        Ok(Some((Origin::With(Box::new(origin), values), walked)))
+    }
+
+    fn start_without_variables(&mut self, start: &Ir, focus: Option<&Focus>) -> Result<Option<(Origin, usize)>> {
+        let IrKind::Step { axis: axis @ (Axis::Ancestor | Axis::AncestorOrSelf), test, predicates, .. } = &start.kind
+        else {
+            return Ok(self.start_of(start, focus, false)?.map(|origin| (origin, 0)));
+        };
+        // `ancestor::x` is a start if there is only one, and `ancestor::x[2]` anyway.
+        let place = predicates.first().map(super::path::constant_position);
+        let mut next = focus.and_then(|f| f.item.as_node()).cloned();
+        if *axis == Axis::Ancestor {
+            next = next.and_then(|node| node.parent());
+        }
+        let (mut walked, mut count, mut found) = (0, 0, None);
+        while let Some(node) = next {
+            walked += 1;
+            next = node.parent();
+            if super::path::matches(test, *axis, &node) {
+                count += 1;
+                match place {
+                    None if count > 1 => return Ok(None),
+                    Some(Some(Some(wanted))) if count < wanted => {}
+                    Some(Some(Some(_))) => {
+                        found = Some(node);
+                        break;
+                    }
+                    Some(_) => return Ok(None),
+                    None => found = Some(node),
+                }
+            }
+        }
+        Ok(found.map(|node| (Origin::Path(Box::new(Origin::Node(node))), walked)))
+    }
+
+    /// The value of such an expression if it is known, or if its first items were asked for so often that it is
+    /// better to have all of them.
+    pub(super) fn known_value(&mut self, query: &QueryIr, focus: Option<&Focus>) -> Result<Option<Sequence>> {
+        let QueryIr::Kept { id, start, variables, .. } = query else { return Ok(None) };
+        if self.may_read() || !self.can_look(*id, variables) {
+            return Ok(None);
+        }
+        let Some((origin, walked)) = self.start_of_kept(start, variables, focus)? else { return Ok(None) };
+        match self.env.documents.kept.find(*id, &origin) {
+            Some(Progress::Value(value)) => self.spend(walked).map(|()| Some(value)),
+            Some(Progress::Work(steps)) if steps >= size_of(&origin) => match self.kept(query, focus) {
+                Ok(value) => Ok(Some(value)),
+                Err(e) if e.category() == ErrorCategory::Limit => Err(e),
+                Err(_) => {
+                    self.env.documents.kept.note(*id, origin, |_| Progress::Error);
+                    Ok(None)
+                }
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// Adds the steps that a part of such an expression has taken, before which global variables were looked at `asked` times.
+    fn note_part(&mut self, query: &QueryIr, focus: Option<&Focus>, steps: u64, asked: u64) -> Result<()> {
+        let QueryIr::Kept { id, start, variables, .. } = query else { return Ok(()) };
+        let can_look = asked != self.env.documents.kept.variables.get() || self.can_look(*id, variables);
+        if steps < MIN_LENGTH as u64 || self.may_read() || !can_look {
+            return Ok(());
+        }
+        if let Some((origin, _)) = self.start_of_kept(start, variables, focus)? {
+            self.env.documents.kept.note(*id, origin, |known| match known {
+                Some(Progress::Work(before)) => Progress::Work(before.saturating_add(steps)),
+                Some(other) => other.clone(),
+                None => Progress::Work(steps),
+            });
+        }
+        Ok(())
+    }
+
+    /// The first items of such an expression, as long as its value is not known.
+    #[inline(never)]
+    pub(super) fn first_kept(
+        &mut self,
+        query: &QueryIr,
+        focus: Option<&Focus>,
+        limit: usize,
+    ) -> Result<Option<Vec<Item>>> {
+        let QueryIr::Kept { expr, .. } = query else { return Ok(None) };
+        if self.known_value(query, focus)?.is_some() {
+            return Ok(None);
+        }
+        let (before, asked) = (self.env.budget.spent(), self.env.documents.kept.variables.get());
+        let items = self.first_items(expr, focus, limit)?;
+        if items.is_some() {
+            self.note_part(query, focus, self.env.budget.spent() - before, asked)?;
+        }
+        Ok(items)
+    }
+
+    /// Visits the items of such an expression one by one.
+    #[inline(never)]
+    pub(super) fn visit_kept(
+        &mut self,
+        query: &QueryIr,
+        focus: Option<&Focus>,
+        stop: &mut dyn FnMut(&mut Self, Item) -> Result<bool>,
+    ) -> Result<bool> {
+        let QueryIr::Kept { expr, .. } = query else { return Ok(false) };
+        if let Some(value) = self.known_value(query, focus)? {
+            self.spend(1)?;
+            for item in value.iter() {
+                if stop(self, item.clone())? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        // What is done with the items does not count.
+        let (before, asked) = (self.env.budget.spent(), self.env.documents.kept.variables.get());
+        let mut others = 0;
+        let stopped = self.visit_streamed(expr, focus, &mut |ev, item| {
+            let start = ev.env.budget.spent();
+            let result = stop(ev, item);
+            others += ev.env.budget.spent() - start;
+            result
+        })?;
+        self.note_part(query, focus, self.env.budget.spent() - before - others, asked)?;
+        Ok(stopped)
     }
 
     /// Remembers work with a key, if it was more than that for a few nodes.
@@ -626,7 +1118,7 @@ impl Evaluator<'_> {
             first: (&first.own, &first.other),
             second: second.as_ref().map(|sides| (&sides.own, &sides.other)),
         };
-        let Some(origin) = self.start_of(input, focus)? else { return Ok((None, None)) };
+        let Some(origin) = self.start_of(input, focus, true)? else { return Ok((None, None)) };
         let found = self.find(key, &origin, &operands, focus, None, |ev| {
             let items = ev.eval(input, focus)?;
             ev.keyed(items.iter().cloned(), |_| true, key, &operands)
@@ -665,6 +1157,22 @@ impl Evaluator<'_> {
         let Some(key) = key else {
             return if is_hint { self.eval(base, focus).map(|all| Some(Filtered::All(all))) } else { Ok(None) };
         };
+        if matches!(base.kind, IrKind::Lookup { .. }) {
+            if let Some(origin) = self.start_of(base, focus, true)? {
+                let found = self.find_by(key, &origin, predicate, None, |ev, operands| {
+                    let items = ev.eval(base, focus)?;
+                    if items.len() < MIN_LENGTH {
+                        return Ok(Keyed::unsuitable());
+                    }
+                    ev.keyed(items.iter().cloned(), |_| true, key, operands)
+                })?;
+                if let Some(found) = found {
+                    return Ok(Some(Filtered::Found(found)));
+                }
+                self.env.documents.steps.note(key.id, origin);
+            }
+            return if is_hint { self.eval(base, focus).map(|all| Some(Filtered::All(all))) } else { Ok(None) };
+        }
         let items = self.eval(base, focus)?;
         if let Some(identity) = items.identity().filter(|_| items.len() >= MIN_LENGTH) {
             let origin = Origin::Items(identity);
@@ -887,5 +1395,29 @@ impl Evaluator<'_> {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// What was found for a list does not outlive it, except until the next one.
+    #[test]
+    fn indexes_of_lists_that_are_gone() {
+        let list = || (0..100_i64).map(|i| Item::from(AtomicValue::from(i))).collect::<Sequence>();
+        let (steps, kept) = (Steps::default(), KeptValues::default());
+        let first = list();
+        for _ in 0..20 {
+            let other = list();
+            for values in [&first, &other] {
+                let origin = Origin::Items(values.identity().unwrap());
+                steps.note(1, origin.clone());
+                kept.note(1, Origin::Path(Box::new(origin)), |_| Progress::Work(100));
+            }
+        }
+        assert_eq!(steps.0.borrow().len(), 2);
+        assert_eq!(kept.entries.borrow().len(), 2);
     }
 }

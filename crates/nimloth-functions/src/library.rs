@@ -33,10 +33,13 @@ pub struct FunctionDefinition {
     focus_dependent: bool,
     context_dependent: bool,
     constant_time: bool,
+    /// The argument that becomes a part of the result as it is.
+    stored: Option<usize>,
     host: bool,
     number: Option<usize>,
     declared: bool,
     looked_up: Option<Arc<FunctionDefinition>>,
+    referred: Option<Arc<FunctionDefinition>>,
     never_found: bool,
 }
 
@@ -121,6 +124,18 @@ impl FunctionDefinition {
         self
     }
 
+    /// What `name#arity` stands for instead.
+    #[must_use]
+    pub fn when_referred(mut self, definition: FunctionDefinition) -> Self {
+        self.referred = Some(Arc::new(definition));
+        self
+    }
+
+    /// The definition for the function items of `name#arity`.
+    pub fn referred(self: Arc<Self>) -> Arc<Self> {
+        self.referred.clone().unwrap_or(self)
+    }
+
     /// Marks a function that a program declares. Its body takes the steps for what it does with the
     /// arguments, so that passing them on takes none.
     #[must_use]
@@ -151,7 +166,9 @@ impl FunctionDefinition {
             focus_dependent: false,
             context_dependent: false,
             constant_time: false,
+            stored: None,
             looked_up: None,
+            referred: None,
             never_found: false,
         }
     }
@@ -186,6 +203,14 @@ impl FunctionDefinition {
         self
     }
 
+    /// Marks a function that only puts this argument, counted from 0, into a map or an array. It takes one step
+    /// then, whatever its size.
+    #[must_use]
+    pub(crate) fn storing(mut self, argument: usize) -> Self {
+        self.stored = Some(argument);
+        self
+    }
+
     /// Invokes the implementation with converted arguments and takes steps
     /// for going through the arguments and the result.
     pub fn invoke(&self, ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> {
@@ -197,8 +222,12 @@ impl FunctionDefinition {
                 Implementation::Host(f) => f(ctx, args),
             };
         }
-        let walked = args.get(usize::from(self.constant_time)..).unwrap_or_default();
-        ctx.budget().spend(walked.iter().fold(0u64, |sum, a| sum.saturating_add(sequence_cost(a))))?;
+        let cost = |(i, argument): (usize, &Sequence)| match self.stored {
+            Some(stored) if stored == i => u64::from(!argument.is_empty()),
+            _ => sequence_cost(argument),
+        };
+        let walked = args.iter().enumerate().skip(usize::from(self.constant_time));
+        ctx.budget().spend(walked.map(cost).fold(0, u64::saturating_add))?;
         let result = match &self.implementation {
             Implementation::Native(f) => f(ctx, args)?,
             Implementation::Host(f) => f(ctx, args)?,
@@ -269,7 +298,16 @@ impl FunctionLibrary {
     /// Registers a function. Fails if a function with the same name accepts
     /// an overlapping arity.
     pub fn register(&mut self, definition: FunctionDefinition) -> Result<()> {
-        let entry = self.functions.entry(definition.name().clone()).or_default();
+        self.register_as(definition.name().clone(), definition)
+    }
+
+    /// Registers a function that expressions call by another name than its own.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`register`](Self::register).
+    pub fn register_as(&mut self, name: QName, definition: FunctionDefinition) -> Result<()> {
+        let entry = self.functions.entry(name).or_default();
         let (min, max) = definition.signature.arity_range();
         let overlaps = entry.iter().any(|existing| {
             let (emin, emax) = existing.signature.arity_range();

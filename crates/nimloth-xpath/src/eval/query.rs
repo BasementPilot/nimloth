@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nimloth_functions::{Collation, Interner, merge_sort};
-use nimloth_xdm::atomic::{ComparisonOp, compare, value_compare};
+use nimloth_xdm::atomic::{ComparisonOp, cast, common_numeric_type, compare, value_compare};
+use nimloth_xdm::budget::number_cost;
 use nimloth_xdm::types::SequenceType;
-use nimloth_xdm::{AtomicValue, Error, ErrorCategory, Item, Origin, QName, Result, Sequence};
+use nimloth_xdm::{AtomicType, AtomicValue, Error, ErrorCategory, Item, QName, Result, Sequence};
 
 use super::{Evaluator, Focus, StaticPart};
 use crate::ast::NodeTest;
@@ -25,23 +26,37 @@ type Receiver<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>) -> Result<()>;
 /// A value to order by.
 enum OrderValue {
     Empty,
-    NotANumber,
+    /// `NaN` of this type.
+    NotANumber(AtomicType),
     /// The sort key of a string.
     Text(String),
     Value(AtomicValue),
 }
 
+/// Casts the numbers in a column of sort keys to the type in which all of them are compared (§3.12.8).
+fn promote_keys(rows: &mut [(Vec<OrderValue>, Vec<Sequence>)], column: usize) -> Result<()> {
+    let nans = [AtomicValue::Float(f32::NAN), AtomicValue::Double(f64::NAN)];
+    let numbers = rows.iter().filter_map(|(keys, _)| match keys.get(column)? {
+        OrderValue::Value(value) => Some(value),
+        OrderValue::NotANumber(ty) => nans.get(usize::from(*ty != AtomicType::Float)),
+        _ => None,
+    });
+    let Some(target) = common_numeric_type(numbers) else { return Ok(()) };
+    for (keys, _) in rows {
+        match keys.get_mut(column) {
+            Some(OrderValue::Value(value)) if value.is_numeric() => *value = cast(value, target)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl StaticPart {
     /// Adds the place of an error in its module, if it has none yet.
     pub(crate) fn locate(&self, error: Error) -> Error {
-        let Some(module) = &self.module else { return error };
-        let error = if error.origin().is_none() { error.locate(&module.text) } else { error };
-        match (&module.uri, error.location(), error.origin()) {
-            (Some(uri), Some(location), None) => {
-                let line = u32::try_from(location.line).ok();
-                error.with_origin(&Arc::new(Origin { module: Some(Arc::clone(uri)), line, expression: None }))
-            }
-            _ => error,
+        match &self.module {
+            Some(module) => error.in_module(&module.text, module.uri.as_ref()),
+            None => error,
         }
     }
 }
@@ -53,14 +68,25 @@ impl<'a> Evaluator<'a> {
             QueryIr::Raise(error) => Err((**error).clone()),
             QueryIr::Flwor { clauses, body } => self.flwor(clauses, body, focus),
             QueryIr::Beside(beside) => self.compare_beside(beside, focus),
-            QueryIr::Kept { id, start, expr } => self.kept(*id, start, expr, focus),
+            QueryIr::Kept { .. } => self.kept(query, focus),
             QueryIr::Checked { expr, ty, each } => self.checked(expr, ty, *each, focus),
-            QueryIr::Switch { operand, cases, default } => self.switch(operand, cases, default, focus),
-            QueryIr::Typeswitch { operand, cases } => self.typeswitch(operand, cases, focus),
+            QueryIr::Switch { .. } | QueryIr::Typeswitch { .. } => match self.chosen(query, focus)? {
+                Some(body) => self.eval(body, focus),
+                None => Ok(Sequence::empty()),
+            },
             QueryIr::Try { body, catches } => self.try_catch(body, catches, focus),
             QueryIr::Validate { how, expr } => self.validate(how, expr, focus),
             QueryIr::String(parts) => Ok(Sequence::from(AtomicValue::string(self.text_of_parts(parts, focus)?))),
             _ => self.construct(query, focus),
+        }
+    }
+
+    /// The branch of `switch` or `typeswitch` that gives the value.
+    pub(super) fn chosen<'q>(&mut self, query: &'q QueryIr, focus: Option<&Focus>) -> Result<Option<&'q Ir>> {
+        match query {
+            QueryIr::Switch { operand, cases, default } => self.switch(operand, cases, default, focus).map(Some),
+            QueryIr::Typeswitch { operand, cases } => self.typeswitch(operand, cases, focus),
+            _ => Ok(None),
         }
     }
 
@@ -86,7 +112,13 @@ impl<'a> Evaluator<'a> {
     }
 
     #[inline(never)]
-    fn switch(&mut self, operand: &Ir, cases: &[(Vec<Ir>, Ir)], default: &Ir, focus: Option<&Focus>) -> Value {
+    fn switch<'q>(
+        &mut self,
+        operand: &Ir,
+        cases: &'q [(Vec<Ir>, Ir)],
+        default: &'q Ir,
+        focus: Option<&Focus>,
+    ) -> Result<&'q Ir> {
         let value = self.eval(operand, focus)?;
         let value = self.single_atomic(value, "switch")?;
         for (operands, body) in cases {
@@ -99,11 +131,11 @@ impl<'a> Evaluator<'a> {
                     _ => false,
                 };
                 if same {
-                    return self.eval(body, focus);
+                    return Ok(body);
                 }
             }
         }
-        self.eval(default, focus)
+        Ok(default)
     }
 
     /// Whether two values are the same for `fn:deep-equal`.
@@ -118,7 +150,12 @@ impl<'a> Evaluator<'a> {
     }
 
     #[inline(never)]
-    fn typeswitch(&mut self, operand: &Ir, cases: &[TypeCaseIr], focus: Option<&Focus>) -> Value {
+    fn typeswitch<'q>(
+        &mut self,
+        operand: &Ir,
+        cases: &'q [TypeCaseIr],
+        focus: Option<&Focus>,
+    ) -> Result<Option<&'q Ir>> {
         let value = self.eval(operand, focus)?;
         for case in cases {
             let mut fits = case.types.is_none();
@@ -129,10 +166,10 @@ impl<'a> Evaluator<'a> {
                 if let Some(slot) = case.slot {
                     self.set_local(slot, value);
                 }
-                return self.eval(&case.body, focus);
+                return Ok(Some(&case.body));
             }
         }
-        Ok(Sequence::empty())
+        Ok(None)
     }
 
     /// `try` (§3.17). Exceeded limits and missing features are not caught:
@@ -144,8 +181,8 @@ impl<'a> Evaluator<'a> {
             Err(e) if !matches!(e.category(), ErrorCategory::Limit | ErrorCategory::Unsupported) => e,
             result => return result,
         };
-        // Errors in the values of variables from outside are not caught.
-        if self.env.host.is_some_and(|host| host.has_failed()) {
+        // Errors in the values of global variables are not caught.
+        if error.is_global() {
             return Err(error);
         }
         self.depth = depth;
@@ -163,18 +200,26 @@ impl<'a> Evaluator<'a> {
     /// Sets the variables of `catch`.
     #[inline(never)]
     fn bind_error(&mut self, slots: &[usize], error: Error) {
+        // One from an expression that is not in this module has a place there.
+        let is_foreign = error.origin().is_none() && error.location().is_some();
         let error = self.stat.locate(error);
         let text = |s: &str| Sequence::from(AtomicValue::string(s.to_owned()));
         let number = |n: usize| Sequence::from(AtomicValue::integer(i64::try_from(n).unwrap_or(i64::MAX)));
         let module = error.origin().and_then(|o| o.module.as_deref());
-        let module = module.or_else(|| self.stat.module.as_ref().and_then(|m| m.uri.as_deref()));
+        let module = module.or_else(|| {
+            let own = self.stat.module.as_ref().filter(|_| !is_foreign);
+            own.and_then(|m| m.uri.as_deref())
+        });
+        // In a stylesheet the location is only that in the expression, and the line is that of the element.
+        let line = error.origin().and_then(|o| o.line).and_then(|line| usize::try_from(line).ok());
+        let location = error.location().filter(|l| line.is_none_or(|line| line == l.line));
         let values = [
             Sequence::from(AtomicValue::QName(error.code().clone())),
             text(error.message()),
             error.value().cloned().unwrap_or_default(),
             module.map(text).unwrap_or_default(),
-            error.location().map(|l| number(l.line)).unwrap_or_default(),
-            error.location().map(|l| number(l.column)).unwrap_or_default(),
+            line.or(location.map(|l| l.line)).map(number).unwrap_or_default(),
+            location.map(|l| number(l.column)).unwrap_or_default(),
             Sequence::empty(),
         ];
         for (slot, value) in slots.iter().zip(values) {
@@ -186,8 +231,23 @@ impl<'a> Evaluator<'a> {
     /// `group by` and `order by` collect them.
     #[inline(never)]
     fn flwor(&mut self, clauses: &[ClauseIr], body: &Ir, focus: Option<&Focus>) -> Value {
-        let mut counts = Counts::new();
         let mut out: Vec<Item> = Vec::new();
+        self.each_tuple(clauses, focus, &mut |ev| {
+            let value = ev.eval(body, focus)?;
+            ev.append(&mut out, &value)
+        })?;
+        Ok(Sequence::from_vec(out))
+    }
+
+    /// Calls `receive` for each tuple, whose values the variables have.
+    #[inline(never)]
+    pub(super) fn each_tuple(
+        &mut self,
+        clauses: &[ClauseIr],
+        focus: Option<&Focus>,
+        receive: Receiver<'_, 'a>,
+    ) -> Result<()> {
+        let mut counts = Counts::new();
         // The tuples after the last clause that collected them: the slots
         // and their values.
         let mut tuples: Option<(Vec<usize>, Vec<Vec<Sequence>>)> = None;
@@ -197,12 +257,7 @@ impl<'a> Evaluator<'a> {
             let end = rest.iter().position(blocking).unwrap_or(rest.len());
             let (stage, after) = rest.split_at(end);
             let Some(clause) = after.first() else {
-                let mut receive = |ev: &mut Self| {
-                    let value = ev.eval(body, focus)?;
-                    ev.append(&mut out, &value)
-                };
-                self.stage(tuples, stage, focus, &mut counts, &mut receive)?;
-                return Ok(Sequence::from_vec(out));
+                return self.stage(tuples, stage, focus, &mut counts, receive);
             };
             tuples = Some(match clause {
                 ClauseIr::GroupBy { keys, bound } => {
@@ -218,6 +273,9 @@ impl<'a> Evaluator<'a> {
                         rows.push((values, ev.tuple(bound)));
                         ev.check_length(rows.len())
                     })?;
+                    for column in 0..keys.len() {
+                        promote_keys(&mut rows, column)?;
+                    }
                     let sorted = merge_sort(rows, &mut |a, b| self.compare_rows(a, b, keys))?;
                     (bound.clone(), sorted.into_iter().map(|(_, tuple)| tuple).collect())
                 }
@@ -418,7 +476,7 @@ impl<'a> Evaluator<'a> {
             key.collation.charge(text.len(), self.env.budget)?;
             return Ok(OrderValue::Text(key.collation.key(text).into_owned()));
         }
-        Ok(if value.is_nan() { OrderValue::NotANumber } else { OrderValue::Value(value) })
+        Ok(if value.is_nan() { OrderValue::NotANumber(value.atomic_type()) } else { OrderValue::Value(value) })
     }
 
     fn compare_rows(&self, a: &[OrderValue], b: &[OrderValue], keys: &[OrderKeyIr]) -> Result<Ordering> {
@@ -438,14 +496,14 @@ impl<'a> Evaluator<'a> {
         use OrderValue::{Empty, NotANumber, Text, Value};
         let rank = |v: &OrderValue| match v {
             Empty => 0,
-            NotANumber => 1,
+            NotANumber(_) => 1,
             _ => 2,
         };
         let mixed = || Error::new("XPTY0004", "the values of a key of 'order by' cannot be compared");
         let text = |v: &OrderValue| matches!(v, Text(_));
-        let number = |v: &OrderValue| matches!(v, NotANumber) || matches!(v, Value(v) if v.is_numeric());
+        let number = |v: &OrderValue| matches!(v, NotANumber(_)) || matches!(v, Value(v) if v.is_numeric());
         // NaN is a number, so that it only goes with other numbers.
-        if matches!((a, b), (NotANumber, _) | (_, NotANumber))
+        if matches!((a, b), (NotANumber(_), _) | (_, NotANumber(_)))
             && rank(a) > 0
             && rank(b) > 0
             && !(number(a) && number(b))
@@ -460,6 +518,7 @@ impl<'a> Evaluator<'a> {
             (Text(a), Text(b)) => Ok(a.cmp(b)),
             (Value(x), Value(y)) => {
                 let timezone = self.env.implicit_timezone;
+                self.env.budget.spend(number_cost(x, y))?;
                 if value_compare(x, y, ComparisonOp::Lt, timezone).map_err(|e| mixed().with_cause(e))? {
                     return Ok(Ordering::Less);
                 }
@@ -476,14 +535,15 @@ impl<'a> Evaluator<'a> {
         let mut values = Vec::with_capacity(groups.keys.len());
         for (i, key) in groups.keys.iter().enumerate() {
             let value = match &key.value {
-                Some(value) => self.eval(value, focus)?,
+                Some(value) => {
+                    let value = self.eval(value, focus)?;
+                    // The keys after it see the value as it is, like that of a `let` before the clause.
+                    self.set_local(key.slot, value.clone());
+                    value
+                }
                 None => self.locals.get(key.slot).cloned().unwrap_or_default(),
             };
-            let mut atom = self.single_atomic(value, "a grouping key")?;
-            // A declared type is that of the value before the conversion.
-            if let (Some(AtomicValue::UntypedAtomic(text)), None) = (&atom, &key.ty) {
-                atom = Some(AtomicValue::string(text.clone()));
-            }
+            let atom = self.single_atomic(value, "a grouping key")?;
             let value: Sequence = atom.iter().cloned().map(Item::Atomic).collect();
             if let Some(ty) = &key.ty {
                 self.check_type(&value, ty)?;
@@ -497,7 +557,6 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => None,
             });
-            self.set_local(key.slot, value.clone());
             values.push(value);
         }
         let group = match groups.index.get(&numbers) {

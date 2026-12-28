@@ -1,9 +1,11 @@
 //! Compiling sequence constructors (§5.7) and instructions.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use nimloth_xdm::chars::is_xml_whitespace;
+use nimloth_xdm::node::construct::Offered;
 use nimloth_xdm::types::SequenceType;
 use nimloth_xdm::{Error, Origin, QName, Result, namespaces};
 
@@ -12,7 +14,7 @@ use super::declarations::name_test;
 use super::{Call, Compiler, Unit, packages};
 use crate::ir::*;
 use crate::syntax::STANDARD;
-use crate::tree::{Child, Elem, XSL};
+use crate::tree::{Child, Elem, Scope, XSL};
 
 /// Attributes of literal result elements that are in the namespace of XSLT
 /// and not standard attributes.
@@ -109,7 +111,15 @@ impl Compiler<'_, '_> {
         if !elem.scope.expand_text || crate::avt::is_fixed(text) {
             return Ok(Instr::Text(Arc::from(text)));
         }
-        Ok(match self.avt(elem, unit, text)? {
+        // The rules of XPath 1.0 never apply to them (§3.9.1).
+        let current = elem.scope.is_backwards().then(|| Elem {
+            name: elem.name.clone(),
+            attributes: Vec::new(),
+            children: Vec::new(),
+            scope: Rc::new(Scope { version: 200, ..elem.scope.copy() }),
+            node: elem.node.clone(),
+        });
+        Ok(match self.avt(current.as_ref().unwrap_or(elem), unit, text)? {
             Avt::Fixed(text) => Instr::Text(text),
             template => Instr::TextTemplate(Box::new(template)),
         })
@@ -181,7 +191,8 @@ impl Compiler<'_, '_> {
         }
         let ty = value.ty.clone();
         let slot = unit.declare(name.clone());
-        Ok(Param { name, slot, ty, required: required || implicit, explicit: required, tunnel, value })
+        let place = self.origin(elem);
+        Ok(Param { name, slot, ty, required: required || implicit, explicit: required, tunnel, value, place })
     }
 
     /// Whether a type permits the empty sequence.
@@ -252,7 +263,7 @@ impl Compiler<'_, '_> {
         Ok(ComputedName {
             name: self.avt(elem, unit, elem.required("name")?)?,
             namespace: self.optional_avt(elem, unit, "namespace")?,
-            namespaces: Arc::new(elem.scope.namespaces.clone()),
+            namespaces: Arc::clone(&elem.scope.namespaces),
         })
     }
 
@@ -369,7 +380,8 @@ impl Compiler<'_, '_> {
             "comment" => Ok(Instr::Comment(Box::new(self.content(elem, unit, "XTSE0940")?))),
             "processing-instruction" => {
                 let name = self.avt(elem, unit, elem.required("name")?)?;
-                Ok(Instr::ProcessingInstruction(Box::new((name, self.content(elem, unit, "XTSE0880")?))))
+                let content = self.content(elem, unit, "XTSE0880")?;
+                Ok(Instr::ProcessingInstruction(Box::new((name, content, self.base(elem)))))
             }
             "document" => {
                 let validate = self.validate(elem, Validation::Strip)?;
@@ -403,7 +415,7 @@ impl Compiler<'_, '_> {
                     Some("#current") => ModeRef::Current(self.index),
                     Some("#unnamed") => ModeRef::Named(self.mode(elem, None)?),
                     None | Some("#default") => ModeRef::Named(self.mode(elem, elem.scope.default_mode.clone())?),
-                    Some(name) => ModeRef::Named(self.mode(elem, Some(elem.scope.qname(name, "XTSE0020")?))?),
+                    Some(name) => ModeRef::Named(self.mode(elem, Some(elem.mode_name(name, "XTSE0020")?))?),
                 };
                 let apply = ApplyTemplates {
                     select: self.optional(elem, unit, "select")?,
@@ -616,8 +628,8 @@ impl Compiler<'_, '_> {
             let by = match *kind {
                 "group-by" => GroupBy::Key(c.expression(elem, unit, source)?),
                 "group-adjacent" => GroupBy::Adjacent(c.expression(elem, unit, source)?),
-                "group-starting-with" => GroupBy::StartingWith(c.pattern(elem, unit, source)?),
-                _ => GroupBy::EndingWith(c.pattern(elem, unit, source)?),
+                "group-starting-with" => GroupBy::StartingWith(c.located_pattern(elem, unit, source)?),
+                _ => GroupBy::EndingWith(c.located_pattern(elem, unit, source)?),
             };
             let sort = c.sorts(elem, unit)?;
             let body = c.constructor(elem, unit, sort.len())?;
@@ -674,8 +686,8 @@ impl Compiler<'_, '_> {
                 return Err(elem.error("XTSE0975", format!("'{name}' is not permitted together with 'value'")));
             }
         }
-        let pattern = |c: &mut Self, name: &str| -> Result<Option<Pattern>> {
-            elem.attr(name).map(|source| c.pattern(elem, unit, source)).transpose()
+        let pattern = |c: &mut Self, name: &str| -> Result<Option<Arc<Pattern>>> {
+            elem.attr(name).map(|source| c.located_pattern(elem, unit, source)).transpose()
         };
         Ok(Instr::Number(Box::new(Number {
             value,
@@ -741,7 +753,7 @@ impl Compiler<'_, '_> {
             content,
             terminate: self.optional_avt(elem, unit, "terminate")?,
             code: self.optional_avt(elem, unit, "error-code")?,
-            namespaces: Arc::new(elem.scope.namespaces.clone()),
+            namespaces: Arc::clone(&elem.scope.namespaces),
             base: self.base(elem),
         })
     }
@@ -771,7 +783,7 @@ impl Compiler<'_, '_> {
         };
         let format = self.optional_avt(elem, unit, "format")?;
         if let Some(Avt::Fixed(format)) = &format {
-            let name = elem.scope.qname(format, "XTDE1460")?;
+            let name = elem.name_or(format, "XTDE1460")?;
             if !self.package.outputs.contains_key(&Some(name.clone())) {
                 return Err(elem.error("XTDE1460", format!("there is no output definition '{}'", name.lexical())));
             }
@@ -784,7 +796,7 @@ impl Compiler<'_, '_> {
             validate: self.validate(elem, Validation::Strip)?,
             body: self.constructor(elem, unit, 0)?,
             base: self.base(elem),
-            namespaces: Arc::new(elem.scope.namespaces.clone()),
+            namespaces: Arc::clone(&elem.scope.namespaces),
             package: self.index,
         })))
     }
@@ -965,27 +977,12 @@ impl Compiler<'_, '_> {
             };
             attributes.push((name, self.avt(elem, unit, value)?));
         }
-        let mut namespaces: BTreeMap<Option<String>, String> = BTreeMap::new();
-        for (prefix, uri) in &elem.scope.namespaces {
-            // What an alias leads to is not excluded either.
-            let aliased = self.aliases.contains_key(uri) || self.aliases.values().any(|(_, to)| to == uri);
-            if prefix == "xml" || uri.is_empty() || uri == XSL && !aliased {
-                continue;
-            }
-            if elem.scope.excluded.contains(uri) && !aliased {
-                continue;
-            }
-            let prefix = Some(prefix.as_str()).filter(|p| !p.is_empty());
-            let (prefix, uri) = self.alias(prefix, Some(uri));
-            if let Some(uri) = uri {
-                namespaces.insert(prefix, uri);
-            }
-        }
         let validate = self.validate(elem, Validation::Strip)?;
+        let namespaces = self.literal_namespaces(&elem.scope);
         let body = self.constructor(elem, unit, 0)?;
         Ok(Instr::LiteralElement(Box::new(LiteralElement {
             name,
-            namespaces: namespaces.into_iter().map(|(p, u)| (p.map(Arc::from), Arc::from(u))).collect(),
+            namespaces,
             attributes,
             sets,
             body,
@@ -993,6 +990,30 @@ impl Compiler<'_, '_> {
             validate,
             base: self.base(elem),
         })))
+    }
+
+    /// The namespaces that literal result elements with a scope get. They share one list.
+    fn literal_namespaces(&mut self, scope: &Rc<Scope>) -> Arc<[Offered]> {
+        let key = Rc::as_ptr(scope) as usize;
+        if let Some((_, known)) = self.literal_scopes.get(&key) {
+            return Arc::clone(known);
+        }
+        let mut namespaces: BTreeMap<Option<String>, String> = BTreeMap::new();
+        for (prefix, uri) in &*scope.namespaces {
+            if prefix == "xml" || uri.is_empty() {
+                continue;
+            }
+            // What has an alias is not copied, and what names need comes by itself. What an alias leads to is copied,
+            // also if it is excluded or has an alias (§11.1.4).
+            let is_left_out = uri == XSL || scope.excluded.contains(uri) || self.aliases.contains_key(uri);
+            if is_left_out && !self.aliases.values().any(|(_, to)| to == uri) {
+                continue;
+            }
+            namespaces.insert(Some(prefix.clone()).filter(|p| !p.is_empty()), uri.clone());
+        }
+        let list: Arc<[Offered]> = namespaces.into_iter().map(|(p, u)| (p.map(Arc::from), Arc::from(u))).collect();
+        self.literal_scopes.insert(key, (Rc::clone(scope), Arc::clone(&list)));
+        list
     }
 }
 

@@ -4,14 +4,16 @@
 //! `fn:parse-xml-fragment` and the environment variable functions.
 
 use nimloth_xdm::chars::is_xml_whitespace;
-use nimloth_xdm::{AtomicValue, DocumentBuilder, Error, ErrorCategory, Item, Node, NodeKind, Result, Sequence, uri};
+use nimloth_xdm::{
+    AtomicValue, DocumentBuilder, Error, ErrorCategory, Item, Location, Node, NodeKind, Result, Sequence, Span, uri,
+};
 use nimloth_xml::ParseOptions;
 use std::borrow::Cow;
 
 use super::Registrar;
 use super::util::{opt_string, string_arg};
 use crate::context::FunctionContext;
-use crate::resources::{check_characters, decode_any, decode_text};
+use crate::resources::{check_characters, decode_any, decode_text, unusable_document};
 
 pub(super) fn register(r: &mut Registrar<'_>) {
     r.add_context("doc", &["xs:string?"], "document-node()?", |ctx, a| match opt_string(&a[0]) {
@@ -19,7 +21,7 @@ pub(super) fn register(r: &mut Registrar<'_>) {
         None => Ok(Sequence::empty()),
     });
     r.add_context("doc-available", &["xs:string?"], "xs:boolean", |ctx, a| {
-        Ok(Sequence::from(opt_string(&a[0]).is_some_and(|u| doc(ctx, &u).is_ok())))
+        opt_string(&a[0]).map_or(Ok(Sequence::from(false)), |uri| is_available(doc(ctx, &uri)))
     });
     r.add_context("unparsed-text", &["xs:string?"], "xs:string?", fn_unparsed_text);
     r.add_context("unparsed-text", &["xs:string?", "xs:string"], "xs:string?", fn_unparsed_text);
@@ -37,7 +39,7 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     });
     r.add_context("json-doc", &["xs:string?"], "item()?", fn_json_doc);
     r.add_context("json-doc", &["xs:string?", "map(*)"], "item()?", fn_json_doc);
-    r.add_context("parse-xml", &["xs:string?"], "document-node()?", fn_parse_xml);
+    r.add_context("parse-xml", &["xs:string?"], "document-node(element(*))?", fn_parse_xml);
     r.add_context("parse-xml-fragment", &["xs:string?"], "document-node()?", fn_parse_xml_fragment);
     r.add_context("environment-variable", &["xs:string"], "xs:string?", |ctx, a| {
         let name = string_arg(&a[0]);
@@ -75,6 +77,7 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
     if let Some(node) = ctx.cached_document(&absolute) {
         return ctx.prepare_document(node);
     }
+    ctx.reads_text(&absolute, false)?;
     let not_found = || Error::new("FODC0002", format!("cannot retrieve the document '{absolute}'"));
     let resources = ctx.resources().ok_or_else(not_found)?;
     let node = if let Some(d) = resources.document(&absolute) {
@@ -85,14 +88,7 @@ fn doc(ctx: &mut dyn FunctionContext, reference: &str) -> Result<Node> {
             .ok_or_else(not_found)?
             .map_err(|e| Error::new("FODC0002", e))?;
         let options = resources.source_options().document_uri(absolute.clone());
-        let document = nimloth_xml::parse_document_within(&bytes, &options, ctx.budget()).map_err(|e| {
-            if must_pass(&e) {
-                e
-            } else {
-                Error::new("FODC0002", format!("cannot parse '{absolute}': {}", e.message()))
-            }
-        })?;
-        document.root()
+        resources.parse(&bytes, &options, ctx.budget()).map_err(|e| unusable_document(&absolute, e))?.root()
     };
     remember(ctx, &absolute, node)
 }
@@ -104,11 +100,30 @@ fn remember(ctx: &mut dyn FunctionContext, uri: &str, node: Node) -> Result<Node
     ctx.prepare_document(node)
 }
 
+/// Whether a resource could be read. An exceeded limit does not mean that there is none.
+fn is_available<T>(read: Result<T>) -> Result<Sequence> {
+    match read {
+        Err(e) if e.category() == ErrorCategory::Limit => Err(e),
+        read => Ok(Sequence::from(read.is_ok())),
+    }
+}
+
 /// The decoded text of a resource (F&O 3.1 §14.8.1).
 fn text_resource(ctx: &dyn FunctionContext, href: &str, encoding: Option<&str>) -> Result<String> {
-    match text_content(ctx, href)? {
+    let text = match text_content(ctx, href)? {
         Text::Decoded(text) => check_characters(&text, ctx.xml_version()).map(|()| text),
         Text::Bytes(bytes) => decode_text(&bytes, encoding, ctx.xml_version()),
+    };
+    text.map_err(|e| of_resource(&e, href))
+}
+
+/// An error in the content of a resource, with the name of it.
+fn of_resource(error: &Error, href: &str) -> Error {
+    match error.code().local_name() {
+        "FOUT1190" | "FOUT1200" | "FOJS0001" | "FOJS0003" => {
+            Error::custom(error.code().clone(), format!("'{href}': {}", error.message()))
+        }
+        _ => error.clone(),
     }
 }
 
@@ -123,7 +138,9 @@ fn text_content(ctx: &dyn FunctionContext, href: &str) -> Result<Text> {
         return Err(Error::new("FOUT1170", format!("'{href}' contains a fragment identifier")));
     }
     let absolute = resolve(ctx, href, "FOUT1170", "FOUT1170")?;
+    ctx.reads_text(&absolute, false)?;
     if let Some(text) = ctx.resources().and_then(|r| r.string(&absolute)) {
+        ctx.reads_text(&absolute, true)?;
         ctx.budget().spend_text(text.len())?;
         return Ok(Text::Decoded(text.to_owned()));
     }
@@ -133,6 +150,7 @@ fn text_content(ctx: &dyn FunctionContext, href: &str) -> Result<Text> {
         .bytes_within(&absolute, ctx.budget())?
         .ok_or_else(not_found)?
         .map_err(|e| Error::new("FOUT1170", e))?;
+    ctx.reads_text(&absolute, true)?;
     ctx.budget().spend_text(bytes.len())?;
     Ok(Text::Bytes(bytes))
 }
@@ -175,7 +193,7 @@ fn fn_unparsed_text_available(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> 
         return Ok(Sequence::from(false));
     };
     let encoding = a.get(1).map(string_arg);
-    Ok(Sequence::from(text_resource(ctx, &href, encoding.as_deref()).is_ok()))
+    is_available(text_resource(ctx, &href, encoding.as_deref()))
 }
 
 /// A document of a collection, which is the same at every call.
@@ -235,13 +253,13 @@ fn fn_json_doc(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
     // The parser decides about characters that XML does not have.
     let text = match text_content(ctx, &href)? {
         Text::Decoded(text) => text,
-        Text::Bytes(bytes) => decode_any(&bytes, None)?,
+        Text::Bytes(bytes) => decode_any(&bytes, None).map_err(|e| of_resource(&e, &href))?,
     };
     let mut args = vec![Sequence::from(text.as_str())];
     if let Some(options) = a.get(1) {
         args.push(options.clone());
     }
-    super::json::parse_json(ctx, &args)
+    super::json::parse_json(ctx, &args).map_err(|e| of_resource(&e, &href))
 }
 
 /// Whether an error reports an unsupported feature (such as external
@@ -252,11 +270,21 @@ pub(crate) fn must_pass(e: &Error) -> bool {
 }
 
 fn parse_error(e: &Error) -> Error {
-    if must_pass(e) {
-        return e.clone();
+    match e.category() {
+        ErrorCategory::Limit => e.clone(),
+        ErrorCategory::Unsupported => Error::unsupported(text_of_not_xml(e.message(), e.location())),
+        _ => not_xml(e.message(), e.location()),
     }
-    let position = e.location().map(|l| format!(" (XML line {}, column {})", l.line, l.column)).unwrap_or_default();
-    Error::new("FODC0006", format!("cannot parse the string as XML: {}{position}", e.message()))
+}
+
+fn not_xml(message: &str, location: Option<Location>) -> Error {
+    Error::new("FODC0006", text_of_not_xml(message, location))
+}
+
+/// The place in the string must not be taken for one in the expression.
+fn text_of_not_xml(message: &str, location: Option<Location>) -> String {
+    let position = location.map(|l| format!(" (XML line {}, column {})", l.line, l.column)).unwrap_or_default();
+    format!("cannot parse the string as XML: {message}{position}")
 }
 
 fn fn_parse_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
@@ -266,28 +294,31 @@ fn fn_parse_xml(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequenc
     let options = ctx.resources().map(|r| r.parse_options()).unwrap_or_default();
     let options = options.base_uri(ctx.static_base_uri().map(str::to_owned));
     let document = nimloth_xml::parse_str_within(&text, &options, ctx.budget()).map_err(|e| parse_error(&e))?;
+    if let Some(resources) = ctx.resources() {
+        resources.note_skipped(&document);
+    }
     Ok(Sequence::from(Item::Node(document.root())))
 }
 
 /// Removes a text declaration (`<?xml version="1.0" encoding="..."?>`)
-/// from the start of an external parsed entity.
-fn strip_text_declaration(text: &str) -> Result<&str> {
+/// from the start of an external parsed entity, and returns its version.
+fn strip_text_declaration(text: &str) -> Result<(&str, Option<&str>)> {
     let Some(rest) = text.strip_prefix("<?xml") else {
-        return Ok(text);
+        return Ok((text, None));
     };
     if !rest.starts_with([' ', '\t', '\n', '\r']) {
-        return Ok(text);
+        return Ok((text, None));
     }
     let end = rest.find("?>").ok_or_else(|| Error::new("FODC0006", "unterminated text declaration"))?;
-    if !is_text_declaration(&rest[..end]) {
-        return Err(Error::new("FODC0006", "invalid text declaration"));
+    match text_declaration(&rest[..end]) {
+        Some(version) => Ok((&rest[end + 2..], version)),
+        None => Err(Error::new("FODC0006", "invalid text declaration")),
     }
-    Ok(&rest[end + 2..])
 }
 
-/// Whether this is what a text declaration has between `<?xml` and `?>`: an optional version and a
+/// The version, if this is what a text declaration has between `<?xml` and `?>`: an optional version and a
 /// required encoding, and no standalone declaration (XML 1.0, productions 77 and 80).
-fn is_text_declaration(text: &str) -> bool {
+fn text_declaration(text: &str) -> Option<Option<&str>> {
     /// The value of a part, and what is after it.
     fn part<'t>(text: &'t str, name: &str) -> Option<(&'t str, &'t str)> {
         let named = trim_start(text).strip_prefix(name).filter(|_| trim_start(text).len() < text.len())?;
@@ -299,29 +330,62 @@ fn is_text_declaration(text: &str) -> bool {
         text.trim_start_matches(is_xml_whitespace)
     }
     let mut rest = text;
-    if let Some((version, after)) = part(rest, "version") {
-        let digits = version.strip_prefix("1.").unwrap_or_default();
+    let mut version = None;
+    if let Some((number, after)) = part(rest, "version") {
+        let digits = number.strip_prefix("1.").unwrap_or_default();
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
+            return None;
         }
+        version = Some(number);
         rest = after;
     }
-    let Some((encoding, rest)) = part(rest, "encoding") else { return false };
-    encoding.starts_with(|c: char| c.is_ascii_alphabetic())
+    let (encoding, rest) = part(rest, "encoding")?;
+    let is_valid = encoding.starts_with(|c: char| c.is_ascii_alphabetic())
         && encoding.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        && trim_start(rest).is_empty()
+        && trim_start(rest).is_empty();
+    is_valid.then_some(version)
 }
 
 const WRAPPER: &str = "nimloth-fragment-wrapper";
+
+/// An error in a fragment, without the element around it. `added` is the length of what was put before it on the
+/// same line, `start` that of the text declaration in `text`.
+fn fragment_error(e: &Error, added: usize, text: &str, start: usize) -> Error {
+    if must_pass(e) {
+        return e.clone();
+    }
+    let between = |start: &str, end: &str| e.message().strip_prefix(start).and_then(|m| m.strip_suffix(end));
+    let message = if let Some(name) = between(&format!("end tag </{WRAPPER}> does not match start tag <"), ">") {
+        Cow::Owned(format!("element <{name}> is not closed"))
+    } else if let Some(name) = between("end tag </", &format!("> does not match start tag <{WRAPPER}>")) {
+        Cow::Owned(format!("unexpected end tag </{name}>"))
+    } else {
+        Cow::Borrowed(e.message())
+    };
+    let first = Span::new(start, start).location(text);
+    // What is missing at the end is only noticed after it.
+    let end = Span::new(text.len(), text.len()).location(text);
+    let location = e.location().map(|l| Location {
+        line: l.line + first.line - 1,
+        column: match l.line {
+            1 => (l.column + first.column).saturating_sub(added + 1).max(1),
+            _ => l.column,
+        },
+    });
+    let location = location.map(|l| if (l.line, l.column) > (end.line, end.column) { end } else { l });
+    not_xml(&message, location)
+}
 
 fn fn_parse_xml_fragment(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let Some(text) = opt_string(&a[0]) else {
         return Ok(Sequence::empty());
     };
-    let body = strip_text_declaration(&text)?;
-    let wrapped = format!("<{WRAPPER}>{body}</{WRAPPER}>");
-    let parsed =
-        nimloth_xml::parse_str_within(&wrapped, &ParseOptions::default(), ctx.budget()).map_err(|e| parse_error(&e))?;
+    let (body, version) = strip_text_declaration(&text)?;
+    let version = if version == Some("1.1") { "<?xml version='1.1'?>" } else { "" };
+    let before = format!("{version}<{WRAPPER}>");
+    let wrapped = format!("{before}{body}</{WRAPPER}>");
+    let parsed = nimloth_xml::parse_str_within(&wrapped, &ParseOptions::default(), ctx.budget())
+        .map_err(|e| fragment_error(&e, before.len(), &text, text.len() - body.len()))?;
     let wrapper = parsed.root().children().next().ok_or_else(|| Error::new("FODC0006", "empty fragment"))?;
     let mut b = DocumentBuilder::new();
     if let Some(base) = ctx.static_base_uri() {

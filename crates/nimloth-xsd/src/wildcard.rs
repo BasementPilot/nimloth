@@ -1,6 +1,6 @@
 //! Wildcards (XSD 1.1 Part 1 §3.10).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use nimloth_xdm::QName;
@@ -91,6 +91,48 @@ impl NamespaceSet {
     }
 }
 
+/// The intersection of many wildcards one after the other, in as much time as they have names.
+#[derive(Default)]
+pub(crate) struct Intersection {
+    wildcard: Option<Wildcard>,
+    /// Whether it is that of two wildcards or more. A single one stays as it is.
+    is_new: bool,
+    /// The names that it excludes, once there are two wildcards.
+    names: HashSet<QName>,
+}
+
+impl Intersection {
+    pub(crate) fn add(&mut self, other: &Wildcard) {
+        let Some(known) = &mut self.wildcard else {
+            self.wildcard = Some(other.clone());
+            return;
+        };
+        if !std::mem::replace(&mut self.is_new, true) {
+            self.names.extend(known.not_names.iter().cloned());
+        }
+        for name in &other.not_names {
+            if self.names.insert(name.clone()) {
+                known.not_names.push(name.clone());
+            }
+        }
+        match (&mut known.namespaces, &other.namespaces) {
+            (NamespaceSet::Not(a), NamespaceSet::Not(b)) => a.extend(b.iter().cloned()),
+            (namespaces, other) => *namespaces = namespaces.intersect(other),
+        }
+        known.not_defined |= other.not_defined;
+        known.not_sibling |= other.not_sibling;
+    }
+
+    pub(crate) fn finish(self) -> Option<Wildcard> {
+        let mut wildcard = self.wildcard?;
+        if self.is_new {
+            let Wildcard { namespaces, not_names, .. } = &mut wildcard;
+            not_names.retain(|n| namespaces.allows(n.namespace()));
+        }
+        Some(wildcard)
+    }
+}
+
 /// How items matched by a wildcard are validated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Process {
@@ -130,20 +172,6 @@ impl Wildcard {
         self.namespaces.allows(name.namespace())
             && !self.not_names.contains(name)
             && !(self.not_defined && is_defined())
-    }
-
-    pub(crate) fn intersect(&self, other: &Wildcard) -> Wildcard {
-        let mut not_names = self.not_names.clone();
-        not_names.extend(other.not_names.iter().filter(|n| !self.not_names.contains(n)).cloned());
-        let namespaces = self.namespaces.intersect(&other.namespaces);
-        not_names.retain(|n| namespaces.allows(n.namespace()));
-        Wildcard {
-            namespaces,
-            not_names,
-            not_defined: self.not_defined || other.not_defined,
-            not_sibling: self.not_sibling || other.not_sibling,
-            process: self.process,
-        }
     }
 
     pub(crate) fn union(&self, other: &Wildcard) -> Wildcard {
@@ -207,7 +235,27 @@ mod tests {
         let mut y = Wildcard::any(Process::Lax);
         y.not_names = vec![n("q")];
         assert_eq!(x.union(&y).not_names, vec![n("q")]);
-        assert_eq!(x.intersect(&y).not_names.len(), 2);
+        let all = |wildcards: &[&Wildcard]| {
+            let mut found = Intersection::default();
+            wildcards.iter().for_each(|w| found.add(w));
+            found.finish()
+        };
+        assert_eq!(all(&[]), None);
+        assert_eq!(all(&[&x, &y]).unwrap(), x);
+        assert_eq!(all(&[&y, &x]).unwrap().not_names, vec![n("q"), n("p")]);
+        // Names in namespaces that are ruled out anyway go, but not from a single wildcard.
+        let mut z = Wildcard::any(Process::Strict);
+        (z.namespaces, z.not_names) = (NamespaceSet::Not(set(&["a"])), vec![n("r"), QName::new(Some("b"), "s")]);
+        assert_eq!(all(&[&z]).unwrap(), z);
+        let found = all(&[&x, &z, &y]).unwrap();
+        assert_eq!(found.not_names, vec![QName::new(Some("b"), "s")]);
+        assert_eq!((found.namespaces, found.process), (NamespaceSet::Not(set(&["a"])), Process::Lax));
+        let mut other = Wildcard::any(Process::Lax);
+        (other.namespaces, other.not_defined) = (NamespaceSet::Not(set(&["c"])), true);
+        let found = all(&[&z, &other]).unwrap();
+        assert_eq!((found.namespaces, found.not_defined), (NamespaceSet::Not(set(&["a", "c"])), true));
+        other.namespaces = NamespaceSet::Only(set(&["a", "d"]));
+        assert_eq!(all(&[&z, &other]).unwrap().namespaces, NamespaceSet::Only(set(&["d"])));
         assert!(x.is_subset(&y) && !y.is_subset(&x));
         assert!(!x.allows(&n("p"), || false) && x.allows(&n("r"), || true));
     }

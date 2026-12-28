@@ -47,7 +47,7 @@ impl Assertion {
             }
         }
         context.set_default_element_namespace(default_namespace);
-        let base_uri = element.base_uri();
+        let base_uri = element.base_uri_within(budget)?;
         context.set_base_uri(base_uri.as_deref());
         if has_value {
             context.declare_variable(QName::local("value"));

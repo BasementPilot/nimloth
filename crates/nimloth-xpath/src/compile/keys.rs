@@ -87,13 +87,67 @@ fn is_independent(ir: &Ir) -> bool {
             | IrKind::Unary { .. }
             | IrKind::Sequence(_)
             | IrKind::Cast { .. }
-            | IrKind::Lookup { base: Some(_), key: LookupKey::Name(_) | LookupKey::Integer(_) | LookupKey::Expr(_) } => {
+            | IrKind::Lookup { base: Some(_), .. } => {
                 pending.extend(ir.children());
             }
             _ => return false,
         }
     }
     true
+}
+
+/// How large an expression can be for [`is_same_for_all`]: it is looked at each time that it is evaluated.
+const MAX_NODES: usize = 24;
+
+/// Whether the expression has the same value for every item of a sequence, which it can have the size of, but not the
+/// position and not the item. `None` if it is not known, otherwise whether it has the size.
+pub(crate) fn is_same_for_all(ir: &Ir) -> Option<bool> {
+    fn look(ir: &Ir, left: &mut usize, has_size: &mut bool) -> bool {
+        let Some(less) = left.checked_sub(1) else { return false };
+        *left = less;
+        match &ir.unkept().kind {
+            IrKind::Const(_) | IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => true,
+            // These have a focus of their own behind their first operand.
+            IrKind::Path { lhs, .. } | IrKind::SimpleMap { lhs, .. } | IrKind::Filter { base: lhs, .. } => {
+                look(lhs, left, has_size)
+            }
+            IrKind::Call { function, args } => {
+                let is_last = args.is_empty() && function.name().is(Some(namespaces::FN), "last");
+                *has_size |= is_last;
+                is_last || is_standard(function, args.len()) && args.iter().all(|arg| look(arg, left, has_size))
+            }
+            IrKind::Arithmetic(_, a, b)
+            | IrKind::Concat(a, b)
+            | IrKind::Or(a, b)
+            | IrKind::And(a, b)
+            | IrKind::GeneralCompare(_, a, b)
+            | IrKind::ValueCompare(_, a, b)
+            | IrKind::CompatibleCompare(_, a, b) => look(a, left, has_size) && look(b, left, has_size),
+            IrKind::If { condition, then_branch, else_branch } => {
+                look(condition, left, has_size)
+                    && look(then_branch, left, has_size)
+                    && look(else_branch, left, has_size)
+            }
+            // Functions do not see the focus of who calls them.
+            IrKind::DynamicCall { function, args } => {
+                look(function, left, has_size) && args.iter().flatten().all(|arg| look(arg, left, has_size))
+            }
+            IrKind::Unary { operand, .. } | IrKind::Compatible(_, operand) => look(operand, left, has_size),
+            IrKind::Cast { expr, .. } => look(expr, left, has_size),
+            IrKind::Sequence(parts) => parts.iter().all(|part| look(part, left, has_size)),
+            IrKind::Lookup { base: Some(base), key } => {
+                look(base, left, has_size)
+                    && match key {
+                        LookupKey::Name(_) | LookupKey::Integer(_) => true,
+                        LookupKey::Expr(key) => look(key, left, has_size),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+    let (mut left, mut has_size) = (MAX_NODES, false);
+    look(ir, &mut left, &mut has_size).then_some(has_size)
 }
 
 /// Whether the expression contains a variable.
@@ -139,8 +193,8 @@ impl Start {
     }
 }
 
-/// Whether the expression only has something of `start` and the nodes below it, and constants:
-/// `@from`, `xs:date(@from)`, `@id/string()` or `concat(@a, '|', @b)` for the context item.
+/// Whether the expression only has something of `start` and the nodes around it, and constants:
+/// `@from`, `xs:date(@from)`, `../@id/string()`, `concat(@a, '|', @b)` or `?id` for the context item.
 /// Every item has the same keys each time then.
 fn is_computed_from(ir: &Ir, start: Start) -> bool {
     let mut found = false;
@@ -150,16 +204,16 @@ fn is_computed_from(ir: &Ir, start: Start) -> bool {
             found = true;
             continue;
         }
-        match &ir.kind {
+        match &ir.unkept().kind {
             IrKind::Const(_) => {}
             IrKind::Step { .. } => {
-                if !matches!(start, Start::Context) || !is_step_down(ir) {
+                if !matches!(start, Start::Context) || !is_near(ir) {
                     return false;
                 }
                 found = true;
             }
             IrKind::Path { lhs, rhs } | IrKind::SimpleMap { lhs, rhs } => {
-                if !goes_down(lhs, start) {
+                if !leads_from(lhs, start) {
                     return false;
                 }
                 found = true;
@@ -170,6 +224,8 @@ fn is_computed_from(ir: &Ir, start: Start) -> bool {
             | IrKind::Arithmetic(..)
             | IrKind::Concat(..)
             | IrKind::Sequence(_) => pending.extend(ir.children().into_iter().map(|ir| (ir, start))),
+            IrKind::Lookup { base: Some(base), key } if is_constant(key) => pending.push((base, start)),
+            IrKind::Lookup { base: None, key } if is_constant(key) && matches!(start, Start::Context) => found = true,
             IrKind::Call { function, args } if args.is_empty() => {
                 let name = function.name();
                 let is_known = name.namespace() == Some(namespaces::FN) && OF_CONTEXT.contains(&name.local_name());
@@ -180,7 +236,7 @@ fn is_computed_from(ir: &Ir, start: Start) -> bool {
             }
             // Keys are computed for all items, also for those that a guard would leave out: functions
             // of the program could take long or call the same join again.
-            IrKind::Call { function, args } if is_standard(function, args.len()) => {
+            IrKind::Call { function, args } if is_standard(function, args.len()) || is_entry(function) => {
                 pending.extend(args.iter().map(|ir| (ir, start)));
             }
             _ => return false,
@@ -189,23 +245,38 @@ fn is_computed_from(ir: &Ir, start: Start) -> bool {
     found
 }
 
-/// Whether the expression is a step to attributes, children or the node itself, with predicates
+/// Whether the expression is a step to attributes, children, the node itself or what it is in, with predicates
 /// that only look at these.
-fn is_step_down(ir: &Ir) -> bool {
-    matches!(&ir.kind, IrKind::Step { axis: Axis::Attribute | Axis::Child | Axis::SelfAxis, predicates, .. }
+fn is_near(ir: &Ir) -> bool {
+    use Axis::{Ancestor, AncestorOrSelf, Attribute, Child, Parent, SelfAxis};
+    matches!(&ir.kind, IrKind::Step { axis: Attribute | Child | SelfAxis | Parent | Ancestor | AncestorOrSelf, predicates, .. }
         if predicates.iter().all(is_pure))
 }
 
-/// Whether the expression is `start`, or a path with steps down from there.
-fn goes_down(ir: &Ir, start: Start) -> bool {
+/// Whether the function is `map:get` or `array:get`.
+fn is_entry(function: &FunctionDefinition) -> bool {
+    let name = function.name();
+    matches!(name.namespace(), Some(namespaces::MAP | namespaces::ARRAY)) && name.local_name() == "get"
+}
+
+/// Whether a lookup finds the same each time: `?id`, `?1` or `?*`.
+pub(crate) fn is_constant(key: &LookupKey) -> bool {
+    match key {
+        LookupKey::Name(_) | LookupKey::Integer(_) | LookupKey::Wildcard => true,
+        LookupKey::Expr(key) => key.as_const().is_some(),
+    }
+}
+
+/// Whether the expression is `start`, or a path with such steps from there.
+fn leads_from(ir: &Ir, start: Start) -> bool {
     let mut ir = ir;
     while let IrKind::Path { lhs, rhs } = &ir.kind {
-        if !is_step_down(rhs) {
+        if !is_near(rhs) {
             return false;
         }
         ir = lhs;
     }
-    start.is(ir) || (matches!(start, Start::Context) && is_step_down(ir))
+    start.is(ir) || (matches!(start, Start::Context) && is_near(ir))
 }
 
 /// Whether the expression is a key of the context item.
@@ -217,13 +288,29 @@ fn is_key(ir: &Ir) -> bool {
 pub(super) fn of_step(axis: Axis, predicates: &[Ir]) -> Option<StepKey> {
     // Positions in later predicates are those of the nodes that the index finds.
     let first = predicates.first().filter(|first| has_index(axis) && position_independent(first))?;
-    of_predicate(first).filter(|key| suits(axis, &key.first, key.second.as_ref()))
+    // From one node, a constant finds the same each time, but not from one of its siblings after the other.
+    // If only a certain one of them is wanted, it is found on the way sooner than all of them in an index.
+    let has_position = !predicates.iter().all(position_independent);
+    let key = of_predicate(first, varies);
+    let key = key.or_else(|| of_predicate(first, |_| goes_beside(axis) && !has_position));
+    key.filter(|key| suits(axis, &key.first, key.second.as_ref()))
 }
 
-/// The same for `$nodes[predicate]`. Others than variables have new items every time.
+/// The same for `$nodes[predicate]` and `$map?rows?*[predicate]`. Others have new items every time.
 pub(super) fn of_filter(base: &Ir, predicate: &Ir) -> Option<StepKey> {
-    let is_variable = matches!(base.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. });
-    (is_variable && position_independent(predicate)).then(|| of_predicate(predicate)).flatten()
+    (is_known_each_time(base) && position_independent(predicate)).then(|| of_predicate(predicate, varies)).flatten()
+}
+
+/// Whether the expression is a variable, or what lookups with constant keys find in one.
+fn is_known_each_time(ir: &Ir) -> bool {
+    let mut current = ir;
+    while let IrKind::Lookup { base: Some(base), key } = &current.kind {
+        if !is_constant(key) {
+            return false;
+        }
+        current = base;
+    }
+    matches!(current.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. })
 }
 
 /// Whether there are indexes for steps along the axis.
@@ -262,10 +349,23 @@ fn bound(condition: &Ir, fits: &dyn Fn(&Ir, &Ir) -> bool) -> Option<Bound> {
     if op == ComparisonOp::Ne {
         return None;
     }
+    // Value comparisons with several ancestors are errors, which an index would find for all nodes.
+    let fits = |own: &Ir, other: &Ir| fits(own, other) && !(single && has_ancestors(own));
     if fits(a, b) {
         return Some(Bound { op, swapped: false, single, compatible });
     }
     fits(b, a).then(|| Bound { op: op.swapped(), swapped: true, single, compatible })
+}
+
+fn has_ancestors(ir: &Ir) -> bool {
+    let mut pending = vec![ir];
+    while let Some(ir) = pending.pop() {
+        if matches!(ir.kind, IrKind::Step { axis: Axis::Ancestor | Axis::AncestorOrSelf, .. }) {
+            return true;
+        }
+        pending.extend(ir.children());
+    }
+    false
 }
 
 fn is_below(op: ComparisonOp) -> bool {
@@ -290,7 +390,11 @@ type Chosen<'i> = ((&'i Ir, Bound), Option<(&'i Ir, Bound)>);
 
 /// `fits` accepts a key and its value, and `changes` tells whether it is worth an index for that
 /// value. Of two conditions with `or`, one can be the same each time.
-fn choose<'i>(conditions: &[&'i Ir], fits: &dyn Fn(&Ir, &Ir) -> bool, changes: fn(&Ir) -> bool) -> Option<Chosen<'i>> {
+fn choose<'i>(
+    conditions: &[&'i Ir],
+    fits: &dyn Fn(&Ir, &Ir) -> bool,
+    changes: &dyn Fn(&Ir) -> bool,
+) -> Option<Chosen<'i>> {
     let changing = |own: &Ir, other: &Ir| changes(other) && fits(own, other);
     let bounds: Vec<(&Ir, Bound)> = conditions.iter().filter_map(|c| Some((*c, bound(c, &changing)?))).collect();
     if let Some(equality) = bounds.iter().find(|(_, b)| b.op == ComparisonOp::Eq) {
@@ -344,14 +448,15 @@ fn fits_among(conditions: &[&Ir]) -> fn(&Ir, &Ir) -> bool {
     if conditions.len() > 1 { fits_guarded } else { fits_predicate }
 }
 
-fn of_predicate(predicate: &Ir) -> Option<StepKey> {
+/// The key for a predicate, if `changes` accepts what is compared with it.
+fn of_predicate(predicate: &Ir, changes: impl Fn(&Ir) -> bool) -> Option<StepKey> {
     let predicate = match &predicate.kind {
         IrKind::Hint(condition) => condition,
         _ => predicate,
     };
-    let changing = |own: &Ir, other: &Ir| varies(other) && fits_predicate(own, other);
+    let changing = |own: &Ir, other: &Ir| changes(other) && fits_predicate(own, other);
     if matches!(predicate.kind, IrKind::Or(..)) {
-        let ((_, first), second) = choose(&[predicate], &fits_predicate, varies)?;
+        let ((_, first), second) = choose(&[predicate], &fits_predicate, &changes)?;
         return Some(new_key(first, second.map(|(_, bound)| bound)));
     }
     if let IrKind::And(a, b) = &predicate.kind {
@@ -386,6 +491,15 @@ fn from_context(ir: &mut Ir, slot: usize) {
     while let Some(ir) = pending.pop() {
         let goes_on = matches!(&ir.kind, IrKind::Path { lhs, .. } | IrKind::SimpleMap { lhs, .. } if start.is(lhs));
         if goes_on || start.is(ir) {
+            // A path brings what comes in another order, or twice, into the order of the document.
+            let keeps_path = matches!(&ir.kind, IrKind::Path { rhs, .. }
+                if matches!(rhs.kind, IrKind::Sequence(_) | IrKind::SimpleMap { .. }));
+            if keeps_path {
+                if let IrKind::Path { lhs, .. } = &mut ir.kind {
+                    lhs.kind = IrKind::ContextItem;
+                }
+                continue;
+            }
             let kind = std::mem::replace(&mut ir.kind, IrKind::ContextItem);
             if let IrKind::Path { rhs, .. } | IrKind::SimpleMap { rhs, .. } = kind {
                 *ir = *rhs;
@@ -395,6 +509,7 @@ fn from_context(ir: &mut Ir, slot: usize) {
         match &mut ir.kind {
             IrKind::Path { lhs, .. } | IrKind::SimpleMap { lhs, .. } => pending.push(lhs),
             IrKind::Cast { expr, .. } => pending.push(expr),
+            IrKind::Lookup { base: Some(base), .. } => pending.push(base),
             IrKind::Unary { operand, .. } => pending.push(operand),
             IrKind::Arithmetic(_, a, b) | IrKind::Concat(a, b) => pending.extend([&mut **a, &mut **b]),
             IrKind::Sequence(args) | IrKind::Call { args, .. } => pending.extend(args),
@@ -556,6 +671,19 @@ fn copy_with(ir: &Ir, left: &mut usize, values: &Values<'_>) -> Option<Ir> {
             let predicates = predicates.iter().map(copy).collect::<Option<_>>()?;
             IrKind::Step { axis: *axis, test: test.clone(), predicates, key: None }
         }
+        IrKind::Lookup { base, key } => {
+            let base = match base {
+                Some(base) => Some(Box::new(copy(base)?)),
+                None => None,
+            };
+            let key = match key {
+                LookupKey::Name(name) => LookupKey::Name(name.clone()),
+                LookupKey::Integer(number) => LookupKey::Integer(number.clone()),
+                LookupKey::Expr(key) => LookupKey::Expr(Box::new(copy(key)?)),
+                LookupKey::Wildcard => LookupKey::Wildcard,
+            };
+            IrKind::Lookup { base, key }
+        }
         _ => return None,
     };
     Some(Ir { kind, span: ir.span, ty: ir.ty.clone() })
@@ -593,8 +721,7 @@ fn places_of_hints(input: &mut Ir) -> Vec<&mut Ir> {
                 !matches!(**test, NodeTest::Kind(KindTest::Document(_)))
                     && !predicates.iter().any(|p| matches!(p.kind, IrKind::Hint(_)))
             }
-            IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => true,
-            _ => false,
+            _ => is_known_each_time(ir),
         };
         if fits {
             places.push(ir);
@@ -673,7 +800,8 @@ fn calls_program(ir: &Ir) -> bool {
     while let Some(ir) = pending.pop() {
         match &ir.kind {
             IrKind::Call { function, .. } if function.name().namespace() != Some(namespaces::FN) => return true,
-            IrKind::DynamicCall { .. } | IrKind::Query(_) => return true,
+            IrKind::DynamicCall { .. } => return true,
+            IrKind::Query(query) if !matches!(**query, QueryIr::Kept { .. }) => return true,
             _ => pending.extend(ir.children()),
         }
     }
@@ -690,7 +818,7 @@ fn narrow(slot: usize, input: &mut Ir, conditions: &[&Ir], later: &Later<'_>) ->
     let fits = |own: &Ir, other: &Ir| {
         is_key_of(own, slot) && !uses(other, slot) && later.are_unused(other) && is_independent(other)
     };
-    let Some(chosen) = choose(conditions, &fits, varies) else { return false };
+    let Some(chosen) = choose(conditions, &fits, &varies) else { return false };
     let mut narrowed = false;
     for place in places_of_hints(input) {
         let Some(mut condition) = hint_of(&chosen) else { break };
@@ -711,7 +839,7 @@ fn narrow(slot: usize, input: &mut Ir, conditions: &[&Ir], later: &Later<'_>) ->
 /// of the loop.
 fn is_independent_of_item(ir: &Ir) -> bool {
     let mut pending = vec![ir];
-    while let Some(ir) = pending.pop() {
+    while let Some(ir) = pending.pop().map(Ir::unkept) {
         match &ir.kind {
             IrKind::ContextItem | IrKind::Root | IrKind::Step { .. } => {}
             IrKind::Path { lhs, .. } => pending.push(lhs),
@@ -731,8 +859,17 @@ fn is_independent_of_item(ir: &Ir) -> bool {
 
 /// Whether a predicate only looks at the node and its place.
 fn is_pure(predicate: &Ir) -> bool {
+    variables_of(predicate).is_some_and(|variables| variables.is_empty())
+}
+
+/// How many variables there can be in the predicates of a path that is kept.
+const MAX_VARIABLES: usize = 4;
+
+/// The variables in a predicate that only looks at them, the node and its place.
+fn variables_of(predicate: &Ir) -> Option<Vec<&Ir>> {
+    let mut variables = Vec::new();
     let mut pending = vec![predicate];
-    while let Some(ir) = pending.pop() {
+    while let Some(ir) = pending.pop().map(Ir::unkept) {
         let is_known = match &ir.kind {
             IrKind::Const(_)
             | IrKind::ContextItem
@@ -748,6 +885,11 @@ fn is_pure(predicate: &Ir) -> bool {
             | IrKind::Concat(..)
             | IrKind::Cast { .. }
             | IrKind::Unary { .. } => true,
+            IrKind::Lookup { key, .. } => is_constant(key),
+            IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => {
+                variables.push(ir);
+                variables.len() <= MAX_VARIABLES
+            }
             IrKind::Call { function, .. } => {
                 let name = function.name();
                 let known = [
@@ -770,17 +912,28 @@ fn is_pure(predicate: &Ir) -> bool {
                     "ends-with",
                     "name",
                     "local-name",
+                    "node-name",
+                    "namespace-uri",
+                    "generate-id",
+                    "lower-case",
+                    "upper-case",
+                    "substring",
+                    "substring-before",
+                    "substring-after",
+                    "translate",
+                    "round",
+                    "abs",
                 ];
                 name.namespace() == Some(namespaces::FN) && known.contains(&name.local_name())
             }
             _ => false,
         };
         if !is_known {
-            return false;
+            return None;
         }
         pending.extend(ir.children());
     }
-    true
+    Some(variables)
 }
 
 /// Whether the expression is a variable, or a path that always leads from the same start to
@@ -795,7 +948,8 @@ fn is_fixed(ir: &Ir) -> bool {
         current = lhs;
     }
     match &current.kind {
-        IrKind::Root | IrKind::ContextItem | IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => true,
+        IrKind::Root | IrKind::ContextItem => true,
+        _ if is_known_each_time(current) => true,
         IrKind::Call { function, args } => {
             function.name().namespace() == Some(namespaces::FN)
                 && function.name().local_name() == "doc"
@@ -811,8 +965,7 @@ fn is_fixed(ir: &Ir) -> bool {
 pub(super) fn keep_operands(a: &mut Ir, b: &mut Ir) {
     let mut pending = vec![a, b];
     while let Some(ir) = pending.pop() {
-        if let Some(start) = start_to_keep(ir) {
-            keep(ir, start);
+        if keep_operand(ir) {
             continue;
         }
         match &mut ir.kind {
@@ -825,18 +978,56 @@ pub(super) fn keep_operands(a: &mut Ir, b: &mut Ir) {
     }
 }
 
-fn keep(ir: &mut Ir, start: Ir) {
+/// Keeps an operand if it is a long path or made of one. Those that version 0.4.0 has kept as well take a step each
+/// time that they are needed.
+fn keep_operand(ir: &mut Ir) -> bool {
+    let Some(kept) = to_keep(ir.unkept(), None) else { return false };
+    match &mut ir.kind {
+        IrKind::Query(query) => {
+            if let QueryIr::Kept { free, .. } = &mut **query {
+                *free = kept.is_new;
+            }
+        }
+        _ => {
+            let free = kept.is_new;
+            keep(ir, kept, free);
+        }
+    }
+    true
+}
+
+fn keep(ir: &mut Ir, kept: ToKeep, free: bool) {
     let (span, ty) = (ir.span, ir.ty.clone());
     let expr = std::mem::replace(ir, Ir::new(IrKind::ContextItem, span));
-    *ir = Ir { kind: IrKind::Query(Box::new(QueryIr::Kept { id: next_id(), start, expr })), span, ty };
+    let kept = QueryIr::Kept { id: next_id(), start: kept.start, variables: kept.variables, expr, free };
+    *ir = Ir { kind: IrKind::Query(Box::new(kept)), span, ty };
 }
 
 /// The same for the sequence that `fn:index-of` searches.
 #[inline(never)]
 pub(super) fn keep_searched(function: &QName, args: &mut [Ir]) {
     if let ([all, _], "index-of", Some(namespaces::FN)) = (args, function.local_name(), function.namespace()) {
-        if let Some(start) = start_to_keep(all) {
-            keep(all, start);
+        keep_operand(all);
+    }
+}
+
+/// The same for `count(//a)` and other calls that make one value of many nodes, wherever they are. They are often
+/// in a loop or a template, and give the same each time. `is_outer` tells whether a variable is bound outside of the loop.
+#[inline(never)]
+pub(super) fn keep_aggregate(ir: &mut Ir, is_outer: &dyn Fn(usize) -> bool) {
+    if matches!(ir.kind, IrKind::Call { .. }) {
+        if let Some(kept) = to_keep(ir, Some(is_outer)) {
+            keep(ir, kept, true);
+        }
+    }
+}
+
+/// The same for `(//a)[$i]` and `$s[@b][$i + 1]`, which are in a loop most of the time.
+fn keep_input(base: &mut Ir, predicate: &Ir, is_outer: &dyn Fn(usize) -> bool) {
+    let is_variable = matches!(predicate.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. });
+    if is_variable || crate::eval::is_calculated(predicate) {
+        if let Some(kept) = to_keep(base, Some(is_outer)) {
+            keep(base, kept, true);
         }
     }
 }
@@ -888,9 +1079,64 @@ fn without_start(ir: &mut Ir) {
     }
 }
 
-/// Where a path starts that is long enough to keep its nodes, or what a function computes
-/// from them.
-fn start_to_keep(ir: &Ir) -> Option<Ir> {
+/// Whether a call looks at all items of its argument.
+fn goes_through(ir: &Ir) -> bool {
+    matches!(&ir.kind, IrKind::Call { function, .. }
+        if matches!(function.name().local_name(), "max" | "min" | "sum" | "avg" | "distinct-values"))
+}
+
+/// Whether a path only goes up: `..`, `../..`, `$a/..`, `ancestor::x` or `ancestor::x[1]`. It leads to the same node from
+/// many others.
+fn goes_up(ir: &Ir) -> bool {
+    let mut current = ir;
+    while let IrKind::Path { lhs, rhs } = &current.kind {
+        if !is_parent(rhs) {
+            return false;
+        }
+        current = lhs;
+    }
+    match &current.kind {
+        IrKind::Step { axis: Axis::Ancestor | Axis::AncestorOrSelf, predicates, .. } if std::ptr::eq(current, ir) => {
+            matches!(predicates.as_slice(), [] | [Ir { kind: IrKind::Const(_), .. }])
+        }
+        IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => !std::ptr::eq(current, ir),
+        _ => is_parent(current),
+    }
+}
+
+fn is_parent(ir: &Ir) -> bool {
+    matches!(&ir.kind, IrKind::Step { axis: Axis::Parent, predicates, .. } if predicates.is_empty())
+}
+
+/// Whether there is at most one item for each item before it, which is found as fast as it could be remembered.
+fn selects_one(ir: &Ir) -> bool {
+    let mut pending = vec![ir];
+    while let Some(ir) = pending.pop() {
+        match &ir.kind {
+            IrKind::ContextItem | IrKind::Const(_) => {}
+            IrKind::Step { axis: Axis::Attribute, test, .. } if matches!(**test, NodeTest::Name(_)) => {}
+            IrKind::Step { axis: Axis::Parent | Axis::SelfAxis, .. } => {}
+            IrKind::Path { .. } | IrKind::SimpleMap { .. } | IrKind::Cast { .. } | IrKind::Call { .. } => {
+                pending.extend(ir.children());
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// What the value of a path depends on that is long enough to keep its nodes, or what a function computes from them.
+struct ToKeep {
+    start: Ir,
+    /// The variables in its predicates.
+    variables: Vec<Ir>,
+    /// Whether version 0.4.0 did not keep it.
+    is_new: bool,
+}
+
+/// Whether, and with what, to keep a value. Behind a local variable there have to be two steps, or it is one
+/// that `is_outer` accepts: the variable of a loop has another value each time.
+fn to_keep(ir: &Ir, is_outer: Option<&dyn Fn(usize) -> bool>) -> Option<ToKeep> {
     let mut path = ir;
     while let IrKind::Call { function, args } = &path.kind {
         let name = function.name();
@@ -900,26 +1146,60 @@ fn start_to_keep(ir: &Ir) -> Option<Ir> {
         if !is_known || !others.iter().all(|arg| matches!(arg.kind, IrKind::Const(_))) {
             return None;
         }
-        path = first;
+        path = first.unkept();
     }
-    let mut steps = 0;
-    while let IrKind::Path { lhs, rhs } | IrKind::SimpleMap { lhs, rhs } = &path.kind {
-        if !is_pure(rhs) {
-            return None;
-        }
+    let (mut steps, mut is_new, mut is_long, mut is_entry) = (0, false, false, false);
+    let mut variables: Vec<&Ir> = Vec::new();
+    let mut is_fixed = |ir| variables_of(ir).map(|found| variables.extend(found)).is_some();
+    while !goes_up(path) {
+        let start = match &path.kind {
+            IrKind::Path { lhs, rhs } | IrKind::SimpleMap { lhs, rhs } if is_fixed(rhs) => {
+                is_long |= !selects_one(rhs);
+                lhs
+            }
+            IrKind::Filter { base, predicate, .. } if is_fixed(predicate) => {
+                is_new = true;
+                base
+            }
+            IrKind::Path { .. } | IrKind::SimpleMap { .. } | IrKind::Filter { .. } => return None,
+            IrKind::Lookup { base: Some(base), key } if is_constant(key) => {
+                (is_new, is_entry) = (true, true);
+                is_long |= matches!(key, LookupKey::Wildcard);
+                base
+            }
+            _ => break,
+        };
         steps += 1;
-        path = lhs;
+        path = start.unkept();
     }
-    if steps == 0 {
+    // An entry of a map is found as fast as it could be remembered.
+    if is_entry && !is_long && is_outer.is_none() {
+        return None;
+    }
+    // `max($s)` goes through all of it.
+    if steps == 0 && !(is_outer.is_some() && goes_through(ir)) {
         return None;
     }
     match &path.kind {
         IrKind::Root | IrKind::ExternalVar { .. } => {}
-        // Variables of loops often have one step behind them.
-        IrKind::LocalVar { .. } if steps > 1 => {}
+        IrKind::LocalVar { slot, .. } if is_outer.map_or(steps >= 2, |is_outer| is_outer(*slot)) => {}
+        // `$nodes/@id` can be many.
+        IrKind::LocalVar { .. } if is_outer.is_none() && path.ty.max == super::types::Max::Many => is_new = true,
+        // `../a` is the same for all siblings, and so is `$a/../a`.
+        _ if is_long && goes_up(path) => is_new = true,
         _ => return None,
     }
-    copy(path, &mut MAX_COPIED.clone())
+    let start = copy(path, &mut MAX_COPIED.clone())?;
+    if variables.is_empty() {
+        return Some(ToKeep { start, variables: Vec::new(), is_new });
+    }
+    let is_loop =
+        |ir: &Ir| matches!((&ir.kind, is_outer), (IrKind::LocalVar { slot, .. }, Some(is_outer)) if !is_outer(*slot));
+    if variables.len() > MAX_VARIABLES || variables.iter().any(|ir| is_loop(ir)) {
+        return None;
+    }
+    let variables = variables.into_iter().map(|ir| copy(ir, &mut MAX_COPIED.clone())).collect::<Option<_>>()?;
+    Some(ToKeep { start, variables, is_new: true })
 }
 
 /// Whether `lhs/rhs` is a step with predicates behind a fixed path that has steps itself.
@@ -933,9 +1213,10 @@ pub(super) fn has_fixed_start(lhs: &Ir, rhs: &Ir) -> bool {
 /// Notes in the key of a step that its path starts like that.
 #[inline(never)]
 pub(super) fn mark_whole(step: &mut Ir, whole: bool) {
-    if let IrKind::Step { key: Some(key), predicates, .. } = &mut step.kind {
-        // Positions count from the node that a step starts at.
-        key.whole = whole && predicates.iter().all(position_independent);
+    if let IrKind::Step { axis, key: Some(key), predicates, .. } = &mut step.kind {
+        // Positions count from the node that a step starts at, which is the parent for these axes.
+        let has_places = || matches!(axis, Axis::Child | Axis::Attribute);
+        key.whole = whole && (predicates.iter().all(position_independent) || has_places());
     }
 }
 
@@ -968,7 +1249,7 @@ fn lookup(slot: usize, input: &Ir, conditions: &[&Ir], later: &Later<'_>) -> Opt
     let fits = |own: &Ir, other: &Ir| {
         is_key_of(own, slot) && !uses(other, slot) && later.are_unused(other) && is_independent_of_item(other)
     };
-    let (first, second) = choose(conditions, &fits, |other| !matches!(other.kind, IrKind::Const(_)))?;
+    let (first, second) = choose(conditions, &fits, &|other: &Ir| !matches!(other.kind, IrKind::Const(_)))?;
     let left = &mut MAX_COPIED.clone();
     let mut sides = |(condition, bound): (&Ir, Bound)| {
         let (IrKind::GeneralCompare(_, a, b) | IrKind::ValueCompare(_, a, b) | IrKind::CompatibleCompare(_, a, b)) =
@@ -995,7 +1276,9 @@ fn lookup(slot: usize, input: &Ir, conditions: &[&Ir], later: &Later<'_>) -> Opt
 pub(super) fn prepare(slot: usize, input: &mut Ir, condition: &Ir, later: &Later<'_>) -> Option<Prepared> {
     let later = &later.within(condition);
     let replaced = later.replaced(condition);
-    let conditions: Vec<&Ir> = conjuncts(condition).into_iter().chain(&replaced).collect();
+    let mut conditions: Vec<&Ir> = conjuncts(condition).into_iter().chain(&replaced).collect();
+    let implied = implied_by(&conditions);
+    conditions.extend(&implied);
     if narrow(slot, input, &conditions, later) {
         return Some(Prepared::Hint);
     }
@@ -1006,7 +1289,9 @@ pub(super) fn prepare(slot: usize, input: &mut Ir, condition: &Ir, later: &Later
 fn prepare_lookup(slot: usize, input: &Ir, condition: &Ir, later: &Later<'_>) -> Option<Prepared> {
     let later = &later.within(condition);
     let replaced = later.replaced(condition);
-    let conditions: Vec<&Ir> = conjuncts(condition).into_iter().chain(&replaced).collect();
+    let mut conditions: Vec<&Ir> = conjuncts(condition).into_iter().chain(&replaced).collect();
+    let implied = implied_by(&conditions);
+    conditions.extend(&implied);
     lookup(slot, input, &conditions, later).map(Prepared::Lookup)
 }
 
@@ -1069,20 +1354,72 @@ pub(super) fn join_clauses(clauses: &mut [ClauseIr]) {
     }
 }
 
+/// What holds for each node that a condition with a step like `c[@ref = $x]` accepts, if there can be an index for it:
+/// `c/@ref = $x`.
+fn implied(condition: &Ir) -> Option<Ir> {
+    let mut path = condition;
+    while let IrKind::Call { function, args } = &path.kind {
+        let name = function.name();
+        let is_exists = name.is(Some(namespaces::FN), "exists");
+        path = args.first().filter(|_| is_exists || name.is(Some(namespaces::FN), "boolean"))?;
+        // `exists(boolean(…))` is always true.
+        if is_exists {
+            break;
+        }
+    }
+    let path = path.unkept();
+    let (start, step) = match &path.kind {
+        IrKind::Path { lhs, rhs } => (Some(lhs), &**rhs),
+        _ => (None, path),
+    };
+    let IrKind::Step { axis, test, predicates, .. } = &step.kind else { return None };
+    let fits = |own: &Ir, other: &Ir| varies(other) && fits_guarded(own, other);
+    // Also behind positions, which leave out more.
+    let mut conditions = predicates.iter().flat_map(conjuncts);
+    let (inner, bound) = conditions.find_map(|c| Some((c, equality(c, &fits).filter(|bound| !bound.single)?)))?;
+    let left = &mut MAX_COPIED.clone();
+    let any = |kind| Ir::new(kind, condition.span);
+    let mut nodes = any(IrKind::Step { axis: *axis, test: test.clone(), predicates: Vec::new(), key: None });
+    if let Some(start) = start {
+        nodes = any(IrKind::Path { lhs: Box::new(copy(start, left)?), rhs: Box::new(nodes) });
+    }
+    let mut implied = copy(inner, left)?;
+    if let IrKind::GeneralCompare(_, a, b) | IrKind::CompatibleCompare(_, a, b) = &mut implied.kind {
+        let own = if bound.swapped { b } else { a };
+        let key = std::mem::replace(&mut **own, any(IrKind::ContextItem));
+        **own = any(IrKind::Path { lhs: Box::new(nodes), rhs: Box::new(key) });
+    }
+    Some(implied)
+}
+
+fn implied_by(conditions: &[&Ir]) -> Vec<Ir> {
+    conditions.iter().filter_map(|condition| implied(condition)).collect()
+}
+
 /// Puts a hint in front of the predicates of a step if there is a better index for a part of
 /// them, or for a hint from elsewhere, than for the first one.
 pub(super) fn arrange(axis: Axis, predicates: &mut Vec<Ir>) {
-    if !has_index(axis) || !predicates.iter().all(position_independent) {
+    // Those behind a position do not say what is counted for it.
+    let ahead = predicates.iter().take_while(|p| position_independent(p)).count();
+    if !has_index(axis) || ahead == 0 {
         return;
     }
     let is_hint = |p: &Ir| matches!(p.kind, IrKind::Hint(_));
+    // See `of_step`.
+    let any = goes_beside(axis) && ahead == predicates.len();
     let hint = {
-        let conditions: Vec<&Ir> = predicates.iter().flat_map(conjuncts).collect();
-        let Some(chosen) = choose(&conditions, &fits_among(&conditions), varies) else { return };
+        let predicates = &predicates[..ahead];
+        let mut conditions: Vec<&Ir> = predicates.iter().flat_map(conjuncts).collect();
+        let implied = implied_by(&conditions);
+        conditions.extend(&implied);
+        let fits = fits_among(&conditions);
+        let chosen = choose(&conditions, &fits, &varies);
+        let Some(chosen) = chosen.or_else(|| choose(&conditions, &fits, &|_| any)) else { return };
         if !suits(axis, &chosen.0.1, chosen.1.as_ref().map(|(_, bound)| bound)) {
             return;
         }
-        let first = predicates.iter().find(|p| !is_hint(p)).and_then(of_predicate);
+        let first = predicates.iter().find(|p| !is_hint(p));
+        let first = first.and_then(|p| of_predicate(p, |other| varies(other) || any));
         let known = first.map_or(0, |key| worth(&key.first, key.second.as_ref()));
         if worth(&chosen.0.1, chosen.1.as_ref().map(|(_, b)| b)) > known { hint_of(&chosen) } else { None }
     };
@@ -1097,7 +1434,7 @@ pub(super) fn arrange(axis: Axis, predicates: &mut Vec<Ir>) {
 #[inline(never)]
 pub(super) fn move_into_step(base: &mut Ir, predicate: &mut Ir) -> bool {
     let conditions = conjuncts(predicate);
-    if !position_independent(predicate) || choose(&conditions, &fits_among(&conditions), varies).is_none() {
+    if !position_independent(predicate) || choose(&conditions, &fits_among(&conditions), &varies).is_none() {
         return false;
     }
     let span = predicate.span;
@@ -1124,7 +1461,8 @@ pub(super) fn move_into_step(base: &mut Ir, predicate: &mut Ir) -> bool {
 /// The same for `$nodes[predicate]`, and `$nodes[a][b]` becomes `$nodes[a and b]` for two
 /// bounds.
 #[inline(never)]
-pub(super) fn arrange_filter(base: &mut Ir, predicate: &mut Ir) {
+pub(super) fn arrange_filter(base: &mut Ir, predicate: &mut Ir, is_outer: &dyn Fn(usize) -> bool) {
+    keep_input(base, predicate, is_outer);
     if matches!(predicate.kind, IrKind::Hint(_)) || !position_independent(predicate) {
         return;
     }
@@ -1144,13 +1482,15 @@ pub(super) fn arrange_filter(base: &mut Ir, predicate: &mut Ir) {
         }
         return;
     }
-    if !matches!(base.kind, IrKind::LocalVar { .. } | IrKind::ExternalVar { .. }) || of_predicate(predicate).is_some() {
+    if !is_known_each_time(base) || of_predicate(predicate, varies).is_some() {
         return;
     }
-    let conditions = conjuncts(predicate);
-    let Some(hint) = choose(&conditions, &fits_among(&conditions), varies).as_ref().and_then(hint_of) else { return };
+    let mut conditions = conjuncts(predicate);
+    let implied = implied_by(&conditions);
+    conditions.extend(&implied);
+    let Some(hint) = choose(&conditions, &fits_among(&conditions), &varies).as_ref().and_then(hint_of) else { return };
     let ty = base.ty.or_empty();
-    let key = of_predicate(&hint);
+    let key = of_predicate(&hint, varies);
     let inner = Box::new(std::mem::replace(base, nothing()));
     *base = Ir { kind: IrKind::Filter { base: inner, predicate: Box::new(hint), key }, span, ty };
 }

@@ -778,8 +778,21 @@ fn documents_without_end() {
         ("{l/e = 'text'}", "true"),
         ("{boolean(l/e)}", "true"),
         ("{some $e in l/e/@n satisfies $e = '1'}", "true"),
+        ("{(l/e)[$n]}", "text"),
+        ("{(l/e)[$n - 1]}", "text"),
+        ("{head((l/e)[position() > $n])}", "text"),
+        ("{(l/e)[position() > $n][1]}", "text"),
+        ("{exists((l/e)[$n to $n + 5 = position()])}", "true"),
+        ("{(l/e)[position() = ($n, 2)]}", "text text"),
+        (
+            "<xsl:iterate select='(l/e)[position() > $n]'><xsl:if test='position() = 1000'><xsl:break>{.}</xsl:break></xsl:if></xsl:iterate>",
+            "text",
+        ),
     ] {
-        let sheet = compile(&format!("{MODE}<xsl:template match='/'>{content}</xsl:template>")).unwrap();
+        let sheet = compile(&format!(
+            "{MODE}<xsl:variable name='n' select='3'/><xsl:template match='/'>{content}</xsl:template>"
+        ));
+        let sheet = sheet.unwrap();
         let (resources, total) = endless(item, None);
         // Something that goes on would end with an error.
         let limits = EvaluationLimits::default().max_steps(3_000_000);
@@ -791,6 +804,31 @@ fn documents_without_end() {
     let limits = EvaluationLimits::default().max_steps(1_000_000);
     let error = principal(transformation(&sheet, endless(item, None).0).limits(limits).run()).unwrap_err();
     assert_eq!(error.category(), ErrorCategory::Limit, "{error}");
+}
+
+/// Of nodes that are only counted or added, none stays: there would be too many for one sequence.
+#[test]
+fn values_of_many_nodes() {
+    for (content, expected) in [
+        ("sum(l/e/@n)", "20000"),
+        ("sum(data(l/e/@n))", "20000"),
+        ("max(data(l/e/@n))", "1"),
+        ("avg(data(l/e) ! number())", "1"),
+        ("sum((l/e)[position() != $n]/@n)", "19999"),
+        ("sum((l/e)[position() >= $n][position() > $n]/@n)", "19995"),
+        ("sum((l/e)[position() > $n]/@n)", "19997"),
+        ("sum((l/e)[position() > $n]/data(@n))", "19997"),
+        ("sum(l/e ! number(@n))", "20000"),
+        ("sum(l/e[position() > $n]/@n)", "19997"),
+    ] {
+        let sheet =
+            format!("{MODE}<xsl:variable name='n' select='3'/><xsl:template match='/'>{{{content}}}</xsl:template>");
+        let sheet = compile(&sheet).unwrap();
+        let (resources, _) = endless("<e n='1'>1</e>", Some(20_000));
+        let limits = EvaluationLimits::default().max_sequence_length(5_000);
+        let found = principal(transformation(&sheet, resources).limits(limits).run());
+        assert_eq!(found.unwrap_or_else(|e| e.to_string()), expected, "{content}");
+    }
 }
 
 /// Remembers how much was read when a part was written.
@@ -1305,6 +1343,25 @@ fn reads_and_writes() {
     }
 }
 
+/// What is written in parts cannot be read before it is complete. The parts were taken for the whole.
+#[test]
+fn reads_what_is_being_written() {
+    let read = |call: &str| {
+        compile(&format!("{MODE}<xsl:template match='/'><n><xsl:copy-of select='//b'/>{{{call}}}</n></xsl:template>"))
+            .unwrap()
+    };
+    let old = || readers(&[("in.xml", BOOKS), ("out.xml", "<old/>")]);
+    for call in ["count(doc('out.xml'))", "count(document('out.xml'))", "string-length(unparsed-text('out.xml'))"] {
+        let sheet = read(call);
+        let run = |uri: &str| {
+            let run = transformation(&sheet, old()).output_uri(&format!("{BASE}{uri}"));
+            run.write_results(Files::default().open()).result_part_size(1).run().into_result()
+        };
+        assert!(run("out.xml").unwrap_err().is("XTDE1500"), "{call}");
+        run("other.xml").unwrap_or_else(|e| panic!("{call}: {e}"));
+    }
+}
+
 /// Who wants the feature gets the check of the rules for it as well (§27.5).
 #[test]
 fn the_feature() {
@@ -1426,4 +1483,76 @@ fn results_that_are_no_documents() {
             }
         }
     }
+}
+
+/// `has-children` looks at the next event only: what follows can still be read.
+#[test]
+fn children_that_are_not_read_yet() {
+    streams(
+        "<xsl:template match='/'><xsl:apply-templates select='*/*'/></xsl:template>\
+         <xsl:template match='*'><e n='{name()}' c='{has-children()}'><xsl:value-of select='.'/></e></xsl:template>",
+        "<d><a/><b>x</b><c><i>y</i>z</c><f><!--c--></f><g></g><h> </h></d>",
+        "<e n=\"a\" c=\"false\"/><e n=\"b\" c=\"true\">x</e><e n=\"c\" c=\"true\">yz</e><e n=\"f\" c=\"true\"/>\
+         <e n=\"g\" c=\"false\"/><e n=\"h\" c=\"true\"> </e>",
+    );
+}
+
+/// The operands of a union and the like are read before nodes are compared.
+#[test]
+fn operands_that_are_read() {
+    for (select, expected) in [
+        ("head(*) | head(b)", "<o><a/><b/></o>"),
+        ("head(b) | head(*)", "<o><a/><b/></o>"),
+        ("head(*) intersect head(a)", "<o><a/></o>"),
+        ("head(*) except head(b)", "<o><a/></o>"),
+    ] {
+        streams(
+            &format!("<xsl:template match='/*'><o><xsl:copy-of select='{select}'/></o></xsl:template>"),
+            "<r><a/><b/></r>",
+            expected,
+        );
+    }
+}
+
+/// A rule of an accumulator for the end of an element can ask for another accumulator there.
+#[test]
+fn accumulators_that_use_others_at_the_end() {
+    let declarations = "<xsl:mode streamable='yes' use-accumulators='#all'/><xsl:mode name='s' streamable='yes' use-accumulators='#all'/>\
+        <xsl:accumulator name='c' streamable='yes' initial-value='0'><xsl:accumulator-rule match='*' select='$value + 1'/></xsl:accumulator>\
+        <xsl:accumulator name='t' streamable='yes' initial-value='()'><xsl:accumulator-rule match='b' phase='end' select=\"$value, accumulator-after('c')\"/></xsl:accumulator>\
+        <xsl:template match='b' mode='s'><t>{accumulator-after('t')}</t></xsl:template>\
+        <xsl:template match='/'><div><xsl:apply-templates mode='s'/></div></xsl:template>";
+    streams(declarations, "<a><b>x</b></a>", "<div><t>2</t></div>");
+    streams(declarations, "<a><b>x</b><c/><b><d/></b></a>", "<div><t>2</t><t>2 5</t></div>");
+}
+
+/// Copies are in memory, and their elements can be in each other: what paths find in them is in document order.
+#[test]
+fn paths_in_copies() {
+    let source = "<d><s><s><p>1</p><s><p>2</p><b/></s><p>3</p></s><p>4</p></s><s><p>5</p></s></d>";
+    for (select, expected) in [
+        ("copy-of(s)//s/p", "1 2 3"),
+        ("copy-of(s)//p", "1 2 3 4 5"),
+        ("copy-of(s)//s//p", "1 2 3"),
+        ("snapshot(s)//s//p", "1 2 3"),
+        ("copy-of(.)//p[1]", "1 2 4 5"),
+        ("copy-of(s)//s/string(p[1])", "1 2"),
+        ("s/copy-of(.)//p[last()]", "2 3 4 5"),
+        ("copy-of(s)//s/p/copy-of(.)", "1 2 3"),
+        ("head(copy-of(s)//s/p)", "1"),
+        ("(copy-of(s)//s/p)[2]", "2"),
+        ("count(copy-of(s)//s//p)", "3"),
+        ("copy-of(s)//s/(p | b)/name()", "p p b p"),
+        ("copy-of(s)//s/@none", ""),
+    ] {
+        let content = format!("<xsl:template match='/*'><xsl:value-of select='{select}'/></xsl:template>");
+        streams(&content, source, expected);
+        let content =
+            format!("<xsl:template match='/*'><xsl:for-each select='{select}'>[{{.}}]</xsl:for-each></xsl:template>");
+        let expected: String = expected.split_ascii_whitespace().map(|item| format!("[{item}]")).collect();
+        streams(&content, source, &expected);
+    }
+    let mixed = "<xsl:template match='/*'><xsl:value-of select='copy-of(s)//s/(p, 1)'/></xsl:template>";
+    let outcome = principal(read(&format!("{MODE}{mixed}"), &[("in.xml", source)]));
+    assert!(outcome.unwrap_err().is("XPTY0018"));
 }

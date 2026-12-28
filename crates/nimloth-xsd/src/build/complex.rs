@@ -192,7 +192,8 @@ impl Builder<'_> {
             .collect();
         // The restriction always defines a simple type, so the special types
         // cannot be restricted even without facets (§3.4.2.2 clause 1).
-        if facets.is_empty() && !super::simple::is_special(&self.xdm(start)) {
+        let is_plain = facets.is_empty() && crate::syntax::unknown_facet(node).is_none();
+        if is_plain && !super::simple::is_special(&self.xdm(start)) {
             return Ok(ContentType::Simple(start));
         }
         let def = self.restrict(start, &facets, &scope.plain(), (None, None), Derivations::NONE, node)?;

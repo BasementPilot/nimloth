@@ -2,7 +2,8 @@
 
 use std::cmp::Ordering;
 
-use nimloth_xdm::atomic::{ArithmeticOp, arithmetic, cast, cast_from_str, compare};
+use nimloth_xdm::atomic::{ArithmeticOp, arithmetic, cast, cast_from_str, common_numeric_type, compare};
+use nimloth_xdm::budget::number_cost;
 use nimloth_xdm::{AtomicType, AtomicValue, Error, Result, Sequence};
 
 use super::Registrar;
@@ -51,7 +52,8 @@ fn additive_values(ctx: &dyn FunctionContext, seq: &Sequence) -> Result<Vec<Atom
     let mut values = Vec::with_capacity(seq.len());
     let mut kind = None;
     for v in atomize(ctx, seq)? {
-        let v = match v.into_plain() {
+        // The sum of one value is that value, with its type.
+        let v = match v {
             AtomicValue::UntypedAtomic(s) => cast_from_str(&s, AtomicType::Double)?,
             other => other,
         };
@@ -76,6 +78,7 @@ fn sum(ctx: &mut dyn FunctionContext, seq: &Sequence, zero: Option<AtomicValue>)
         return Ok(zero.map(Sequence::from).unwrap_or_default());
     };
     for v in iter {
+        ctx.budget().spend(number_cost(&total, &v))?;
         total = arithmetic(ArithmeticOp::Add, &total, &v, tz)?;
     }
     Ok(Sequence::from(total))
@@ -91,23 +94,8 @@ fn fn_avg(ctx: &mut dyn FunctionContext, args: &[Sequence]) -> Result<Sequence> 
         return Ok(Sequence::empty());
     };
     let n = AtomicValue::from(count);
+    ctx.budget().spend(number_cost(total, &n))?;
     Ok(Sequence::from(arithmetic(ArithmeticOp::Divide, total, &n, ctx.implicit_timezone())?))
-}
-
-fn strip_derived(v: AtomicValue) -> AtomicValue {
-    match v.into_plain() {
-        AtomicValue::Integer(i, _) => AtomicValue::integer(i),
-        other => other,
-    }
-}
-
-fn level(v: &AtomicValue) -> u8 {
-    match v.plain() {
-        AtomicValue::Integer(..) => 0,
-        AtomicValue::Decimal(_) => 1,
-        AtomicValue::Float(_) => 2,
-        _ => 3,
-    }
 }
 
 /// The comparison family of a value for `fn:max`/`fn:min`; all values must
@@ -148,7 +136,14 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
     if first_family.is_none() || values.iter().any(|v| family(v) != first_family) {
         return Err(Error::new("FORG0006", "fn:max/fn:min arguments are not mutually comparable"));
     }
-    let all_numeric = first_family == Some("numeric");
+    let is_text = first_family == Some("string");
+    // The result is one of the converted values. Those of one primitive type keep their own type.
+    if let Some(target) = common_numeric_type(&values) {
+        for v in &mut values {
+            *v = cast(v, target)?;
+        }
+    }
+    let Some(first) = values.first() else { return Ok(Sequence::empty()) };
     let mut best = first.clone();
     for v in &values[1..] {
         if v.is_nan() {
@@ -163,26 +158,17 @@ fn extreme(ctx: &mut dyn FunctionContext, args: &[Sequence], wanted: Ordering) -
                 c.charge(x.len() + y.len(), ctx.budget())?;
                 Some(c.compare(x, y))
             }
-            _ => compare(v, &best, tz)?,
+            _ => {
+                ctx.budget().spend(number_cost(v, &best))?;
+                compare(v, &best, tz)?
+            }
         };
         if ordering == Some(wanted) {
             best = v.clone();
         }
     }
-    if all_numeric {
-        // Values are compared after promotion to the least common numeric
-        // type; the result has that type unless no promotion was needed,
-        // in which case it keeps its own (possibly derived) type.
-        let max_level = values.iter().map(level).max().unwrap_or(0);
-        if level(&best) < max_level {
-            let target = match max_level {
-                1 => AtomicType::Decimal,
-                2 => AtomicType::Float,
-                _ => AtomicType::Double,
-            };
-            best = cast(&strip_derived(best), target)?;
-        }
-    } else if matches!(best.plain(), AtomicValue::AnyUri(_))
+    if is_text
+        && matches!(best.plain(), AtomicValue::AnyUri(_))
         && values.iter().any(|v| matches!(v.plain(), AtomicValue::String(..)))
     {
         // xs:anyURI is promoted to xs:string when compared with strings.

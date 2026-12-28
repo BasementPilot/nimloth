@@ -1,6 +1,6 @@
 //! Functions on sequences (F&O 3.1 §14.1–§14.3).
 
-use nimloth_xdm::budget::atomic_cost;
+use nimloth_xdm::budget::{number_cost, pair_cost};
 use nimloth_xdm::schema::{Content, Variety};
 use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence, WorkBudget};
 
@@ -49,15 +49,22 @@ pub(super) fn register(r: &mut Registrar<'_>) {
     });
 }
 
+/// Sequences of so many items are copied rather than put together from parts.
+const FEW: usize = 32;
+
 fn fn_insert_before(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
     let position = integer_arg(&a[1])?;
-    let target = a[0].as_slice();
-    let index = position.saturating_sub(1).clamp(0, target.len() as i128) as usize;
-    let mut out = Vec::with_capacity(target.len() + a[2].len());
-    out.extend_from_slice(&target[..index]);
-    out.extend(a[2].iter().cloned());
-    out.extend_from_slice(&target[index..]);
-    Ok(Sequence::from_vec(out))
+    let index = position.saturating_sub(1).clamp(0, a[0].len() as i128) as usize;
+    // Long parts share their memory: programs insert at the start or the end again and again.
+    if a[0].len() + a[2].len() <= FEW {
+        let (before, after) = a[0].as_slice().split_at(index);
+        let mut items = Vec::with_capacity(a[0].len() + a[2].len());
+        items.extend_from_slice(before);
+        items.extend(a[2].iter().cloned());
+        items.extend_from_slice(after);
+        return Ok(Sequence::from_vec(items));
+    }
+    Ok(a[0].slice(0, index).followed_by(a[2].clone()).followed_by(a[0].slice(index, usize::MAX)))
 }
 
 fn fn_remove(_: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence> {
@@ -176,6 +183,7 @@ fn fn_index_of(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Sequence
     }
     for (i, v) in a[0].iter().enumerate().filter_map(|(i, item)| Some((i, item.as_atomic()?))) {
         // NaN is not equal to itself for fn:index-of (it uses `eq`).
+        ctx.budget().spend(number_cost(v, search))?;
         if !v.is_nan() && atomic_equal(&c, v, search, tz, ctx.budget())? {
             found.push(Item::Atomic(AtomicValue::from(i + 1)));
         }
@@ -201,7 +209,7 @@ pub(crate) struct Comparison<'a> {
 
 impl Comparison<'_> {
     fn atomic(&self, a: &AtomicValue, b: &AtomicValue) -> Result<bool> {
-        self.budget.spend(atomic_cost(a).min(atomic_cost(b)))?;
+        self.budget.spend(pair_cost(a, b))?;
         atomic_equal(self.collation, a, b, self.tz, self.budget)
     }
 
@@ -344,8 +352,14 @@ fn nodes_deep_equal(a: &Node, b: &Node, c: &Comparison<'_>) -> Result<bool> {
                     return Ok(false);
                 }
             }
-            NodeKind::ProcessingInstruction | NodeKind::Namespace => {
+            NodeKind::ProcessingInstruction => {
                 if a.name() != b.name() || !c.strings(&a, &b)? {
+                    return Ok(false);
+                }
+            }
+            // Their URIs are always compared by codepoints.
+            NodeKind::Namespace => {
+                if a.name() != b.name() || a.string_value_within(c.budget)? != b.string_value_within(c.budget)? {
                     return Ok(false);
                 }
             }

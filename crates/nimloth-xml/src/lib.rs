@@ -37,7 +37,10 @@ mod serialize;
 mod sink;
 mod xinclude;
 
-use nimloth_xdm::{Document, Result, WorkBudget};
+use std::path::Path;
+
+use nimloth_xdm::uri::file_path_to_uri;
+use nimloth_xdm::{Document, Error, NimlothCode, Result, WorkBudget};
 
 pub use decode::{Undecodable, decode_text, text_as_bytes};
 pub use dtd::{DtdValidation, validate_document, validate_document_within};
@@ -61,6 +64,31 @@ pub use xinclude::find_by_pointer;
 /// options, and `nmlt:NMLT0002` for an external entity that no resolver loads.
 pub fn parse_document(bytes: &[u8], options: &ParseOptions) -> Result<Document> {
     parse_document_within(bytes, options, &options.budget())
+}
+
+/// Reads and parses a file. The document URI is that of the file unless the options state one, and
+/// errors name it.
+///
+/// # Errors
+///
+/// `nmlt:NMLT0004` if the file cannot be read, otherwise those of [`parse_document`].
+pub fn parse_file(path: &Path, options: &ParseOptions) -> Result<Document> {
+    in_file(path, options, parse_document)
+}
+
+/// Calls `parse` with the content of a file, and with the options that name it.
+pub fn in_file<T>(
+    path: &Path,
+    options: &ParseOptions,
+    parse: impl FnOnce(&[u8], &ParseOptions) -> Result<T>,
+) -> Result<T> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| Error::nimloth(NimlothCode::Resource, format!("cannot read {}: {e}", path.display())))?;
+    let uri = options.document_uri.clone().unwrap_or_else(|| {
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        file_path_to_uri(&absolute.display().to_string())
+    });
+    parse(&bytes, &options.clone().document_uri(uri.clone())).map_err(|e| e.in_document(&uri))
 }
 
 /// Like [`parse_document`], with steps from `budget`, which replaces the

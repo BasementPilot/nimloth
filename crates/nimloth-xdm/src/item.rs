@@ -4,11 +4,13 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::array::ArrayIdentity;
 use crate::array::XdmArray;
 use crate::atomic::AtomicValue;
 use crate::budget::{WorkBudget, atomic_cost};
 use crate::error::{Error, Result};
 use crate::function::FunctionItem;
+use crate::map::MapIdentity;
 use crate::map::XdmMap;
 use crate::node::Node;
 
@@ -27,7 +29,36 @@ pub enum Item {
     Array(XdmArray),
 }
 
+/// Tells a map or an array from every other that is not a copy of it, also after it is gone. It does not keep it alive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemIdentity(Held);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Held {
+    Map(MapIdentity),
+    Array(ArrayIdentity),
+}
+
+impl ItemIdentity {
+    /// Whether the map or array is gone.
+    pub fn is_gone(&self) -> bool {
+        match &self.0 {
+            Held::Map(map) => map.is_gone(),
+            Held::Array(array) => array.is_gone(),
+        }
+    }
+}
+
 impl Item {
+    /// What tells this map or array from others. Nothing for other items.
+    pub fn identity(&self) -> Option<ItemIdentity> {
+        match self {
+            Item::Map(map) => Some(ItemIdentity(Held::Map(map.identity()))),
+            Item::Array(array) => Some(ItemIdentity(Held::Array(array.identity()))),
+            _ => None,
+        }
+    }
+
     /// The same item. A node has a counter of its own for handles, see
     /// [`Document::detached`](crate::Document::detached).
     #[must_use]
@@ -181,7 +212,11 @@ impl Item {
     pub fn describe(&self) -> String {
         match self {
             Item::Atomic(a) => format!("a value of type {}", a.type_name()),
-            Item::Node(n) => format!("a {} node", n.kind().name()),
+            Item::Node(n) => match n.kind() {
+                kind @ (crate::NodeKind::Element | crate::NodeKind::Attribute) => format!("an {} node", kind.name()),
+                crate::NodeKind::Document => "a document node".to_owned(),
+                kind => format!("a {} node", kind.name()),
+            },
             Item::Function(f) => match f.name() {
                 Some(name) => format!("the function {name}#{}", f.arity()),
                 None => format!("an anonymous function of arity {}", f.arity()),
@@ -225,5 +260,24 @@ impl From<XdmMap> for Item {
 impl From<XdmArray> for Item {
     fn from(v: XdmArray) -> Self {
         Item::Array(v)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_that_are_gone() {
+        let short = || Item::from(XdmArray::new(vec![crate::Sequence::from(1)]));
+        let long = || Item::from(XdmArray::new((0..1000).map(crate::Sequence::from).collect()));
+        for item in [Item::from(XdmMap::default()), short(), long()] {
+            let (known, copy) = (item.identity().unwrap(), item.clone());
+            drop(item);
+            assert!(!known.is_gone() && copy.identity().unwrap() == known);
+            drop(copy);
+            assert!(known.is_gone());
+        }
     }
 }

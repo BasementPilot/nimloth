@@ -23,7 +23,7 @@ use nimloth_xdm::{AtomicType, Error, NodeKind, Result, WorkBudget, namespaces};
 
 use super::ir::{Compatibility, InlineFunctionDef, Ir, IrKind, StepKey};
 use super::query::QueryIr;
-use super::types::{ItemKind, Max, StaticType, concrete_atomic, sample, sample_sequence};
+use super::types::{ItemKind, Max, StaticType, concrete_atomic, may_be, sample, sample_sequence};
 use crate::ast::{CastTarget, NodeTest};
 use crate::static_context::StaticContext;
 
@@ -31,13 +31,18 @@ use crate::static_context::StaticContext;
 /// applying type-driven rewrites.
 pub(crate) fn annotate(ir: &mut Ir, slots: usize, context: &StaticContext, budget: &WorkBudget) -> Result<()> {
     let guard = StackGuard::new(context.max_stack_bytes());
-    let mut inference = Inference { variables: vec![StaticType::any(); slots], guard, budget, deferred: 0 };
+    let variables = vec![StaticType::any(); slots];
+    let mut inference = Inference { variables, bound_in: Vec::new(), loops: 1, guard, budget, deferred: 0 };
     let focus = context.context_item_type().map(|t| StaticType::of_sequence_type(&SequenceType::one(t.clone())).item);
     inference.visit(ir, focus.as_ref())
 }
 
 pub(super) struct Inference<'a> {
     pub(super) variables: Vec<StaticType>,
+    /// In how many loops each of them is bound: none for those that the caller of a function binds.
+    bound_in: Vec<usize>,
+    /// How many loops are around the current place, and one more for the expression itself.
+    pub(super) loops: usize,
     /// How many `try` expressions are around the current place. Errors in
     /// them are raised by the evaluation, which catches them.
     pub(super) deferred: usize,
@@ -51,7 +56,7 @@ fn type_error(message: impl Into<String>, ir: &Ir) -> Error {
 
 /// Whether the value certainly contains at least one item and no nodes.
 fn certainly_atomic(ty: &StaticType) -> bool {
-    ty.min_one && matches!(ty.item, ItemKind::Atomic(_) | ItemKind::Numeric | ItemKind::AnyAtomic)
+    ty.min_one && never_node(&ty.item)
 }
 
 fn is_atomic_kind(kind: &ItemKind) -> bool {
@@ -222,7 +227,9 @@ impl Inference<'_> {
                     }
                 }
                 super::keys::keep_searched(function.name(), args);
-                StaticType::of_sequence_type(&signature.return_type)
+                let ty = StaticType::of_sequence_type(&signature.return_type);
+                super::keys::keep_aggregate(ir, &|slot| self.is_outer(slot));
+                ty
             }
             IrKind::Filter { .. } => self.filter_expression(ir, focus)?,
             IrKind::Hint(condition) => return self.hint(condition, focus),
@@ -237,7 +244,7 @@ impl Inference<'_> {
             IrKind::SimpleMap { lhs, rhs } => {
                 self.visit(lhs, focus)?;
                 let item = lhs.ty.item.clone();
-                self.visit(rhs, Some(&item))?;
+                self.visit_each(rhs, Some(&item))?;
                 lhs.ty.repeat(&rhs.ty)
             }
             IrKind::Or(a, b) | IrKind::And(a, b) => {
@@ -280,7 +287,8 @@ impl Inference<'_> {
                 check_comparison(op, a, b, &span_ir)?;
                 super::keys::keep_operands(a, b);
                 let ty = StaticType::boolean();
-                if a.ty.min_one && b.ty.min_one { ty } else { ty.or_empty() }
+                // An empty array is one item, but no value.
+                if a.ty.atomized().min_one && b.ty.atomized().min_one { ty } else { ty.or_empty() }
             }
             IrKind::NodeCompare(_, a, b) => {
                 self.visit(a, focus)?;
@@ -302,7 +310,10 @@ impl Inference<'_> {
                 self.visit(b, focus)?;
                 for operand in [&**a, &**b] {
                     if let Some(t) = concrete_atomic(&operand.ty) {
-                        if operand.ty.min_one && !t.is_integer() {
+                        // The type of a constant is exactly known.
+                        let fits =
+                            if operand.as_const().is_some() { t.is_integer() } else { may_be(t, AtomicType::Integer) };
+                        if operand.ty.min_one && !fits {
                             return Err(type_error(
                                 format!("range operands must be xs:integer, not xs:{}", t.local_name()),
                                 operand,
@@ -340,8 +351,11 @@ impl Inference<'_> {
                 let slot = *slot;
                 self.visit(input, focus)?;
                 self.lookup(lookup, &input.ty.item, focus);
+                self.loops += 1;
                 self.set_variable(slot, StaticType::one(input.ty.item.clone()));
-                self.visit(body, focus)?;
+                let visited = self.visit(body, focus);
+                self.loops -= 1;
+                visited?;
                 input.ty.repeat(&body.ty)
             }
             IrKind::Let { slot, value, body } => {
@@ -355,8 +369,11 @@ impl Inference<'_> {
                 let slot = *slot;
                 self.visit(input, focus)?;
                 self.lookup(lookup, &input.ty.item, focus);
+                self.loops += 1;
                 self.set_variable(slot, StaticType::one(input.ty.item.clone()));
-                self.visit(body, focus)?;
+                let visited = self.visit(body, focus);
+                self.loops -= 1;
+                visited?;
                 StaticType::boolean()
             }
             IrKind::InstanceOf { expr, .. } => {
@@ -381,7 +398,7 @@ impl Inference<'_> {
                     CastTarget::Error => ItemKind::Nothing,
                     CastTarget::List(t) => return Ok(StaticType::many(ItemKind::Atomic(*t))),
                 };
-                if optional && !expr.ty.min_one { StaticType::optional(item) } else { StaticType::one(item) }
+                if optional && !expr.ty.atomized().min_one { StaticType::optional(item) } else { StaticType::one(item) }
             }
             IrKind::Castable { expr, .. } => {
                 self.visit(expr, focus)?;
@@ -434,8 +451,9 @@ impl Inference<'_> {
         if certainly_atomic(&lhs.ty) {
             return Err(Error::new("XPTY0019", "the left-hand side of '/' never contains nodes").with_span(lhs.span));
         }
-        let item = lhs.ty.item.clone();
-        self.visit(rhs, Some(&item))?;
+        // What is no node is the error of the left side, once there is an item (§3.3.1.1).
+        let item = Some(lhs.ty.item.clone()).filter(|item| !never_node(item));
+        self.visit_each(rhs, item.as_ref())?;
         let ty = lhs.ty.repeat(&rhs.ty);
         rewrite_descendant(lhs, rhs);
         super::keys::mark_whole(rhs, fixed);
@@ -466,8 +484,10 @@ impl Inference<'_> {
                 }
             }
             let saved = std::mem::replace(&mut self.variables, frame);
+            let bound_in = std::mem::take(&mut self.bound_in);
             let result = self.visit(&mut def.body, None);
             self.variables = saved;
+            self.bound_in = bound_in;
             result?;
         }
         Ok(StaticType::one(ItemKind::Function))
@@ -488,7 +508,8 @@ impl Inference<'_> {
                 };
                 match result {
                     Ok(r) => ItemKind::Atomic(r.atomic_type()),
-                    Err(e) if e.is("XPTY0004") => {
+                    // Without an operand there is no result (XPath §3.5).
+                    Err(e) if e.is("XPTY0004") && atomized.min_one => {
                         let sign = if minus { "minus" } else { "plus" };
                         let message = format!("unary {sign} is not defined for {atomized}");
                         return Err(type_error(message, operand).with_cause(e));
@@ -523,8 +544,8 @@ impl Inference<'_> {
     ) -> Result<StaticType> {
         self.visit(base, focus)?;
         let item = base.ty.item.clone();
-        self.visit(predicate, Some(&item))?;
-        super::keys::arrange_filter(base, predicate);
+        self.visit_each(predicate, Some(&item))?;
+        super::keys::arrange_filter(base, predicate, &|slot| self.is_outer(slot));
         *key = super::keys::of_filter(base, predicate);
         Ok(base.ty.or_empty())
     }
@@ -548,7 +569,7 @@ impl Inference<'_> {
             return Ok(ty);
         }
         for predicate in predicates.iter_mut() {
-            self.visit(predicate, Some(&ty.item))?;
+            self.visit_each(predicate, Some(&ty.item))?;
         }
         super::keys::arrange(axis, predicates);
         *key = super::keys::of_step(axis, predicates);
@@ -560,6 +581,23 @@ impl Inference<'_> {
             self.variables.resize(slot + 1, StaticType::any());
         }
         self.variables[slot] = ty;
+        if slot >= self.bound_in.len() {
+            self.bound_in.resize(slot + 1, 0);
+        }
+        self.bound_in[slot] = self.loops;
+    }
+
+    /// Whether a variable has the same value for all turns of the loop around the current place.
+    pub(super) fn is_outer(&self, slot: usize) -> bool {
+        self.bound_in.get(slot).is_none_or(|loops| *loops < self.loops)
+    }
+
+    /// Visits what is evaluated for each item.
+    fn visit_each(&mut self, ir: &mut Ir, item: Option<&ItemKind>) -> Result<()> {
+        self.loops += 1;
+        let visited = self.visit(ir, item);
+        self.loops -= 1;
+        visited
     }
 }
 
@@ -589,7 +627,11 @@ fn check_argument(
     if expects_nodes && is_atomic_kind(&arg.ty.item) {
         return fail(format!("expected {param}, got {}", arg.ty));
     }
-    if let Some(sample) = concrete_atomic(&arg.ty).and_then(sample_sequence) {
+    let known = concrete_atomic(&arg.ty).filter(|t| match param.item {
+        Some(nimloth_xdm::types::ItemType::Atomic(required)) => arg.as_const().is_some() || !may_be(*t, required),
+        _ => true,
+    });
+    if let Some(sample) = known.and_then(sample_sequence) {
         if let Err(e) =
             convert_argument(sample, param, &nimloth_functions::EvaluationLimits::default(), &WorkBudget::unlimited())
         {
@@ -614,7 +656,7 @@ fn check_comparison(op: ComparisonOp, a: &Ir, b: &Ir, at: &Ir) -> Result<()> {
     };
     match value_compare(&sx, &sy, op, 0) {
         Err(e) if e.is("XPTY0004") => Err(type_error(
-            format!("values of type xs:{} and xs:{} cannot be compared with {op:?}", x.local_name(), y.local_name()),
+            format!("values of type xs:{} and xs:{} cannot be compared", x.local_name(), y.local_name()),
             at,
         )),
         _ => Ok(()),

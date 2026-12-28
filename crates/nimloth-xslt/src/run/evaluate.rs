@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nimloth_functions::FunctionLibrary;
 use nimloth_xdm::{AtomicValue, Error, ErrorCategory, Item, QName, Result, Sequence};
 use nimloth_xpath::{Focus, PreparedContext, StaticContext};
 
@@ -80,9 +81,25 @@ impl Runtime {
                 }
                 _ => e,
             })?;
+        // Functions of the expression can be called where the instruction is long over.
+        if let Xp::Expression(source, ..) = &i.xpath {
+            if let Some(origin) = source.origin() {
+                compiled.set_origin(Arc::clone(origin));
+            }
+        }
         let values: Vec<Sequence> =
             compiled.external_variables().iter().map(|n| variables.get(n).cloned().unwrap_or_default()).collect();
         Ok((Box::new(compiled), focus, values))
+    }
+
+    /// The functions of the package for all its expressions: there can be many of them.
+    fn evaluation_library(&self, package: usize) -> Result<Arc<FunctionLibrary>> {
+        if let Some(known) = self.evaluation_libraries.borrow().get(&package) {
+            return Ok(Arc::clone(known));
+        }
+        let library = Arc::new(crate::functions::evaluation_library(&self.program, package)?);
+        self.evaluation_libraries.borrow_mut().insert(package, Arc::clone(&library));
+        Ok(library)
     }
 
     /// The static context of the expression (§10.4.1).
@@ -117,8 +134,7 @@ impl Runtime {
         if !aware {
             context.set_schema(None);
         }
-        let library = crate::functions::evaluation_library(&self.program, i.package)?;
-        context.set_functions(Arc::new(library));
+        context.set_functions(self.evaluation_library(i.package)?);
         Ok(context)
     }
 }

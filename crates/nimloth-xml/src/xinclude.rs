@@ -239,7 +239,7 @@ impl Includer<'_> {
             NodeKind::ProcessingInstruction => {
                 job.builder.processing_instruction(target, &text)?;
                 // Its base URI stays the same (§4.7.5).
-                let moved = origin.place.is_some().then(|| node.base_uri()).flatten();
+                let moved = if origin.place.is_some() { node.base_uri_within(self.budget)? } else { None };
                 if let Some(base) = moved.as_deref().or(node.entity_base_uri()) {
                     let copy = job.builder.last_node();
                     job.builder.set_node_base_uri(copy, base);
@@ -292,7 +292,7 @@ impl Includer<'_> {
             None => node.namespace_declarations(),
             Some(place) => {
                 scope.extend(node.in_scope_namespaces());
-                adapt(node, place, self.options.xinclude_fixup, &mut scope, &mut attributes);
+                adapt(node, place, self.options.xinclude_fixup, &mut scope, &mut attributes, self.budget)?;
                 self.budget.spend_items(scope.len())?;
                 new_declarations(&scope, place.all().last().map(|outer| &outer.scope))
             }
@@ -306,7 +306,7 @@ impl Includer<'_> {
         let copy = job.builder.last_node();
         // Without attributes, the base URI is that of an external entity.
         let moved = match (origin.place.is_some() && !self.options.xinclude_fixup, node.parent()) {
-            (true, Some(parent)) => parent.base_uri(),
+            (true, Some(parent)) => parent.base_uri_within(self.budget)?,
             _ => None,
         };
         if let Some(base) = node.entity_base_uri().or(moved.as_deref()) {
@@ -376,7 +376,8 @@ impl Includer<'_> {
     fn xml(&mut self, job: &mut Job<'_>, element: &Node, request: &Request, origin: &Origin) -> Result<Found> {
         let location = match request.href.is_empty() {
             true => None,
-            false => Some(location(element, &request.href)).filter(|uri| Some(uri.as_str()) != job.source.base_uri()),
+            false => Some(location(element, &request.href, self.budget)?)
+                .filter(|uri| Some(uri.as_str()) != job.source.base_uri()),
         };
         let pointer = request.pointer();
         let Some(location) = location else {
@@ -477,7 +478,7 @@ impl Includer<'_> {
     /// Finds text to include (§4.4).
     fn text(&mut self, job: &Job<'_>, element: &Node, request: &Request) -> Result<Found> {
         let location = match (request.href.is_empty(), job.source.base_uri()) {
-            (false, _) => location(element, &request.href),
+            (false, _) => location(element, &request.href, self.budget)?,
             (true, Some(uri)) => uri.to_owned(),
             (true, None) => return Ok(Found::Missing("the location of the document is not known".to_owned())),
         };
@@ -649,8 +650,9 @@ fn escape(href: &str) -> String {
 }
 
 /// The absolute location, if there is a base URI (§4.1).
-fn location(element: &Node, href: &str) -> String {
-    element.base_uri().and_then(|base| uri::resolve(&base, href)).unwrap_or_else(|| href.to_owned())
+fn location(element: &Node, href: &str, budget: &WorkBudget) -> Result<String> {
+    let base = element.base_uri_within(budget)?;
+    Ok(base.and_then(|base| uri::resolve(&base, href)).unwrap_or_else(|| href.to_owned()))
 }
 
 /// The attributes of `xi:include` that included elements get (§4.3).
@@ -686,10 +688,17 @@ fn new_declarations<'a>(scope: &'a Scope, outer: Option<&Scope>) -> Vec<(Option<
 type Attributes = Vec<(QName, String, AttributeType)>;
 
 /// Changes the attributes and namespaces of a top-level included element.
-fn adapt(node: &Node, place: &Place, fixup: bool, scope: &mut Scope, attributes: &mut Attributes) {
+fn adapt(
+    node: &Node,
+    place: &Place,
+    fixup: bool,
+    scope: &mut Scope,
+    attributes: &mut Attributes,
+    budget: &WorkBudget,
+) -> Result<()> {
     let xml = |local: &str| QName::with_prefix(Some("xml"), Some(namespaces::XML), local);
-    let base = node.base_uri();
-    let own_language = language(node);
+    let base = node.base_uri_within(budget)?;
+    let own_language = language(node, budget)?;
     for place in place.all() {
         for (name, value) in &place.attributes {
             set(attributes, bound(name, scope), value.clone());
@@ -704,34 +713,41 @@ fn adapt(node: &Node, place: &Place, fixup: bool, scope: &mut Scope, attributes:
         }
         // §4.7.5
         if let Some(base) = &base {
-            let outer = node.entity_base_uri().map(str::to_owned).or_else(|| place.parent.base_uri());
+            let parent = place.parent.base_uri_within(budget)?;
+            let outer = node.entity_base_uri().map(str::to_owned).or_else(|| parent.clone());
             let own = attributes.iter().find(|(name, ..)| *name == xml("base")).map(|(_, value, _)| value.as_str());
             let stays = match (own, &outer) {
                 (Some(own), Some(outer)) => uri::resolve(outer, own).as_ref() == Some(base),
                 (Some(own), None) => own == base,
-                (None, _) => place.parent.base_uri().as_ref() == Some(base),
+                (None, _) => parent.as_ref() == Some(base),
             };
             if !stays {
                 set(attributes, xml("base"), base.clone());
             }
         }
         // §4.7.6
-        if !own_language.eq_ignore_ascii_case(&language(&place.parent)) {
+        if !own_language.eq_ignore_ascii_case(&language(&place.parent, budget)?) {
             set(attributes, xml("lang"), own_language.clone());
         }
     }
+    Ok(())
 }
 
 /// The language of an element, empty if it has none.
-fn language(node: &Node) -> String {
+fn language(node: &Node, budget: &WorkBudget) -> Result<String> {
     let mut current = Some(node.clone());
+    let mut visited = 0_usize;
     while let Some(node) = current {
+        visited += 1;
+        if visited % 32 == 0 {
+            budget.spend(1)?;
+        }
         if let Some(language) = node.attribute(Some(namespaces::XML), "lang") {
-            return language.string_value();
+            return Ok(language.string_value());
         }
         current = node.parent();
     }
-    String::new()
+    Ok(String::new())
 }
 
 fn set(attributes: &mut Attributes, name: QName, value: String) {

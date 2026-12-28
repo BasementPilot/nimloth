@@ -93,3 +93,32 @@ fn arguments() {
     assert!(String::from_utf8(output.stdout).unwrap().contains("nimloth lsp"));
     assert_eq!(run(&["lsp", "--other"]).status.code(), Some(2));
 }
+
+/// What is not a message ends the program with an error, because the next one cannot be found after it.
+#[test]
+fn broken_input() {
+    let run = |input: &str| {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_nimloth"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It can end before it has read everything.
+        let _ = program.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = program.wait_with_output().unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    assert_eq!(run(""), (Some(0), String::new()));
+    assert_eq!(run("content-length: 2\r\nContent-Type: x\r\n\r\n{}"), (Some(0), String::new()));
+    for (input, error) in [
+        ("Content-Type: x\r\n\r\n{}", "a message has no Content-Length"),
+        ("Content-Length: x\r\n\r\n{}", "a message has no Content-Length"),
+        ("Content-Length: 999999999999\r\n\r\n{}", "a message is too long"),
+        ("Content-Length: 3\r\n\r\n{}", "the input ends within a message"),
+        ("Content-Length: 3\r\n", "the input ends within the header of a message"),
+    ] {
+        assert_eq!(run(input), (Some(3), format!("nimloth: {error}\n")), "{input}");
+    }
+}

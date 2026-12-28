@@ -1,10 +1,12 @@
 //! What the text of queries and expressions declares, as far as one can see it without a parser: the text is often not
 //! complete.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
+
+use nimloth::editor::is_name_char;
 
 use super::scan::unescape;
-use super::text::{is_name_char, name_length};
+use super::text::name_length;
 
 /// A function or variable that a module declares.
 #[derive(Debug, PartialEq, Eq)]
@@ -27,14 +29,40 @@ fn literal_length(bytes: &[u8]) -> Option<usize> {
     (bytes.get(end) == Some(quote)).then_some(end + 1)
 }
 
-/// The same text with spaces in the place of comments.
-fn without_comments(text: &str) -> String {
+/// The same text with spaces in the place of comments and of the text of elements.
+struct Code {
+    text: String,
+    /// The offsets in strings, from the first to the last.
+    strings: Vec<RangeInclusive<usize>>,
+}
+
+impl Code {
+    fn new(text: &str) -> Code {
+        let found = super::scopes::only_expressions(text);
+        let (text, strings) = found.unwrap_or_else(|| without_comments(text));
+        Code { text, strings }
+    }
+
+    /// Where a word is in the text, but not in its strings.
+    fn words<'a>(&'a self, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+        let is_code = |start: &usize| {
+            let before = self.strings.partition_point(|string| string.start() <= start);
+            !before.checked_sub(1).and_then(|i| self.strings.get(i)).is_some_and(|string| string.contains(start))
+        };
+        words(&self.text, word).filter(is_code)
+    }
+}
+
+/// The same text with spaces in the place of comments, for one that is not complete, and the offsets in strings.
+fn without_comments(text: &str) -> (String, Vec<RangeInclusive<usize>>) {
+    let mut strings = Vec::new();
     let mut bytes = text.as_bytes().to_vec();
     let mut depth = 0_usize;
     let mut pos = 0;
     while pos < bytes.len() {
         if depth == 0 {
             if let Some(length) = bytes.get(pos..).and_then(literal_length) {
+                strings.push(pos + 1..=pos + length - 1);
                 pos += length;
                 continue;
             }
@@ -59,7 +87,7 @@ fn without_comments(text: &str) -> String {
         pos += step;
     }
     // Comments begin and end between characters.
-    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
+    (String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned()), strings)
 }
 
 /// Words and other characters, without white space.
@@ -118,10 +146,10 @@ pub(crate) fn schema_locations(text: &str) -> Vec<String> {
 }
 
 fn locations(text: &str, kind: &str) -> Vec<String> {
-    let clean = without_comments(text);
+    let code = Code::new(text);
     let mut found = Vec::new();
-    for start in words(&clean, "import") {
-        let mut tokens = Tokens { text: &clean, pos: start + "import".len() };
+    for start in code.words("import") {
+        let mut tokens = Tokens { text: &code.text, pos: start + "import".len() };
         let mut next = || tokens.next().map(|(_, token)| token);
         if next() != Some(kind) {
             continue;
@@ -153,8 +181,8 @@ fn locations(text: &str, kind: &str) -> Vec<String> {
 
 /// The namespace of a library module, or `None` for a query.
 pub(crate) fn library_namespace(text: &str) -> Option<String> {
-    let clean = without_comments(text);
-    let mut tokens = Tokens { text: &clean, pos: 0 };
+    let code = Code::new(text);
+    let mut tokens = Tokens { text: &code.text, pos: 0 };
     let mut token = tokens.next()?.1;
     if token == "xquery" {
         while token != ";" {
@@ -172,10 +200,10 @@ pub(crate) fn library_namespace(text: &str) -> Option<String> {
 
 /// The prefixes that a module declares, with their namespaces.
 pub(crate) fn prefixes(text: &str) -> Vec<(String, String)> {
-    let clean = without_comments(text);
+    let code = Code::new(text);
     let mut found = Vec::new();
-    for (start, _) in clean.match_indices("namespace") {
-        let mut tokens = Tokens { text: &clean, pos: start };
+    for start in code.words("namespace") {
+        let mut tokens = Tokens { text: &code.text, pos: start };
         let parts: Vec<&str> = std::iter::from_fn(|| tokens.next().map(|t| t.1)).take(4).collect();
         if let ["namespace", prefix, "=", uri] = parts.as_slice() {
             found.extend(literal(uri).map(|uri| ((*prefix).to_owned(), uri)));
@@ -186,8 +214,9 @@ pub(crate) fn prefixes(text: &str) -> Vec<(String, String)> {
 
 /// The functions and variables that a module declares.
 pub(crate) fn declarations(text: &str) -> Vec<Declaration> {
-    let clean = without_comments(text);
-    let starts: Vec<usize> = words(&clean, "declare").collect();
+    let code = Code::new(text);
+    let clean = &code.text;
+    let starts: Vec<usize> = code.words("declare").collect();
     let mut found = Vec::new();
     for (i, start) in starts.iter().enumerate() {
         let end = starts.get(i + 1).copied().unwrap_or(clean.len());
@@ -265,24 +294,6 @@ pub(crate) fn part_at(text: &str, offset: usize) -> usize {
     start
 }
 
-/// The variables that an expression binds itself, with `let`, `for` and the like.
-pub(crate) fn bindings(text: &str) -> Vec<Range<usize>> {
-    let mut found = Vec::new();
-    for (dollar, _) in text.match_indices('$') {
-        let rest = text.get(dollar + 1..).unwrap_or_default();
-        let length = rest.find(|c| !is_name_char(c)).unwrap_or(rest.len());
-        let name = rest.get(..length).unwrap_or_default().trim_end_matches(':');
-        let after = rest.get(name.len()..).unwrap_or_default().trim_start();
-        let before = text.get(..dollar).unwrap_or_default().trim_end();
-        let word = |word: &str| after.strip_prefix(word).is_some_and(|r| !r.starts_with(is_name_char));
-        let is_declared = before.ends_with(['(', ',']) || ["let", "for"].iter().any(|w| before.ends_with(w));
-        if !name.is_empty() && (after.starts_with(":=") || word("in") || is_declared && word("as")) {
-            found.push(dollar + 1..dollar + 1 + name.len());
-        }
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,9 +321,34 @@ mod tests {
         (0..text.len()).for_each(|end| _ = declarations(&text[..end]));
     }
 
+    /// What is in elements is text, and not the end of a declaration or the start of one.
     #[test]
-    fn what_expressions_bind() {
-        let text = "for $a in 1, $b as xs:int in 2 let $c:= $d return function($e as item()) { $a treat as x }";
-        assert_eq!(bindings(text).iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(), ["a", "b", "c", "e"]);
+    fn declarations_with_elements() {
+        let text = "declare function local:f($a) { <p>isn't; declare function x {$a}</p> };\n\
+                    declare variable $b := <a>(: no comment</a>;\n<x>{$a}</x>";
+        let found = declarations(text);
+        let parts: Vec<_> =
+            found.iter().map(|d| (&text[d.name.clone()], &text[d.range.end - 3..d.range.end])).collect();
+        assert_eq!(parts, [("local:f", " };"), ("b", "a>;")]);
+        assert_eq!(part_at(text, text.len()), found[1].range.end);
+    }
+
+    /// Words in strings mean nothing.
+    #[test]
+    fn declarations_in_strings() {
+        let functions = [
+            "declare function local:f($a) { let $b := \"declare variable $a := 1\" return $a }; 1",
+            "declare function local:f($a) { \"please declare \n\" || $a }; 1",
+            "declare function local:f($a) { 'it''s declare variable $a', ``[ declare function x() `{$a}` import ]`` }; 1",
+            // It is not complete.
+            "declare function local:f($a) { 'declare variable $a := 1', $a }; <a>",
+        ];
+        for text in functions {
+            let found = declarations(text);
+            assert!(found.len() == 1 && text[found[0].range.clone()].ends_with("};"), "{text}: {found:?}");
+        }
+        let text = "import module namespace a = 'a' at 'a.xqm'; 'import module \"b\" at \"b.xqm\"', 'declare namespace b = \"b\"'";
+        assert_eq!(module_locations(text), ["a.xqm"]);
+        assert_eq!(prefixes(text), [("a".into(), "a".into())]);
     }
 }

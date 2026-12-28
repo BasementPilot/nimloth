@@ -57,14 +57,12 @@ fn abs(v: &AtomicValue) -> Result<AtomicValue> {
     })
 }
 
-fn round_double(x: f64, precision: i64, mode: RoundingMode) -> f64 {
+/// Rounds a float or double as a decimal. `to` converts the result, once.
+fn round_double(x: f64, precision: i64, mode: RoundingMode, to: impl Fn(&Decimal) -> f64) -> f64 {
     if !x.is_finite() || x == 0.0 {
         return x;
     }
-    let rounded = match Decimal::from_f64_exact(x).and_then(|d| d.round(precision, mode)) {
-        Some(d) => d.to_f64(),
-        None => x,
-    };
+    let rounded = Decimal::from_f64_exact(x).and_then(|d| d.round(precision, mode)).map_or(x, |d| to(&d));
     // A negative argument that rounds to zero yields negative zero.
     if rounded == 0.0 && x < 0.0 { -0.0 } else { rounded }
 }
@@ -81,8 +79,11 @@ fn round_value(v: &AtomicValue, precision: i64, mode: RoundingMode) -> Result<At
             }
         }
         AtomicValue::Decimal(d) => AtomicValue::Decimal(d.round(precision, mode).ok_or_else(overflow)?),
-        AtomicValue::Float(f) => AtomicValue::Float(round_double(f64::from(*f), precision, mode) as f32),
-        AtomicValue::Double(d) => AtomicValue::Double(round_double(*d, precision, mode)),
+        AtomicValue::Float(f) => {
+            let to_float = |d: &Decimal| f64::from(d.to_f32());
+            AtomicValue::Float(round_double(f64::from(*f), precision, mode, to_float) as f32)
+        }
+        AtomicValue::Double(d) => AtomicValue::Double(round_double(*d, precision, mode, Decimal::to_f64)),
         other => other.clone(),
     })
 }

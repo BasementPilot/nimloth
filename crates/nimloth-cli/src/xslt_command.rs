@@ -12,7 +12,9 @@ use nimloth::{
 
 use crate::Status;
 use crate::args::{Parsed, Spec, parse};
-use crate::input::{load, load_schema, name_and_value, options, reads_input_twice, warn_skipped, working_directory};
+use crate::input::{
+    load, load_schema, name_and_value, options, reads_input_twice, warn_skipped, warn_skipped_in, working_directory,
+};
 use crate::xpath_command::{parse_steps, parse_version, report, report_input, set_language, trace};
 
 pub(crate) const HELP: &str = "\
@@ -28,9 +30,11 @@ OPTIONS:
     -o, --output FILE            Write the result to FILE instead of standard
                                  output. The results of xsl:result-document
                                  are written beside it or in directories below;
-                                 without this option they are an error
+                                 without this option they are an error.
+                                 '-' is standard output
     -p, --param NAME=VALUE       Set the stylesheet parameter NAME, also a
-                                 static one, to VALUE (as xs:untypedAtomic)
+                                 static one, to VALUE (as xs:untypedAtomic);
+                                 one that the stylesheet lacks is a warning
     -t, --initial-template NAME  Start with a named template
     -m, --initial-mode NAME      Start in a mode
     -n, --namespace PREFIX=URI   Declare a prefix for these names, which can
@@ -137,6 +141,9 @@ impl<'a> Given<'a> {
         given.namespaces.insert("xsl", "http://www.w3.org/1999/XSL/Transform");
         for text in given.all("--namespace") {
             let (prefix, uri) = pair("--namespace", text)?;
+            // The same rules as for `nimloth xpath`.
+            let checked = nimloth::XPath::builder().namespace(prefix, uri);
+            checked.map_err(|e| Failure::Usage(format!("--namespace {prefix}: {}", e.message())))?;
             given.namespaces.insert(prefix, uri);
         }
         Ok(given)
@@ -173,8 +180,20 @@ pub(crate) fn pair<'a>(option: &str, text: &'a str) -> std::result::Result<(&'a 
 /// The file of a result of `xsl:result-document`, which must be in the
 /// directory of the principal result or below it.
 fn place(uri: &str, directory: &Path) -> std::result::Result<PathBuf, String> {
-    let path = uri::file_uri_to_path(uri).map(PathBuf::from).filter(|path| {
+    let is_below = |path: &PathBuf| {
         path.starts_with(directory) && !path.components().any(|part| matches!(part, Component::ParentDir))
+    };
+    let path = uri::file_uri_to_path(uri).map(PathBuf::from).filter(is_below);
+    // The directory can have a name that URIs of files do not have, such as `\\server\share` or `\\?\C:\`.
+    let path = path.or_else(|| {
+        let parent = uri::file_path_to_uri(&directory.display().to_string());
+        let rest = uri::percent_decode(uri.strip_prefix(parent.as_str())?)?;
+        if !parent.ends_with('/') && !rest.starts_with('/') || rest.contains('\0') {
+            return None;
+        }
+        let names = rest.split(['/', '\\']).filter(|name| !matches!(*name, "" | "."));
+        let path = names.fold(directory.to_owned(), |path, name| path.join(name));
+        Some(path).filter(is_below)
     });
     let path = path.ok_or_else(|| format!("the result {uri} is not in the directory of the principal result"))?;
     let mut names = path.strip_prefix(directory).unwrap_or(&path).components();
@@ -301,20 +320,22 @@ fn transform(
     let mut parameters = Vec::new();
     for text in given.all("--param") {
         let (name, value) = pair("--param", text)?;
-        parameters.push((given.name(name)?, Sequence::one(Item::Atomic(AtomicValue::untyped(value)))));
+        parameters.push((
+            given.name(name.strip_prefix('$').unwrap_or(name))?,
+            Sequence::one(Item::Atomic(AtomicValue::untyped(value))),
+        ));
     }
 
     // Stylesheets may read files and see the process environment.
-    let mut resources = nimloth::Resources::new();
-    resources.allow_file_access(true);
+    let mut resources = crate::input::resources(&parsing);
     resources.expose_process_environment();
-    resources.set_entity_resolver(parsing.resolver.clone());
-    resources.set_skip_unknown_entities(parsing.skip_unknown_entities);
-    resources.set_skip_element_whitespace(parsing.skip_element_whitespace);
-    resources.set_xinclude(parsing.xinclude);
-    resources.set_xinclude_fixup(parsing.xinclude_fixup);
     if let Some(language) = given.last("--language") {
         set_language(&mut resources, language).map_err(Failure::Usage)?;
+    }
+    if let Some(version) = given.last("--html-version") {
+        if !version.parse::<f64>().is_ok_and(|v| (1.0..=5.0).contains(&v)) {
+            return Err(Failure::Usage(format!("'{version}' is not a version of HTML, such as 5 or 4.01")));
+        }
     }
     let mut builder = Stylesheet::builder()
         .max_steps(max_steps)
@@ -323,6 +344,11 @@ fn transform(
         .check_streamability(given.has("--check-streamability"));
     let mut transformer = TransformFunction::new();
     let modules = parsing.clone().line_numbers(true).xinclude(false);
+    let schemas: Vec<&str> = given.all("--schema").collect();
+    let schema = match schemas.is_empty() {
+        true => None,
+        false => Some(load_schema(schemas, None, &parsing, false)?),
+    };
     for path in given.all("--package") {
         let package = load(path, &modules)?.root();
         builder = builder.package(package.clone());
@@ -371,7 +397,7 @@ fn transform(
     let limits = EvaluationLimits::default().max_depth(100_000).max_steps(max_steps);
     let mut run = Transformation::new(&compiled)
         .limits(limits)
-        .resources(resources)
+        .resources(Arc::clone(&resources))
         .trace(trace)
         .assertions(given.has("--assertions"))
         .profile(given.has("--profile"));
@@ -381,14 +407,15 @@ fn transform(
     if let Some(version) = given.last("--html-version") {
         run = run.default_html_version(version);
     }
+    let mut loaded = None;
     if let Some(uri) = &source_uri {
         run = run.source_uri(uri);
     } else if let Some(path) = source {
         let mut document = load(path, &parsing).map_err(Failure::Input)?;
         warn_skipped(&document, stderr);
-        let schemas: Vec<&str> = given.all("--schema").collect();
-        if !schemas.is_empty() {
-            document = load_schema(schemas, None, &parsing, false)?.validate(&document)?;
+        loaded = Some(document.clone());
+        if let Some(schema) = &schema {
+            document = schema.validate(&document)?;
         }
         run = run.source(document.root());
     }
@@ -401,7 +428,10 @@ fn transform(
         (None, Some(name)) => run = run.initial_mode(Some(given.name(name)?)),
         (None, None) => {}
     }
-    let output = given.last("--output").map(|path| std::path::absolute(path).unwrap_or_else(|_| path.into()));
+    let output = given
+        .last("--output")
+        .filter(|path| *path != "-")
+        .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.into()));
     let target = output.as_ref().map(|path| uri::file_path_to_uri(&path.display().to_string()));
     let target = target.or_else(working_directory);
     if let Some(target) = &target {
@@ -414,6 +444,7 @@ fn transform(
     }
     let outcome = run.text_results(true).run();
     tell(&outcome, stderr);
+    warn_skipped_in(&resources, loaded.as_ref(), stderr);
     let in_memory = streams && outcome.streamed_documents() == 0;
     let results = outcome.into_result().map_err(|error| {
         // Only documents still have something here that is not supported, such as entities that are not loaded.

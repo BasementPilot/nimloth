@@ -21,13 +21,13 @@ All crates forbid `unsafe` and have no third-party dependencies.
 |---|---|---|
 | Reading files (`fn:doc`, `fn:unparsed-text`, `fn:json-doc`, directory collections) | off | `Resources::allow_file_access(true)` |
 | Network access | does not exist | – |
-| Reading schema documents | off | `Schema::from_file`, `SchemaBuilder::allow_file_access`, or a resolver |
+| Reading schema documents, rules of Schematron | off | `Schema::from_file` of each, `SchemaBuilder::allow_file_access`, or a resolver |
 | Locations in documents (`xsi:schemaLocation`) | ignored | `SchemaBuilder::located_by`, `nimloth validate --use-locations` |
 | Environment variables | hidden | `Resources::set_environment_variables`, `expose_process_environment` |
 | External XML entities, external DTD subsets | never loaded (`NMLT0002`) | `ParseOptions::resolver`, `Resources::set_entity_resolver`, `--entities DIR` |
 | Documents and texts of `xi:include` | elements stay as they are | `ParseOptions::xinclude`, `Resources::set_xinclude`, `--xinclude`; they come from the resolver for entities |
 | `fn:transform` | `FOXT0004` | `Resources::set_transformer` |
-| Modules, schemas and packages of stylesheets | nothing can be read | `StylesheetBuilder::resources`, `package`, `schema` |
+| Modules, schemas and packages of stylesheets | nothing can be read | `Stylesheet::from_file`, `StylesheetBuilder::resources`, `package`, `schema` |
 | Writing result documents | never: results are values | the host; `Transformation::write_results`; `nimloth xslt --output` and `--stream`, only below the directory of the principal result |
 | `fn:load-xquery-module` | `FOQM0006` | `Resources::set_module_loader` |
 | Modules, schemas and parameter documents of queries | nothing can be read | `QueryBuilder::resources`, `module`, `schema` |
@@ -85,8 +85,12 @@ validation, which are empty by default. `nimloth validate --schematron` opens fi
 | Regular expression nesting, program size | 200; 2^20 instructions | `XPDY0130` |
 | Regular expression matching | 300 million steps per input string, summed over all matches | `XPDY0130` |
 | Integer and decimal size | 2^20 bits | `FOAR0002`, `FOCA0003` |
-| Schema size after expansion | 100,000 particles per group, 10,000 union members, 1,000,000 substitutions, 1,000 derivations, 200 nested documents | `NMLT0001` |
-| Static checks of content models | 2 million steps per check, 50 million per schema | `NMLT0001` |
+| Schema size after expansion | 100,000 particles per group, 10,000 union members, 1,000,000 substitutions, 1,000 derivations (about 350 if each type comes before its base type), 200 nested documents | `NMLT0001` |
+| Schema documents that are read again with other overrides or namespaces | 2,000,000 nodes, and 400 for each document | `NMLT0001` |
+| Modules of a stylesheet that are included or imported again | 1,000,000 nodes, and 200 for each module | `NMLT0001` |
+| Packages that are compiled again, as several others use them | the same | `NMLT0001` |
+| Values of parameters in abstract patterns of Schematron | 10,000,000 bytes in a schema | `NMLT0001` |
+| Static checks of content models | 20 million steps per check, 50 million per schema | `NMLT0001` |
 | Counter states while validating | 20,000 beyond the size of the model | `NMLT0001` |
 | Width modifiers in date pictures | 1,000,000 | `XPDY0130` |
 | Stack of compiling and executing stylesheets | 256 MiB on a thread of their own, measured (`Transformation::max_stack_bytes`) | `NMLT0001`, `XPDY0130` |

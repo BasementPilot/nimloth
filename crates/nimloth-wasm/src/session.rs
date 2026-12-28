@@ -216,7 +216,7 @@ impl Session {
             "evaluate" => self.evaluate(options, exporter, report),
             "stylesheet" => self.stylesheet(options, report),
             "transform" => self.transform(options, report),
-            "query" => self.query(options),
+            "query" => self.query(options, report),
             "execute" => self.execute(options, report),
             "result" => self.result(options, exporter),
             other => Err(wrong(&format!("there is no operation '{other}'"))),
@@ -507,13 +507,14 @@ impl Session {
         let Object::Schematron(schema, declared) = self.object(program)? else {
             return Err(wrong("this is no schema"));
         };
+        let resources = self.given_resources(&options)?;
         let document = options.value("document").unwrap_or(&Value::Null);
-        let document = self.node(document, "document", &ParseOptions::default().line_numbers(true))?;
+        let document = self.node(document, "document", &resources.source_options().line_numbers(true))?;
         let mut validation = schematron::Validation::new(schema)
             .limits(self.limits(&options)?)
             .max_stack_bytes(self.stack)
             .profile(options.flag("profile")?.unwrap_or(false))
-            .resources(self.given_resources(&options)?);
+            .resources(resources);
         if let Some(caller) = self.caller(&options, declared)? {
             validation = validation.functions(Arc::new(caller));
         }
@@ -521,6 +522,7 @@ impl Session {
         options.finish()?;
         let report = validation.run(&document)?;
         said.profile = report.profile().cloned();
+        said.warnings = report.warnings().to_vec();
         let findings = report.findings().iter().map(|finding| finding_value(finding, exporter));
         let findings = Value::List(findings.collect::<Result<_>>()?);
         let svrl = if with_svrl { exporter.node(&report.to_svrl()?.root())? } else { Value::Null };
@@ -684,8 +686,9 @@ impl Session {
             resources = Arc::new(add_streams(&resources, &options, &host)?);
             run = run.write_results(move |uri| host.create(uri));
         }
+        let parsing = resources.source_options();
         run = run.resources(resources);
-        run = self.start_of_transformation(run, &options)?;
+        run = self.start_of_transformation(run, &options, &parsing)?;
         for (name, value) in self.named(&options, "parameters")? {
             run = run.parameter(name, value);
         }
@@ -743,9 +746,10 @@ impl Session {
         &self,
         mut run: Transformation<'s>,
         options: &Options<'_>,
+        parsing: &ParseOptions,
     ) -> Result<Transformation<'s>> {
         if let Some(source) = options.value("source") {
-            run = run.source(self.node(source, "source", &ParseOptions::default())?);
+            run = run.source(self.node(source, "source", parsing)?);
         }
         if let Some(uri) = options.text("sourceUri")? {
             run = run.source_uri(uri);
@@ -770,7 +774,7 @@ impl Session {
         Ok(run)
     }
 
-    fn query(&mut self, options: Options<'_>) -> Result<Value> {
+    fn query(&mut self, options: Options<'_>, report: &mut Report) -> Result<Value> {
         let resources = self.given_resources(&options)?;
         let parsing = ParseOptions::default().resolver(resources.parse_options().resolver);
         let version = xml_version(&options)?;
@@ -818,6 +822,7 @@ impl Session {
         let text = source_text(&options, "text", version)?.ok_or_else(|| wrong("there is no query"))?;
         options.finish()?;
         let query = builder.compile(&text)?;
+        report.warnings = query.warnings().to_vec();
         Ok(self.store(Object::Query(query, variables, declared)))
     }
 

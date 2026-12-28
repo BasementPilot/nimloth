@@ -368,7 +368,7 @@ pub fn item_subtype(a: &ItemType, b: &ItemType) -> bool {
 }
 
 impl ItemType {
-    /// The number of the test for this type, see [`Sequence::all_pass`]. Types with names have none.
+    /// The number of the test for this type, see [`Sequence::all_pass`]. Types with names have 0.
     pub fn number(&self) -> u32 {
         // Those below are for conversions.
         const FIRST: u32 = 1 << 16;
@@ -477,7 +477,7 @@ impl SequenceType {
             None => sequence.is_empty(),
             // Long sequences are passed on and on as `item()*`.
             Some(ItemType::AnyItem) => self.occurrence.allows(sequence.len()),
-            Some(t) => self.occurrence.allows(sequence.len()) && sequence.all_pass(t.number(), &mut |i| t.matches(i)),
+            Some(t) => self.occurrence.allows(sequence.len()) && sequence.all_match(t),
         }
     }
 

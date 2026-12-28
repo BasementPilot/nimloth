@@ -413,6 +413,7 @@ impl Parser<'_> {
             self.advance();
             let start = expr.span;
             // ArrowFunctionSpecifier ::= EQName | VarRef | ParenthesizedExpr
+            let at = self.span();
             let function = if Self::is_eqname(self.peek()) {
                 Ok(Box::new(self.eqname(NameKind::Function)?))
             } else if self.at_sym(Sym::Dollar) || self.at_sym(Sym::LParen) {
@@ -424,7 +425,7 @@ impl Parser<'_> {
             args.extend(self.argument_list()?);
             let span = start.to(self.last_span());
             expr = match function {
-                Ok(name) => Self::static_call(name, args, span),
+                Ok(name) => Self::static_call(name, args, at.to(self.last_span()), span),
                 Err(function) => Expr::new(ExprKind::DynamicCall { function, args }, span),
             };
             self.enter()?;
@@ -491,12 +492,12 @@ impl Parser<'_> {
     }
 
     /// A static call: a partial application if any argument is `?`.
-    fn static_call(name: Box<nimloth_xdm::QName>, args: Vec<Option<Expr>>, span: Span) -> Expr {
+    fn static_call(name: Box<nimloth_xdm::QName>, args: Vec<Option<Expr>>, at: Span, span: Span) -> Expr {
         if args.iter().all(Option::is_some) {
             let args = args.into_iter().flatten().collect();
-            Expr::new(ExprKind::FunctionCall { name, args }, span)
+            Expr::new(ExprKind::FunctionCall { name, args, at }, span)
         } else {
-            Expr::new(ExprKind::PartialCall { name, args }, span)
+            Expr::new(ExprKind::PartialCall { name, args, at }, span)
         }
     }
 
@@ -717,7 +718,8 @@ impl Parser<'_> {
                 self.advance();
                 let name = Box::new(self.resolve_name(&tok, NameKind::Function, span)?);
                 let args = self.argument_list()?;
-                Ok(Self::static_call(name, args, span.to(self.last_span())))
+                let span = span.to(self.last_span());
+                Ok(Self::static_call(name, args, span, span))
             }
             _ => Err(self.unexpected("an expression")),
         }

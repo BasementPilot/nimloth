@@ -402,6 +402,104 @@ fn predicates_that_are_variables() {
     check("let $i := (1, 2) return ()[$i]", "");
 }
 
+/// Positions that are calculated without a look at the items give what the comparison for each item gives.
+#[test]
+fn predicates_that_calculate_a_position() {
+    let doc = fixture("books.xml");
+    let variables = "let $i := 3, $j := 2, $e := (), $u := xs:untypedAtomic('2'), $n := xs:double('NaN'), $m := map{'a': 2}, \
+                     $big := 100000000000000000000, $two := (1, 2), $s := ('a', 'b', 4, 'd', 5, 'f')";
+    let bases = [
+        "$s",
+        "()",
+        "'a'",
+        "(1 to 10)",
+        "($j to $i)",
+        "($i to $j)",
+        "(//book)",
+        "//shelf[1]/book",
+        "//title/ancestor::*",
+        "//book[@id]",
+        "reverse($s)",
+        "(for $k in 1 to 7 return $k * 2)",
+    ];
+    let values = [
+        "$i - 1",
+        "$i + $j - 4",
+        "-$i",
+        "-(-$j)",
+        "last() - 1",
+        "last() - $i",
+        "last() + 1",
+        "last() * 0.5",
+        "last() idiv 2",
+        "$i div 2",
+        "$n + 1",
+        "$big * 2",
+        "$e + 1",
+        "$u + 0",
+        "$m?a",
+        "$m?b",
+        "xs:integer($u)",
+        "xs:double(2)",
+        "count($s) - 4",
+        "count($two[. = 2]) + 1",
+        "round(2.4)",
+        "min(($i, $j))",
+        "string-length('ab')",
+        "$s[3] - 2",
+    ];
+    for base in bases {
+        for value in values {
+            let text = |predicate: &str| {
+                let steps = if base.starts_with("//") { "/string()" } else { " ! string()" };
+                let source = format!("{variables} return string-join({base}[{predicate}]{steps}, '|')");
+                eval(&doc, &source).unwrap_or_else(|e| panic!("{source}: {e}"))
+            };
+            // Nothing is calculated in advance for the first of them.
+            let expected = text(&format!("position() + 0 = ({value})"));
+            for fast in [value.to_owned(), format!("position() = {value}"), format!("({value}) = position()")] {
+                assert_eq!(text(&fast), expected, "{base}[{fast}]");
+            }
+        }
+        // These depend on the item or its place.
+        for value in ["position() - 1", "last() - position()", "string-length() - string-length() + 2"] {
+            let count = |predicate: &str| {
+                eval(&doc, &format!("{variables} return count({base}[{predicate}])")).unwrap_or_else(|e| panic!("{e}"))
+            };
+            assert_eq!(count(value), count(&format!("position() + 0 = ({value})")), "{base}[{value}]");
+        }
+    }
+    // Values that are no numbers.
+    check(
+        "let $m := map{'t': true(), 'f': false(), 's': 'x'} return for $k in ('t', 'f', 's') return count((1 to 5)[$m($k)])",
+        "5 0 5",
+    );
+    check(
+        "let $m := map{'t': true(), 'f': false(), 's': 'x'} return for $k in ('t', 'f', 's') return count((1 to 5)[$m?($k)])",
+        "5 0 5",
+    );
+    check("let $i := (1, 3) return (//book)[position() = $i]/@id/string()", "b1 b3");
+    check("count((//book)[position() = (last(), 1)])", "2");
+    // Errors are those of the predicate, and there are none without items.
+    for (predicate, code) in [
+        ("$i idiv 0", "FOAR0001"),
+        ("last() idiv ($i - 3)", "FOAR0001"),
+        ("$m?s - 1", "XPTY0004"),
+        ("$m?a", "FORG0006"),
+        ("$m?a + 1", "XPTY0004"),
+    ] {
+        let source =
+            |base: &str| format!("let $i := 3, $m := map{{'a': (1, 2), 's': 'x'}} return count({base}[{predicate}])");
+        for base in ["('a', 'b')", "(//book)", "//shelf[1]/book", "(1 to 5)"] {
+            check_error(&source(base), code);
+        }
+        for base in ["()", "//nothing", "(2 to 1)"] {
+            check(&source(base), "0");
+        }
+    }
+    check_error("let $i := 1 return ('a', 'b')[position() = $i + current-date()]", "XPTY0004");
+}
+
 #[test]
 fn namespace_axis() {
     let xml = "<a xmlns='urn:d' xmlns:p='urn:p' x='1'><b xmlns='' xmlns:p='urn:q' p:y='2'><c xmlns:z='urn:z'>t</c></b><!--n--></a>";
@@ -476,4 +574,216 @@ fn unions_in_every_order() {
         let error = eval(&document, source).unwrap_err();
         assert!(error.is("XPTY0004"), "{source}: {error}");
     }
+}
+
+/// Conditions of positions, also two in a row, select what the comparison for each item selects. The place of an
+/// item is written as `position() + 0` for that, for which nothing is calculated in advance.
+#[test]
+fn predicates_that_calculate_places() {
+    let doc = fixture("books.xml");
+    let variables = "let $i := 3, $j := 2, $u := xs:untypedAtomic('2'), $n := xs:double('NaN'), $two := (1, 2), \
+                     $big := 100000000000000000000, $f := function($x) { $x + 1 }, $s := ('a', 'b', 4, 'd', 5, 'f')";
+    let bases = [
+        "$s",
+        "()",
+        "'a'",
+        "(1 to 10)",
+        "($j to $i)",
+        "(//book)",
+        "//shelf[1]/book",
+        "//title/ancestor::*",
+        "//title/ancestor-or-self::node()",
+        "//author/preceding::*",
+        "//book/following-sibling::*",
+        "//library/descendant::node()",
+        "reverse($s)",
+        "(for $k in 1 to 7 return $k * 2)",
+        "$s[string() != 'b']",
+        "(//book)[@id != 'b2']",
+    ];
+    let predicates = [
+        "[P = $j to $i]",
+        "[$j to $i = P]",
+        "[P = $i to $j]",
+        "[P = $j to last() - 1]",
+        "[P = 0 to $j]",
+        "[P = -5 to -1]",
+        "[P = $big to $big]",
+        "[P != $j]",
+        "[P != 1]",
+        "[P != last()]",
+        "[P != $n]",
+        "[P != 9]",
+        "[P != 2.5]",
+        "[P != ($i, $j)]",
+        "[P = last()]",
+        "[P lt $i]",
+        "[$i gt P]",
+        "[$i <= P]",
+        "[P > 1.5]",
+        "[P <= 2.5]",
+        "[P < $big]",
+        "[P > -$big]",
+        "[P >= $j and P <= $i]",
+        "[P > $j and P < last()]",
+        "[P > 1 and P != last()]",
+        "[P >= $i and P <= $j]",
+        "[P = $j and P = $j]",
+        "[P = $two and P > 1]",
+        "[P > 1 and string() != 'b']",
+        "[P = ($i, $j, 1)]",
+        "[P = ($i, 2.5, -1, 0, $j, $j)]",
+        "[P = $two]",
+        "[P = ()]",
+        "[P = $u]",
+        "[P < $u]",
+        "[P = ($u, $i)]",
+        "[P = (if ($j = 2) then $i else 1)]",
+        "[P = $f($j)]",
+        "[P = ($i, 1)[2]]",
+        "[P > $j][P = 1]",
+        "[P > $j][P = 9]",
+        "[P >= $j][P <= 2]",
+        "[P > 1][P = $j]",
+        "[P > 1][P = last()]",
+        "[P < $i][P != 1]",
+        "[P = $j to $i][P = $j][P = 1]",
+        "[P > 1][P > 1][P < 3]",
+        "[P < 4][P > 2]",
+        "[P > 1][string() != 'x'][P = 1]",
+        "[string() != 'a'][P = 1]",
+        "[string() != 'a'][P = $j]",
+        "[string() != 'a'][P < $i][string() != 'b'][P = 1]",
+        "[string() = 'nothing'][P = 1]",
+        "[string-length() > 1][P = last()]",
+        "[string-length() > 1][P != 1]",
+    ];
+    for base in bases {
+        for predicate in predicates {
+            let steps = if base.starts_with("//") { "/(string() || name())" } else { " ! string()" };
+            let text = |predicate: &str| {
+                let source = format!("{variables} return string-join({base}{predicate}{steps}, '|')");
+                eval(&doc, &source).unwrap_or_else(|e| panic!("{source}: {e}"))
+            };
+            let expected = text(&predicate.replace('P', "(position() + 0)"));
+            let fast = predicate.replace('P', "position()");
+            assert_eq!(text(&fast), expected, "{base}{fast}");
+            // The number alone is short for a comparison with it.
+            let short =
+                predicate.replace("[P = 1]", "[1]").replace("[P = $j]", "[$j]").replace("[P = last()]", "[last()]");
+            assert_eq!(text(&short.replace('P', "position()")), expected, "{base}{short}");
+            for (form, expected) in [("exists", !expected.is_empty()), ("empty", expected.is_empty())] {
+                let source = format!("{variables} return {form}({base}{fast})");
+                assert_eq!(eval(&doc, &source).unwrap(), expected.to_string(), "{source}");
+            }
+            let first =
+                |predicate: &str| eval(&doc, &format!("{variables} return string(({base}{predicate})[1])")).unwrap();
+            assert_eq!(first(&fast), first(&predicate.replace('P', "(position() + 0)")), "({base}{fast})[1]");
+        }
+    }
+}
+
+/// Values of predicates that are no numbers decide for all items, and their errors count if there is an item.
+#[test]
+fn predicates_with_the_same_value_for_all() {
+    let values = "let $m := map { 't': true(), 'f': false(), 's': 'x', 'e': (), 'n': 2, 'd': xs:date('2020-01-01') }";
+    for (key, selected) in [("t", "all"), ("f", "0"), ("s", "all"), ("e", "0"), ("n", "1"), ("none", "0")] {
+        for predicate in ["$m?KEY", "$m('KEY')", "data($m?KEY)", "if ($m?t) then $m?KEY else 1", "($m?KEY, ())[1]"] {
+            let predicate = predicate.replace("KEY", key);
+            for (base, all) in [("(//book)", "3"), ("('a', 'b', 'c')", "3"), ("(1 to 4)", "4"), ("//book", "3")] {
+                let count = if selected == "all" { all } else { selected };
+                check(&format!("{values} return count({base}[{predicate}])"), count);
+            }
+        }
+    }
+    for (predicate, code) in [
+        ("$m?d", "FORG0006"),
+        ("$m?none + error()", "FOER0000"),
+        ("error()", "FOER0000"),
+        ("position() = error()", "FOER0000"),
+        ("position() = $m?s", "XPTY0004"),
+        ("position() = $m?d", "XPTY0004"),
+        ("position() = xs:untypedAtomic('x')", "FORG0001"),
+        ("position() = 1 to error()", "FOER0000"),
+        ("position() = 1 to $m?s", "XPTY0004"),
+        ("position() > 0 and position() = error()", "FOER0000"),
+        ("position() = error() and position() > 0", "FOER0000"),
+    ] {
+        for base in ["(//book)", "('a', 'b')", "(1 to 4)", "//book", "//book[@id]"] {
+            check_error(&format!("{values} return count({base}[{predicate}])"), code);
+        }
+        for base in ["()", "//nothing", "//book[@id = 'none']", "(2 to 1)", "('a', 'b')[. = 'c']"] {
+            check(&format!("{values} return count({base}[{predicate}])"), "0");
+        }
+    }
+    // What is behind the last place is not looked at. WebAssembly has 32 bits, too few for longer ranges.
+    check("(1 to 2000000000)[. mod 7 = 0][position() = 2 to 3]", "14 21");
+    check("(1 to 2000000000)[position() != 1][2]", "3");
+    check("count((1, error())[position() = 1 to 1])", "1");
+    check("let $i := 1999999998 return exists((1 to 2000000000)[position() > $i])", "true");
+    check("let $i := 1999999998 return (1 to 2000000000)[position() > $i]", "1999999999 2000000000");
+    check("let $i := 1999999999 return (1 to 2000000000)[position() = ($i, 5, $i + 7)]", "5 1999999999");
+    check("let $i := 1999999999 return exists((7 to 2000000000)[position() = ($i, $i + 1)])", "false");
+    check("let $i := 9 return (7 to 2000000000)[position() = (3, $i, 0, -1, 2.5)][2]", "15");
+    check("let $i := 3 return (5 to 9)[position() = ($i, 9)]", "7");
+    check_error("let $m := map {} return (1 to 2000000000)[error()]", "FOER0000");
+    check_error("let $i := 0 return (1 to 2000000000)[1 idiv $i]", "FOAR0001");
+}
+
+/// Values that depend only on a parent or an ancestor are kept for all nodes that share it. Written with an empty
+/// sequence beside the path, they are not.
+#[test]
+fn values_of_shared_ancestors() {
+    let nested = |depth: usize| {
+        let mut text = String::new();
+        for i in 0..depth {
+            text += &format!("<s n='{i}'>{}", (0..12).map(|k| format!("<p n='{k}'>{}</p>", i * k)).collect::<String>());
+        }
+        text + &"</s>".repeat(depth) + "<t><s n='9'><p n='5'>7</p></s><p n='1'/></t>"
+    };
+    let doc = Document::parse(&format!("<r n='100'>{}{}</r>", nested(4), nested(2))).unwrap();
+    for start in [
+        "..",
+        "../..",
+        "../../..",
+        "ancestor::s",
+        "ancestor::s[1]",
+        "ancestor::s[2]",
+        "ancestor::s[last()]",
+        "ancestor::*[2]",
+        "ancestor::r",
+        "ancestor-or-self::s",
+        "ancestor-or-self::*[1]",
+        "ancestor-or-self::node()[3]",
+        "ancestor::t",
+        "ancestor::none",
+        "ancestor::s[@n = 1]",
+        "ancestor::s[0]",
+        "ancestor::s[1.5]",
+        "ancestor::node()",
+    ] {
+        for path in ["//p", "/p/@n", "/*/@n", "/p[@n > 3]", "/p[2]", "/..//p", "/p/..", "/s/p/(@n * 2)", "/@n", ""] {
+            for call in [
+                "count(X)",
+                "sum(X ! number())",
+                "max(X ! number())",
+                "string-join(distinct-values(X ! string()), '-')",
+                "string((X)[last()])",
+            ] {
+                let of = |x: &str| {
+                    let body = call.replace('X', x);
+                    eval(&doc, &format!("string-join(//node()/string({body}), '|')"))
+                        .unwrap_or_else(|e| panic!("{body}: {e}"))
+                };
+                let path = format!("{start}{path}");
+                // Attributes and the document have ancestors, or none, as well.
+                assert_eq!(of(&path), of(&format!("({path}, ())")), "{call} {path}");
+            }
+        }
+    }
+    let same = "string-join((/, //@*, //p) ! string(sum(ancestor::s[1]//p/number())), '|')";
+    assert_eq!(
+        eval(&doc, same).unwrap(),
+        eval(&doc, &same.replace("ancestor::s[1]//p", "(ancestor::s[1]//p, ())")).unwrap()
+    );
 }

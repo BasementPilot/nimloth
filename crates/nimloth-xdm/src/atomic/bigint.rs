@@ -226,6 +226,19 @@ impl BigInt {
         }
     }
 
+    /// The first 64 bits of the magnitude and by how many bits it is longer. If others than these are set, the last
+    /// one is as well, so that the value rounds as the whole number does.
+    pub fn leading_bits(&self) -> (u64, i32) {
+        let bits = self.bits();
+        let Some(skipped) = bits.checked_sub(64) else {
+            return (self.mag.iter().rev().fold(0, |sum, limb| (sum << 32) | u64::from(*limb)), 0);
+        };
+        let (limbs, shift) = ((skipped / 32) as usize, skipped % 32);
+        let window = self.mag[limbs..].iter().rev().fold(0u128, |sum, limb| (sum << 32) | u128::from(*limb));
+        let is_exact = window & ((1 << shift) - 1) == 0 && self.mag[..limbs].iter().all(|limb| *limb == 0);
+        ((window >> shift) as u64 | u64::from(!is_exact), i32::try_from(skipped).unwrap_or(i32::MAX))
+    }
+
     pub fn neg(&self) -> Self {
         BigInt::from_parts(!self.negative, self.mag.clone())
     }

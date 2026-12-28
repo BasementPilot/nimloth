@@ -90,6 +90,10 @@ impl Builder<'_> {
         final_set: Derivations,
         node: &Node,
     ) -> Result<TypeDef> {
+        if let Some(facet) = crate::syntax::unknown_facet(node) {
+            let name = facet.name().map(nimloth_xdm::QName::readable).unwrap_or_default();
+            return Err(schema_error("st-props-correct.5", format!("the facet {name} is not known"), &facet));
+        }
         let base_xdm = self.xdm(base);
         if is_special(&base_xdm) {
             let message = format!("{} cannot be restricted by a user-defined type", base_xdm.describe());
@@ -371,8 +375,12 @@ impl Builder<'_> {
                 Some(o) => o == outward,
                 None => true,
             };
-            let changed = ordering != Some(Ordering::Equal) || inclusive != b.value.inclusive;
-            if wider || (b.fixed && changed) {
+            // Fixed is only the facet of this name.
+            let is_fixed = match inclusive == b.value.inclusive {
+                true => b.fixed && ordering != Some(Ordering::Equal),
+                false => b.value.is_other_fixed,
+            };
+            if wider || is_fixed {
                 let message = format!("{facet} {text} is outside the range of the base type");
                 return Err(schema_error(&format!("{facet}-valid-restriction"), message, node));
             }
@@ -390,7 +398,26 @@ impl Builder<'_> {
                 return Err(schema_error(&format!("{facet}-valid-restriction"), message, node));
             }
         }
-        let bound = Some(Facet { value: Bound { value, inclusive }, fixed });
+        // The value must be one of the base type (§4.3.7.1 to §4.3.10.1). Its own bound stays allowed: an exclusive one
+        // is no value of it. The text need not match the patterns, as another one for the same value can.
+        let is_inherited = inherited.as_ref().is_some_and(|b| {
+            b.value.inclusive == inclusive && schema_order(&value, &b.value.value) == Some(Ordering::Equal)
+        });
+        if !is_inherited {
+            let values = [value.clone().annotate(base_xdm)];
+            self.with_value(|budget| base.check_values(&base_xdm.variety, &values, budget))?.map_err(|e| {
+                if e.category() == ErrorCategory::Limit {
+                    return Error::limit(e.message());
+                }
+                let message = format!("the value of {facet} is not one of the base type: {}", e.message());
+                schema_error(&format!("{facet}-valid-restriction"), message, node)
+            })?;
+        }
+        let is_other_fixed = inherited.as_ref().is_some_and(|b| match inclusive == b.value.inclusive {
+            true => b.value.is_other_fixed,
+            false => b.fixed,
+        });
+        let bound = Some(Facet { value: Bound { value, inclusive, is_other_fixed }, fixed });
         if is_min {
             out.min = bound;
         } else {
@@ -473,9 +500,10 @@ fn check_consistency(f: &Facets, base: &Facets, own: &HashSet<String>, node: &No
     if let (Some(min), Some(max)) = (&f.min, &f.max) {
         let (min, max) = (&min.value, &max.value);
         let consistent = match schema_order(&min.value, &max.value) {
-            Some(Ordering::Less) => true,
+            // Values that cannot be compared, such as P1M and P30D, are not greater than each other.
+            Some(Ordering::Less) | None => true,
             Some(Ordering::Equal) => min.inclusive == max.inclusive,
-            _ => false,
+            Some(Ordering::Greater) => false,
         };
         if !consistent {
             return error("minInclusive-less-than-equal-to-maxInclusive", "the lower bound exceeds the upper bound");

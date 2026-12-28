@@ -287,3 +287,73 @@ fn many_declared_attributes() {
     assert!(validate(&text).is_valid());
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
 }
+
+/// §2.9, §4.1: what is in the external subset or in a parameter entity, also an internal one, does not count in documents
+/// with `standalone="yes"`.
+#[test]
+fn declarations_that_standalone_documents_do_not_have() {
+    let head = "<?xml version='1.0' standalone='yes'?><!DOCTYPE a";
+    let internal = |declarations: &str, content: &str| {
+        let text = format!("{head} [{declarations}]>{content}");
+        validate_document(text.as_bytes(), &ParseOptions::default(), 100).map(|v| constraints(&v))
+    };
+    let attribute = "<!ELEMENT a (#PCDATA)><!ENTITY % p \"<!ATTLIST a b CDATA 'x'>\">%p;";
+    assert_eq!(internal(attribute, "<a/>").unwrap(), "Standalone Document Declaration");
+    assert_eq!(internal(attribute, "<a b='x'/>").unwrap(), "");
+    assert_eq!(internal("<!ELEMENT a (#PCDATA)><!ATTLIST a b CDATA 'x'>", "<a/>").unwrap(), "");
+    let space = "<!ENTITY % p \"<!ELEMENT a (b)>\">%p;<!ELEMENT b EMPTY>";
+    assert_eq!(internal(space, "<a> <b/></a>").unwrap(), "Standalone Document Declaration");
+    assert_eq!(internal(space, "<a><b/></a>").unwrap(), "");
+    let entity = "<!ELEMENT a (#PCDATA)><!ENTITY % p \"<!ENTITY e 'x'>\">%p;";
+    assert!(internal(entity, "<a>&e;</a>").unwrap_err().to_string().contains("undeclared entity 'e'"));
+    assert!(
+        internal(&format!("{entity}<!ENTITY i '&e;'>"), "<a>&i;</a>")
+            .unwrap_err()
+            .to_string()
+            .contains("undeclared entity 'e'")
+    );
+    // Without that they are declarations like others.
+    let text = format!("<!DOCTYPE a [{entity}]><a>&e;</a>");
+    assert_eq!(constraints(&validate(&text)), "");
+
+    // The external subset can use what it declares itself.
+    let dtd = "<!ENTITY e 'x'><!ELEMENT a EMPTY><!ATTLIST a b CDATA '&e;'>";
+    let external = |content: &str| {
+        let options = ParseOptions::default().resolver(Some(Arc::new(Entity(dtd))));
+        validate_document(format!("{head} SYSTEM 'a.dtd'>{content}").as_bytes(), &options, 100)
+    };
+    assert_eq!(constraints(&external("<a b='z'/>").unwrap()), "");
+    assert_eq!(constraints(&external("<a/>").unwrap()), "Standalone Document Declaration");
+    assert_eq!(serialize_node(&external("<a/>").unwrap().document().root()), "<a b=\"x\"/>");
+    assert!(external("<a b='&e;'/>").unwrap_err().to_string().contains("undeclared entity 'e'"));
+}
+
+/// The places are counted from the last one on, also when that comes later in the document.
+#[test]
+fn places_of_many_violations() {
+    let mut text =
+        String::from("<!DOCTYPE a [<!ELEMENT a (b|\u{e9})*><!ELEMENT b EMPTY><!ATTLIST b r IDREF #IMPLIED>]>\n<a>");
+    let mut expected = Vec::new();
+    for i in 0..60 {
+        text.push_str(if i % 7 == 0 { "\n\u{e9}" } else { "" });
+        text.push_str(if i % 2 == 0 { "<b r='n'/><b x='1'/>" } else { "<b y='1'/>" });
+        let line = text.matches('\n').count() + 1;
+        expected.push(line);
+    }
+    text.push_str("</a>");
+    let found = validate_document(text.as_bytes(), &ParseOptions::default(), 1000).unwrap();
+    let place = |violation: &nimloth_xml::DtdViolation| violation.location.unwrap();
+    let attributes: Vec<_> = found.violations().iter().filter(|v| v.message.contains("attribute")).map(place).collect();
+    assert_eq!(attributes.iter().map(|l| l.line).collect::<Vec<_>>(), expected);
+    // Each one is where it is alone.
+    for violation in found.violations() {
+        let place = place(violation);
+        let line = text.lines().nth(place.line - 1).unwrap();
+        assert!(place.column <= line.chars().count() + 1, "{violation:?}");
+    }
+    // The references are looked at in the end, from the first one again.
+    let references: Vec<_> = found.violations().iter().filter(|v| v.constraint == "IDREF").map(place).collect();
+    assert_eq!(references.len(), 30);
+    assert_eq!(references.first().map(|l| l.line), Some(3));
+    assert!(references.is_sorted_by_key(|l| (l.line, l.column)), "{references:?}");
+}

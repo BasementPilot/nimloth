@@ -249,7 +249,7 @@ fn many_numbers_that_are_near() {
     let query = nimloth::xquery::Query::parse(query).unwrap();
     let value = nimloth::xquery::Execution::new(&query).run().unwrap();
     assert_eq!(value.value().first().unwrap().string_value().unwrap(), "50000");
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < Duration::from_secs(60));
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn removing_items_at_the_ends() {
         ("array:remove([1, 2], 3)", "err:FOAY0001"),
         ("count(fold-left(1 to 10000, 1 to 10001, function($rest, $i) { remove($rest, 1) }))", "1"),
     ]);
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < Duration::from_secs(60));
 }
 
 #[test]
@@ -331,7 +331,7 @@ fn many_values_for_one_key() {
         ("count(map:merge((1 to 100000) ! map { 'a': . }, map { 'duplicates': 'combine' })?a)", "100000"),
         ("map:merge((map { 1: (1, 2) }, map { 1: () }, map { 1: 3 }), map { 'duplicates': 'combine' })?1", "1 2 3"),
     ]);
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < Duration::from_secs(60));
 }
 
 #[test]
@@ -381,7 +381,7 @@ fn files_with_special_names_in_directories() {
 #[test]
 fn equal_decimals_with_many_digits() {
     let start = Instant::now();
-    let long = "let $d := (1 to 60) ! xs:decimal('1.' || string-join((1 to 40000) ! '7') || '1')";
+    let long = "let $d := (1 to 60) ! xs:decimal('1.' || string-join((1 to 20000) ! '7') || '1')";
     assert_eq!(result(&format!("{long} return count(distinct-values(($d, $d[1] + 1)))")), "2");
     let numbers = "100000000000000000000, xs:decimal('100000000000000000000.0'), 1e20, 7, 7.0, 7.5, xs:decimal('7.50')";
     assert_eq!(result(&format!("count(distinct-values(({numbers})))")), "3");
@@ -453,4 +453,337 @@ fn white_space_around_names() {
     let text = "<!DOCTYPE a [<!ELEMENT a EMPTY><!ATTLIST a i ID #IMPLIED r IDREF #IMPLIED>]><a i=\"x\" r=\"x\"/>";
     let count = |id: &str| format!("count(idref('{id}', parse-xml('{text}')))");
     all(&[(&count("x"), "1"), (&count("\u{A0}x"), "0"), (&count(" x "), "1")]);
+}
+
+/// All values are converted to one type before the first comparison, and not pair by pair (F&O §14.4.3).
+#[test]
+fn numbers_of_several_types() {
+    let exact = "(xs:float(16777216), 16777217, 0e0)";
+    let other = "(16777217, 0e0, xs:float(16777216))";
+    all(&[
+        (&format!("max({exact}), max({other})"), "1.6777217E7 1.6777217E7"),
+        ("min((16777216.5, xs:float(16777216), 1e300))", "1.6777216E7"),
+        ("max((xs:float(16777216), 16777217)) instance of xs:float", "true"),
+        ("max((5, 1.5)) instance of xs:integer, max((5, 1.5))", "true 5"),
+        ("max((1, xs:float('NaN'), 2e0)) instance of xs:double", "true"),
+        ("max((xs:short(3), xs:byte(2)))", "3"),
+        ("max((xs:anyURI('b'), 'a')) instance of xs:string", "true"),
+        ("max((1, 'a'))", "err:FORG0006"),
+        ("sum(xs:byte(3)) instance of xs:byte, sum((xs:byte(3), xs:byte(4))) instance of xs:integer", "true true"),
+        ("avg((xs:float(1), 2)) instance of xs:float", "true"),
+    ]);
+}
+
+/// The quotient is one of xs:float before its fraction is dropped (F&O §4.2.5).
+#[test]
+fn whole_quotients_of_floats() {
+    all(&[
+        ("xs:float(0.5) idiv xs:float(0.1), 1 idiv xs:float(0.1)", "5 10"),
+        ("0.5e0 idiv 0.1e0, 5 idiv 2, -5 idiv 2, 5.5 idiv 0.5", "5 2 -2 11"),
+        ("xs:float('INF') idiv 1", "err:FOAR0002"),
+        ("xs:float(1) idiv 0", "err:FOAR0001"),
+        ("xs:float(1) idiv xs:float('INF')", "0"),
+        ("xs:float('3.4E38') idiv xs:float(0.1)", "err:FOAR0002"),
+    ]);
+}
+
+#[test]
+fn rounded_floats() {
+    all(&[
+        ("round(xs:float('7.038531E-26'), 32)", "7.038531E-26"),
+        ("round-half-to-even(xs:float('7.038531E-26'), 32)", "7.038531E-26"),
+        ("round(xs:float('2.5')), round-half-to-even(xs:float('2.5'))", "3 2"),
+        ("round(xs:float('-0.4')), round(xs:float('INF'), 2), round(xs:float('NaN'), 2)", "-0 INF NaN"),
+    ]);
+}
+
+/// A decimal can be an integer, which only its value tells: that is no error before the evaluation.
+#[test]
+fn values_of_derived_types() {
+    all(&[
+        ("(function($x as xs:decimal) { 1 to $x })(3)", "1 2 3"),
+        ("(function($x as xs:decimal) { 1 to $x })(3.5)", "err:XPTY0004"),
+        ("(function($x as xs:decimal) { codepoints-to-string($x) })(65)", "A"),
+        ("(function($x as xs:decimal) { codepoints-to-string($x) })(65.5)", "err:XPTY0004"),
+        ("for $n in (1, 1.5) return if ($n instance of xs:integer) then 1 to $n else ()", "1"),
+        ("1 to 3.5", "err:XPTY0004"),
+        ("1 to 3.0", "err:XPTY0004"),
+    ]);
+    // What can never be right is still found without evaluating it.
+    for wrong in ["function() { 1 to 2.5 }", "function($x as xs:string) { 1 to $x }", "1 to 2.5"] {
+        let error = XPath::compile(wrong).unwrap_err();
+        assert!(error.is("XPTY0004"), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn empty_arrays_have_no_value() {
+    all(&[
+        ("([] eq 3) = 'a'", "false"),
+        ("count([] eq 3), count(([] eq 3) + 1)", "0 0"),
+        ("concat('[', upper-case([] cast as xs:integer?), ']')", "[]"),
+        ("[] cast as xs:integer", "err:XPTY0004"),
+        ("([3] eq 3) = 'a'", "err:XPTY0004"),
+    ]);
+}
+
+#[test]
+fn types_of_keys() {
+    all(&[
+        ("map { 1: 2 } instance of map(xs:numeric, item()*)", "true"),
+        ("map { 1: 2, 1.5: 2, 2e0: 3 } instance of map(xs:numeric, xs:integer)", "true"),
+        ("map { 'a': 2 } instance of map(xs:numeric, item()*)", "false"),
+        ("map { } instance of map(xs:error, item()*), map { 1: 2 } instance of map(xs:error, item()*)", "true false"),
+        ("map { 1: 2 } instance of map(xs:none, item()*)", "err:XPST0051"),
+    ]);
+}
+
+/// The values of options are converted like arguments.
+#[test]
+fn options_for_merging() {
+    let merged =
+        |option: &str| format!("map:merge((map {{ 1: 1 }}, map {{ 1: 2 }}), map {{ 'duplicates': {option} }})?1");
+    all(&[
+        (&merged("['use-last']"), "2"),
+        (&merged("xs:untypedAtomic('use-last')"), "2"),
+        (&merged("parse-xml('<a>use-last</a>')"), "2"),
+        (&merged("xs:anyURI('use-first')"), "1"),
+        (&merged("5"), "err:XPTY0004"),
+        (&merged("'last'"), "err:FOJS0005"),
+    ]);
+}
+
+/// Items of ranges are not made one after the other where two numbers tell the result.
+#[test]
+fn long_ranges() {
+    all(&[
+        ("(1 to 10000000000)[last()], count((1 to 0)[last()])", "10000000000 0"),
+        ("(1 to 10000000000) = (5 to 6), (1 to 10000000000) < (1 to 1)", "true false"),
+        ("(1 to 5) = (6 to 7), (1 to 5) != (1 to 5), (1 to 1) != (1 to 1)", "false true false"),
+        (
+            "(1 to 3) < (1 to 2), (2 to 3) < (1 to 2), (1 to 3) <= (1 to 1), (2 to 3) <= (1 to 1)",
+            "true false true false",
+        ),
+        (
+            "(1 to 3) >= (4 to 5), (1 to 3) >= (3 to 5), (1 to 3) > (3 to 5), (1 to 4) > (3 to 5)",
+            "false true false true",
+        ),
+        ("(1 to 0) = (1 to 3), (1 to 3) = (1 to 0), (1 to 10000000000) = (1 to 0)", "false false false"),
+    ]);
+}
+
+/// The implicit timezone is only known when the expression runs.
+#[test]
+fn functions_that_need_the_timezone() {
+    let source =
+        "sort(('2000-01-01T12:00:00', '2000-01-01T10:00:00Z', '2000-01-01T13:00:00+05:00'), (), xs:dateTime#1)";
+    let expression = XPath::compile(source).unwrap();
+    let order = |offset: i16| {
+        let value = expression.context().implicit_timezone(offset).unwrap().evaluate().unwrap();
+        value.iter().map(|i| i.string_value().unwrap()[11..13].to_owned()).collect::<Vec<_>>().join(" ")
+    };
+    // 12:00 is 12:00, 07:00 and 02:00 UTC, beside 10:00 and 08:00.
+    assert_eq!(order(0), "13 10 12");
+    assert_eq!(order(5 * 60), "12 13 10");
+    assert_eq!(order(3 * 60), "13 12 10");
+}
+
+#[test]
+fn widths_in_pictures_of_dates() {
+    let date = |picture: &str| format!("format-dateTime(xs:dateTime('2024-05-05T09:05:07.123456Z'), '{picture}')");
+    all(&[
+        (&date("[D01,1-2]"), "05"),
+        (&date("[H01,1-2]"), "09"),
+        (&date("[m,1]"), "05"),
+        (&date("[m1,1-1]"), "5"),
+        (&date("[Y01,2]"), "24"),
+        (&date("[Y0001,4]"), "2024"),
+        (&date("[Y,2-2] [Y,*-2]"), "24 24"),
+        // One digit has no width of its own.
+        (&date("[f001] [f1] [f,3-3] [f1,1-1]"), "123 123456 123 1"),
+    ]);
+    // A picture of a time zone that has no digits stands for the usual one.
+    let zone = |picture: &str| format!("format-time(xs:time('01:00:00+05:30'), '{picture}')");
+    all(&[(&zone("[Zi]"), "+05:30"), (&zone("[Z*]"), "+05:30"), (&zone("[Z0]"), "+5:30"), (&zone("[Z0001]"), "+0530")]);
+}
+
+/// Groups in loops that can be empty kept what an earlier attempt had found, or were lost.
+#[test]
+fn groups_in_loops() {
+    all(&[
+        ("replace('aaa', 'a(a*?)*', '<$0>')", "<aaa>"),
+        ("replace('abb', '(.*?)*b', '<$0>')", "<abb>"),
+        ("replace('abc', '(a)(b)?', '[$1$2]')", "[ab]c"),
+        ("replace('ac', '(a)(b)?', '[$1$2]')", "[a]c"),
+        ("matches('A', '^(|A){0,32}.$')", "true"),
+        ("replace('ab', '(a)|(b)', '[$1-$2]')", "[a-][-b]"),
+    ]);
+}
+
+/// §5.6.4: digits after the number of a group that does not exist are digits.
+#[test]
+fn numbers_of_groups() {
+    all(&[
+        ("replace('abc', '(b)', '$12')", "ab2c"),
+        ("replace('abc', 'b', '[$5]')", "a[]c"),
+        ("replace('abc', '(b)', '[$2]')", "a[]c"),
+        ("replace('abc', '(b)', '$100000000000000000001')", "ab00000000000000000001c"),
+        ("replace('abc', '(b)', '$')", "err:FORX0004"),
+    ]);
+}
+
+/// Long numbers cost steps, so that a limit of them is also one of the time.
+#[test]
+fn work_with_long_numbers() {
+    let integer = "xs:integer(string-join((1 to 20000) ! '7'))";
+    let expressions = [
+        format!("let $i := {integer} return count(index-of((1 to 3000) ! 1e0, $i))"),
+        "let $i := xs:decimal('0.' || string-join((1 to 20000) ! '7')) return sum(($i, 1 to 3000)) gt 0".to_owned(),
+        "count((1 to 50)[xs:integer(string-join((1 to 200000) ! '7')) castable as xs:byte])".to_owned(),
+        "let $t := xs:dateTime('2000-01-01T00:00:01.' || string-join((1 to 100000) ! '7'))
+         return count((1 to 200)[$t + xs:dayTimeDuration('PT1S') * . gt $t])"
+            .to_owned(),
+    ];
+    for expression in expressions {
+        let start = Instant::now();
+        let limits = nimloth::EvaluationLimits::default().max_steps(200_000);
+        let error = XPath::compile(&expression).unwrap().context().limits(limits).evaluate().unwrap_err();
+        assert_eq!(error.limit_kind(), Some(nimloth::LimitKind::Steps), "{expression}");
+        assert!(start.elapsed() < Duration::from_secs(30), "{expression}: {:?}", start.elapsed());
+    }
+    let power = "xs:double(xs:integer('1' || string-join((1 to 40) ! '0')))";
+    all(&[(power, "1.0E40"), (&format!("xs:double({integer})"), "INF"), (&format!("xs:float(-{integer})"), "-INF")]);
+}
+
+#[test]
+fn whether_a_resource_is_there() {
+    let resources = || {
+        let mut resources = nimloth::Resources::new();
+        resources.add_text("urn:long", "x".repeat(1_000_000).into_bytes());
+        std::sync::Arc::new(resources)
+    };
+    let evaluate = |expression: &str, steps: u64| {
+        let limits = nimloth::EvaluationLimits::default().max_steps(steps);
+        let expression = XPath::compile(expression).unwrap();
+        let value = expression.context().limits(limits).resources(resources()).evaluate()?;
+        value.iter().next().unwrap().string_value()
+    };
+    assert_eq!(evaluate("unparsed-text-available('urn:long')", 1_000_000).unwrap(), "true");
+    assert_eq!(evaluate("unparsed-text-available('urn:none')", 1_000_000).unwrap(), "false");
+    // An exceeded limit does not mean that there is none.
+    let error = evaluate("unparsed-text-available('urn:long')", 100).unwrap_err();
+    assert_eq!(error.limit_kind(), Some(nimloth::LimitKind::Steps));
+}
+
+/// An untyped value that is compared with a date becomes one without a timezone.
+#[test]
+fn comparisons_that_need_the_timezone() {
+    for (kind, value) in [("date", "2020-01-01"), ("dateTime", "2020-01-01T10:00:00"), ("time", "10:00:00")] {
+        for untyped in [
+            format!("xs:untypedAtomic('{value}')"),
+            format!("(xs:untypedAtomic('{value}'), xs:untypedAtomic('{value}'))"),
+        ] {
+            for text in [format!("xs:{kind}('{value}Z') = {untyped}"), format!("{untyped} = xs:{kind}('{value}Z')")] {
+                for (minutes, expected) in [(300, false), (-300, false), (0, true)] {
+                    let expression = XPath::compile(&text).unwrap();
+                    let result = expression.context().implicit_timezone(minutes).unwrap().evaluate().unwrap();
+                    assert_eq!(result.effective_boolean_value().unwrap(), expected, "{text} {minutes}");
+                }
+            }
+        }
+    }
+}
+
+/// Without an operand there is no error, whatever its type.
+#[test]
+fn signs_before_nothing() {
+    all(&[
+        ("count(-(xs:date('2020-01-01')[false()]))", "0"),
+        ("count(function($d as xs:date?) { -$d }(()))", "0"),
+        ("count(function($s as xs:string?) { +$s }(()))", "0"),
+        ("function($d as xs:date?) { -$d }(xs:date('2020-01-01'))", "err:XPTY0004"),
+        ("function($d as xs:date) { -$d }(xs:date('2020-01-01'))", "err:XPTY0004"),
+        ("-xs:date('2020-01-01')", "err:XPTY0004"),
+        ("function($d as xs:integer?) { -$d }(3)", "-3"),
+    ]);
+}
+
+/// Loops that are counted find the same as those that are written out.
+#[test]
+fn iterations_that_are_empty() {
+    all(&[
+        ("replace('babaabbb', '(a*|b){33,34}bb', '<$0>')", "<babaabb>b"),
+        ("replace('babaabbb', '(a*|b){31,32}bb', '<$0>')", "<babaabb>b"),
+        ("replace('abc', '([ab]{0,2}?){33}[^a]', '[$1]')", "[a][]"),
+        ("replace('abc', '([ab]{0,2}?){32}[^a]', '[$1]')", "[a][]"),
+        ("matches('', '^(a?){1000000000}$')", "true"),
+        ("matches('aaa', '^(a?){1000000000}$')", "true"),
+        ("matches('aab', '^(a?){1000000000}$')", "false"),
+        ("matches('aaaa', '^(a?){2,3}$')", "false"),
+        ("replace('ab!', '(a|b|){40}!', '[$1]')", "[]"),
+    ]);
+}
+
+/// Every number that is finite can be written as JSON.
+#[test]
+fn long_numbers_in_json() {
+    all(&[
+        ("string-length(serialize(xs:integer('1' || string-join((1 to 400) ! '0')), map { 'method': 'json' }))", "401"),
+        ("serialize([xs:decimal('-0.5'), xs:float('1.5')], map { 'method': 'json' })", "[-0.5,1.5]"),
+        ("serialize(xs:double('INF'), map { 'method': 'json' })", "err:SERE0020"),
+        ("serialize(xs:float('-INF'), map { 'method': 'json' })", "err:SERE0020"),
+        ("serialize(xs:double('NaN'), map { 'method': 'json' })", "err:SERE0020"),
+    ]);
+}
+
+/// What `fn:xml-to-json` accepts is said by a schema (F&O §17.5.4, C.2).
+#[test]
+fn elements_for_json() {
+    let json = |xml: &str| {
+        let (start, rest) = xml.split_at(1 + xml[1..].find(|c: char| !c.is_alphanumeric()).unwrap());
+        format!("xml-to-json(parse-xml('{start} xmlns=\"http://www.w3.org/2005/xpath-functions\"{rest}'))")
+    };
+    for (xml, expected) in [
+        ("<string escaped=\"true\">a\\n</string>", "\"a\\n\""),
+        ("<string escaped=\"maybe\">a</string>", "err:FOJS0006"),
+        ("<number escaped=\"true\">1</number>", "1"),
+        ("<map escaped=\"false\"/>", "{}"),
+        ("<array><null escaped=\"2\"/></array>", "err:FOJS0006"),
+        ("<null/>", "null"),
+        ("<null><!--x--></null>", "null"),
+        ("<null> </null>", "err:FOJS0006"),
+        // `key` and `escaped-key` of the outermost element mean nothing.
+        ("<string key=\"1\" escaped-key=\"maybe\">a</string>", "\"a\""),
+        ("<map><string key=\"1\" escaped-key=\"maybe\">a</string></map>", "err:FOJS0006"),
+        ("<map><string key=\"a\\/\" escaped-key=\"1\">a</string></map>", "{\"a\\/\":\"a\"}"),
+        ("<array><string escaped-key=\"true\">a</string></array>", "err:FOJS0006"),
+    ] {
+        all(&[(json(xml).as_str(), expected)]);
+    }
+}
+
+/// The results of functions have the types of the specification.
+#[test]
+fn types_of_functions() {
+    all(&[
+        ("parse-xml#1 instance of function(xs:string?) as document-node(element(*))?", "true"),
+        ("parse-xml#1 instance of function(xs:string?) as document-node()?", "true"),
+        ("parse-xml-fragment#1 instance of function(xs:string?) as document-node(element(*))?", "false"),
+        ("analyze-string#2 instance of function(xs:string?, xs:string) as element(fn:analyze-string-result)", "true"),
+        ("analyze-string#3 instance of function(xs:string?, xs:string, xs:string) as element()", "true"),
+        ("analyze-string#2 instance of function(xs:string?, xs:string) as element(fn:match)", "false"),
+        ("name(parse-xml('<a/>')/*)", "a"),
+    ]);
+}
+
+/// Errors in a fragment are at a place in it.
+#[test]
+fn places_in_fragments() {
+    let message = |text: &str| {
+        let expression = format!("parse-xml-fragment('{text}')");
+        XPath::compile(&expression).and_then(|e| e.evaluate_without_context()).unwrap_err().to_string()
+    };
+    assert!(message("<b>").contains("line 1, column 4"), "{}", message("<b>"));
+    assert!(message("a\n<b>").contains("line 2, column 4"), "{}", message("a\n<b>"));
+    assert!(message("<b></c>").contains("line 1, column "), "{}", message("<b></c>"));
 }

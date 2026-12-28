@@ -3,7 +3,7 @@
 use std::fmt;
 
 use nimloth_xdm::types::{FunctionTest, ItemType, KindTest, NodeNameTest, Occurrence, SequenceType};
-use nimloth_xdm::{AtomicType, QName};
+use nimloth_xdm::{AtomicType, QName, namespaces};
 
 /// The signature of a function: name, parameter types and result type.
 ///
@@ -120,7 +120,12 @@ fn parse_item_type(base: &str) -> Option<ItemType> {
         "node()" => ItemType::Kind(KindTest::AnyNode),
         "element()" => ItemType::Kind(KindTest::Element(any_name)),
         "attribute()" => ItemType::Kind(KindTest::Attribute(any_name)),
+        "element(fn:analyze-string-result)" => {
+            let name = QName::with_prefix(Some("fn"), Some(namespaces::FN), "analyze-string-result");
+            ItemType::Kind(KindTest::Element(NodeNameTest { name: Some(name), ..any_name }))
+        }
         "document-node()" => ItemType::Kind(KindTest::Document(None)),
+        "document-node(element(*))" => ItemType::Kind(KindTest::Document(Some(Box::new(KindTest::Element(any_name))))),
         "text()" => ItemType::Kind(KindTest::Text),
         "comment()" => ItemType::Kind(KindTest::Comment),
         "xs:numeric" => ItemType::Numeric,

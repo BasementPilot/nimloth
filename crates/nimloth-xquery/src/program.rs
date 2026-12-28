@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use nimloth_xdm::types::{ItemType, SequenceType};
-use nimloth_xdm::{Error, Origin, QName, SchemaComponents};
+use nimloth_xdm::{Error, QName, SchemaComponents};
 use nimloth_xml::OutputParams;
 use nimloth_xpath::CompiledExpression;
 use nimloth_xpath::static_context::ModuleSource;
@@ -21,6 +21,8 @@ pub(crate) struct Program {
     pub output: OutputParams,
     /// The schemas that the modules import.
     pub schemas: Vec<Schema>,
+    /// What is suspicious about them.
+    pub warnings: Vec<String>,
 }
 
 impl Program {
@@ -65,24 +67,17 @@ pub(crate) struct Function {
 /// The declarations of the context item.
 #[derive(Default)]
 pub(crate) struct ContextItem {
-    /// The types in all modules.
-    pub types: Vec<ItemType>,
-    pub value: Option<Code>,
+    /// The types in all modules, with the places of their declarations.
+    pub types: Vec<(ItemType, Place)>,
+    pub value: Option<(Code, Place)>,
     /// Whether the host can replace the value.
     pub external: bool,
 }
 
+/// A part of a module.
+pub(crate) type Place = (nimloth_xdm::Span, Arc<ModuleSource>);
+
 /// Adds the place of an error in a module, if it has none yet.
 pub(crate) fn locate(error: Error, source: &ModuleSource) -> Error {
-    if error.origin().is_some() {
-        return error;
-    }
-    let error = error.locate(&source.text);
-    match (&source.uri, error.location()) {
-        (Some(uri), Some(location)) => {
-            let line = u32::try_from(location.line).ok();
-            error.with_origin(&Arc::new(Origin { module: Some(Arc::clone(uri)), line, expression: None }))
-        }
-        _ => error,
-    }
+    error.in_module(&source.text, source.uri.as_ref())
 }

@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use nimloth::editor::{is_name_char, is_name_start_char};
+
 use super::json::Json;
 
 const BYTE_ORDER_MARK: char = '\u{FEFF}';
@@ -114,15 +116,13 @@ pub(crate) fn word_length(text: &str) -> usize {
     }
 }
 
-/// Whether a character can be in names with prefixes.
-pub(crate) fn is_name_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
-}
-
 /// The name around a place.
 pub(crate) fn name_at(text: &str, offset: usize) -> Range<usize> {
     let before = text.get(..offset).unwrap_or_default();
     let start = before.trim_end_matches(is_name_char).len();
+    // An operator can be in front of it: `-f:g(1)`.
+    let name = before.get(start..).unwrap_or_default();
+    let start = offset - name.trim_start_matches(|c| !is_name_start_char(c)).len();
     let after = text.get(offset..).unwrap_or_default();
     start..offset + after.len() - after.trim_start_matches(is_name_char).len()
 }

@@ -1,6 +1,7 @@
 //! A minimal XML serializer for nodes (XSLT and XQuery Serialization 3.1,
 //! XML output method, without indentation or character maps).
 
+use nimloth_xdm::budget::digits_cost;
 use nimloth_xdm::chars::is_xml_char;
 use nimloth_xdm::node::Axis;
 use nimloth_xdm::{Error, Node, NodeKind, Result, WorkBudget, namespaces};
@@ -170,7 +171,7 @@ pub fn serialize_adaptive(item: &nimloth_xdm::Item) -> String {
     out
 }
 
-/// Appends the adaptive form of `item`, with the parameters for what other
+/// Appends the adaptive form of `item`, with the parameters for nodes and for what other
 /// output methods write in it (§10.1); `err:XPDY0130` when the output
 /// exceeds `max_length` bytes.
 pub(crate) fn adaptive(
@@ -202,7 +203,16 @@ pub(crate) fn adaptive(
             }
             Task::Text(t) => out.push_str(t),
             Task::Owned(t) => out.push_str(&t),
-            Task::Item(item) => write_adaptive(item, params, out, &mut pending),
+            Task::Item(item) => {
+                match item {
+                    nimloth_xdm::Item::Atomic(value) => budget.spend(digits_cost(value))?,
+                    nimloth_xdm::Item::Map(map) => {
+                        map.entries().try_for_each(|(key, _)| budget.spend(digits_cost(key)))?;
+                    }
+                    _ => {}
+                }
+                write_adaptive(item, params, out, &mut pending);
+            }
             Task::Sequence(seq) => {
                 if seq.len() == 1 {
                     if let Some(item) = seq.first() {

@@ -2,10 +2,12 @@
 //! (XPath 3.1 §3.3, §3.4.2).
 
 use nimloth_xdm::atomic::{ComparisonOp, value_compare};
+use nimloth_xdm::budget::atomic_cost;
 use nimloth_xdm::node::{Axis, AxisIter};
 use nimloth_xdm::types::KindTest;
 use nimloth_xdm::{AtomicValue, Error, Item, Node, NodeKind, Result, Sequence};
 
+use super::places::{Places, selection};
 use super::{Evaluator, Focus, index};
 use crate::ast::NodeTest;
 use crate::compile::ir::{Ir, IrKind, SetOp, StepKey};
@@ -85,7 +87,7 @@ pub(super) fn set_operation(op: SetOp, l: &Sequence, r: &Sequence) -> Result<Seq
 
 /// A numeric value as `f64`, unless rounding made an integer of a number
 /// that is none.
-fn exact_enough(a: &AtomicValue) -> Option<f64> {
+pub(super) fn exact_enough(a: &AtomicValue) -> Option<f64> {
     let f = a.to_f64()?;
     if !matches!(a.plain(), AtomicValue::Decimal(_)) {
         return Some(f);
@@ -105,6 +107,11 @@ pub(super) fn selected_position(value: &Sequence) -> Option<Option<usize>> {
     Some(selected_place(value)?.and_then(|position| usize::try_from(position).ok()))
 }
 
+/// The position that a number is, if it is one.
+pub(super) fn usize_position(number: &AtomicValue) -> Option<usize> {
+    number.to_position().and_then(|position| usize::try_from(position).ok())
+}
+
 /// The same for ranges, which can be longer than what fits in memory.
 pub(super) fn selected_place(value: &Sequence) -> Option<Option<i128>> {
     let [Item::Atomic(a)] = value.as_slice() else {
@@ -113,11 +120,7 @@ pub(super) fn selected_place(value: &Sequence) -> Option<Option<i128>> {
     if !a.is_numeric() {
         return None;
     }
-    if let AtomicValue::Integer(integer, _) = a.plain() {
-        return Some(integer.to_i128().filter(|i| *i >= 1));
-    }
-    let position = exact_enough(a).filter(|f| *f >= 1.0 && f.fract() == 0.0 && *f < 1.0e30);
-    Some(position.map(|f| f as i128))
+    Some(a.to_position())
 }
 
 /// The variable of a predicate such as `[$i]` or `[position() = $i]`. Both select a position if its
@@ -139,7 +142,7 @@ pub(super) fn position_variable(predicate: &Ir) -> Option<&Ir> {
 }
 
 /// Whether the expression is `position()`.
-fn is_position(ir: &Ir) -> bool {
+pub(super) fn is_position(ir: &Ir) -> bool {
     is_call_without_arguments(ir, "position")
 }
 
@@ -175,7 +178,8 @@ pub(super) fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> 
     };
     let constant = |ir: &Ir| -> Option<f64> {
         match ir.as_const()?.as_slice() {
-            [Item::Atomic(a)] if a.is_numeric() => exact_enough(a).filter(|f| !f.is_nan()),
+            // A long number would be converted each time.
+            [Item::Atomic(a)] if a.is_numeric() && atomic_cost(a) == 0 => exact_enough(a).filter(|f| !f.is_nan()),
             _ => None,
         }
     };
@@ -201,6 +205,18 @@ pub(super) fn position_window(predicate: &Ir) -> Option<(usize, Option<usize>)> 
         ComparisonOp::Ge => (clamp(n.ceil() - 1.0), None),
         ComparisonOp::Ne => return None,
     })
+}
+
+/// Whether a predicate selects a place, or those up to or from one, and says so without being evaluated.
+fn is_place(predicate: &Ir) -> bool {
+    constant_position(predicate).is_some()
+        || position_variable(predicate).is_some()
+        || position_window(predicate).is_some()
+}
+
+/// The same for predicates with a value that has to be calculated once.
+fn is_calculated_place(predicate: &Ir) -> bool {
+    selection(predicate).is_some_and(|selection| !selection.needs_size)
 }
 
 /// Whether a predicate is a constant position or a limit for positions, which
@@ -322,6 +338,9 @@ fn attributes_below<'i>(first: &Ir, rest: &[&'i Ir], node: &Node) -> Option<(Axi
         _ => None,
     }
 }
+
+/// See [`Evaluator::places_behind`].
+type PlacesBehind<'p> = (&'p [Ir], Places, usize, &'p [Ir]);
 
 impl<'a> Evaluator<'a> {
     /// Whether `ir` yields at least one item, decided without building the
@@ -621,7 +640,7 @@ impl<'a> Evaluator<'a> {
     pub(super) fn predicate_truth(value: &Sequence, position: usize) -> Result<bool> {
         if let [Item::Atomic(a)] = value.as_slice() {
             if a.is_numeric() {
-                return value_compare(a, &AtomicValue::from(position), ComparisonOp::Eq, 0);
+                return Ok(a.to_position().is_some_and(|place| usize::try_from(place) == Ok(position)));
             }
         }
         value.effective_boolean_value()
@@ -638,8 +657,8 @@ impl<'a> Evaluator<'a> {
         Self::predicate_truth(&value, focus.position)
     }
 
-    /// The position that the value of a variable selects. Errors are for the predicate to raise, which
-    /// is not evaluated without items.
+    /// The position that a variable selects. Errors are for the predicate to raise, which is not evaluated without
+    /// items.
     #[inline(never)]
     pub(super) fn position_in(&mut self, variable: &Ir) -> Result<Option<Option<usize>>> {
         match self.eval(variable, None) {
@@ -661,6 +680,12 @@ impl<'a> Evaluator<'a> {
             }
         }
         let size = items.len();
+        if let Some(selection) = selection(predicate).filter(|_| size > 1 && position_window(predicate).is_none()) {
+            let first = items.first().map(|item| Focus { item: item.clone(), position: 1, size });
+            if let Some(places) = self.places(&selection, first.as_ref())? {
+                return places.of(items);
+            }
+        }
         let mut out = Vec::new();
         for (i, item) in items.into_iter().enumerate() {
             let focus = Focus { item, position: i + 1, size };
@@ -705,26 +730,17 @@ impl<'a> Evaluator<'a> {
         }
         // Nodes are collected in axis order so that predicate positions are
         // relative to the axis direction (e.g. `ancestor::*[1]` is the parent).
-        // A leading constant positional predicate such as `[1]`, or a variable with a
-        // number, selects one node without materializing the whole axis.
-        let first = match predicates.split_first() {
-            Some((p, rest)) => {
-                let position = match position_variable(p) {
-                    Some(variable) => self.position_in(variable)?,
-                    None => constant_position(p),
-                };
-                position.map(|position| (position, rest))
+        // A leading predicate that selects places, such as `[1]` or `[position() < $i]`, is known
+        // without materializing the whole axis.
+        let mut first = None;
+        if let Some((predicate, rest)) = predicates.split_first().filter(|_| self.env.documents.has_lists(axis)) {
+            if is_place(predicate) {
+                first = self.places_on_axis(predicate)?.map(|places| (places, rest));
             }
-            None => None,
-        };
-        if let Some((Some(position), rest)) = first {
-            if let Some(found) = self.nth_listed(node, axis, test, position)? {
-                self.spend(1)?;
-                let mut items: Vec<Item> = found.map(Item::Node).into_iter().collect();
-                for predicate in rest {
-                    items = self.apply_predicate(items, predicate)?;
+            if let Some((Places::One(Some(position)), rest)) = first {
+                if let Some(found) = self.nth_with(node, axis, test, position, rest)? {
+                    return Ok(found);
                 }
-                return Ok(Sequence::from_vec(items));
             }
         }
         let mut scanned = 0;
@@ -738,40 +754,79 @@ impl<'a> Evaluator<'a> {
             scanned += 1;
             is_named || matches(test, axis, n)
         });
-        // Without other predicates the nodes are the result.
-        let whole = match &first {
-            Some((position, [])) => {
-                Some(Sequence::from_iter(position.and_then(|k| matching.nth(k - 1)).map(Item::Node)))
+        // Predicates only matter if there is a node: most of those that `//a[1]` goes through have none.
+        let mut head = None;
+        if let Some((predicate, rest)) = predicates.split_first() {
+            head = matching.next();
+            if head.is_none() {
+                self.spend(scanned)?;
+                self.note_step(key, node, axis, scanned);
+                return Ok(Sequence::empty());
             }
-            None if predicates.is_empty() && !axis.is_reverse() => Some(matching.by_ref().map(Item::Node).collect()),
-            _ => None,
-        };
-        if let Some(whole) = whole {
-            self.spend(scanned)?;
-            self.note_step(key, node, axis, scanned);
-            if let Some((Some(position), _)) = first {
-                self.note_nth(node, axis, test, position, scanned);
+            if first.is_none() && (is_place(predicate) || is_calculated_place(predicate)) {
+                first = self.places_on_axis(predicate)?.map(|places| (places, rest));
             }
-            self.check_length(whole.len())?;
-            return Ok(whole);
         }
-        // A leading `[position() < N]` (and similar) slices the axis.
-        let window = predicates.split_first().and_then(|(p, rest)| Some((position_window(p)?, rest)));
-        let (mut items, remaining): (Vec<Item>, &[Ir]) = match (first, window) {
-            (Some((position, rest)), _) => {
+        // `[position() > $i][1]` is one place.
+        while let Some((places @ Places::Range(..), rest)) = &first {
+            let Some((next, rest)) = rest.split_first().filter(|(p, _)| is_place(p) || is_calculated_place(p)) else {
+                break;
+            };
+            let Some(places) = self.places_on_axis(next)?.and_then(|next| places.then(&next)) else { break };
+            first = Some((places, rest));
+        }
+        if let Some((Places::One(Some(position)), rest)) = first {
+            if let Some(found) = self.nth_with(node, axis, test, position, rest)? {
+                return Ok(found);
+            }
+        }
+        let mut matching = head.into_iter().chain(matching.by_ref());
+        let (mut items, remaining): (Vec<Item>, &[Ir]) = match first {
+            // Without other predicates the nodes are the result.
+            Some((Places::One(position), [])) => {
+                let found = position.and_then(|k| matching.nth(k - 1)).map(Item::Node);
+                self.spend(scanned)?;
+                self.note_step(key, node, axis, scanned);
+                if let Some(position) = position {
+                    self.note_nth(node, axis, test, position, scanned);
+                }
+                return Ok(Sequence::from_iter(found));
+            }
+            None if predicates.is_empty() && !axis.is_reverse() => {
+                let whole: Sequence = matching.by_ref().map(Item::Node).collect();
+                self.spend(scanned)?;
+                self.note_step(key, node, axis, scanned);
+                self.check_length(whole.len())?;
+                return Ok(whole);
+            }
+            Some((Places::One(position), rest)) => {
                 (position.and_then(|k| matching.nth(k - 1)).map(Item::Node).into_iter().collect(), rest)
             }
-            (None, Some(((skip, take), rest))) => {
-                let slice = matching.skip(skip).map(Item::Node);
-                (
-                    match take {
-                        Some(n) => slice.take(n).collect(),
-                        None => slice.collect(),
-                    },
-                    rest,
-                )
+            // `[position() < N]` slices the axis.
+            Some((Places::Range(skip, take), rest)) => {
+                (matching.skip(skip).take(take.unwrap_or(usize::MAX)).map(Item::Node).collect(), rest)
             }
-            (None, None) => (matching.map(Item::Node).collect(), predicates),
+            Some((places, rest)) => {
+                let end = places.end().unwrap_or(usize::MAX);
+                (places.of(matching.take(end).map(Item::Node).collect())?, rest)
+            }
+            None => match self.places_behind(predicates)? {
+                // `[not(self::a)][1]`: the nodes behind the last place do not matter.
+                Some((conditions, places, end, rest)) => {
+                    let mut out = Vec::new();
+                    for node in matching.by_ref() {
+                        let focus = Focus { item: Item::Node(node), position: 1, size: 1 };
+                        if self.holds_all(conditions, &focus)? {
+                            out.push(focus.item);
+                            if out.len() >= end {
+                                break;
+                            }
+                        }
+                    }
+                    (places.of(out)?, rest)
+                }
+                None => (matching.map(Item::Node).collect(), predicates),
+            },
         };
         self.spend(scanned)?;
         self.note_step(key, node, axis, scanned);
@@ -784,6 +839,70 @@ impl<'a> Evaluator<'a> {
             items.reverse();
         }
         Ok(Sequence::from_vec(items))
+    }
+
+    /// The node at a position on an axis, if there is a list and it satisfies the other predicates.
+    fn nth_with(
+        &mut self,
+        node: &Node,
+        axis: Axis,
+        test: &NodeTest,
+        position: usize,
+        rest: &[Ir],
+    ) -> Result<Option<Sequence>> {
+        let Some(found) = self.nth_listed(node, axis, test, position)? else { return Ok(None) };
+        self.spend(1)?;
+        let mut items: Vec<Item> = found.map(Item::Node).into_iter().collect();
+        for predicate in rest {
+            items = self.apply_predicate(items, predicate)?;
+        }
+        Ok(Some(Sequence::from_vec(items)))
+    }
+
+    /// The places that a predicate selects on an axis, if it says so without knowing how many nodes there are.
+    #[inline(never)]
+    fn places_on_axis(&mut self, predicate: &Ir) -> Result<Option<Places>> {
+        if let Some(position) = constant_position(predicate) {
+            return Ok(Some(Places::One(position)));
+        }
+        if let Some(variable) = position_variable(predicate) {
+            return Ok(self.position_in(variable)?.map(Places::One));
+        }
+        if let Some((skip, take)) = position_window(predicate) {
+            return Ok(Some(Places::Range(skip, take)));
+        }
+        match selection(predicate).filter(|selection| !selection.needs_size) {
+            Some(selection) => self.places(&selection, None),
+            None => Ok(None),
+        }
+    }
+
+    /// Conditions that do not depend on positions with places behind them that end somewhere: the conditions, the
+    /// places, their end, and the predicates that follow.
+    #[inline(never)]
+    fn places_behind<'p>(&mut self, predicates: &'p [Ir]) -> Result<Option<PlacesBehind<'p>>> {
+        let is_any_place = |p: &Ir| is_place(p) || is_calculated_place(p);
+        let Some(at) = predicates.iter().position(is_any_place) else { return Ok(None) };
+        let (conditions, rest) = predicates.split_at(at);
+        let is_condition = |p: &Ir| matches!(p.kind, IrKind::Hint(_)) || crate::compile::infer::position_independent(p);
+        let Some((predicate, rest)) = rest.split_first().filter(|_| at > 0 && conditions.iter().all(is_condition))
+        else {
+            return Ok(None);
+        };
+        let places = self.places_on_axis(predicate)?;
+        Ok(places
+            .and_then(|places| Some((places.end().filter(|end| *end > 0)?, places)))
+            .map(|(end, places)| (conditions, places, end, rest)))
+    }
+
+    /// Whether a node satisfies conditions that do not depend on positions.
+    fn holds_all(&mut self, conditions: &[Ir], focus: &Focus) -> Result<bool> {
+        for condition in conditions {
+            if !matches!(condition.kind, IrKind::Hint(_)) && !self.holds(condition, focus)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// `E1/E2` (§3.3.1.1).

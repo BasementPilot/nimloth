@@ -151,7 +151,7 @@ struct Plan<'i> {
 impl<'i> Plan<'i> {
     /// `None` for expressions that are not made of steps down.
     fn of(ir: &'i Ir) -> Option<Self> {
-        let (ir, outermost) = match &ir.kind {
+        let (ir, outermost) = match &ir.unkept().kind {
             IrKind::Call { function, args } if is_standard(function, &["outermost"]) => (args.first()?, true),
             _ => (ir, false),
         };
@@ -176,6 +176,7 @@ fn alternatives(ir: &Ir, depth: usize) -> Option<Vec<Path<'_>>> {
     if depth > MAX_PATHS {
         return None;
     }
+    let ir = ir.unkept();
     match &ir.kind {
         IrKind::ContextItem => Some(vec![Path { head: None, steps: Vec::new() }]),
         IrKind::Root | IrKind::LocalVar { .. } | IrKind::ExternalVar { .. } => {
@@ -298,6 +299,8 @@ impl<'i> PathReader<'i> {
 
 /// Receives nodes, and returns whether that is enough.
 type Stop<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, &Node) -> Result<bool>;
+/// The same for items.
+type StopItem<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, Item) -> Result<bool>;
 
 /// The same with what is shared with others who want the content of the node.
 type StopJoined<'s, 'a> = &'s mut dyn FnMut(&mut Evaluator<'a>, &Node, Joining<'_>) -> Result<bool>;
@@ -407,7 +410,7 @@ impl<'a> Evaluator<'a> {
             return Ok(false);
         }
         let mut open = vec![ir];
-        while let Some(ir) = open.pop() {
+        while let Some(ir) = open.pop().map(Ir::unkept) {
             match &ir.kind {
                 IrKind::Path { lhs: first, .. }
                 | IrKind::SimpleMap { lhs: first, .. }
@@ -733,8 +736,8 @@ impl<'a> Evaluator<'a> {
             IrKind::Path { lhs, rhs } if reads && !reads_size(rhs) => self.map_nodes(lhs, rhs, focus),
             IrKind::Path { lhs, rhs } => self.path(lhs, rhs, focus),
             IrKind::Step { axis, test, predicates, key } => self.step(*axis, test, predicates, key.as_ref(), focus),
-            // Both operands may need the same content.
-            IrKind::Set(op, a, b) if reads => self.without_reading(|ev| ev.set(*op, a, b, focus)),
+            // Both operands may need the same content, also through conditions and functions.
+            IrKind::Set(op, a, b) if self.may_read() => self.without_reading(|ev| ev.set(*op, a, b, focus)),
             IrKind::Set(op, a, b) => self.set(*op, a, b, focus),
             _ => self.eval(ir, focus),
         }
@@ -805,7 +808,7 @@ impl<'a> Evaluator<'a> {
         focus: Option<&Focus>,
         stop: &mut dyn FnMut(&mut Self, Item, Joining<'_>) -> Result<bool>,
     ) -> Result<bool> {
-        let plan = match &ir.kind {
+        let plan = match &ir.unkept().kind {
             IrKind::Step { .. }
             | IrKind::Path { .. }
             | IrKind::Set(..)
@@ -857,30 +860,25 @@ impl<'a> Evaluator<'a> {
                 visited.map(Some)
             }
             IrKind::Path { lhs, rhs } if !reads_size(rhs) && stays_in_order(rhs) => {
-                let mut last: Option<(u64, u32, u32)> = None;
-                let mut atomic = false;
-                let visited = self.visit_nodes(lhs, focus, &mut |ev, f| {
-                    ev.visit_items(rhs, Some(&f), &mut |ev, item| {
-                        if let Some(node) = item.as_node() {
-                            // The node itself must not stay.
-                            let place = node.identity();
-                            if last == Some(place) {
-                                return Ok(false);
-                            }
-                            if last.is_some_and(|last| last > place) {
-                                let message = "the nodes of a streamed path are not in document order";
-                                return Err(Error::unsupported(message));
-                            }
-                            last = Some(place);
+                let mut order = InOrder::default();
+                let mut kept = Vec::new();
+                let mut tree = None;
+                let stopped = self.visit_nodes(lhs, focus, &mut |ev, f| {
+                    // A copy is in memory, and one of its nodes can be in another one: what is found in it is sorted.
+                    let copy = f.item.as_node().filter(|node| !node.is_streamed()).map(|node| node.identity().0);
+                    if tree != copy && order.visit_all(ev, std::mem::take(&mut kept), stop)? {
+                        return Ok(true);
+                    }
+                    tree = copy;
+                    ev.visit_items(rhs, Some(&f), &mut |ev, item| match item {
+                        Item::Node(node) if copy.is_some() => {
+                            kept.push(node);
+                            ev.check_length(kept.len()).map(|()| false)
                         }
-                        atomic |= item.as_node().is_none();
-                        if atomic && last.is_some() {
-                            return Err(mixed());
-                        }
-                        stop(ev, item)
+                        item => order.visit(ev, item, stop),
                     })
-                });
-                visited.map(Some)
+                })?;
+                Ok(Some(stopped || order.visit_all(self, kept, stop)?))
             }
             _ => Ok(None),
         }
@@ -979,6 +977,44 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// The items of a path whose nodes do not stay, which come in their order.
+#[derive(Default)]
+struct InOrder {
+    last: Option<(u64, u32, u32)>,
+    has_atoms: bool,
+}
+
+impl InOrder {
+    fn visit<'a>(&mut self, ev: &mut Evaluator<'a>, item: Item, stop: StopItem<'_, 'a>) -> Result<bool> {
+        if let Some(node) = item.as_node() {
+            // The node itself must not stay.
+            let place = node.identity();
+            if self.last == Some(place) {
+                return Ok(false);
+            }
+            if self.last.is_some_and(|last| last > place) {
+                return Err(Error::unsupported("the nodes of a streamed path are not in document order"));
+            }
+            self.last = Some(place);
+        }
+        self.has_atoms |= item.as_node().is_none();
+        if self.has_atoms && self.last.is_some() {
+            return Err(mixed());
+        }
+        stop(ev, item)
+    }
+
+    /// The same for nodes of one tree that are not sorted.
+    fn visit_all<'a>(&mut self, ev: &mut Evaluator<'a>, nodes: Vec<Node>, stop: StopItem<'_, 'a>) -> Result<bool> {
+        for item in document_order(nodes) {
+            if self.visit(ev, item, stop)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 fn is_unread(focus: Option<&Focus>) -> bool {
     focus.and_then(|f| f.item.as_node()).is_some_and(Node::is_unread)
 }
@@ -1011,7 +1047,7 @@ fn stays_in_order(rhs: &Ir) -> bool {
     if matches!(rhs.ty.item, ItemKind::Atomic(_) | ItemKind::Numeric | ItemKind::AnyAtomic) {
         return true;
     }
-    match &rhs.kind {
+    match &rhs.unkept().kind {
         IrKind::ContextItem => true,
         IrKind::Step { axis, .. } => {
             matches!(axis, Axis::Child | Axis::Descendant | Axis::DescendantOrSelf | Axis::SelfAxis | Axis::Attribute)

@@ -14,6 +14,9 @@ type whose subtypes behave alike — everything except `xs:anyAtomicType`,
 `xs:untypedAtomic` and `xs:duration`) and the operands are certainly
 non-empty, it runs the real runtime operation on representative sample
 values; only an `XPTY0004` from the runtime becomes a static error.
+Where a certain type is required, a value whose static type is more general can
+still have it (an `xs:decimal` may be an `xs:integer`), so only constants and types
+that exclude each other are errors there (`may_be` in `types.rs`).
 Structural cases (atomic values on the left of `/`, as a step's context, in
 node comparisons or set operations, statically empty required arguments)
 are checked directly.

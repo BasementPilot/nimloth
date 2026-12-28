@@ -40,7 +40,7 @@ pub use budget::{CancellationToken, WorkBudget};
 pub use chars::XmlVersion;
 pub use error::{Error, ErrorCategory, LimitKind, Location, NimlothCode, Origin, Result, Span};
 pub use function::{FunctionItem, drop_in_turn, drop_items, same_key};
-pub use item::Item;
+pub use item::{Item, ItemIdentity};
 pub use map::XdmMap;
 pub use node::{
     AttributeType, Document, DocumentBuilder, LoneNode, Node, NodeEvent, NodeHandle, NodeKind, NodeSource, Resume,

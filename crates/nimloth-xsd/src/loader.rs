@@ -20,6 +20,8 @@ pub(crate) trait Source {
     fn load(&self, uri: &str) -> Option<Result<Document>>;
     /// A document supplied by the host for `namespace`.
     fn for_namespace(&self, namespace: Option<&str>) -> Option<Document>;
+    /// Whether there will be one for `namespace` when all others have been read.
+    fn has_fallback(&self, namespace: Option<&str>) -> bool;
 }
 
 /// The properties of a schema document that apply to its components.
@@ -113,10 +115,18 @@ pub(crate) struct Loader<'a> {
     pub order: Vec<(ComponentKind, QName)>,
     /// Schema locations that could not be resolved, for error messages.
     pub unresolved: Vec<String>,
+    /// Locations in documents to be validated that lead to no schema document.
+    pub missing: Vec<Error>,
     /// The index of each document that was read.
     loaded: HashMap<String, usize>,
+    /// Which documents those are.
+    read: HashSet<String>,
+    /// How many nodes come from documents that were read before.
+    copied: usize,
     /// Whether some document imports the namespace of XML Schema.
     imports_schemas: bool,
+    /// The same for the namespace of the functions, for which there was no document yet.
+    pub(crate) imports_functions: bool,
     /// Documents from files by location in lower case.
     files: HashMap<String, Vec<Document>>,
     /// Where documents come from that do not say it themselves, by their tree.
@@ -127,6 +137,11 @@ pub(crate) struct Loader<'a> {
 }
 
 const MAX_NESTING: usize = 200;
+/// How many nodes can come from documents that are read again with other overrides or another namespace. Documents that
+/// override each other twice lead to exponentially many.
+const MAX_COPIED: usize = 2_000_000;
+/// What a copy takes beside its nodes.
+const NODES_PER_COPY: usize = 400;
 
 pub(crate) fn attribute(node: &Node, name: &str) -> Option<String> {
     node.attribute(None, name).map(|a| a.string_value())
@@ -307,8 +322,12 @@ impl<'a> Loader<'a> {
             definitions: HashMap::new(),
             order: Vec::new(),
             unresolved: Vec::new(),
+            missing: Vec::new(),
             loaded: HashMap::new(),
+            read: HashSet::new(),
+            copied: 0,
             imports_schemas: false,
+            imports_functions: false,
             files: HashMap::new(),
             located: HashMap::new(),
             used: HashSet::new(),
@@ -319,6 +338,13 @@ impl<'a> Loader<'a> {
     /// Adds a schema document and everything it refers to.
     pub(crate) fn add(&mut self, source: &dyn Source, document: &Document) -> Result<()> {
         self.load(source, document, None, &[]).map(|_| ())
+    }
+
+    /// The same if there is no document for its target namespace.
+    pub(crate) fn add_fallback(&mut self, source: &dyn Source, document: &Document) -> Result<()> {
+        let root = document.root().children().find(|n| n.kind() == NodeKind::Element);
+        let namespace = root.and_then(|root| attribute(&root, "targetNamespace"));
+        if self.documents.iter().any(|d| d.namespace == namespace) { Ok(()) } else { self.add(source, document) }
     }
 
     /// Adds the schema documents that `xsi:schemaLocation` and
@@ -333,11 +359,15 @@ impl<'a> Loader<'a> {
             for element in instance.root().axis(Axis::Descendant).filter(|n| n.kind() == NodeKind::Element) {
                 for (namespace, location) in located(&element)? {
                     self.budget.spend(1)?;
-                    if !known.contains(&namespace)
-                        && seen.insert((namespace.clone(), element.base_uri(), location.clone()))
+                    if known.contains(&namespace)
+                        || !seen.insert((namespace.clone(), element.base_uri(), location.clone()))
+                        || self.load_namespace(source, &element, &namespace, Some(&location))?
                     {
-                        self.load_namespace(source, &element, &namespace, Some(&location))?;
+                        continue;
                     }
+                    let shown = namespace.map_or_else(|| "no namespace".to_owned(), |uri| format!("'{uri}'"));
+                    let message = format!("there is no schema document '{location}' for {shown}");
+                    self.missing.push(schema_error("src-resolve", message, &element));
                 }
             }
         }
@@ -386,11 +416,20 @@ impl<'a> Loader<'a> {
         self.budget.spend_items(overrides.len())?;
         // The same document with the same namespace and overrides is read once.
         let identity = self.identity(document)?.unwrap_or_else(|| format!("{:?}", root.identity()));
-        let overriding: Vec<String> = overrides.iter().map(|o| format!("{:?}", o.node.identity())).collect();
+        let mut overriding: Vec<String> = overrides.iter().map(|o| format!("{:?}", o.node.identity())).collect();
+        // There is one for each component, so their order does not matter.
+        overriding.sort_unstable();
         let index = self.documents.len();
         match self.loaded.entry(format!("{identity} {namespace:?} {overriding:?}")) {
             Entry::Occupied(known) => return Ok(*known.get()),
             Entry::Vacant(entry) => _ = entry.insert(index),
+        }
+        if !self.read.insert(identity) {
+            self.copied = self.copied.saturating_add(document.node_count()).saturating_add(NODES_PER_COPY);
+            if self.copied > MAX_COPIED {
+                let message = "schema documents are read too often, each time with other overrides or namespaces";
+                return Err(Error::limit(message));
+            }
         }
         self.depth += 1;
         if self.depth > MAX_NESTING {
@@ -462,7 +501,7 @@ impl<'a> Loader<'a> {
     fn identity(&mut self, document: &Document) -> Result<Option<String>> {
         let known = || self.located.get(&document.root().identity().0).cloned();
         let Some(uri) = location(document).or_else(known) else { return Ok(None) };
-        if !uri.starts_with("file:") {
+        if nimloth_xdm::uri::after_file_scheme(&uri).is_none() {
             return Ok(Some(uri));
         }
         let known = self.files.entry(uri.to_ascii_lowercase()).or_default();
@@ -573,7 +612,7 @@ impl<'a> Loader<'a> {
             Some(base) => uri::resolve(&base, location).unwrap_or_else(|| location.to_owned()),
             None => location.to_owned(),
         };
-        let found = source.load(&uri);
+        let found = source.load(&uri).map(|document| document.map_err(|e| e.in_document(&uri)));
         match &found {
             // What a resolver has parsed itself need not have a URI.
             Some(Ok(document)) if document.document_uri().is_none() => {
@@ -613,23 +652,28 @@ impl<'a> Loader<'a> {
             };
             return Err(schema_error("src-import.1", message, node));
         }
-        self.load_namespace(source, node, &imported, token(node, "schemaLocation").as_deref())
+        self.load_namespace(source, node, &imported, token(node, "schemaLocation").as_deref()).map(|_| ())
     }
 
     /// Reads a document for the namespace `imported`, if there is one.
+    /// Tells whether there is a document.
     fn load_namespace(
         &mut self,
         source: &dyn Source,
         node: &Node,
         imported: &Option<String>,
         location: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut document = location.and_then(|l| self.resolve(source, node, l)).transpose()?;
         if document.is_none() {
             document = source.for_namespace(imported.as_deref());
         }
         self.imports_schemas |= imported.as_deref() == Some(namespaces::XS);
-        let Some(document) = document else { return Ok(()) };
+        let Some(document) = document else {
+            // Another document can still bring its own one.
+            self.imports_functions |= imported.as_deref() == Some(namespaces::FN);
+            return Ok(source.has_fallback(imported.as_deref()));
+        };
         if let Some(root) = document.root().children().find(|n| n.kind() == NodeKind::Element) {
             let found = attribute(&root, "targetNamespace");
             if is_schema_element(&root, "schema") && found != *imported {
@@ -638,7 +682,7 @@ impl<'a> Loader<'a> {
                 return Err(schema_error("src-import.3", message, node));
             }
         }
-        self.load(source, &document, None, &[]).map(|_| ())
+        self.load(source, &document, None, &[]).map(|_| true)
     }
 
     fn redefine(

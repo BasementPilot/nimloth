@@ -6,7 +6,7 @@ const { spawn } = require("node:child_process");
 const vscode = require("vscode");
 
 const LANGUAGES = ["xml", "xsl", "xquery"];
-const WATCHED = "**/*.{xml,xsl,xslt,sch,xsd,xq,xqy,xql,xqm,xquery}";
+const WATCHED = "**/*.{xml,xsl,xslt,sch,xsd,xq,xqy,xql,xqm,xquery,dtd,ent,mod}";
 /** The server starts again after a failure, but not more often than this within a minute. */
 const MAX_STARTS = 4;
 
@@ -116,6 +116,8 @@ class Client {
     this.output = vscode.window.createOutputChannel("Nimloth");
     this.server = null;
     this.starts = [];
+    this.isOver = false;
+    this.restarting = Promise.resolve();
     context.subscriptions.push(this.diagnostics, this.output);
   }
 
@@ -124,6 +126,7 @@ class Client {
   }
 
   async start() {
+    if (this.isOver) return;
     const path = vscode.workspace.getConfiguration("nimloth").get("path") || "nimloth";
     const now = Date.now();
     this.starts = [...this.starts.filter((time) => now - time < 60_000), now];
@@ -148,6 +151,7 @@ class Client {
       workspaceFolders: folders.map((folder) => ({ uri: folder.uri.toString(), name: folder.name })),
       capabilities: { textDocument: { completion: { completionItem: { snippetSupport: true } } } },
     });
+    if (this.server !== server) return;
     server.notify("initialized", {});
     vscode.workspace.textDocuments.forEach((document) => this.open(document));
   }
@@ -166,10 +170,25 @@ class Client {
     if (choice) await vscode.commands.executeCommand("workbench.action.openSettings", "nimloth.path");
   }
 
-  async restart() {
-    this.starts = [];
+  /**
+   * One after the other: a restart in the middle of another one would leave a server behind. None waits for the answer
+   * of the server before, which may never come.
+   */
+  restart() {
+    const next = async () => {
+      if (this.isOver) return;
+      this.starts = [];
+      await this.stop();
+      return { started: this.start() };
+    };
+    this.restarting = this.restarting.then(next, next);
+    return this.restarting.then((restart) => restart?.started);
+  }
+
+  /** Stops the server for good. */
+  async end() {
+    this.isOver = true;
     await this.stop();
-    await this.start();
   }
 
   async stop() {
@@ -272,7 +291,7 @@ let client = null;
 exports.activate = async (context) => {
   client = new Client(context);
   client.register(context);
-  await client.start();
+  await client.restart();
 };
 
-exports.deactivate = () => client?.stop();
+exports.deactivate = () => client?.end();

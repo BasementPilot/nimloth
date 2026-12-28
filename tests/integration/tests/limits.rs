@@ -51,6 +51,17 @@ fn stack_budget_can_be_raised() {
     assert!(result);
 }
 
+/// The message says which of the limits was reached.
+#[test]
+fn messages_about_nesting() {
+    let nested = |levels: usize| format!("{}1{}", "abs(".repeat(levels), ")".repeat(levels));
+    let error = XPath::builder().stack_budget(64 << 10).compile(&nested(150)).unwrap_err();
+    assert!(error.category() == ErrorCategory::Limit && error.message().contains("the stack budget"), "{error}");
+    let budget = if cfg!(target_family = "wasm") { 512 << 10 } else { 1 << 20 };
+    let error = XPath::builder().stack_budget(budget).compile(&"(".repeat(100_000)).unwrap_err();
+    assert!(error.category() == ErrorCategory::Limit, "{error}");
+}
+
 #[test]
 fn deep_unary_and_predicates() {
     let e = error_of(&format!("{}1", "-".repeat(100_000)));

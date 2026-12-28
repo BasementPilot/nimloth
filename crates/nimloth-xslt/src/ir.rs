@@ -11,7 +11,8 @@ use std::sync::atomic::AtomicBool;
 use nimloth_functions::{DecimalFormat, FunctionLibrary};
 use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::node::Axis;
-use nimloth_xdm::types::{KindTest, SequenceType};
+use nimloth_xdm::node::construct::Offered;
+use nimloth_xdm::types::{ItemType, KindTest, SequenceType, is_subtype};
 use nimloth_xdm::{Error, Origin, QName, SchemaType, Sequence};
 use nimloth_xpath::ast::NodeTest;
 use nimloth_xpath::{CompiledExpression, PreparedContext};
@@ -111,6 +112,8 @@ pub(crate) struct Param {
     pub tunnel: bool,
     /// The default value.
     pub value: Value,
+    /// Where it is declared, for errors in the default value.
+    pub place: Arc<Origin>,
 }
 
 /// A sort key.
@@ -141,7 +144,7 @@ pub(crate) struct ComputedName {
 #[derive(Clone, Debug)]
 pub(crate) struct LiteralElement {
     pub name: QName,
-    pub namespaces: Vec<(Option<Arc<str>>, Arc<str>)>,
+    pub namespaces: Arc<[Offered]>,
     pub attributes: Vec<(QName, Avt)>,
     pub sets: Vec<usize>,
     pub body: Body,
@@ -226,8 +229,8 @@ pub(crate) struct SizeUse {
 pub(crate) enum GroupBy {
     Key(Xp),
     Adjacent(Xp),
-    StartingWith(Pattern),
-    EndingWith(Pattern),
+    StartingWith(Arc<Pattern>),
+    EndingWith(Arc<Pattern>),
 }
 
 #[derive(Clone, Debug)]
@@ -305,8 +308,8 @@ pub(crate) struct Number {
     pub value: Option<Xp>,
     pub select: Option<Xp>,
     pub level: Level,
-    pub count: Option<Pattern>,
-    pub from: Option<Pattern>,
+    pub count: Option<Arc<Pattern>>,
+    pub from: Option<Arc<Pattern>>,
     pub format: Option<Avt>,
     pub lang: Option<Avt>,
     pub letter_value: Option<Avt>,
@@ -416,7 +419,8 @@ pub(crate) enum Instr {
     Attribute(Box<Attribute>),
     Namespace(Box<(Avt, Content)>),
     Comment(Box<Content>),
-    ProcessingInstruction(Box<(Avt, Content)>),
+    /// The name, the content and the base URI.
+    ProcessingInstruction(Box<(Avt, Content, Option<Arc<str>>)>),
     Document(Box<(Body, Validate, Option<Arc<str>>)>),
     Copy(Box<Copy>),
     CopyOf(Box<CopyOf>),
@@ -621,6 +625,15 @@ pub(crate) enum Usage {
     Absent,
 }
 
+impl ContextItem {
+    /// Whether both say the same; without a type it is `item()`.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let any = SequenceType::one(ItemType::AnyItem);
+        let (a, b) = (self.ty.as_ref().unwrap_or(&any), other.ty.as_ref().unwrap_or(&any));
+        self.usage == other.usage && is_subtype(a, b) && is_subtype(b, a)
+    }
+}
+
 impl Default for ContextItem {
     fn default() -> Self {
         Self { ty: None, usage: Usage::Optional }
@@ -765,6 +778,8 @@ pub(crate) struct Global {
     pub slots: usize,
     pub is_param: bool,
     pub required: bool,
+    /// Whether whoever starts the transformation can give the value: not for a parameter that `xsl:override` replaces.
+    pub is_open: bool,
     /// The value of a static variable.
     pub fixed: Option<Sequence>,
     pub package: usize,
@@ -790,7 +805,7 @@ pub(crate) struct Key {
 
 #[derive(Clone, Debug)]
 pub(crate) struct KeyDefinition {
-    pub pattern: Pattern,
+    pub pattern: Arc<Pattern>,
     pub content: Content,
     pub slots: usize,
     /// Whether values compare as strings (XSLT 1.0).
@@ -807,7 +822,7 @@ pub(crate) struct Accumulator {
 
 #[derive(Clone, Debug)]
 pub(crate) struct AccumulatorRule {
-    pub pattern: Pattern,
+    pub pattern: Arc<Pattern>,
     pub end: bool,
     pub content: Content,
     /// The slot of `$value`.

@@ -51,13 +51,12 @@ impl SchemaPattern {
     pub fn new(pattern: &str) -> Result<Self> {
         let parsed = parse::schema(pattern)?;
         let program = program::compile(&parsed.root, &Options { dot_all: false, multiline: false })?;
-        let memoize = program.counters == 0;
         Ok(Self(Regex {
             program,
             groups: 0,
             parents: vec![None],
             case_insensitive: false,
-            memoize,
+            memoize: true,
             plain: None,
             empty: OnceLock::new(),
         }))
@@ -156,7 +155,7 @@ impl Regex {
         };
         let options = Options { dot_all: s, multiline: m && !q };
         let program = program::compile(&parsed.root, &options)?;
-        let memoize = !parsed.has_backrefs && program.counters == 0;
+        let memoize = !parsed.has_backrefs;
         let plain = program.plain_sets();
         let (groups, parents) = (parsed.groups, parsed.parents);
         Ok(Self { program, groups, parents, case_insensitive: i, memoize, plain, empty: OnceLock::new() })
@@ -298,6 +297,7 @@ impl Regex {
 
 #[cfg(test)]
 mod tests {
+    use super::parse::Node;
     use super::*;
 
     fn is_match(p: &str, flags: &str, s: &str) -> bool {
@@ -419,6 +419,176 @@ mod tests {
         let input: String = "a".repeat(5000);
         assert!(!is_match("^(a+)+b$", "", &input));
         assert!(!is_match("^(a|aa)*c$", "", &input));
+    }
+
+    type Slots = Vec<Option<usize>>;
+    type Then<'a> = &'a mut dyn FnMut(usize, &mut Slots) -> bool;
+
+    /// Tries everything in the order of the specification, without remembering anything.
+    struct Plain<'a> {
+        input: &'a [char],
+        steps: std::cell::Cell<usize>,
+        depth: std::cell::Cell<usize>,
+    }
+
+    impl Plain<'_> {
+        const MOST_STEPS: usize = 100_000;
+        const DEEPEST: usize = 1_000;
+
+        /// `then` is what follows the node.
+        fn node(&self, node: &Node, pos: usize, slots: &mut Slots, then: Then<'_>) -> bool {
+            // The stack is not large enough for what is too deep, which is left out like what takes too long.
+            let taken = if self.depth.get() > Self::DEEPEST { Self::MOST_STEPS } else { 0 };
+            self.steps.set(self.steps.get() + 1 + taken);
+            if self.steps.get() > Self::MOST_STEPS {
+                return false;
+            }
+            self.depth.set(self.depth.get() + 1);
+            let found = self.one(node, pos, slots, then);
+            self.depth.set(self.depth.get() - 1);
+            found
+        }
+
+        fn one(&self, node: &Node, pos: usize, slots: &mut Slots, then: Then<'_>) -> bool {
+            match node {
+                Node::Empty => then(pos, slots),
+                Node::Set(set) => self.input.get(pos).is_some_and(|c| set.contains(*c)) && then(pos + 1, slots),
+                Node::Dot => pos < self.input.len() && then(pos + 1, slots),
+                Node::Start => pos == 0 && then(pos, slots),
+                Node::End => pos == self.input.len() && then(pos, slots),
+                Node::Group(inner, None) => self.node(inner, pos, slots, then),
+                Node::Group(inner, Some(group)) => {
+                    let old = slots[2 * group].replace(pos);
+                    let found = self.node(inner, pos, slots, &mut |end, slots| {
+                        let old = slots[2 * group + 1].replace(end);
+                        then(end, slots) || {
+                            slots[2 * group + 1] = old;
+                            false
+                        }
+                    });
+                    if !found {
+                        slots[2 * group] = old;
+                    }
+                    found
+                }
+                Node::Concat(items) => self.all(items, pos, slots, then),
+                Node::Alt(branches) => branches.iter().any(|b| self.node(b, pos, slots, then)),
+                Node::Repeat { node, min, max, greedy } => {
+                    let once = (*min, *max) == (0, Some(1));
+                    self.iterations(node, (*min, *max, *greedy, once), pos, slots, then)
+                }
+                Node::Backref(_) => unreachable!("not generated"),
+            }
+        }
+
+        fn all(&self, items: &[Node], pos: usize, slots: &mut Slots, then: Then<'_>) -> bool {
+            match items.split_first() {
+                None => then(pos, slots),
+                Some((first, rest)) => self.node(first, pos, slots, &mut |pos, slots| self.all(rest, pos, slots, then)),
+            }
+        }
+
+        /// The iterations that are left. Beyond the minimum, empty ones do not count unless there is only one.
+        fn iterations(
+            &self,
+            node: &Node,
+            (min, max, greedy, once): (u32, Option<u32>, bool, bool),
+            pos: usize,
+            slots: &mut Slots,
+            then: Then<'_>,
+        ) -> bool {
+            let again = |slots: &mut Slots, then: Then<'_>| {
+                max.is_none_or(|m| m > 0)
+                    && self.node(node, pos, slots, &mut |end, slots| {
+                        let left = (min.saturating_sub(1), max.map(|m| m - 1), greedy, once);
+                        (end > pos || min > 0 || once) && self.iterations(node, left, end, slots, then)
+                    })
+            };
+            match (min, greedy) {
+                (1.., _) => again(slots, then),
+                (0, true) => again(slots, then) || then(pos, slots),
+                (0, false) => then(pos, slots) || again(slots, then),
+            }
+        }
+    }
+
+    /// What the machine remembers changes no result: not that of loops whose iterations can be empty, nor that of
+    /// loops with counters.
+    #[test]
+    fn same_as_trying_everything() {
+        fn pattern(below: &mut dyn FnMut(usize) -> usize, depth: usize) -> String {
+            let repeats =
+                ["*", "+", "?", "{0,2}", "{1,2}", "{0,33}", "{1,40}", "{2,}", "{0,}", "{33}", "{33,34}", "{35,}"];
+            let mut out = String::new();
+            for _ in 0..=below(3) {
+                if below(7) == 0 {
+                    out.push('|');
+                }
+                if depth > 0 && below(5) < 3 {
+                    let open = ["(", "(", "(?:"][below(3)];
+                    out.push_str(&format!("{open}{})", pattern(below, depth - 1)));
+                } else {
+                    out.push_str(["a", "b", ".", "()", "[ab]", "(?:^|b)", "(a|$)"][below(7)]);
+                }
+                if below(5) < 3 {
+                    out.push_str(repeats[below(repeats.len())]);
+                    out.push_str(["", "?"][below(2)]);
+                }
+            }
+            out
+        }
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) as usize % n
+        };
+        let inputs = ["", "a", "ab", "aab", "abba", "acab"].map(|s| s.chars().collect::<Vec<_>>());
+        for _ in 0..4000 {
+            let pattern = pattern(&mut below, 3);
+            let parsed = parse::parse(&pattern, false).unwrap();
+            let regex = Regex::compile(&pattern, "").unwrap();
+            for input in &inputs {
+                let plain = Plain { input, steps: Default::default(), depth: Default::default() };
+                let mut slots = vec![None; 2 * parsed.groups + 2];
+                let expected = (0..=input.len()).any(|start| {
+                    slots.fill(None);
+                    slots[0] = Some(start);
+                    plain.node(&parsed.root, start, &mut slots, &mut |end, slots| {
+                        slots[1] = Some(end);
+                        true
+                    })
+                });
+                if plain.steps.get() > Plain::MOST_STEPS {
+                    continue;
+                }
+                let found = regex.find(input, 0, &WorkBudget::unlimited()).unwrap();
+                assert_eq!(found.map(|f| f.slots), expected.then_some(slots), "{pattern} in {input:?}");
+            }
+        }
+    }
+
+    /// Loops with counters do not try the same again and again either.
+    #[test]
+    fn counted_loops() {
+        let matches = |pattern: &str, input: &str| {
+            let chars: Vec<char> = input.chars().collect();
+            let budget = WorkBudget::new(1_000_000);
+            Regex::compile(pattern, "").unwrap().find(&chars, 0, &budget).unwrap().is_some()
+        };
+        for (pattern, length) in [
+            ("^([a-z0-9]+[ -]?){1,50}$", 300),
+            ("^(([a-z]+){1,40} ?){1,40}$", 50),
+            ("^(a|aa){40,}$", 300),
+            ("^((a*)*){33,99}$", 300),
+        ] {
+            let long = "a".repeat(length);
+            assert!(matches(pattern, &long), "{pattern}");
+            assert!(!matches(pattern, &format!("{long}!")), "{pattern}");
+        }
+        assert!(matches("^(a{2}|b){1,40}$", "aabaab") && !matches("^(a{2}|b){1,40}$", "aabaaba"));
+        assert!(matches("^(a|aa){40,60}$", &"a".repeat(120)) && !matches("^(a|aa){40,60}$", &"a".repeat(121)));
     }
 
     #[test]

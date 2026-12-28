@@ -653,3 +653,54 @@ fn white_space_in_element_content() {
         assert_eq!(serialize_node(&document.root()), expected, "{subset}");
     }
 }
+
+/// §4.1: in standalone documents, one declaration has to be outside of parameter entities. It need not be the first.
+#[test]
+fn several_declarations_in_standalone_documents() {
+    let declared = "<!ENTITY % p \"<!ENTITY e 'x'>\">";
+    let text = |standalone: &str, dtd: &str| {
+        format!("<?xml version='1.0' standalone='{standalone}'?><!DOCTYPE a [{declared}{dtd}]><a>&e;</a>")
+    };
+    let value = |text: &str| {
+        let parsed = nimloth_xml::parse_str(text, &nimloth_xml::ParseOptions::default());
+        parsed.map(|document| document.root().string_value()).map_err(|error| error.code().to_string())
+    };
+    for dtd in ["%p;<!ENTITY e 'y'>", "%p;%p;<!ENTITY e 'y'>", "%p;<!ENTITY e 'y'>%p;", "%p;<!ENTITY e SYSTEM 'none'>"]
+    {
+        assert_eq!(value(&text("yes", dtd)).as_deref(), Ok("x"), "{dtd}");
+        assert_eq!(value(&text("no", dtd)).as_deref(), Ok("x"), "{dtd}");
+    }
+    assert_eq!(value(&text("yes", "<!ENTITY e 'y'>%p;")).as_deref(), Ok("y"));
+    assert!(value(&text("yes", "%p;")).is_err());
+    assert_eq!(value(&text("no", "%p;")).as_deref(), Ok("x"));
+}
+
+/// §5.1: declarations after a parameter entity that is not read do not count, but have to be well-formed.
+#[test]
+fn defaults_that_do_not_count() {
+    let text = |rest: &str| format!("<!DOCTYPE a [<!ENTITY % p SYSTEM 'none'> %p; <!ENTITY e 'v'> {rest}]><a/>");
+    let parse = |rest: &str| parse_str(&text(rest), &ParseOptions::default());
+    for rest in [
+        "<!ATTLIST a b CDATA '&e;'>",
+        "<!ATTLIST a b CDATA #FIXED '&none;' c CDATA 'x&#65;&lt;'>",
+        "<!ATTLIST a b (x|y) 'z&e;'>",
+    ] {
+        let document = parse(rest).unwrap_or_else(|e| panic!("{rest}: {e}"));
+        assert_eq!(serialize_node(&element(&document)), "<a/>", "{rest}");
+    }
+    for rest in [
+        "<!ATTLIST a b CDATA '<'>",
+        "<!ATTLIST a b CDATA '&'>",
+        "<!ATTLIST a b CDATA '&;'>",
+        "<!ATTLIST a b CDATA '&e'>",
+        "<!ATTLIST a b CDATA '&#x0;'>",
+        "<!ATTLIST a b CDATA '&#;'>",
+        "<!ATTLIST a b CDATA 'x>",
+        "<!ATTLIST a b CDATA x>",
+    ] {
+        assert!(parse(rest).is_err(), "{rest}");
+    }
+    // Where they count, entities have to be declared.
+    assert!(parse_str("<!DOCTYPE a [<!ATTLIST a b CDATA '&none;'>]><a/>", &ParseOptions::default()).is_err());
+    gives("<!DOCTYPE a [<!ENTITY e 'v'><!ATTLIST a b CDATA '&e;'>]><a/>", &[], "<a b=\"v\"/>");
+}

@@ -8,6 +8,7 @@ mod names;
 mod project;
 mod query;
 mod scan;
+mod scopes;
 mod text;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -20,7 +21,8 @@ use std::time::{Duration, Instant};
 use crate::Status;
 use check::{Checker, Problem};
 use json::Json;
-use project::{Language, Project, Source, normalized};
+use names::Program;
+use project::{Language, Project, Source, is_entity, normalized};
 
 pub(crate) const HELP: &str = "\
 Start a language server for editors, which speak with it over the standard input
@@ -63,12 +65,14 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         let _ = writeln!(stderr, "nimloth: 'lsp' needs threads, which this platform does not have");
         return Status::Usage;
     }
-    let (sender, receiver) = mpsc::channel();
+    let (sender, receiver) = mpsc::channel::<Result<Json, &str>>();
     // It ends with the input or the program.
     let reader = move || {
         let mut input = BufReader::new(std::io::stdin());
-        while let Some(message) = read(&mut input) {
-            if sender.send(message).is_err() {
+        while let Some(message) = read(&mut input).transpose() {
+            // Where the next message begins is not known after an error.
+            let is_last = message.is_err();
+            if sender.send(message).is_err() || is_last {
                 return;
             }
         }
@@ -84,7 +88,11 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
             None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let done = match message {
-            Ok(message) => server.handle(&message),
+            Ok(Ok(message)) => server.handle(&message),
+            Ok(Err(error)) => {
+                let _ = writeln!(stderr, "nimloth: {error}");
+                Ok(Some(Status::Input))
+            }
             Err(RecvTimeoutError::Timeout) => server.check().map(|()| None),
             Err(RecvTimeoutError::Disconnected) => Ok(Some(Status::Success)),
         };
@@ -98,13 +106,17 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
 }
 
 /// Reads a message, or `None` at the end of the input. What is not JSON is `Null`.
-fn read(input: &mut impl BufRead) -> Option<Json> {
+fn read(input: &mut impl BufRead) -> Result<Option<Json>, &'static str> {
     let mut length = None;
+    let mut is_first = true;
     loop {
         let mut line = String::new();
         // A header is short.
-        if input.take(8192).read_line(&mut line).ok()? == 0 {
-            return None;
+        match input.take(8192).read_line(&mut line) {
+            Ok(0) if is_first => return Ok(None),
+            Ok(0) => return Err("the input ends within the header of a message"),
+            Ok(_) => is_first = false,
+            Err(_) => return Err("the header of a message cannot be read"),
         }
         let line = line.trim_end();
         if line.is_empty() {
@@ -116,13 +128,16 @@ fn read(input: &mut impl BufRead) -> Option<Json> {
             }
         }
     }
-    let length = length.filter(|length| *length <= MAX_MESSAGE)?;
-    let mut bytes = Vec::new();
-    input.take(u64::try_from(length).ok()?).read_to_end(&mut bytes).ok()?;
-    if bytes.len() < length {
-        return None;
+    let Some(length) = length else { return Err("a message has no Content-Length") };
+    if length > MAX_MESSAGE {
+        return Err("a message is too long");
     }
-    Some(String::from_utf8(bytes).ok().and_then(|text| Json::parse(&text)).unwrap_or(Json::Null))
+    let mut bytes = Vec::new();
+    let read = input.take(u64::try_from(length).unwrap_or(u64::MAX)).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() < length {
+        return Err("the input ends within a message");
+    }
+    Ok(Some(String::from_utf8(bytes).ok().and_then(|text| Json::parse(&text)).unwrap_or(Json::Null)))
 }
 
 #[derive(Default)]
@@ -135,8 +150,8 @@ struct State {
     wake: Option<Instant>,
     /// What was found, by the programs of which the documents are parts.
     problems: HashMap<String, Vec<Problem>>,
-    /// The documents for which the editor shows something.
-    shown: BTreeSet<String>,
+    /// The documents for which the editor shows something, with the names under which it does.
+    shown: BTreeMap<String, String>,
     has_snippets: bool,
     is_shut_down: bool,
 }
@@ -147,6 +162,9 @@ impl State {
     }
 
     fn touch(&mut self, uri: String) {
+        if is_entity(&uri) {
+            self.changed.extend(self.project.with_entities());
+        }
         self.changed.insert(uri);
         self.wake = Some(Instant::now() + PAUSE);
     }
@@ -168,12 +186,23 @@ impl State {
     }
 
     /// The documents of the program that a document is a part of, with the document first.
-    fn program(&mut self, source: &Rc<Source>) -> Vec<Rc<Source>> {
+    fn program(&mut self, source: &Rc<Source>) -> Program {
         let main = self.project.main_of(&source.uri);
-        let mut program = self.project.closure(&main);
-        program.retain(|part| part.uri != source.uri);
-        program.insert(0, Rc::clone(source));
-        program
+        let mut parts = self.project.closure(&main);
+        parts.retain(|part| part.uri != source.uri);
+        parts.insert(0, Rc::clone(source));
+        let own = parts.len();
+        let used: BTreeSet<String> = parts.iter().flat_map(|part| names::used_packages(part)).collect();
+        for package in self.project.packages(&main) {
+            if package.scan.value(0, "name").is_some_and(|name| used.contains(name.trim())) {
+                for part in self.project.closure(&package.uri) {
+                    if parts.iter().all(|known| known.uri != part.uri) {
+                        parts.push(part);
+                    }
+                }
+            }
+        }
+        Program { parts, own }
     }
 
     fn definition(&mut self, params: &Json) -> Option<Json> {
@@ -185,7 +214,7 @@ impl State {
         let target = names::target(&source, offset)?;
         let program = self.program(&source);
         let found = names::find(&target, &program);
-        let places = found.iter().filter_map(|(i, d)| Some(self.location(program.get(*i)?, &d.name)));
+        let places = found.iter().filter_map(|(i, d)| Some(self.location(program.parts.get(*i)?, &d.name)));
         Some(Json::List(places.collect()))
     }
 
@@ -216,14 +245,10 @@ impl State {
         let mut mains: BTreeMap<String, bool> = BTreeMap::new();
         // Those that an editor has closed come from their files again, all of them.
         let sources: Vec<_> = changed.iter().map(|uri| (uri, self.project.source(uri))).collect();
-        let has_schema = sources.into_iter().any(|(uri, source)| match source {
-            None => true,
-            Some(source) => match source.language {
-                Language::Xsd | Language::Schematron => true,
-                // Rules can use the functions of a stylesheet.
-                Language::Xslt => self.checker.has_part(&mut self.project, uri),
-                _ => false,
-            },
+        // What a schema was made of counts whatever it is now. Rules can use the functions of a stylesheet.
+        let has_schema = sources.into_iter().any(|(uri, source)| {
+            self.checker.has_part(uri)
+                || source.is_none_or(|source| matches!(source.language, Language::Xsd | Language::Schematron))
         });
         if has_schema {
             self.checker.forget();
@@ -251,10 +276,9 @@ impl State {
 
     /// The messages that show the problems, also for documents that have none any more.
     fn diagnostics(&mut self) -> Vec<Json> {
-        let mut by_document: BTreeMap<String, Vec<&Problem>> = BTreeMap::new();
-        for uri in std::mem::take(&mut self.shown) {
-            by_document.insert(uri, Vec::new());
-        }
+        let before = std::mem::take(&mut self.shown);
+        let mut by_document: BTreeMap<String, Vec<&Problem>> =
+            before.keys().map(|uri| (uri.clone(), Vec::new())).collect();
         let mut seen = HashSet::new();
         for problem in self.problems.values().flatten() {
             // Several programs can have the same part.
@@ -268,9 +292,14 @@ impl State {
             problems.sort_by_key(|p| (p.range.start, p.range.end));
             let source = self.project.source(&uri);
             let list = source.map(|source| problems.iter().map(|p| p.to_json(&source)).collect()).unwrap_or_default();
-            messages.push(Json::map([("uri", self.project.name(&uri).into()), ("diagnostics", Json::List(list))]));
+            // An editor that has closed a document or calls it differently now still has the list under the old name.
+            let name = self.project.name(&uri);
+            if let Some(old) = before.get(&uri).filter(|old| **old != name) {
+                messages.push(Json::map([("uri", old.clone().into()), ("diagnostics", Json::List(Vec::new()))]));
+            }
+            messages.push(Json::map([("uri", name.clone().into()), ("diagnostics", Json::List(list))]));
             if !problems.is_empty() {
-                self.shown.insert(uri);
+                self.shown.insert(uri, name);
             }
         }
         messages

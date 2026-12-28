@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth_functions::{EvaluationLimits, FunctionContext, HostClosure};
 use nimloth_xdm::stack::{StackGuard, with_stack};
-use nimloth_xdm::{Item, QName, Result, Sequence, drop_in_turn};
+use nimloth_xdm::{Error, Item, QName, Result, Sequence, drop_in_turn};
 use nimloth_xpath::{DynamicContext, Host, ProgramContext, SharedDocuments, Traces};
 
 use crate::function::ModuleFunction;
@@ -143,6 +143,7 @@ impl Home {
         let _ = rt.home.set(Arc::clone(self));
         let host: Rc<dyn Host> = Rc::clone(&rt) as Rc<dyn Host>;
         let result = rt.xpath.call(&host, function, args).and_then(|value| rt.export(value));
+        let result = result.map_err(Error::out_of_global);
         (result, rt.budget().spent())
     }
 }

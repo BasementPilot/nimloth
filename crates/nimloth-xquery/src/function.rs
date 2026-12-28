@@ -162,7 +162,7 @@ impl ModuleFunction {
         })?;
         let mut variables = XdmMap::new();
         for index in exports.globals {
-            let value = rt.export(rt.global(index)?)?;
+            let value = rt.global(index).and_then(|value| rt.export(value)).map_err(Error::out_of_global)?;
             if let Some(global) = rt.program.globals.get(index) {
                 variables.insert(AtomicValue::QName(global.name.clone()), value);
             }

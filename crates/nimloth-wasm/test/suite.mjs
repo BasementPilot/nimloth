@@ -142,6 +142,12 @@ export const tests = {
     equal(type(new XdmArray([1, [1, 2]]), "array(xs:integer+)"), true);
     equal(type(new Atomic("xs:unsignedByte", "255"), "xs:unsignedByte"), true);
     equal(type(new Atomic("QName", "Q{urn:a}b", "p"), "xs:QName"), true);
+    equal(nimloth.xpath("prefix-from-QName($v)", { variables: { v: new Atomic("QName", "Q{urn:a}b", "") } }), []);
+    fails("NMLT0005", () => nimloth.xpath("$v", { variables: { v: new Atomic("QName", "Q{urn:a}b", "1p") } }));
+    // A prefix without a namespace would make documents that are not well-formed.
+    fails("NMLT0005", () => nimloth.xpath("$v", { variables: { v: new Atomic("QName", "b", "p") } }));
+    equal(type(new Atomic("QName", "b", ""), "xs:QName"), true);
+    equal(type(new Atomic("QName", "b"), "xs:QName"), true);
     const [back] = nimloth.xpath("$v", { variables: { v: new Uint8Array([0, 255, 7]) } });
     equal(back, new Atomic("base64Binary", "AP8H"));
     equal(nimloth.xpath("$v", { variables: { v: new Date(Date.UTC(2024, 1, 29, 12, 0, 0, 5)) } })[0].value, "2024-02-29T12:00:00.005Z");
@@ -399,6 +405,11 @@ export const tests = {
     fails("NMLT0005", () => schema.validate("<a/>", { other: 1 }));
     fails("XPDY0130", () => schema.validate("<a><n>1</n></a>", { maxSteps: 2 }));
     equal(nimloth.compileSchematron(SCH(`<pattern idd=""/>`)).warnings.length, 1);
+    // A rule that does not apply because of an error can hide something.
+    const contexts = nimloth.compileSchematron(SCH(`<pattern><rule context="n[. > 5]"><assert test="false()"/></rule></pattern>`));
+    const hidden = contexts.validate("<a><n>x</n><n>y</n><n>1</n></a>");
+    equal([hidden.valid, hidden.warnings.length, hidden.warnings[0].includes("[FORG0001]")], [true, 1, true]);
+    equal([contexts.validate("<a><n>1</n></a>").warnings, report.warnings], [[], []]);
     schema.free();
     fails("NMLT0005", () => schema.validate("<a/>"));
   },
@@ -449,6 +460,42 @@ export const tests = {
     fails("NMLT0005", () => nimloth.validate("<a/>", { scheme: schema }));
     fails("NMLT0005", () => nimloth.validate("<a/>", { schema: rules }));
     fails("NMLT0003", () => nimloth.validate("<a", { schema }));
+    for (const value of [1, true, () => 1, "x", [1]]) {
+      const names = ["schema", "rules", "hints", "rulesAlways", "schemaOptions", "rulesOptions"];
+      for (const name of names.filter((name) => !(name === "hints" && value === "x" || name === "rulesAlways" && value === true))) {
+        fails("NMLT0005", () => nimloth.validate("<a><n>1</n></a>", { schema, rules, [name]: value }));
+      }
+    }
+    const nothing = { hints: null, rulesAlways: null, schemaOptions: null, rulesOptions: null };
+    equal(nimloth.validate("<a><n>1</n></a>", { schema, rules, ...nothing }).valid, true);
+    equal(nimloth.validate("<a/>", { schema: null, rules: null }).valid, true);
+    // Nobody else can free what is made for it: a caller still has the own document, and what the rules have found.
+    const node = nimloth.parse("<a>\n<n>7</n></a>");
+    const { findings } = nimloth.validate(node, { schema, rules }).reports[0];
+    equal([node.children[0].name, findings[0].node.name], ["a", "n"]);
+    const [finding] = nimloth.validate("<a>\n<n>7</n></a>", { schema, rules }).reports[0].findings;
+    equal([finding.node.name, finding.node.text], ["n", "7"]);
+  },
+
+  "options of a wrong type"({ nimloth }) {
+    for (const wrong of ["urn:p", 1, true, () => {}, ["p"]]) {
+      fails("NMLT0005", () => nimloth.xpath("1", { namespaces: wrong }));
+      fails("NMLT0005", () => nimloth.query("1", { namespaces: wrong }));
+      for (const key of ["files", "collections", "environment"]) {
+        fails("NMLT0005", () => nimloth.xpath("1", { resources: { [key]: wrong } }));
+      }
+    }
+    equal(nimloth.xpath("1", { namespaces: null, resources: { files: undefined, environment: null } }), [1]);
+  },
+
+  "encodings of modules that are text"({ nimloth }) {
+    for (const encoding of ["utf-16", "iso-8859-1"]) {
+      const module = `xquery version "3.1" encoding "${encoding}"; module namespace m="m"; declare function m:f() { "ä" };`;
+      const resources = { files: { "urn:file": module } };
+      equal(nimloth.query('import module namespace m="m" at "urn:file"; m:f()', { resources }).text, "ä");
+      const load = 'load-xquery-module("m", map { "location-hints": "urn:file" })?functions(xs:QName("m:f"))?0()';
+      equal(nimloth.query(`declare namespace m="m"; ${load}`, { resources }).text, "ä");
+    }
   },
 
   "transformations"({ nimloth }) {
@@ -618,6 +665,10 @@ export const tests = {
     fails("XQST0059", () => nimloth.query(`import module "urn:none"; 1`));
     const schemas = XSD(`<xs:element name="a" type="xs:int"/>`, `targetNamespace="urn:s"`);
     equal(nimloth.query(`import schema namespace s = "urn:s"; data(validate { <s:a>5</s:a> })`, { schemas }).value, [5]);
+    equal(query.warnings, []);
+    const odd = XSD(`<xs:simpleType name="t"><xs:restriction base="xs:int"><m:odd xmlns:m="urn:m"/></xs:restriction></xs:simpleType>`);
+    const [warning] = nimloth.compileQuery("import schema ''; 1", { schemas: odd }).warnings;
+    equal(warning.includes("the type t is not in the schema"), true);
   },
 
   "versions of XML"({ nimloth }) {
@@ -742,6 +793,20 @@ export const tests = {
     equal(doc.children.length, 1);
   },
 
+  "validation leaves nothing behind"({ start }) {
+    const other = start();
+    const schema = other.compileSchema(XSD(`<xs:element name="a" type="xs:string"/>`));
+    const rules = other.compileSchematron(`<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2"><pattern>
+      <rule context="a"><assert test="true()">a</assert></rule></pattern></schema>`);
+    const document = `<a>${"x".repeat(8 << 20)}</a>`;
+    const node = other.parse(document);
+    // More than 4 GiB in all, and no garbage collector in between.
+    for (let i = 0; i < 180; i += 1) {
+      equal(other.validate(document, { schema, rules }).valid, true);
+      equal(schema.validateStream(node).valid, true);
+    }
+  },
+
   "the garbage collector frees things"({ start, collect }) {
     if (collect === undefined) return undefined;
     const other = start();
@@ -772,6 +837,43 @@ export const tests = {
     equal(error instanceof RangeError, true);
   },
 
+  "options of resources hold for documents as text"({ nimloth }) {
+    const files = { "http://e/t.txt": "hey", "http://e/n.xml": "<n>7</n>" };
+    const entity = '<!DOCTYPE a [<!ENTITY e SYSTEM "http://e/t.txt">]><a>&e;</a>';
+    const inclusion = '<a xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="http://e/n.xml"/></a>';
+    const unknown = '<!DOCTYPE a SYSTEM "http://e/none.dtd"><a>x&zz;</a>';
+    const sheet = nimloth.compileStylesheet(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+      <xsl:template match="/"><xsl:value-of select="."/></xsl:template></xsl:stylesheet>`);
+    const rules = nimloth.compileSchematron(`<schema xmlns="http://purl.oclc.org/dsdl/schematron"><pattern><rule context="/*">
+      <assert test="false()"><value-of select="string(.)"/></assert></rule></pattern></schema>`);
+    for (const [text, options, expected] of [
+      [entity, { entities: true, files }, "hey"],
+      [inclusion, { entities: true, xinclude: true, files }, "7"],
+      [unknown, { skipUnknownEntities: true }, "x"],
+    ]) {
+      for (const resources of [options, nimloth.resources(options)]) {
+        equal(sheet.transform(text, { resources }).text.replace(/^<\?.*\?>/, ""), expected);
+        equal(rules.validate(text, { resources }).findings.map(({ message }) => message), [expected]);
+      }
+    }
+    fails("NMLT0002", () => sheet.transform(entity, { resources: { files } }));
+  },
+
+  "wrong values for options"({ nimloth, module }) {
+    const sheet = nimloth.compileStylesheet(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+      xmlns:f="urn:f"><xsl:function name="f:one" visibility="public"><xsl:sequence select="1"/></xsl:function>
+      <xsl:template name="xsl:initial-template"/></xsl:stylesheet>`);
+    fails("NMLT0005", () => nimloth.xpath("$v", { variables: { v: new Map([[null, "a"]]) } }));
+    fails("NMLT0005", () => sheet.transform(null, { initialFunction: "Q{urn:f}one", arguments: 5 }));
+    for (const key of ["onTrace", "onMessage", "onWarning"]) fails("NMLT0005", () => sheet.transform(null, { [key]: 5 }));
+    fails("NMLT0005", () => nimloth.compileStylesheet("<a/>", { onWarning: 5 }));
+    fails("NMLT0005", () => nimloth.compileSchema());
+    fails("NMLT0005", () => new Nimloth(module, { stock: 1 }));
+    const warnings = [];
+    sheet.transform(null, { parameters: { nope: 1 }, onWarning: (text) => warnings.push(text) });
+    equal(warnings, ["the stylesheet has no parameter nope"]);
+  },
+
   "objects are not made by hand"({ nimloth }) {
     for (const type of [api.Node, api.Expression, api.Result, api.Schema, api.TransformResult]) {
       let error = null;
@@ -786,6 +888,14 @@ export const tests = {
       const doc = nimloth.parse("<a/>");
       doc[Symbol.dispose]();
       fails("NMLT0005", () => doc.text);
+      const copy = '<xsl:mode on-no-match="shallow-copy" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>';
+      const sheet = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">${copy}</xsl:stylesheet>`;
+      const result = nimloth.transform(sheet, "<a>b</a>");
+      const { principal } = result;
+      equal(principal.text.endsWith("<a>b</a>"), true);
+      result[Symbol.dispose]();
+      fails("NMLT0005", () => principal.text);
+      fails("NMLT0005", () => principal.value);
     }
   },
 

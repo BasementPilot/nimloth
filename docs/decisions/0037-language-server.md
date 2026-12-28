@@ -19,6 +19,9 @@ of Nimloth has nothing to give for completion.
   elements in the line. So the node store needs no columns, which would cost memory in every document.
 - **A second reader of XML, only for the editor** (`scan.rs`). It gives tags, attributes and their places for any text, and never fails. It
   decides nothing about correctness.
+- **Words, not a parser, for expressions** (`scopes.rs`), as they are not complete most of the time either. One walk through the words knows
+  strings, comments, elements and braces, and with them which variables are known at a place, whether there can be an expression at all, and where the
+  declarations of a query end.
 - **Whole texts, and one thread for the work.** Editors send the whole document at each change. After 200 ms without changes, the programs are
   checked that contain it. A stylesheet of common size takes a few milliseconds, the rules of EN 16931 about half a second.
 - **Modules are checked as parts of what includes them.** The server looks for stylesheets, rules and schemas in the open folders once.

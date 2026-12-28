@@ -1,5 +1,6 @@
 //! The elements of schema documents, with inclusions in place.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,8 +34,37 @@ struct Trail {
     above: Option<Rc<Trail>>,
 }
 
+/// How many bytes the values of parameters can add to a schema: it takes few characters to repeat a long value often.
+const MAX_REPLACED: usize = 10_000_000;
+
 /// The values of the parameters of an abstract pattern.
-pub(crate) type Parameters = Rc<Vec<(String, String)>>;
+#[derive(Clone, Default)]
+pub(crate) struct Parameters {
+    values: Rc<Vec<(String, String)>>,
+    /// How many bytes the values of all parameters of the schema added so far.
+    replaced: Rc<Cell<usize>>,
+}
+
+impl Parameters {
+    /// Replaces `$name` in a text. Once there is too much of it, nothing is added any more, which
+    /// [`Parameters::check`] reports.
+    pub fn replace(&self, text: &str) -> String {
+        let used = self.replaced.get();
+        let (out, added) = substitute(text, &self.values, MAX_REPLACED.saturating_sub(used));
+        self.replaced.set(used.saturating_add(added));
+        out
+    }
+
+    /// An error if the values were too long together.
+    pub fn check(&self) -> Result<()> {
+        if self.replaced.get() > MAX_REPLACED {
+            return Err(Error::limit(format!(
+                "the parameters of abstract patterns add more than {MAX_REPLACED} bytes to the schema"
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// An element of a schema where it is used.
 #[derive(Clone)]
@@ -46,7 +76,7 @@ pub(crate) struct Elem {
 
 impl Elem {
     pub fn new(node: Node) -> Self {
-        Self { node, trail: None, parameters: Rc::default() }
+        Self { node, trail: None, parameters: Parameters::default() }
     }
 
     /// Another element at the same place.
@@ -75,7 +105,7 @@ impl Elem {
 
     /// An attribute in which parameters of abstract patterns are replaced.
     pub fn expression(&self, name: &str) -> Option<String> {
-        self.attribute(name).map(|value| substitute(&value, &self.parameters))
+        self.attribute(name).map(|value| self.parameters.replace(&value))
     }
 
     pub fn invalid(&self, message: impl Into<String>) -> Error {
@@ -83,8 +113,9 @@ impl Elem {
     }
 
     /// The same element with the parameters of a pattern.
-    pub fn with_parameters(&self, parameters: &Parameters) -> Self {
-        Self { parameters: Rc::clone(parameters), ..self.clone() }
+    pub fn with_parameters(&self, values: Vec<(String, String)>) -> Self {
+        let parameters = Parameters { values: Rc::new(values), replaced: Rc::clone(&self.parameters.replaced) };
+        Self { parameters, ..self.clone() }
     }
 
     /// An element that is used in the place of this one.
@@ -104,16 +135,17 @@ impl Elem {
             ));
         }
         let trail = Some(Rc::new(Trail { key, depth, above: self.trail.clone() }));
-        Ok(Elem { node: target, trail, parameters: Rc::clone(&self.parameters) })
+        Ok(Elem { node: target, trail, parameters: self.parameters.clone() })
     }
 }
 
 /// Replaces `$name` by the values of parameters, in one pass. Longer names that
-/// begin like a parameter stay.
-pub(crate) fn substitute(text: &str, parameters: &[(String, String)]) -> String {
+/// begin like a parameter stay. Returns the size of the values as well, which are not there any more after `max`.
+fn substitute(text: &str, parameters: &[(String, String)], max: usize) -> (String, usize) {
     if parameters.is_empty() || !text.contains('$') {
-        return text.to_owned();
+        return (text.to_owned(), 0);
     }
+    let mut added = 0usize;
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find('$') {
@@ -123,7 +155,13 @@ pub(crate) fn substitute(text: &str, parameters: &[(String, String)]) -> String 
         let length = after.find(|c| !chars::is_ncname_char(c)).unwrap_or(after.len());
         let (name, next) = after.split_at(length);
         match parameters.iter().find(|(known, _)| known == name) {
-            Some((_, value)) => out.push_str(value),
+            Some((_, value)) => {
+                added = added.saturating_add(value.len());
+                if added > max {
+                    break;
+                }
+                out.push_str(value);
+            }
             None => {
                 out.push('$');
                 out.push_str(name);
@@ -131,8 +169,10 @@ pub(crate) fn substitute(text: &str, parameters: &[(String, String)]) -> String 
         }
         rest = next;
     }
-    out.push_str(rest);
-    out
+    if added <= max {
+        out.push_str(rest);
+    }
+    (out, added)
 }
 
 /// Reads the documents of a schema.
@@ -242,14 +282,17 @@ impl Loader {
             Some(root) => root,
             None => {
                 let unread = |reason: String| {
-                    Error::nimloth(NimlothCode::Resource, format!("cannot read {uri}: {reason}"))
-                        .with_origin(&place(&from.node))
+                    // That of a file says so itself.
+                    let is_whole = reason.starts_with("cannot read ");
+                    let message = if is_whole { reason } else { format!("cannot read {uri}: {reason}") };
+                    Error::nimloth(NimlothCode::Resource, message).with_origin(&place(&from.node))
                 };
                 let bytes = self.resources.bytes_within(uri, &self.budget)?;
                 let bytes = bytes.ok_or_else(|| unread("there is no such resource, or no permission".to_owned()))?;
                 let bytes = bytes.map_err(unread)?;
                 let options = self.resources.parse_options().document_uri(uri.to_owned()).line_numbers(true);
-                nimloth_xml::parse_document_within(&bytes, &options, &self.budget)?.root()
+                let document = self.resources.parse(&bytes, &options, &self.budget);
+                document.map_err(|e| e.in_document(uri))?.root()
             }
         };
         self.documents.insert(uri.to_owned(), root.clone());
@@ -271,8 +314,11 @@ mod tests {
             ("100 $", "100 $"),
             ("\u{d7}$a\u{d7}", "\u{d7}x/$b\u{d7}"),
         ] {
-            assert_eq!(substitute(text, &parameters), expected);
+            assert_eq!(substitute(text, &parameters, 100).0, expected);
         }
-        assert_eq!(substitute("$a", &[]), "$a");
+        assert_eq!(substitute("$a", &[], 0), ("$a".to_owned(), 0));
+        assert_eq!(substitute("$b.$b.", &parameters, 0), ("$b.$b.".to_owned(), 0));
+        assert_eq!(substitute("$b/$b/$b", &parameters, 3).1, 3);
+        assert_eq!(substitute("$b/$b/$b", &parameters, 2).1, 3);
     }
 }

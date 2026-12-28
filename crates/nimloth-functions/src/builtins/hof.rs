@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 
 use nimloth_xdm::atomic::compare;
-use nimloth_xdm::budget::atomic_cost;
+use nimloth_xdm::budget::pair_cost;
 use nimloth_xdm::{AtomicValue, Error, Item, Result, Sequence, WorkBudget, XdmArray};
 
 use super::Registrar;
@@ -148,7 +148,7 @@ fn collation_keys(values: Vec<AtomicValue>, c: &Collation, budget: &WorkBudget) 
 fn compare_keys(a: &[AtomicValue], b: &[AtomicValue], tz: i16, budget: &WorkBudget) -> Result<Ordering> {
     budget.spend(1)?;
     for (x, y) in a.iter().zip(b) {
-        budget.spend(1 + atomic_cost(x).min(atomic_cost(y)))?;
+        budget.spend(1 + pair_cost(x, y))?;
         let ordering = match (x.is_nan(), y.is_nan()) {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Less,

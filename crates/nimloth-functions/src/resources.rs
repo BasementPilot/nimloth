@@ -7,17 +7,31 @@
 //! [`Resources::allow_file_access`] is enabled, and environment variables
 //! are visible only when the host supplies them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth_xdm::budget::text_cost;
 use nimloth_xdm::uri::{encode_path, file_uri_to_path};
-use nimloth_xdm::{Document, Error, Item, Result, Sequence, WorkBudget, XmlVersion};
+use nimloth_xdm::{Document, Error, ErrorCategory, Item, Result, Sequence, WorkBudget, XmlVersion};
 use nimloth_xml::{ParseOptions, Reopen, ResourceResolver};
 
 use crate::builtins::resources::must_pass;
 use crate::context::FunctionContext;
+
+/// The error of `fn:doc` for a document that could not be parsed. What is not supported and exceeded limits stay
+/// what they are.
+#[doc(hidden)]
+pub fn unusable_document(uri: &str, error: Error) -> Error {
+    if error.category() == ErrorCategory::Unsupported {
+        return Error::unsupported(format!("cannot read '{uri}': {}", error.message())).with_cause(error);
+    }
+    if must_pass(&error) || error.is("FODC0002") {
+        return error;
+    }
+    Error::new("FODC0002", format!("cannot parse '{uri}': {}", error.message())).with_cause(error)
+}
 
 /// Another spelling of a URI.
 type Spelling = dyn Fn(&str) -> String + Send + Sync;
@@ -93,6 +107,8 @@ pub struct Resources {
     default_language: Option<Box<str>>,
     transformer: Option<Arc<dyn Transformer>>,
     module_loader: Option<Arc<dyn ModuleLoader>>,
+    /// The entities that documents lack, for all copies.
+    skipped_entities: Arc<Mutex<BTreeSet<Box<str>>>>,
 }
 
 /// A text resource.
@@ -276,8 +292,8 @@ impl Resources {
         self.texts.insert(uri.to_owned(), Content::Text(Arc::from(text)));
     }
 
-    /// A resource that is already decoded.
-    pub(crate) fn string(&self, uri: &str) -> Option<&str> {
+    /// A resource that is already decoded (see [`add_string`](Self::add_string)), without a byte order mark.
+    pub fn string(&self, uri: &str) -> Option<&str> {
         match self.registered(&self.texts, uri)? {
             Content::Text(text) => Some(text.strip_prefix('\u{FEFF}').unwrap_or(text)),
             Content::Bytes(_) => None,
@@ -388,6 +404,34 @@ impl Resources {
         self.skip_unknown_entities = skip;
     }
 
+    /// The names of the entities that documents lack which were read with these resources, or with copies of
+    /// them (see [`Resources::set_skip_unknown_entities`]), in alphabetical order.
+    pub fn skipped_entities(&self) -> Vec<String> {
+        let names = self.skipped_entities.lock().unwrap_or_else(PoisonError::into_inner);
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// Parses what one of these resources consists of.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`nimloth_xml::parse_document_within`].
+    #[doc(hidden)]
+    pub fn parse(&self, bytes: &[u8], options: &ParseOptions, budget: &WorkBudget) -> Result<Document> {
+        let document = nimloth_xml::parse_document_within(bytes, options, budget)?;
+        self.note_skipped(&document);
+        Ok(document)
+    }
+
+    /// Remembers which entities a document lacks.
+    pub(crate) fn note_skipped(&self, document: &Document) {
+        let mut skipped = document.skipped_entities().peekable();
+        if skipped.peek().is_some() {
+            let mut names = self.skipped_entities.lock().unwrap_or_else(PoisonError::into_inner);
+            names.extend(skipped.map(Box::from));
+        }
+    }
+
     /// The options for parsing a document.
     pub fn parse_options(&self) -> ParseOptions {
         ParseOptions::default().resolver(self.entity_resolver.clone()).skip_unknown_entities(self.skip_unknown_entities)
@@ -429,9 +473,10 @@ impl Resources {
         self.environment = variables;
     }
 
-    /// Exposes the variables of the current process.
+    /// Exposes the variables of the current process, except for those that are not Unicode.
     pub fn expose_process_environment(&mut self) {
-        self.environment = std::env::vars().collect();
+        let text = |(name, value): (OsString, OsString)| Some((name.into_string().ok()?, value.into_string().ok()?));
+        self.environment = std::env::vars_os().filter_map(text).collect();
     }
 
     /// A registered document, or a document of a collection whose
@@ -543,7 +588,7 @@ impl Resources {
                 .map_err(|e| Error::new("FODC0002", format!("cannot read {name}: {e}")))
                 .and_then(|bytes| {
                     let options = self.source_options().document_uri(file_uri);
-                    nimloth_xml::parse_document_within(&bytes, &options, budget).map_err(|e| match must_pass(&e) {
+                    self.parse(&bytes, &options, budget).map_err(|e| match must_pass(&e) {
                         true => e,
                         false => Error::new("FODC0002", format!("cannot parse {name}: {}", e.message())),
                     })

@@ -8,8 +8,8 @@ use std::fmt;
 use nimloth_xdm::{AtomicValue, Error, Item, NimlothCode, Result, Sequence, WorkBudget, XdmMap};
 
 use super::{
-    Indenter, ItemMarkup, Method, OutputParams, Writer, check_length, declaration, encode_part, is_entity_wanted,
-    json_string, json_value, not_an_entity,
+    Indenter, ItemMarkup, Method, OutputParams, Writer, adaptive_node_params, check_length, declaration, encode_part,
+    is_entity_wanted, json_string, json_value,
 };
 
 /// What is open in JSON.
@@ -59,7 +59,7 @@ impl Keys {
 
 enum Kind {
     Json { levels: Vec<Level>, indenter: Option<Indenter> },
-    Adaptive { separator: String, any: bool },
+    Adaptive { separator: String, params: Box<OutputParams>, any: bool },
     Markup(Box<ItemMarkup<'static>>),
 }
 
@@ -105,6 +105,7 @@ impl ItemWriter {
             }
             Method::Adaptive => Kind::Adaptive {
                 separator: params.item_separator.clone().unwrap_or_else(|| "\n".to_owned()),
+                params: Box::new(adaptive_node_params(&params)),
                 any: false,
             },
             _ => {
@@ -134,8 +135,8 @@ impl ItemWriter {
         self.text.len()
     }
 
-    /// Writes the next item. In an open map, it must be a map, whose entries
-    /// are added.
+    /// Writes the next item. In an open map there is no place for one: its entries come with
+    /// [`ItemWriter::key`].
     ///
     /// # Errors
     ///
@@ -144,12 +145,12 @@ impl ItemWriter {
         check_length(&self.text, &self.params)?;
         match &mut self.kind {
             Kind::Markup(markup) => return markup.item(item, budget, &mut self.text),
-            Kind::Adaptive { separator, any } => {
+            Kind::Adaptive { separator, params, any } => {
                 if std::mem::replace(any, true) {
                     self.text.push_str(separator);
                 }
                 let limit = self.params.max_length;
-                return crate::serialize::adaptive(item, &mut self.text, Some(&self.params), limit, budget);
+                return crate::serialize::adaptive(item, &mut self.text, Some(params), limit, budget);
             }
             Kind::Json { .. } => {}
         }
@@ -289,13 +290,9 @@ impl ItemWriter {
         match &mut self.kind {
             Kind::Json { .. } => self.end()?,
             Kind::Adaptive { .. } => {}
-            Kind::Markup(markup) => {
-                markup.writer.flush(&mut self.text)?;
-                if markup.writer.top.elements == Some(0) {
-                    return Err(not_an_entity());
-                }
-            }
+            Kind::Markup(markup) => markup.finish(&mut self.text)?,
         }
+        check_length(&self.text, &self.params)?;
         self.take()
     }
 }

@@ -178,6 +178,11 @@ impl Documents {
         }
     }
 
+    /// Whether there can be a list for a step on this axis.
+    pub(super) fn has_lists(&self, axis: Axis) -> bool {
+        matches!(axis, Axis::Child | Axis::Descendant) && !self.lists.0.borrow().is_empty()
+    }
+
     /// The place of a node among the siblings of its kind and name, counted from 1.
     pub(super) fn sibling_position(&self, node: &Node, budget: &WorkBudget) -> Result<usize> {
         let Some(parent) = node.parent() else { return Ok(1) };

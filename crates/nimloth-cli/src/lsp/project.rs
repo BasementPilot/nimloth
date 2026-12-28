@@ -2,8 +2,10 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use nimloth::uri;
@@ -32,6 +34,8 @@ pub(crate) enum Language {
     XQuery,
     /// Any other XML.
     Xml,
+    /// A DTD or an entity: something that XML documents refer to, but no document.
+    Entity,
 }
 
 /// What tells whether a file has changed.
@@ -55,6 +59,37 @@ pub(crate) struct Source {
     pub parsed: RefCell<Option<nimloth::Result<nimloth::Document>>>,
     /// What is in the lines that somebody has asked for.
     pub lines: RefCell<HashMap<u32, Rc<Line>>>,
+    pub entities: Entities,
+}
+
+/// The texts of DTDs and entities that are open, by their URIs. Parsers can ask for them.
+#[derive(Clone, Default)]
+pub(crate) struct Entities(Arc<Mutex<HashMap<String, String>>>);
+
+impl Entities {
+    fn set(&self, uri: &str, text: Option<String>) {
+        let mut texts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match text {
+            Some(text) => _ = texts.insert(uri.to_owned(), text),
+            None => _ = texts.remove(uri),
+        }
+    }
+
+    /// The text as UTF-8, whatever encoding the file has.
+    pub fn bytes(&self, uri: &str) -> Option<Vec<u8>> {
+        let texts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = texts.get(&normalized(uri))?;
+        let declaration = text.strip_prefix("<?xml").and_then(|rest| rest.split_once("?>")).map_or("", |(d, _)| d);
+        let encoding = declaration.split_once("encoding").and_then(|(_, rest)| {
+            let value = rest.trim_start().strip_prefix('=')?.trim_start();
+            let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            value.get(1..)?.split(quote).next()
+        });
+        Some(match encoding.filter(|name| !name.is_empty()) {
+            Some(name) => text.replacen(name, "UTF-8", 1).into_bytes(),
+            None => text.clone().into_bytes(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -65,11 +100,14 @@ pub(crate) struct Project {
     names: BTreeMap<String, String>,
     folders: Vec<PathBuf>,
     seen: HashSet<PathBuf>,
+    entities: Entities,
 }
 
 /// The same URI for the same file, however an editor escapes it.
 pub(crate) fn normalized(uri: &str) -> String {
-    let Some(rest) = uri.strip_prefix("file:///") else { return uri.to_owned() };
+    let Some(rest) = uri::after_file_scheme(uri).and_then(|rest| rest.strip_prefix("///")) else {
+        return uri.to_owned();
+    };
     let mut rest = rest.to_owned();
     // `d%3A/` and `d:/` are drives of Windows.
     if rest.get(1..4).is_some_and(|c| c.eq_ignore_ascii_case("%3A")) {
@@ -115,8 +153,20 @@ pub(crate) fn resolved(base: &str, href: &str) -> Option<String> {
     uri.map(|uri| normalized(&uri))
 }
 
+fn extension(uri: &str) -> String {
+    uri.rsplit(['.', '/']).next().unwrap_or_default().to_ascii_lowercase()
+}
+
+/// Whether something is a DTD or an entity.
+pub(crate) fn is_entity(uri: &str) -> bool {
+    matches!(extension(uri).as_str(), "dtd" | "ent" | "mod")
+}
+
 fn language_of(uri: &str, text: &str, scan: &Scan) -> Language {
-    let extension = uri.rsplit(['.', '/']).next().unwrap_or_default().to_ascii_lowercase();
+    let extension = extension(uri);
+    if is_entity(uri) {
+        return Language::Entity;
+    }
     if matches!(extension.as_str(), "xq" | "xqy" | "xql" | "xqm" | "xquery") {
         return Language::XQuery;
     }
@@ -149,7 +199,7 @@ fn references(language: Language, text: &str, scan: &Scan) -> Vec<String> {
             ("import", "schemaLocation"),
         ],
         Language::XQuery => return module_locations(text),
-        Language::Xml => return Vec::new(),
+        Language::Xml | Language::Entity => return Vec::new(),
     };
     let mut found = Vec::new();
     for element in 0..scan.elements.len() {
@@ -207,10 +257,21 @@ pub(crate) fn schemas_of(scan: &Scan) -> Vec<(bool, String)> {
 }
 
 impl Source {
-    fn new(uri: &str, text: String, is_open: bool, version: Version) -> Source {
+    /// A part of the text, with spaces in the place of comments and other markup that is no element.
+    pub fn without_markup(&self, range: &Range<usize>) -> String {
+        let mut bytes = self.text.as_str().get(range.clone()).unwrap_or_default().as_bytes().to_vec();
+        for other in self.scan.others.iter().filter(|other| other.start < range.end && range.start < other.end) {
+            let inner = other.start.saturating_sub(range.start)..other.end.min(range.end) - range.start;
+            bytes.get_mut(inner).into_iter().for_each(|part| part.fill(b' '));
+        }
+        // What is replaced begins and ends between characters.
+        String::from_utf8(bytes).unwrap_or_default()
+    }
+
+    fn new(uri: &str, text: String, is_open: bool, version: Version, entities: &Entities) -> Source {
         let mut scan = Scan::new(&text);
         let language = language_of(uri, &text, &scan);
-        if language == Language::XQuery {
+        if matches!(language, Language::XQuery | Language::Entity) {
             scan = Scan::default();
         }
         let parts = references(language, &text, &scan).into_iter().filter_map(|href| resolved(uri, &href));
@@ -227,6 +288,7 @@ impl Source {
             version,
             parsed: RefCell::default(),
             lines: RefCell::default(),
+            entities: entities.clone(),
         }
     }
 }
@@ -241,9 +303,13 @@ impl Project {
     /// Takes the text of an editor.
     pub fn open(&mut self, name: &str, text: String) {
         let uri = normalized(name);
-        self.sources.insert(uri.clone(), Rc::new(Source::new(&uri, text, true, None)));
+        if is_entity(&uri) {
+            self.entities.set(&uri, Some(text.clone()));
+        }
+        self.sources.insert(uri.clone(), Rc::new(Source::new(&uri, text, true, None, &self.entities)));
         self.names.insert(uri.clone(), name.to_owned());
         self.look_around(&uri);
+        self.read_parts(vec![uri]);
     }
 
     /// Forgets the text of an editor, and yields the URI that the document had.
@@ -253,7 +319,15 @@ impl Project {
         let uri = known.unwrap_or_else(|| normalized(name));
         self.sources.remove(&uri);
         self.names.remove(&uri);
+        self.entities.set(&uri, None);
         uri
+    }
+
+    /// The documents that can have a DTD or entities, which have changed: they are parsed again.
+    pub fn with_entities(&self) -> Vec<String> {
+        let found = self.sources.values().filter(|s| s.language != Language::Entity);
+        let found = found.filter(|source| source.text.as_str().contains("<!DOCTYPE"));
+        found.inspect(|source| _ = source.parsed.take()).map(|source| source.uri.clone()).collect()
     }
 
     /// The open documents.
@@ -272,9 +346,9 @@ impl Project {
         // They can have entities in files.
         self.sources.values().for_each(|source| _ = source.parsed.take());
         self.seen.clear();
-        for uri in self.names.keys().cloned().collect::<Vec<_>>() {
-            self.look_around(&uri);
-        }
+        let open: Vec<String> = self.names.keys().cloned().collect();
+        open.iter().for_each(|uri| self.look_around(uri));
+        self.read_parts(open);
     }
 
     /// Finds the programs in the folder of a document, since one of them could be what the document is a part of.
@@ -291,8 +365,16 @@ impl Project {
         }
         let mut files = Vec::new();
         collect(&folder, depth, &mut files);
-        for file in files {
-            let _ = self.source(&uri::file_path_to_uri(&file.display().to_string()));
+        self.read_parts(files.iter().map(|file| uri::file_path_to_uri(&file.display().to_string())).collect());
+    }
+
+    /// Reads documents and everything that they are made of, so that it is known what is a part of them.
+    fn read_parts(&mut self, mut open: Vec<String>) {
+        let mut seen = HashSet::new();
+        while let Some(uri) = open.pop() {
+            if let Some(source) = self.source(&uri).filter(|_| seen.insert(uri)) {
+                open.extend(source.parts.iter().filter(|part| !seen.contains(*part)).cloned());
+            }
         }
     }
 
@@ -318,13 +400,18 @@ impl Project {
         let bytes = std::fs::read(&path).ok()?;
         let text = nimloth::editor::decode_document(&bytes);
         let text = text.unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned());
-        let source = Rc::new(Source::new(uri, text, false, version));
+        let source = Rc::new(Source::new(uri, text, false, version, &self.entities));
         self.sources.insert(uri.to_owned(), Rc::clone(&source));
         Some(source)
     }
 
     /// The document with everything that it is made of.
     pub fn closure(&mut self, uri: &str) -> Vec<Rc<Source>> {
+        self.reach(uri).0
+    }
+
+    /// The same, and the URIs of all these documents, also of those that are not there.
+    pub fn reach(&mut self, uri: &str) -> (Vec<Rc<Source>>, HashSet<String>) {
         let mut seen = HashSet::from([uri.to_owned()]);
         let mut open = vec![uri.to_owned()];
         let mut all = Vec::new();
@@ -333,22 +420,24 @@ impl Project {
             open.extend(source.parts.iter().filter(|part| seen.insert((*part).clone())).cloned());
             all.push(source);
         }
-        all
+        (all, seen)
     }
 
     /// Whether a program depends on one of the documents, because it is made of it or uses it.
     pub fn depends_on(&mut self, main: &str, changed: &BTreeSet<String>) -> bool {
-        let mut parts = self.closure(main);
+        let (parts, mut needed) = self.reach(main);
         let uses: BTreeSet<String> = parts.iter().flat_map(|part| part.uses.clone()).collect();
         for uri in uses {
-            parts.extend(self.closure(&uri));
+            needed.extend(self.reach(&uri).1);
         }
-        if let Some(main) = self.source(main).filter(|main| main.language == Language::Xslt) {
-            for package in self.packages(&main) {
-                parts.extend(self.closure(&package.uri));
+        if parts.iter().any(|part| part.language == Language::Xslt) && self.uses_packages(main) {
+            // Each stylesheet can have been one of them before it was changed, or a part of one.
+            let is_one = |uri: &String| self.source(uri).is_none_or(|source| source.language == Language::Xslt);
+            if changed.iter().any(is_one) {
+                return true;
             }
         }
-        parts.iter().any(|part| changed.contains(&part.uri))
+        changed.iter().any(|uri| needed.contains(uri))
     }
 
     /// Whether there is a file that is too large to be read here.
@@ -357,16 +446,19 @@ impl Project {
         data.is_some_and(|data| data.is_file() && data.len() > MAX_BYTES)
     }
 
+    /// Whether a stylesheet uses packages. That can also be in a module that it includes (XTSE3008).
+    fn uses_packages(&mut self, main: &str) -> bool {
+        let uses = |part: &Rc<Source>| (0..part.scan.elements.len()).any(|i| is_named(part, i, "use-package"));
+        self.closure(main).iter().any(uses)
+    }
+
     /// The packages near a stylesheet, if it uses any.
-    pub fn packages(&mut self, main: &Source) -> Vec<Rc<Source>> {
-        let is = |source: &Source, element: usize, name: &str| split(source.scan.name(element)).1 == name;
-        // It can also be in a module that the stylesheet includes (XTSE3008).
-        let uses = |part: &Rc<Source>| (0..part.scan.elements.len()).any(|i| is(part, i, "use-package"));
-        if !self.closure(&main.uri).iter().any(uses) {
+    pub fn packages(&mut self, main: &str) -> Vec<Rc<Source>> {
+        if !self.uses_packages(main) {
             return Vec::new();
         }
-        let others = self.sources.values().filter(|s| s.language == Language::Xslt && s.uri != main.uri);
-        let mut found: Vec<_> = others.filter(|s| is(s, 0, "package")).cloned().collect();
+        let others = self.sources.values().filter(|s| s.language == Language::Xslt && s.uri != main);
+        let mut found: Vec<_> = others.filter(|s| is_named(s, 0, "package")).cloned().collect();
         found.sort_by(|a, b| a.uri.cmp(&b.uri));
         found
     }
@@ -375,7 +467,7 @@ impl Project {
     /// first.
     pub fn main_of(&self, uri: &str) -> String {
         let Some(source) = self.sources.get(uri) else { return uri.to_owned() };
-        if matches!(source.language, Language::XQuery | Language::Xml) {
+        if matches!(source.language, Language::XQuery | Language::Xml | Language::Entity) {
             return uri.to_owned();
         }
         let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -395,6 +487,10 @@ impl Project {
         }
         mains.first().map_or(uri, |(_, main)| main).to_owned()
     }
+}
+
+fn is_named(source: &Source, element: usize, name: &str) -> bool {
+    split(source.scan.name(element)).1 == name
 }
 
 /// The programs and schemas below a folder.
@@ -441,7 +537,8 @@ mod tests {
 
     #[test]
     fn languages_and_references() {
-        let language = |uri: &str, text: &str| Source::new(uri, text.to_owned(), true, None).language;
+        let language =
+            |uri: &str, text: &str| Source::new(uri, text.to_owned(), true, None, &Entities::default()).language;
         assert_eq!(language("file:///a.xml", &format!("<x:transform xmlns:x='{XSL}'/>")), Language::Xslt);
         assert_eq!(language("file:///a.xml", &format!("<schema xmlns='{XSD}'/>")), Language::Xsd);
         assert_eq!(language("untitled:a", &format!("<schema xmlns='{SCH}'/>")), Language::Schematron);

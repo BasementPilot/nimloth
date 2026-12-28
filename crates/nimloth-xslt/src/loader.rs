@@ -2,21 +2,28 @@
 //! `xsl:import`, `use-when`, shadow attributes, static variables (§3.11 to
 //! §3.13, §9.6, §9.7).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nimloth_functions::{FunctionLibrary, Resources, convert_argument};
+use nimloth_functions::{FunctionLibrary, Resources, convert_argument, unusable_document};
 use nimloth_xdm::chars::{is_xml_whitespace, trim_xml_whitespace};
 use nimloth_xdm::stack::StackGuard;
 use nimloth_xdm::{
-    Error, Node, NodeKind, QName, Result, SchemaComponents, Sequence, WorkBudget, XmlVersion, namespaces, uri,
+    Error, ErrorCategory, Node, NodeKind, QName, Result, SchemaComponents, Sequence, WorkBudget, XmlVersion,
+    namespaces, uri,
 };
 use nimloth_xml::ParseOptions;
 use nimloth_xpath::{DynamicContext, EvaluationLimits, PreparedContext, StaticContext, compile_within};
 
 use crate::avt;
-use crate::tree::{Child, Content, Elem, Scope, XSL, content, error};
+use crate::tree::{Child, Content, Elem, Scope, XSL, content, error, locate_at, origin};
+
+/// How many nodes can come from modules that are read more than once: a few which import each other twice lead to
+/// exponentially many.
+pub(crate) const MAX_REPEATED: usize = 1_000_000;
+/// What a module takes beside its nodes.
+pub(crate) const NODES_PER_MODULE: usize = 200;
 
 /// A stylesheet module.
 pub(crate) struct Module {
@@ -54,11 +61,17 @@ pub(crate) struct Loader<'a> {
     variables: HashMap<QName, StaticVariable>,
     /// The modules being read, from the outermost.
     open: Vec<String>,
+    /// All that were read.
+    read: HashSet<String>,
+    /// How many nodes come from those that were read before.
+    repeated: usize,
     imports: Vec<usize>,
     next_import: usize,
     /// The base URI for modules that have none.
     base: Option<String>,
     xml_version: XmlVersion,
+    /// The last different scopes, the newest first.
+    recent_scopes: VecDeque<Rc<Scope>>,
 }
 
 impl<'a> Loader<'a> {
@@ -81,10 +94,13 @@ impl<'a> Loader<'a> {
             schema: None,
             variables: HashMap::new(),
             open: Vec::new(),
+            read: HashSet::new(),
+            repeated: 0,
             imports: Vec::new(),
             next_import: 0,
             base,
             xml_version,
+            recent_scopes: VecDeque::new(),
         }
     }
 
@@ -105,12 +121,14 @@ impl<'a> Loader<'a> {
     fn module(&mut self, element: &Node) -> Result<Module> {
         let scope = Rc::new(Scope::outermost(element.base_uri().or_else(|| self.base.clone()), self.xml_version));
         let Some(name) = element.name().filter(|n| n.namespace() == Some(XSL)) else {
-            return self.simplified(element, &scope);
+            return self.simplified(element, &scope).map_err(|e| locate_at(e, element, None));
         };
         if !matches!(name.local_name(), "stylesheet" | "transform" | "package") {
-            return Err(error("XTSE0010", format!("xsl:{} is not a stylesheet", name.local_name())));
+            let error = error("XTSE0010", format!("xsl:{} is not a stylesheet", name.local_name()));
+            return Err(locate_at(error, element, None));
         }
-        let Some((shell, preserve)) = self.shell(element, &scope, false)? else {
+        let Some((shell, preserve)) = self.shell(element, &scope, false).map_err(|e| locate_at(e, element, None))?
+        else {
             // Nothing is left, so that there are no declarations.
             let scope = Rc::new(Scope::outermost(element.base_uri().or_else(|| self.base.clone()), self.xml_version));
             let root =
@@ -146,7 +164,7 @@ impl<'a> Loader<'a> {
                 }
                 _ => {
                     if matches!(elem.xsl(), Some("variable" | "param")) && elem.flag("static") == Some(true) {
-                        self.static_variable(&elem)?;
+                        self.static_variable(&elem).map_err(|e| locate_at(e, &elem.node, None))?;
                     }
                     top.push(Top::Elem(Rc::new(elem)));
                 }
@@ -160,7 +178,15 @@ impl<'a> Loader<'a> {
     fn simplified(&mut self, element: &Node, scope: &Rc<Scope>) -> Result<Module> {
         let name = element.name().map(QName::lexical).unwrap_or_default();
         if element.attribute(Some(XSL), "version").is_none() {
-            return Err(error("XTSE0150", format!("<{name}> is not a stylesheet: it has no attribute xsl:version")));
+            let is_stylesheet = |n: &&QName| matches!(n.local_name(), "stylesheet" | "transform" | "package");
+            let reason = match element.name().filter(is_stylesheet) {
+                Some(name) => match name.namespace() {
+                    Some(other) => format!("its namespace is '{other}', and that of XSLT is '{XSL}'"),
+                    None => format!("it has no namespace, and that of XSLT is '{XSL}'"),
+                },
+                None => "it has no attribute xsl:version".to_owned(),
+            };
+            return Err(error("XTSE0150", format!("<{name}> is not a stylesheet: {reason}")));
         }
         let Some(body) = self.element(element, scope, false)? else {
             return Err(error("XTSE0150", "use-when excludes the whole stylesheet"));
@@ -193,8 +219,16 @@ impl<'a> Loader<'a> {
             let code = if import { "XTSE0210" } else { "XTSE0180" };
             return Err(elem.error(code, format!("'{href}' includes or imports itself")));
         }
-        let root = read_document(self.resources, &absolute, self.budget)
-            .map_err(|e| if is_limit(&e) { e } else { not_found(e.message()) })?;
+        let root = read_document(self.resources, &absolute, self.budget).map_err(|e| match e.location() {
+            _ if is_limit(&e) => e,
+            // Such as an entity of a DTD that is not loaded.
+            Some(_) if e.category() == ErrorCategory::Unsupported => {
+                not_found("something in it is not supported").with_cause(e.in_document(&absolute))
+            }
+            // The mistake is in the module.
+            Some(_) => not_found("it is not well-formed").with_cause(e.in_document(&absolute)),
+            None => not_found(e.message()),
+        })?;
         let element = match fragment.filter(|f| !f.is_empty()) {
             None => document_element(&root),
             Some(pointer) => self::fragment(&root, pointer, self.budget)
@@ -203,6 +237,12 @@ impl<'a> Loader<'a> {
         let element = element.ok_or_else(|| not_found("there is no such element"))?;
         if element.name().is_some_and(|n| n.is(Some(XSL), "package")) {
             return Err(elem.error("XTSE0165", "a package cannot be included or imported"));
+        }
+        if !self.read.insert(key.clone()) {
+            self.repeated = self.repeated.saturating_add(root.document().node_count()).saturating_add(NODES_PER_MODULE);
+            if self.repeated > MAX_REPEATED {
+                return Err(Error::limit("modules of the stylesheet are included or imported too often"));
+            }
         }
         self.open.push(key);
         if import {
@@ -236,7 +276,7 @@ impl<'a> Loader<'a> {
         let shadow = |local: &str| standard(&format!("_{local}")).filter(|_| is_xsl);
         for local in ["version", "xpath-default-namespace", "default-collation"] {
             let shadowed = match shadow(local) {
-                Some(template) => Some(self.template(&template, scope.as_ref().unwrap_or(parent))?),
+                Some(template) => Some(self.template(node, &template, scope.as_ref().unwrap_or(parent))?),
                 None => None,
             };
             // The attribute of xsl:output is a serialization parameter.
@@ -249,17 +289,17 @@ impl<'a> Loader<'a> {
         }
         let unknown = crate::syntax::find(name.local_name()).is_none();
         let expression = match shadow("use-when") {
-            Some(template) => Some(self.template(&template, scope.as_ref().unwrap_or(parent))?),
+            Some(template) => Some(self.template(node, &template, scope.as_ref().unwrap_or(parent))?),
             None => standard("use-when"),
         };
         if let Some(expression) = expression {
-            let value = match self.evaluate(&expression, scope.as_ref().unwrap_or(parent)) {
+            let value = match self.evaluate(node, &expression, scope.as_ref().unwrap_or(parent)) {
                 Ok(value) => value,
                 // Nothing is known about elements of later versions.
                 Err(_) if is_xsl && unknown && scope.as_ref().unwrap_or(parent).is_forwards() => return Ok(None),
                 Err(error) => return Err(error),
             };
-            if !value.effective_boolean_value()? {
+            if !value.effective_boolean_value().map_err(|e| locate_at(e, node, Some(&expression)))? {
                 return Ok(None);
             }
         }
@@ -267,7 +307,7 @@ impl<'a> Loader<'a> {
             let mut shadows = Vec::new();
             for (n, v) in attributes.iter().filter(|(n, _)| is_shadow(n)) {
                 let local = n.local_name().strip_prefix('_').unwrap_or_default();
-                shadows.push((QName::local(local), self.template(v, scope.as_ref().unwrap_or(parent))?));
+                shadows.push((QName::local(local), self.template(node, v, scope.as_ref().unwrap_or(parent))?));
             }
             attributes.retain(|(n, _)| !is_shadow(n) && !shadows.iter().any(|(s, _)| s == n));
             attributes.extend(shadows);
@@ -301,8 +341,21 @@ impl<'a> Loader<'a> {
             Some("default") => false,
             _ => preserve,
         };
-        let scope = scope.map_or_else(|| Rc::clone(parent), Rc::new);
+        let scope = scope.map_or_else(|| Rc::clone(parent), |scope| self.known_scope(scope, parent));
         Ok(Some((Elem { name, attributes, children: Vec::new(), scope, node: node.clone() }, preserve)))
+    }
+
+    /// The scope around an element or one of the last ones, if they are the same as a new one. Generated stylesheets
+    /// can have attributes such as `version` on every element.
+    fn known_scope(&mut self, scope: Scope, parent: &Rc<Scope>) -> Rc<Scope> {
+        const RECENT: usize = 4;
+        if let Some(known) = std::iter::once(parent).chain(&self.recent_scopes).find(|known| scope.is_like(known)) {
+            return Rc::clone(known);
+        }
+        let scope = Rc::new(scope);
+        self.recent_scopes.truncate(RECENT - 1);
+        self.recent_scopes.push_front(Rc::clone(&scope));
+        scope
     }
 
     /// Reads an element with all that is in it.
@@ -311,7 +364,10 @@ impl<'a> Loader<'a> {
             return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the stylesheet is nested too deeply"));
         }
         self.budget.spend(1)?;
-        let Some((mut elem, preserve)) = self.shell(node, parent, preserve)? else { return Ok(None) };
+        let Some((mut elem, preserve)) = self.shell(node, parent, preserve).map_err(|e| locate_at(e, node, None))?
+        else {
+            return Ok(None);
+        };
         if elem.is("import-schema") {
             return Ok(Some(elem));
         }
@@ -345,7 +401,12 @@ impl<'a> Loader<'a> {
         Ok(context)
     }
 
-    fn evaluate(&self, expression: &str, scope: &Scope) -> Result<Sequence> {
+    /// The value of an expression on an element.
+    fn evaluate(&self, node: &Node, expression: &str, scope: &Scope) -> Result<Sequence> {
+        self.value(node, expression, scope).map_err(|e| locate_at(e, node, Some(expression)))
+    }
+
+    fn value(&self, node: &Node, expression: &str, scope: &Scope) -> Result<Sequence> {
         let mut context = self.context(scope)?;
         let mut dynamic = DynamicContext::new();
         if expression.contains('$') {
@@ -358,18 +419,21 @@ impl<'a> Loader<'a> {
         }
         let expression = compile_within(expression, &context, self.budget)?;
         dynamic.set_resources(Arc::clone(self.shared_resources.get_or_init(|| Arc::new(self.resources.clone()))));
-        expression.evaluate_within(&dynamic, self.budget)
+        let value = expression.evaluate_within(&dynamic, self.budget)?;
+        // Functions in the value can be called elsewhere.
+        expression.set_origin(Arc::new(origin(node)));
+        Ok(value)
     }
 
     /// The value of a shadow attribute.
-    fn template(&self, value: &str, scope: &Scope) -> Result<String> {
+    fn template(&self, node: &Node, value: &str, scope: &Scope) -> Result<String> {
         let mut out = String::new();
         for part in avt::parse(value)? {
             match part {
                 avt::Part::Text(text) => out.push_str(&text),
                 avt::Part::Expression(expression) if avt::is_blank(&expression) => {}
                 avt::Part::Expression(expression) => {
-                    let value = self.evaluate(&expression, scope)?;
+                    let value = self.evaluate(node, &expression, scope)?;
                     let strings: Vec<String> = value.atomize()?.iter().map(|a| a.string_value()).collect();
                     out.push_str(&strings.join(" "));
                 }
@@ -399,7 +463,7 @@ impl<'a> Loader<'a> {
         let is_missing = !is_given && elem.attr("select").is_none();
         let mut value = match (given, elem.attr("select")) {
             (Some(value), _) => value,
-            (None, Some(select)) => self.evaluate(select, &elem.scope)?,
+            (None, Some(select)) => self.evaluate(&elem.node, select, &elem.scope)?,
             (None, None) if !is_param => return Err(elem.error("XTSE0010", "the attribute 'select' is missing")),
             (None, None) if required => {
                 return Err(elem.error("XTDE0050", format!("no value for the parameter ${}", name.lexical())));
@@ -446,7 +510,8 @@ fn is_shadow(name: &QName) -> bool {
 fn is_same(a: &Sequence, b: &Sequence) -> bool {
     a.len() == b.len()
         && a.iter().zip(b.iter()).all(|(a, b)| match (a.as_atomic(), b.as_atomic()) {
-            (Some(a), Some(b)) => nimloth_xdm::same_key(a, b),
+            // Identical values also have the same type (§9.6).
+            (Some(a), Some(b)) => nimloth_xdm::same_key(a, b) && a.type_name() == b.type_name(),
             (None, None) => a.as_node().is_some() && a.as_node() == b.as_node(),
             _ => false,
         })
@@ -472,12 +537,12 @@ fn inner_scope(node: &Node, parent: &Scope) -> Option<Scope> {
     if parent.namespaces.is_empty() {
         let new = scope.get_or_insert_with(|| parent.copy());
         for (prefix, uri) in node.in_scope_namespaces() {
-            new.namespaces.insert(prefix.unwrap_or_default(), uri);
+            Arc::make_mut(&mut new.namespaces).insert(prefix.unwrap_or_default(), uri);
         }
     } else if !declarations.is_empty() {
         let new = scope.get_or_insert_with(|| parent.copy());
         for (prefix, uri) in declarations {
-            new.namespaces.insert(prefix.unwrap_or_default().to_owned(), uri.to_owned());
+            Arc::make_mut(&mut new.namespaces).insert(prefix.unwrap_or_default().to_owned(), uri.to_owned());
         }
     }
     if node.attribute(Some(namespaces::XML), "base").is_some() || node.entity_base_uri().is_some() {
@@ -529,12 +594,12 @@ fn standard_attribute(scope: &mut Scope, name: &str, value: &str) -> Result<()> 
         }
         "exclude-result-prefixes" => {
             let uris = prefixes(scope, value, "XTSE0808")?;
-            scope.excluded.extend(uris);
+            Arc::make_mut(&mut scope.excluded).extend(uris);
         }
         "extension-element-prefixes" => {
             let uris = prefixes(scope, value, "XTSE1430")?;
-            scope.extensions.extend(uris.iter().cloned());
-            scope.excluded.extend(uris);
+            Arc::make_mut(&mut scope.extensions).extend(uris.iter().cloned());
+            Arc::make_mut(&mut scope.excluded).extend(uris);
         }
         _ => {}
     }
@@ -578,7 +643,7 @@ pub(crate) fn static_context(scope: &Scope, library: &Arc<FunctionLibrary>) -> R
     if let Some(uri) = scope.namespaces.get("").filter(|uri| !uri.is_empty()) {
         context.set_default_namespace(uri);
     }
-    for (prefix, uri) in &scope.namespaces {
+    for (prefix, uri) in &*scope.namespaces {
         if !prefix.is_empty() && !uri.is_empty() && prefix != "xml" {
             context.declare_namespace(prefix, uri)?;
         }
@@ -626,6 +691,11 @@ pub(crate) fn fragment(root: &Node, pointer: &str, budget: &WorkBudget) -> Resul
     Ok(None)
 }
 
+/// Reads the document at an absolute URI, with the errors of `fn:doc`.
+pub(crate) fn doc(resources: &Resources, uri: &str, budget: &WorkBudget) -> Result<Node> {
+    read_document(resources, uri, budget).map_err(|e| unusable_document(uri, e))
+}
+
 /// Reads the document at an absolute URI.
 pub(crate) fn read_document(resources: &Resources, uri: &str, budget: &WorkBudget) -> Result<Node> {
     if let Some(document) = resources.document(uri) {
@@ -647,5 +717,5 @@ pub(crate) fn read_document_with(
     }
     let missing = || Error::new("FODC0002", "there is no such resource, or access is not permitted");
     let bytes = resources.bytes_within(uri, budget)?.ok_or_else(missing)?.map_err(|e| Error::new("FODC0002", e))?;
-    Ok(nimloth_xml::parse_document_within(&bytes, options, budget)?.root())
+    Ok(resources.parse(&bytes, options, budget)?.root())
 }

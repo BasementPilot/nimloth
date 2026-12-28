@@ -7,9 +7,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nimloth_functions::{Interner, ResourceReader};
+use nimloth_functions::{Interner, ResourceReader, unusable_document};
 use nimloth_xdm::node::WeakDocument;
-use nimloth_xdm::{Error, Item, Node, NodeKind, NodeSource, Result, Sequence, StreamedDocument};
+use nimloth_xdm::{
+    Error, Item, Node, NodeEvent, NodeKind, NodeSource, Result, Resume, Sequence, StreamedDocument, UnparsedEntity,
+};
 use nimloth_xml::{DocumentReader, ParseOptions};
 use nimloth_xpath::{Focus, Host, Joining, PathReader};
 
@@ -62,6 +64,47 @@ pub(crate) struct Place {
     passed: Cell<bool>,
 }
 
+/// A document with the errors of `fn:doc`.
+struct Reading {
+    source: Box<dyn NodeSource>,
+    uri: Arc<str>,
+}
+
+impl NodeSource for Reading {
+    fn next_event(&mut self) -> Result<Option<NodeEvent>> {
+        self.source.next_event().map_err(|e| unusable_document(&self.uri, e))
+    }
+
+    fn unparsed_entities(&self) -> Vec<(String, UnparsedEntity)> {
+        self.source.unparsed_entities()
+    }
+
+    fn spent(&self) -> u64 {
+        self.source.spent()
+    }
+
+    fn checkpoint(&self) -> Option<Box<dyn Resume>> {
+        Some(Box::new(ReadingLater { source: self.source.checkpoint()?, uri: Arc::clone(&self.uri) }))
+    }
+
+    fn can_resume(&self) -> bool {
+        self.source.can_resume()
+    }
+}
+
+/// The same from a place in the document.
+struct ReadingLater {
+    source: Box<dyn Resume>,
+    uri: Arc<str>,
+}
+
+impl Resume for ReadingLater {
+    fn resume(&self) -> Result<Box<dyn NodeSource>> {
+        let source = self.source.resume().map_err(|e| unusable_document(&self.uri, e))?;
+        Ok(Box::new(Reading { source, uri: Arc::clone(&self.uri) }))
+    }
+}
+
 impl Stream {
     pub fn root(&self) -> &Node {
         self.document.root()
@@ -86,22 +129,25 @@ impl Runtime {
         if self.program.not_streamable || options.skip_unknown_entities || options.xinclude {
             return Ok(None);
         }
+        self.reads_text(uri, false)?;
         let Some(input) = self.xpath.resources.reader(uri) else { return Ok(None) };
-        self.read.borrow_mut().insert(uri.to_owned());
         let ResourceReader { input, again } = input.map_err(|e| Error::new("FODC0002", e))?;
+        self.reads_text(uri, true)?;
         let max_steps = self.budget().remaining().min(options.max_steps);
         let options = options
             .document_uri(uri.to_owned())
             .line_numbers(true)
             .max_steps(max_steps)
             .cancellation(self.budget().cancellation().cloned());
-        let mut reader = DocumentReader::new(input, &options)?;
+        let mut reader = DocumentReader::new(input, &options)
+            .map_err(|e| if validate.is_some() { unusable_document(uri, e) } else { e })?;
         if let Some(again) = again {
             reader = reader.reopening(again);
         }
         let mut source: Box<dyn NodeSource> = Box::new(reader);
         if let Some(validate) = validate {
-            source = self.validate_source(source, uri, validate)?;
+            // An instruction reads it, and gets the errors of `fn:doc` (§18.1).
+            source = self.validate_source(Box::new(Reading { source, uri: Arc::from(uri) }), uri, validate)?;
         }
         let package_of = self.program.packages.get(package);
         if package_of.is_some_and(|p| !p.spaces.is_empty() || (p.strip_types && validate.is_some())) {
@@ -564,6 +610,8 @@ impl Runtime {
             if is_tree && !place.passed.get() {
                 top.read_to_end(&mut |node, left| Rc::clone(self).watch(node, left))?;
                 self.settle()?;
+                // The rule can ask for the values of others here.
+                place.passed.set(true);
             }
         }
         self.moment(&stream, place, index, top, after)?;
@@ -627,5 +675,9 @@ fn circular() -> Error {
 }
 
 pub(super) fn does_not_apply() -> Error {
-    Error::new("XTDE3362", "the accumulator does not apply to the document")
+    Error::new(
+        "XTDE3362",
+        "the accumulator does not apply to the document: 'use-accumulators' of xsl:source-document, \
+         xsl:merge-source or the initial mode has to name it",
+    )
 }

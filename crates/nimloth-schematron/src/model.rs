@@ -6,7 +6,7 @@ use std::rc::Rc;
 use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{Error, Node, NodeKind, Result, chars, namespaces};
 
-use crate::load::{Elem, Loader, Parameters, invalid, place};
+use crate::load::{Elem, Loader, invalid, place};
 
 pub(crate) const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
 /// How deeply elements in messages can be nested.
@@ -83,9 +83,12 @@ pub(crate) enum Part {
     Name(Option<Expression>),
     /// `emph`, `dir` and `span` with their attribute.
     Inline(&'static str, Option<(&'static str, String)>, Vec<Part>),
-    /// An element of another namespace.
-    Foreign(Elem),
+    /// An element of another namespace, and the parts for elements of Schematron in it.
+    Foreign(Elem, Inside),
 }
+
+/// Parts of messages by the identity of their elements.
+pub(crate) type Inside = HashMap<(u64, u32, u32), Part>;
 
 /// What elements with messages say about them.
 #[derive(Clone, Debug, Default)]
@@ -528,8 +531,30 @@ impl Reader {
                 Part::Inline("dir", direction, self.message(&child, depth + 1)?)
             }
             Some(_) => return Err(Self::misplaced(&child, parent)),
-            None => Part::Foreign(child),
+            None => {
+                let inside = self.inside(&child, depth)?;
+                Part::Foreign(child, inside)
+            }
         })
+    }
+
+    /// The elements of Schematron in one of another namespace: they mean there what they mean elsewhere in a message.
+    fn inside(&mut self, elem: &Elem, depth: usize) -> Result<Inside> {
+        let mut found = Inside::new();
+        let mut waiting = vec![(elem.clone(), depth + 1)];
+        while let Some((parent, depth)) = waiting.pop() {
+            for node in parent.node.children().filter(|n| n.kind() == NodeKind::Element) {
+                let child = parent.at(node);
+                match child.name() {
+                    None => waiting.push((child, depth + 1)),
+                    Some(_) => {
+                        let place = child.node.identity();
+                        found.insert(place, self.message_element(child, &parent, depth)?);
+                    }
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// The last value counts if a parameter is there twice, as in published
@@ -574,8 +599,11 @@ impl Reader {
                 None => return Err(elem.invalid(format!("the parameter '{name}' has no value"))),
             }
         }
-        let parameters: Parameters = Rc::new(parameters);
-        let mut set = self.rules_of(&template.with_parameters(&parameters), elem)?;
+        let template = template.with_parameters(parameters);
+        let set = self.rules_of(&template, elem);
+        // Then what was made of the parameters is not complete.
+        template.parameters.check()?;
+        let mut set = set?;
         if let Some(title) = own.iter().find(|c| c.name() == Some("title")) {
             set.title = Some(title_of(title));
         }

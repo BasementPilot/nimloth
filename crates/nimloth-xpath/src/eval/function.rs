@@ -238,17 +238,6 @@ fn called(value: &Sequence) -> Result<Item> {
     }
 }
 
-#[inline(never)]
-fn partially_applied(base: Item, bound: Vec<Option<Sequence>>) -> Result<Sequence> {
-    if arity(&base) != Some(bound.len()) {
-        return Err(Error::new(
-            "XPTY0004",
-            format!("{} cannot be partially applied to {} arguments", base.describe(), bound.len()),
-        ));
-    }
-    Ok(Sequence::one(Item::Function(Arc::new(PartialFunction::new(base, bound)))))
-}
-
 fn return_type(item: &Item) -> SequenceType {
     match item {
         Item::Function(f) => f.return_type(),
@@ -409,7 +398,11 @@ impl Evaluator<'_> {
         self.locals = saved;
         self.stat = stat;
         self.initial = initial;
-        let result = result.map_err(|e| closure.stat.locate(e))?;
+        let result = result.map_err(|e| match &closure.stat.module {
+            Some(_) => closure.stat.locate(e),
+            None if Arc::ptr_eq(&self.stat, &closure.stat) => def.text.locate(e),
+            None => def.text.locate(e).elsewhere(),
+        })?;
         self.convert(result, &def.result)
     }
 
@@ -528,9 +521,37 @@ impl Evaluator<'_> {
             });
         }
         if values.iter().any(Option::is_none) {
-            return partially_applied(f, values);
+            return self.partially_applied(f, values);
         }
         self.call_item(&f, values.into_iter().flatten().collect())
+    }
+
+    /// The arguments that are there are converted now (§3.1.5.1), which also saves doing it for every call.
+    #[inline(never)]
+    fn partially_applied(&self, base: Item, mut bound: Vec<Option<Sequence>>) -> Result<Sequence> {
+        if arity(&base) != Some(bound.len()) {
+            return Err(Error::new(
+                "XPTY0004",
+                format!("{} cannot be partially applied to {} arguments", base.describe(), bound.len()),
+            ));
+        }
+        let builtin = match &base {
+            Item::Function(f) => f.as_any().downcast_ref::<BuiltinFunction>(),
+            _ => None,
+        };
+        let given = bound.iter_mut().enumerate().filter_map(|(i, value)| Some((i, value.as_mut()?)));
+        match builtin {
+            Some(builtin) => self.convert_each(&builtin.function, given, |_| None)?,
+            None => {
+                let types = parameter_types(&base);
+                for (i, value) in given {
+                    if let Some(ty) = types.get(i) {
+                        *value = self.convert(std::mem::take(value), ty)?;
+                    }
+                }
+            }
+        }
+        Ok(Sequence::one(Item::Function(Arc::new(PartialFunction::new(base, bound)))))
     }
 
     #[inline(never)]
@@ -616,11 +637,47 @@ impl Evaluator<'_> {
             }
             _ => None,
         };
+        if let [target] = targets.as_slice() {
+            if let Some(value) = self.looked_up(target, key, keys.as_deref())? {
+                return Ok(value);
+            }
+        }
         let mut out = Vec::new();
         for target in targets.iter() {
             self.lookup(target, key, keys.as_deref(), &mut out)?;
         }
         Ok(Sequence::from_vec(out))
+    }
+
+    /// The value for one key, which does not have to be copied. It takes the same steps.
+    #[inline(never)]
+    fn looked_up(&self, target: &Item, key: &LookupKey, keys: Option<&[AtomicValue]>) -> Result<Option<Sequence>> {
+        let value = match target {
+            Item::Map(map) => {
+                let value = match (key, keys) {
+                    (LookupKey::Name(name), _) => map.get(&AtomicValue::string(name.clone())),
+                    (LookupKey::Integer(i), _) => map.get(&AtomicValue::integer(i.clone())),
+                    (LookupKey::Expr(_), Some([key])) => {
+                        self.spend(1)?;
+                        map.get(key)
+                    }
+                    _ => return Ok(None),
+                };
+                value.cloned().unwrap_or_default()
+            }
+            Item::Array(array) => match (key, keys) {
+                (LookupKey::Integer(i), _) => array_member(array, i)?.clone(),
+                (LookupKey::Expr(_), Some([key])) => {
+                    self.spend(1)?;
+                    array_member(array, &self.array_index(&Sequence::from(key.clone()))?)?.clone()
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        self.spend(value.len())?;
+        self.check_length(value.len())?;
+        Ok(Some(value))
     }
 }
 

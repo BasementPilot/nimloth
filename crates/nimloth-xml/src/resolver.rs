@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use nimloth_xdm::uri::file_uri_to_path;
+use nimloth_xdm::uri::{after_file_scheme, file_uri_to_path};
 use nimloth_xdm::{Error, NimlothCode, Result};
 
 /// Loads external entities: external DTD subsets, parameter entities and
@@ -63,7 +63,7 @@ impl FileResolver {
 
 impl ResourceResolver for FileResolver {
     fn load(&self, uri: &str, _: Option<&str>) -> Result<Option<Vec<u8>>> {
-        if !uri.starts_with("file:") {
+        if after_file_scheme(uri).is_none() {
             return Ok(None);
         }
         let fail = |why: &str| Error::nimloth(NimlothCode::Resource, format!("cannot read the entity '{uri}': {why}"));

@@ -9,7 +9,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::atomic::{AtomicType, AtomicValue};
 use crate::function::{drop_items, exact_numeric, same_key};
@@ -297,6 +297,22 @@ impl Data {
 #[derive(Clone)]
 pub struct XdmMap(Arc<Data>);
 
+/// See [`ItemIdentity`](crate::ItemIdentity).
+#[derive(Clone, Debug)]
+pub(crate) struct MapIdentity(Weak<Data>);
+
+impl MapIdentity {
+    pub fn is_gone(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
+impl PartialEq for MapIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl Default for XdmMap {
     fn default() -> Self {
         Self(Arc::new(Data::Small(Vec::new())))
@@ -307,6 +323,10 @@ impl XdmMap {
     /// The empty map.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn identity(&self) -> MapIdentity {
+        MapIdentity(Arc::downgrade(&self.0))
     }
 
     /// The value for `key`.

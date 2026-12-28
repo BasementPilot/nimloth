@@ -166,6 +166,15 @@ export const functionTests = ({ equal, fails }) => {
       // Whatever was thrown, and which of them if there were several.
       equal(fails("FOER0000", () => nimloth.xpath("my:fail()", throwing("text"))).cause, "text");
       equal(thrownBy(() => nimloth.xpath("my:fail()", throwing(undefined))).code, "FOER0000");
+      // Values that have no text, or fail when they are asked for it.
+      const silent = Object.create(null);
+      const failing = { toString() { throw new Error("no text"); } };
+      const strange = new Error();
+      Object.defineProperty(strange, "message", { get() { throw new Error("no message"); } });
+      for (const value of [silent, failing, strange, Symbol("s"), null, 0, ""]) {
+        equal(fails("FOER0000", () => nimloth.xpath("my:fail()", throwing(value))).cause === value, true);
+        equal(nimloth.xpath("1 + 1"), [2]);
+      }
       let count = 0;
       const functions = { "my:fail": { call: () => { throw new Error(`number ${(count += 1)}`); } } };
       const twice = "try { my:fail() } catch * { $err:description, my:fail() }";

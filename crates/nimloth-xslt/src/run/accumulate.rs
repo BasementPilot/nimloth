@@ -16,6 +16,9 @@ use crate::ir::Accumulator;
 
 type TreeId = (u64, u32, u32);
 
+/// An accumulator and the root of a tree.
+type InTree = (usize, u32, u32);
+
 /// The values of an accumulator by the number of the node in its document.
 #[derive(Default)]
 pub(super) struct Values {
@@ -60,23 +63,41 @@ struct CopiedPart {
 #[derive(Default)]
 pub(crate) struct Computed {
     /// The flag is set once they are complete.
-    values: HashMap<(usize, TreeId), (Shared, bool)>,
+    values: HashMap<u64, HashMap<InTree, (Shared, bool)>>,
     /// The accumulators that a tree has, if not all.
-    applicable: HashMap<TreeId, HashSet<usize>>,
+    applicable: HashMap<TreeId, (WeakDocument, HashSet<usize>)>,
     copies: HashMap<TreeId, Copied>,
     /// When to look for copies that are gone.
     prune_at: usize,
 }
 
 impl Computed {
-    /// Only these accumulators apply to the tree of a node.
-    pub fn restrict(&mut self, node: &Node, accumulators: &[usize]) {
-        let root = node.root().identity();
-        self.applicable.entry(root).or_default().extend(accumulators);
+    /// Forgets the values for trees that nobody has any more.
+    pub fn forget(&mut self, trees: &HashSet<u64>) {
+        for tree in trees {
+            self.values.remove(tree);
+        }
+        self.applicable.retain(|_, (document, _)| document.is_alive());
     }
 }
 
 impl Runtime {
+    /// Whether a tree with these accumulators lacks others.
+    pub fn lacks_accumulators(&self, accumulators: &[usize]) -> bool {
+        (0..self.program.accumulators.len()).any(|a| !accumulators.contains(&a))
+    }
+
+    /// Only these accumulators apply to the tree of a node.
+    pub fn restrict_accumulators(&self, node: &Node, accumulators: &[usize]) {
+        if self.program.accumulators.is_empty() {
+            return;
+        }
+        let new = || (node.document().downgrade(), HashSet::new());
+        let root = node.root().identity();
+        self.accumulators.borrow_mut().applicable.entry(root).or_insert_with(new).1.extend(accumulators);
+        self.computed_for(node, 0);
+    }
+
     /// Lets a copy have the values of the original. It can have several parts,
     /// in document order.
     pub fn keep_accumulators(&self, pairs: &[(Node, Node)]) {
@@ -126,7 +147,8 @@ impl Runtime {
             }
             root = part.original;
         }
-        let allowed = self.accumulators.borrow().applicable.get(&root.identity()).map(|a| a.contains(&accumulator));
+        let allowed =
+            self.accumulators.borrow().applicable.get(&root.identity()).map(|(_, a)| a.contains(&accumulator));
         if allowed == Some(false) {
             return Err(super::stream::does_not_apply());
         }
@@ -141,20 +163,31 @@ impl Runtime {
     }
 
     fn accumulator(self: &Rc<Self>, accumulator: usize, root: &Node) -> Result<(Rc<RefCell<Values>>, bool)> {
-        let place = (accumulator, root.identity());
-        if let Some((values, complete)) = self.accumulators.borrow().values.get(&place) {
+        let (tree, node, namespace) = root.identity();
+        let place = (accumulator, node, namespace);
+        if let Some((values, complete)) = self.accumulators.borrow().values.get(&tree).and_then(|v| v.get(&place)) {
             return Ok((Rc::clone(values), *complete));
         }
         let values = Rc::default();
-        self.accumulators.borrow_mut().values.insert(place, (Rc::clone(&values), false));
+        let keep = |complete| {
+            let kept = (Rc::clone(&values), complete);
+            self.accumulators.borrow_mut().values.entry(tree).or_default().insert(place, kept);
+        };
+        keep(false);
+        // Values can have nodes of the tree. What is computed on the way counts what it has itself.
+        let others = |runtime: &Self| root.document().handles().saturating_sub(runtime.trees.borrow().held(tree));
+        let before = others(self);
         let program = Arc::clone(&self.program);
         if let Some(declared) = program.accumulators.get(accumulator) {
             if let Err(e) = self.accumulate(declared, root, None, &values) {
-                self.accumulators.borrow_mut().values.remove(&place);
+                if let Some(values) = self.accumulators.borrow_mut().values.get_mut(&tree) {
+                    values.remove(&place);
+                }
                 return Err(e);
             }
         }
-        self.accumulators.borrow_mut().values.insert(place, (Rc::clone(&values), true));
+        keep(true);
+        self.computed_for(root, others(self).saturating_sub(before));
         Ok((values, true))
     }
 

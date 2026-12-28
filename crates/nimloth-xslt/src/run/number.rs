@@ -1,7 +1,7 @@
 //! `xsl:number` (§12).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nimloth_functions::format_numeral;
@@ -17,10 +17,22 @@ use crate::ir::*;
 /// parent or a whole tree. Without this, numbering all nodes of a document
 /// would take a time that grows with the square of its size.
 #[derive(Default)]
-pub(crate) struct Counted(HashMap<CountedKey, Rc<HashMap<u32, usize>>>);
+pub(crate) struct Counted(HashMap<u64, HashMap<CountedKey, Rc<HashMap<u32, usize>>>>);
 
-/// The address of the instruction, and the parent or root.
-type CountedKey = (usize, (u64, u32, u32));
+/// The address of the instruction, and the parent or root in its tree.
+type CountedKey = (usize, u32);
+
+impl Counted {
+    fn get(&self, tree: &Node, key: CountedKey) -> Option<Rc<HashMap<u32, usize>>> {
+        self.0.get(&tree.identity().0)?.get(&key).cloned()
+    }
+
+    pub fn forget(&mut self, trees: &HashSet<u64>) {
+        for tree in trees {
+            self.0.remove(tree);
+        }
+    }
+}
 
 /// How many nodes of each kind and name there were. Without `count`, these are what counts, and one pass
 /// is enough for the nodes of all names.
@@ -196,10 +208,15 @@ impl Runtime {
     }
 
     fn cache_key(c: &Counting<'_, '_>, place: &Node) -> Option<CountedKey> {
-        if [&c.number.count, &c.number.from].into_iter().flatten().any(uses_locals) {
+        if [&c.number.count, &c.number.from].into_iter().flatten().any(|p| uses_locals(p)) {
             return None;
         }
-        Some((std::ptr::from_ref(c.number) as usize, place.identity()))
+        Some((std::ptr::from_ref(c.number) as usize, place.identity().1))
+    }
+
+    fn keep_counted(&self, tree: &Node, key: CountedKey, numbers: HashMap<u32, usize>) {
+        self.counted.borrow_mut().0.entry(tree.identity().0).or_default().insert(key, Rc::new(numbers));
+        self.computed_for(tree, 0);
     }
 
     /// The number of a node among its siblings.
@@ -209,7 +226,7 @@ impl Runtime {
             _ => return Ok(1),
         };
         let key = Self::cache_key(c, &parent);
-        let known = key.as_ref().and_then(|key| self.counted.borrow().0.get(key).cloned());
+        let known = key.and_then(|key| self.counted.borrow().get(&parent, key));
         if let Some(number) = known.and_then(|k| k.get(&node.identity().1).copied()) {
             return Ok(number);
         }
@@ -233,7 +250,7 @@ impl Runtime {
         }
         let found = numbers.get(&node.identity().1).copied().unwrap_or(1);
         if let Some(key) = key {
-            self.counted.borrow_mut().0.insert(key, Rc::new(numbers));
+            self.keep_counted(&parent, key, numbers);
         }
         Ok(found)
     }
@@ -245,7 +262,7 @@ impl Runtime {
         let is_part = matches!(c.selected.kind(), NodeKind::Attribute | NodeKind::Namespace);
         let root = c.selected.root();
         let key = if is_part { None } else { Self::cache_key(c, &root) };
-        if let Some(known) = key.as_ref().and_then(|key| self.counted.borrow().0.get(key).cloned()) {
+        if let Some(known) = key.and_then(|key| self.counted.borrow().get(&root, key)) {
             return Ok(known.get(&selected).copied().filter(|n| *n > 0).into_iter().collect());
         }
         let mut numbers = HashMap::new();
@@ -279,7 +296,7 @@ impl Runtime {
             return Ok(Some(number).filter(|n| *n > 0).into_iter().collect());
         };
         let found = numbers.get(&selected).copied().filter(|n| *n > 0);
-        self.counted.borrow_mut().0.insert(key, Rc::new(numbers));
+        self.keep_counted(&root, key, numbers);
         Ok(found.into_iter().collect())
     }
 
@@ -334,7 +351,12 @@ impl Runtime {
                         Some(digits) => ("-", digits),
                         None => ("", digits.as_str()),
                     };
-                    let mut text = format_numeral(digits, token, language, ordinal)?;
+                    // Tokens such as `1a` stand for no numbering that is known here.
+                    let text = format_numeral(digits, token, language, ordinal).or_else(|e| match e.is("FODF1310") {
+                        true => format_numeral(digits, "1", language, ordinal),
+                        false => Err(e),
+                    });
+                    let mut text = text?;
                     if let Some((separator, size)) = &grouping {
                         text = grouped(&text, separator, *size);
                     }

@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::atomic::AtomicValue;
+use crate::atomic::{AtomicType, AtomicValue};
 use crate::error::{Error, ErrorCategory, LimitKind, NimlothCode, Result};
 use crate::item::Item;
 use crate::sequence::Sequence;
@@ -190,8 +190,61 @@ pub fn atomic_cost(value: &AtomicValue) -> u64 {
         AtomicValue::Binary(b, _) => text_cost(b.len()),
         AtomicValue::Integer(i, _) => digits(i.words()),
         AtomicValue::Decimal(d) => digits(d.words()),
+        AtomicValue::Duration(d, _) => digits(d.seconds().words()),
+        AtomicValue::DateTime(d, _) => digits(d.second().words()),
         _ => 0,
     }
+}
+
+/// The steps for writing a number, duration or date as text, beyond those for the length of the text: 0 unless it has
+/// very many digits.
+pub fn digits_cost(value: &AtomicValue) -> u64 {
+    match value.plain() {
+        AtomicValue::Integer(..) | AtomicValue::Decimal(_) | AtomicValue::Duration(..) | AtomicValue::DateTime(..) => {
+            atomic_cost(value)
+        }
+        _ => 0,
+    }
+}
+
+/// The steps for comparing two values or adding one to the other, beyond the step for the operation itself. Only
+/// large numbers, durations and dates count, also if just one of them is large: it is converted for the other one.
+/// Texts are paid for when they are atomized.
+pub fn number_cost(a: &AtomicValue, b: &AtomicValue) -> u64 {
+    let cost = |value: &AtomicValue| if is_text(value) { 0 } else { atomic_cost(value) };
+    cost(a).max(cost(b))
+}
+
+/// The same with texts, which are compared as far as the shorter one goes.
+pub fn pair_cost(a: &AtomicValue, b: &AtomicValue) -> u64 {
+    if is_text(a) && is_text(b) { atomic_cost(a).min(atomic_cost(b)) } else { number_cost(a, b) }
+}
+
+fn is_text(value: &AtomicValue) -> bool {
+    matches!(
+        value.plain(),
+        AtomicValue::String(..) | AtomicValue::UntypedAtomic(_) | AtomicValue::AnyUri(_) | AtomicValue::Binary(..)
+    )
+}
+
+/// The steps for casting a text to `target`, beyond those for going through the text: 0 unless it can be a number
+/// with many digits, for which the time is quadratic.
+pub fn cast_cost(value: &AtomicValue, target: AtomicType) -> u64 {
+    let (AtomicValue::String(text, _) | AtomicValue::UntypedAtomic(text)) = value.plain() else { return 0 };
+    text_cast_cost(text, target)
+}
+
+/// [`cast_cost`] of a text.
+pub fn text_cast_cost(text: &str, target: AtomicType) -> u64 {
+    let has_digits = matches!(
+        target.primitive(),
+        AtomicType::Decimal | AtomicType::Duration | AtomicType::DateTime | AtomicType::Time
+    );
+    if !has_digits {
+        return 0;
+    }
+    let words = (text.len() / 9) as u64;
+    words * words / 4096
 }
 
 /// The steps for going through the items of `value` once, without the
@@ -279,7 +332,16 @@ mod tests {
         assert_eq!(atomic_cost(&AtomicValue::string("x".repeat(3200))), 100);
         assert_eq!(atomic_cost(&AtomicValue::integer(i64::MAX)), 0);
         let big = crate::Integer::pow10(100_000).unwrap();
-        assert!(atomic_cost(&AtomicValue::integer(big)) > 1_000_000);
+        let number = AtomicValue::integer(big);
+        assert!(atomic_cost(&number) > 1_000_000);
         assert_eq!(sequence_cost(&Sequence::empty()), 0);
+        let double = AtomicValue::Double(1.0);
+        assert_eq!(number_cost(&number, &double), atomic_cost(&number));
+        assert_eq!(pair_cost(&double, &number), atomic_cost(&number));
+        let text = |n: usize| AtomicValue::string("7".repeat(n));
+        assert_eq!((number_cost(&text(3200), &text(3200)), pair_cost(&text(3200), &text(320))), (0, 10));
+        assert_eq!(cast_cost(&text(500), AtomicType::Integer), 0);
+        assert!(cast_cost(&text(100_000), AtomicType::Byte) > 10_000);
+        assert_eq!(cast_cost(&text(100_000), AtomicType::Double), 0, "that is linear");
     }
 }

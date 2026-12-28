@@ -74,6 +74,8 @@ pub(crate) struct ValueConstraint {
     pub fixed: bool,
     /// The lexical form, after whitespace normalization by the type.
     pub text: String,
+    /// What it was before, if another member of a union would accept the normalized text.
+    pub source: Option<String>,
     /// Key of the typed value.
     pub key: String,
     /// The QNames in the value.
@@ -353,7 +355,9 @@ impl Components {
     pub(crate) fn derives(&self, derived: TypeId, base: TypeId, blocked: Derivations) -> bool {
         // A simple type is also derived from a union by being one of its
         // members, directly or through other unions, if those have no facets.
-        let members = self.pure_union_members(base);
+        // That counts as restriction as well (§3.16.6.3 clause 2.1).
+        let is_blocked = derived != base && blocked.contains(Derivations::RESTRICTION);
+        let members = if is_blocked { Default::default() } else { self.pure_union_members(base) };
         let mut current = derived;
         loop {
             if current == base {

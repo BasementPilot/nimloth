@@ -16,6 +16,7 @@ mod layout;
 pub use items::ItemWriter;
 
 use layout::{Element, Layout, NODE, Space, new_line};
+use nimloth_xdm::budget::digits_cost;
 use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::chars::{is_public_id_char, is_xml_char, is_xml11_restricted_char};
 use nimloth_xdm::node::construct::{Markup, StartTag, TreePart};
@@ -581,6 +582,13 @@ pub fn serialize_to_bytes(items: &[Item], params: &OutputParams) -> Result<Vec<u
 /// Those of [`serialize_sequence`]; `err:XPDY0130` if the budget has no steps left, `nmlt:NMLT0008`
 /// if it was cancelled.
 pub fn serialize_sequence_within(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<String> {
+    let out = serialized(items, params, budget)?;
+    // What came last was not looked at yet.
+    check_length(&out, params)?;
+    Ok(out)
+}
+
+fn serialized(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<String> {
     params.max_char()?;
     match params.method {
         Method::Json => {
@@ -593,13 +601,14 @@ pub fn serialize_sequence_within(items: &[Item], params: &OutputParams, budget: 
             if params.indent { indent_json(&out, params.max_length) } else { Ok(out) }
         }
         Method::Adaptive => {
-            let separator = params.item_separator.clone().unwrap_or_else(|| "\n".to_owned());
+            let separator = params.item_separator.as_deref().unwrap_or("\n");
+            let node_params = adaptive_node_params(params);
             let mut out = String::new();
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push_str(&separator);
+                    out.push_str(separator);
                 }
-                crate::serialize::adaptive(item, &mut out, Some(params), params.max_length, budget)?;
+                crate::serialize::adaptive(item, &mut out, Some(&node_params), params.max_length, budget)?;
             }
             Ok(out)
         }
@@ -613,24 +622,16 @@ fn markup(items: &[Item], params: &OutputParams, budget: &WorkBudget) -> Result<
     write_markup(items, Writer::new(params), budget)
 }
 
-fn write_markup(items: &[Item], writer: Writer<'_>, budget: &WorkBudget) -> Result<String> {
-    let params = writer.params.clone();
+fn write_markup(items: &[Item], mut writer: Writer<'_>, budget: &WorkBudget) -> Result<String> {
     let mut out = String::new();
-    params.check_markup()?;
-    if is_entity_wanted(&params) {
-        let items = flattened(items, &params, budget)?;
-        // A separator is a text node of the document (§2).
-        let is_separated = items.len() > 1 && params.item_separator.as_ref().is_some_and(|s| !s.is_empty());
-        if is_separated || !is_document_entity(&items) {
-            return Err(not_an_entity());
-        }
-    }
-    declaration(&params, &mut out);
+    writer.params.check_markup()?;
+    writer.top.elements = is_entity_wanted(&writer.params).then_some(0);
+    declaration(&writer.params, &mut out);
     let mut markup = ItemMarkup::new(writer);
     for item in items {
         markup.item(item, budget, &mut out)?;
     }
-    markup.writer.flush(&mut out)?;
+    markup.finish(&mut out)?;
     Ok(out)
 }
 
@@ -685,18 +686,22 @@ impl<'a> ItemMarkup<'a> {
                 if writer.top.elements.is_some() {
                     return Err(not_an_entity());
                 }
+                writer.top_text(separator);
                 writer.text(separator, out)?;
             }
         }
         match item {
             Item::Atomic(a) => {
-                if writer.top.elements.is_some() {
+                budget.spend(digits_cost(a))?;
+                let value = a.string_value_cow();
+                let space = if self.previous_atomic && separator.is_none() { " " } else { "" };
+                // Text of zero length is no node (§2).
+                if writer.top.elements.is_some() && !(space.is_empty() && value.is_empty()) {
                     return Err(not_an_entity());
                 }
-                if self.previous_atomic && separator.is_none() {
-                    writer.text(" ", out)?;
-                }
-                writer.text(&a.string_value_cow(), out)?;
+                writer.top_text(&value);
+                writer.text(space, out)?;
+                writer.text(&value, out)?;
                 self.previous_atomic = true;
                 Ok(())
             }
@@ -711,6 +716,15 @@ impl<'a> ItemMarkup<'a> {
             Item::Map(_) => Err(not_serializable("a map")),
             Item::Function(_) => Err(not_serializable("a function item")),
             Item::Array(_) => Ok(()),
+        }
+    }
+
+    /// Writes what is left after the last item.
+    fn finish(&mut self, out: &mut String) -> Result<()> {
+        self.writer.flush(out)?;
+        match self.writer.top.elements {
+            Some(0) => Err(not_an_entity()),
+            _ => Ok(()),
         }
     }
 }
@@ -737,7 +751,7 @@ fn encode_part(params: &OutputParams, text: &str, first: &mut bool) -> Result<Ve
 fn declaration(params: &OutputParams, out: &mut String) {
     if !params.omit_xml_declaration && matches!(params.method, Method::Xml | Method::Xhtml) {
         out.push_str("<?xml version=\"");
-        out.push_str(params.version.as_deref().unwrap_or("1.0"));
+        out.push_str(params.version.as_deref().map_or("1.0", |v| v.trim_matches(is_xml_whitespace)));
         out.push_str("\" encoding=\"");
         out.push_str(&params.encoding);
         out.push('"');
@@ -845,7 +859,7 @@ impl PartWriter {
             return Err(not_an_entity());
         }
         self.ended = true;
-        Ok(())
+        check_length(&self.text, &self.writer.params)
     }
 
     /// How many bytes [`take_text`](Self::take_text) has to give, without those that JSON adds.
@@ -903,11 +917,9 @@ fn json_node_params(params: &OutputParams) -> OutputParams {
         .default_html_version(params.default_html_version.clone())
 }
 
-/// A node as the adaptive method writes it (§10), with all parameters that it
-/// passes on.
+/// A node as the adaptive method writes it (§10), with [`adaptive_node_params`].
 pub(crate) fn node_markup(node: &Node, params: &OutputParams, budget: &WorkBudget) -> Result<String> {
-    let params = adaptive_node_params(params);
-    let writer = Writer { lenient: true, ..Writer::new(&params) };
+    let writer = Writer { lenient: true, ..Writer::new(params) };
     match node.kind() {
         NodeKind::Attribute | NodeKind::Namespace => {
             let mut out = String::new();
@@ -921,25 +933,7 @@ pub(crate) fn node_markup(node: &Node, params: &OutputParams, budget: &WorkBudge
     }
 }
 
-/// Whether the normalized sequence is a well-formed document entity: one
-/// element and no text at the top level (SEPM0004).
-fn is_document_entity(items: &[Item]) -> bool {
-    let mut elements = 0;
-    for item in items {
-        let Item::Node(node) = item else { return false };
-        let top: Vec<Node> =
-            if node.kind() == NodeKind::Document { node.children().collect() } else { vec![node.clone()] };
-        for n in top {
-            match n.kind() {
-                NodeKind::Element => elements += 1,
-                NodeKind::Text => return false,
-                _ => {}
-            }
-        }
-    }
-    elements == 1
-}
-
+/// The result has to be a well-formed document entity: one element and no text at the top level.
 fn not_an_entity() -> Error {
     Error::new("SEPM0004", "doctype-system and standalone require a document with a single element and no text")
 }
@@ -980,12 +974,13 @@ const HTML_BOOLEAN: [&str; 30] = [
 ];
 
 /// Phrasing (inline) elements: whitespace must not be added next to them
-/// (§7.4.3).
-const HTML_INLINE: [&str; 55] = [
+/// (§7.4.3). Without those that nobody sees, such as `script`, which is in most heads.
+const HTML_INLINE: [&str; 59] = [
     "a", "abbr", "acronym", "applet", "audio", "b", "basefont", "bdi", "bdo", "big", "br", "button", "canvas", "cite",
     "code", "data", "datalist", "del", "dfn", "em", "embed", "font", "i", "iframe", "img", "input", "ins", "kbd",
-    "keygen", "label", "map", "mark", "math", "meter", "noscript", "object", "output", "progress", "q", "ruby", "s",
-    "samp", "select", "small", "span", "strike", "strong", "sub", "sup", "svg", "textarea", "time", "tt", "u", "var",
+    "keygen", "label", "map", "mark", "math", "meter", "noscript", "object", "output", "picture", "progress", "q",
+    "ruby", "s", "samp", "select", "slot", "small", "span", "strike", "strong", "sub", "sup", "svg", "textarea",
+    "time", "tt", "u", "var", "video", "wbr",
 ];
 
 /// Whether the attribute holds a URI (Serialization 3.1 Appendix D); both
@@ -1082,6 +1077,8 @@ struct Top {
     any: bool,
     /// Whether there was text other than white space.
     text: bool,
+    /// Whether it was the last thing.
+    after_text: bool,
     /// How many elements there were, if it must be exactly one, without text.
     elements: Option<usize>,
 }
@@ -1138,8 +1135,8 @@ trait Tag {
     fn attributes(&self, f: &mut dyn FnMut(&QName, &str) -> Result<()>) -> Result<()>;
     /// Whether an attribute fulfils a condition.
     fn any_attribute(&self, f: &mut dyn FnMut(&QName, &str) -> bool) -> bool;
-    /// Whether there is text before it at the top of its document.
-    fn follows_text(&self) -> bool;
+    /// Whether its type is one for text and elements.
+    fn is_mixed(&self) -> bool;
 }
 
 impl Tag for Node {
@@ -1167,9 +1164,8 @@ impl Tag for Node {
         Node::attributes(self).any(|a| a.name().is_some_and(|name| f(name, &a.string_value_cow())))
     }
 
-    fn follows_text(&self) -> bool {
-        self.axis(nimloth_xdm::node::Axis::PrecedingSibling)
-            .any(|n| n.kind() == NodeKind::Text && !is_space(&n.string_value_cow()))
+    fn is_mixed(&self) -> bool {
+        self.document().is_typed() && self.type_annotation().is_some_and(|ty| ty.is_mixed())
     }
 }
 
@@ -1198,9 +1194,8 @@ impl Tag for StartTag<'_> {
         StartTag::attributes(self).any(|(name, value)| f(name, value))
     }
 
-    fn follows_text(&self) -> bool {
-        // The writer knows what came before.
-        false
+    fn is_mixed(&self) -> bool {
+        self.is_mixed
     }
 }
 
@@ -1609,8 +1604,7 @@ impl<'a> Writer<'a> {
         self.add_name(tag.name(), &mut name);
         // Text before the first element may only be whitespace (§6.1.7,
         // §7.4.6).
-        let html5 =
-            self.html_like() && self.html5 && self.is_html_element(tag.name()) && !self.top.text && !tag.follows_text();
+        let html5 = self.html_like() && self.html5 && self.is_html_element(tag.name()) && !self.top.text;
         let quote = |system: &str| if system.contains('"') { '\'' } else { '"' };
         match (&self.params.doctype_public, &self.params.doctype_system) {
             (Some(public), Some(system)) => {
@@ -1668,8 +1662,10 @@ impl<'a> Writer<'a> {
         });
         Element {
             meta: self.params.include_content_type && (html || foreign) && local == "head",
-            indentable: !(self.html_like() && formatted),
-            preserve: preserve || self.suppresses_indentation(name),
+            sealed: around.is_some_and(|a| a.sealed) || formatted || self.suppresses_indentation(name),
+            preserve,
+            // §5.1.4
+            mixed: tag.is_mixed(),
             inline: self.html_like() && HTML_INLINE.contains(&&*local),
         }
     }
@@ -1727,8 +1723,9 @@ impl<'a> Writer<'a> {
 
     /// Writes an item of a sequence.
     fn item(&mut self, node: &Node, budget: &WorkBudget, out: &mut String) -> Result<()> {
-        let elements = self.top.elements;
-        self.top = Top { document: node.kind() == NodeKind::Document, elements, ..Top::default() };
+        // All items are in one document (§2).
+        let Top { elements, text, after_text, .. } = self.top;
+        self.top = Top { document: node.kind() == NodeKind::Document, any: false, text, after_text, elements };
         self.node(node, budget, out)
     }
 
@@ -1764,14 +1761,15 @@ impl<'a> Writer<'a> {
         match node.kind() {
             NodeKind::Element => self.start(node, out),
             NodeKind::Text => {
-                let cdata = !self.cdata.is_empty()
-                    && node.parent().is_some_and(|p| p.name().is_some_and(|n| self.cdata.contains(&key(n))));
+                // An item has no parent here, whatever it was selected from (§2).
+                let parent = if self.cdata.is_empty() || self.open.is_empty() { None } else { node.parent() };
                 // cdata-section-elements applies to HTML only in XML
                 // islands, i.e. outside HTML elements (§7.4.4).
-                let in_html = cdata
-                    && self.params.method == Method::Html
-                    && node.parent().is_some_and(|p| self.is_html_element(p.name()));
-                self.text_node(&node.string_value_cow(), node.unescaped_parts(), cdata && !in_html, out)
+                let cdata = parent.as_ref().and_then(Node::name).is_some_and(|name| {
+                    self.cdata.contains(&key(name))
+                        && !(self.params.method == Method::Html && self.is_html_element(Some(name)))
+                });
+                self.text_node(&node.string_value_cow(), node.unescaped_parts(), cdata, out)
             }
             kind => {
                 let target = (kind == NodeKind::ProcessingInstruction)
@@ -1881,7 +1879,9 @@ impl<'a> Writer<'a> {
                 self.line(depth, out);
             }
             None => {
-                if std::mem::replace(&mut self.top.any, true) && self.top.document && self.params.indent {
+                let after_text = std::mem::replace(&mut self.top.after_text, false);
+                let any = std::mem::replace(&mut self.top.any, true);
+                if any && !after_text && self.top.document && self.params.indent {
                     new_line(depth, out);
                 }
             }
@@ -1983,6 +1983,9 @@ impl<'a> Writer<'a> {
     fn meta(&mut self, foreign: bool, out: &mut String) -> Result<()> {
         self.has_content(out);
         self.line(self.open.len(), out);
+        if let Some(layout) = &mut self.layout {
+            layout.child();
+        }
         self.to(out, |w, out| w.meta_tag(foreign, out))
     }
 
@@ -1992,6 +1995,7 @@ impl<'a> Writer<'a> {
         let prefix = head.split_once(':').map(|(p, _)| format!("{p}:")).unwrap_or_default();
         out.push_str(&format!("<{prefix}meta http-equiv=\"Content-Type\" content=\""));
         let media = self.params.media_type.as_deref().unwrap_or("text/html");
+        // Character maps apply here as well (character-map-017 of the XSLT suite).
         self.attribute_value(&format!("{media}; charset={}", self.params.encoding), out)?;
         out.push_str(if self.params.method == Method::Html { "\">" } else { "\" />" });
         if foreign {
@@ -2010,12 +2014,13 @@ impl<'a> Writer<'a> {
         }
         self.surroundings.pop();
         if let Some(layout) = &mut self.layout {
-            // White space is only held where it is dropped if nothing else comes.
-            for space in layout.take_held() {
-                layout.text(space.text.len());
-            }
-            layout.end_text();
             layout.complete();
+            layout.pass_on(out)?;
+            // The last white space is only dropped where the children are indented.
+            self.release(out)?;
+        }
+        if let Some(layout) = &mut self.layout {
+            layout.end_text();
             layout.pass_on(out)?;
         }
         let indented = self.indented() == Some(true);
@@ -2079,22 +2084,29 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Notes text at the top.
+    fn top_text(&mut self, text: &str) {
+        let is_text = !is_space(text);
+        self.top.any |= !text.is_empty();
+        self.top.text |= is_text;
+        self.top.after_text |= is_text;
+    }
+
     /// Writes text.
     fn characters(&mut self, text: &str, unescaped: &[Range<usize>], cdata: bool, out: &mut String) -> Result<()> {
         if self.open.is_empty() {
-            // Text can also be an item of its own.
-            if self.top.elements.is_some() {
+            // Text can also be an item of its own. There is none of zero length (§2).
+            if self.top.elements.is_some() && !text.is_empty() {
                 return Err(not_an_entity());
             }
-            if self.top.document {
-                self.top.any = true;
-                self.top.text |= !is_space(text);
-            }
+            self.top_text(text);
         }
         let write = |writer: &mut Self, text: &str, out: &mut String| {
             if cdata {
+                writer.flush(out)?;
                 writer.cdata_text(text, out)
             } else if writer.is_raw() {
+                writer.flush(out)?;
                 writer.raw_text(text, out)
             } else {
                 writer.text(text, out)
@@ -2244,7 +2256,12 @@ fn json_atomic(a: &AtomicValue, params: &OutputParams, out: &mut String) -> Resu
     match a.plain() {
         AtomicValue::Boolean(b) => out.push_str(if *b { "true" } else { "false" }),
         a if a.is_numeric() => {
-            if a.to_f64().is_some_and(|f| !f.is_finite()) {
+            let is_finite = match a {
+                AtomicValue::Double(f) => f.is_finite(),
+                AtomicValue::Float(f) => f.is_finite(),
+                _ => true,
+            };
+            if !is_finite {
                 return Err(Error::new("SERE0020", "NaN and infinity cannot be serialized as JSON"));
             }
             out.push_str(&a.string_value_cow());
@@ -2284,7 +2301,10 @@ fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut
             JsonTask::Value(item) => item,
         };
         match item {
-            Item::Atomic(a) => json_atomic(a, params, out)?,
+            Item::Atomic(a) => {
+                budget.spend(digits_cost(a))?;
+                json_atomic(a, params, out)?;
+            }
             Item::Node(n) => {
                 let node_params = json_node_params(params);
                 let text = markup(&[Item::Node(n.clone())], &node_params, budget)?;
@@ -2307,6 +2327,7 @@ fn json_value(root: &Item, params: &OutputParams, budget: &WorkBudget, out: &mut
                 let mut seen = HashSet::new();
                 let mut pending = Vec::with_capacity(entries.len());
                 for (k, v) in entries {
+                    budget.spend(digits_cost(k))?;
                     let name = k.string_value();
                     if !seen.insert(name.clone()) && !params.allow_duplicate_names {
                         return Err(Error::new("SERE0022", format!("duplicate key '{name}' in JSON output")));

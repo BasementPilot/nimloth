@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::types::{SequenceType, is_subtype};
-use nimloth_xdm::{QName, Result};
+use nimloth_xdm::{Error, QName, Result};
 
 use super::check::check;
 use super::declarations::{name_test, sort_rules, visibility};
 use super::{Compiler, Original, compile};
 use crate::ir::*;
-use crate::loader::{Module, Top};
+use crate::loader::{MAX_REPEATED, Module, NODES_PER_MODULE, Top};
 use crate::tree::{Elem, error};
 
 /// Kinds of components.
@@ -136,6 +136,12 @@ impl Compiler<'_, '_> {
             const COMPILATION: usize = 1_000;
             let size = element.document().node_count();
             self.shared.budget.spend_items(size.saturating_mul(16).saturating_add(COMPILATION))?;
+            if !self.shared.compiled.insert(element.clone()) {
+                self.shared.repeated = self.shared.repeated.saturating_add(size).saturating_add(NODES_PER_MODULE);
+                if self.shared.repeated > MAX_REPEATED {
+                    return Err(Error::limit("packages are used too often by others that are used several times"));
+                }
+            }
             self.shared.open.push(name);
             let package = compile(self.shared, &element);
             self.shared.open.pop();
@@ -241,7 +247,7 @@ impl Compiler<'_, '_> {
                 add(MODE, name, 0, (*mode, m.visibility));
             }
         }
-        out.sort_by_key(|c| (c.kind, c.name.eqname(), c.arity));
+        out.sort_by_cached_key(|c| (c.kind, c.name.eqname(), c.arity));
         out
     }
 
@@ -282,23 +288,36 @@ impl Compiler<'_, '_> {
 
     /// `xsl:expose` (§3.5.3.1)
     pub(super) fn expose(&mut self, elems: &[Rc<Elem>]) -> Result<()> {
+        if elems.is_empty() {
+            return Ok(());
+        }
         let selectors: Vec<Selector> = elems.iter().map(|e| self.selector(e)).collect::<Result<_>>()?;
-        let own: Vec<Component> = self
-            .components(&self.package)
-            .into_iter()
+        // Components of used packages have the visibility of `xsl:accept` or `xsl:override`, but are there.
+        let all = self.components(&self.package);
+        let own: Vec<Component> = all
+            .iter()
             .filter(|c| match c.kind {
                 MODE => self.shared.program.modes.get(c.symbol).is_some_and(|m| m.package == self.index),
                 // `xsl:param` is always public.
                 VARIABLE if self.params.contains(&c.symbol) => false,
                 _ => self.own.contains(&(c.kind, c.symbol)),
             })
+            .cloned()
             .collect();
         let mut missing = None;
         for selector in &selectors {
             for (text, token) in selector.tokens.iter().filter(|(_, t)| t.rank() > 2) {
-                let found = own.iter().any(|c| selector.kind.is_none_or(|k| k == c.kind) && token.matches(c));
+                let found = all.iter().any(|c| selector.kind.is_none_or(|k| k == c.kind) && token.matches(c));
                 if !found {
-                    let message = format!("there is no component '{text}'");
+                    let is_function = |c: &Component| {
+                        c.kind == FUNCTION && matches!(token, Token::Test(test) if test.matches(&c.name))
+                    };
+                    let message = match all.iter().find(|c| is_function(c)) {
+                        Some(function) if selector.kind.is_none_or(|k| k == FUNCTION) => {
+                            format!("'{text}' is a function, and needs its arity: '{text}#{}'", function.arity)
+                        }
+                        _ => format!("there is no component '{text}'"),
+                    };
                     missing.get_or_insert_with(|| selector.elem.error("XTSE3020", message));
                 }
             }
@@ -372,14 +391,20 @@ impl Compiler<'_, '_> {
                             && !self.is_component_param(c)
                     };
                     let Some(component) = components.iter().find(matching) else {
-                        let message = format!("the used package has no component '{text}'");
+                        let mut message = format!("the used package has no component '{text}'");
+                        let is_function = |c: &&Component| {
+                            c.kind == FUNCTION && matches!(token, Token::Test(test) if test.matches(&c.name))
+                        };
+                        if let Some(function) = components.iter().find(is_function) {
+                            message = format!("{message}; the function is '{text}#{}'", function.arity);
+                        }
                         return Err(selector.elem.error("XTSE3030", message));
                     };
                     let replaced = |o: &Override| o.kind == component.kind && o.symbol == component.symbol;
                     if component.kind != MODE && overrides.iter().any(replaced) {
                         return Err(selector.elem.error("XTSE3051", format!("'{text}' is overridden")));
                     }
-                    if component.visibility == Visibility::Private && selector.visibility != Visibility::Hidden {
+                    if component.visibility == Visibility::Private {
                         return Err(selector.elem.error("XTSE3040", format!("'{text}' is private")));
                     }
                 }
@@ -524,17 +549,26 @@ impl Compiler<'_, '_> {
     fn override_modes(&self, elem: &Elem, used: &Package) -> Result<Vec<usize>> {
         let wrong = || elem.error("XTSE3440", "the modes of the rule must be named");
         let default = || elem.scope.default_mode.clone().ok_or_else(wrong);
-        let names = match elem.attr("mode") {
-            None => vec![default()?],
-            Some(value) => value
-                .split_ascii_whitespace()
-                .map(|token| match token {
-                    "#default" => default(),
-                    "#all" | "#unnamed" => Err(wrong()),
-                    _ => elem.scope.qname(token, "XTSE0550"),
-                })
-                .collect::<Result<_>>()?,
-        };
+        let mut names = Vec::new();
+        match elem.attr("mode") {
+            None => names.push(default()?),
+            Some(value) => {
+                for token in value.split_ascii_whitespace() {
+                    let name = match token {
+                        "#default" => default()?,
+                        "#all" | "#unnamed" => return Err(wrong()),
+                        _ => elem.mode_name(token, "XTSE0550")?,
+                    };
+                    if names.contains(&name) {
+                        return Err(elem.error("XTSE0550", "a mode is named twice"));
+                    }
+                    names.push(name);
+                }
+                if names.is_empty() {
+                    return Err(elem.error("XTSE0550", format!("'{value}' is not a list of modes")));
+                }
+            }
+        }
         names
             .into_iter()
             .map(|name| {
@@ -573,7 +607,8 @@ impl Compiler<'_, '_> {
                 self.original = Some(o.original());
             }
             if o.kind == FUNCTION && !o.is_abstract {
-                self.with_original(&complete, o.original)?;
+                let name = self.function_name(elem)?;
+                self.with_original(&complete, o.original, name)?;
             }
             self.in_override = true;
             let compiled = self.override_body(o);
@@ -660,13 +695,13 @@ impl Compiler<'_, '_> {
                 if !same(&new.ty, &old.ty) {
                     return Err("the type differs from that of the original template".to_owned());
                 }
-                if new.context.usage != old.context.usage || !same(&new.context.ty, &old.context.ty) {
+                if !new.context.is_same(&old.context) {
                     return Err("xsl:context-item differs from that of the original template".to_owned());
                 }
                 for param in old.params.iter().filter(|p| !p.tunnel) {
                     let found = new.params.iter().find(|p| p.name == param.name);
                     let equal = found.is_some_and(|p| {
-                        same(&p.ty, &param.ty) && p.tunnel == param.tunnel && p.required == param.required
+                        same(&p.ty, &param.ty) && p.tunnel == param.tunnel && p.explicit == param.explicit
                     });
                     if !equal {
                         return Err(format!("the parameter ${} is missing or differs", param.name.lexical()));
@@ -681,7 +716,7 @@ impl Compiler<'_, '_> {
                         return Err(format!("the tunnel parameter ${} has another type", param.name.lexical()));
                     }
                 }
-                for param in new.params.iter().filter(|p| p.required) {
+                for param in new.params.iter().filter(|p| p.explicit) {
                     if !old.params.iter().any(|p| p.name == param.name) {
                         return Err(format!("the new parameter ${} is required", param.name.lexical()));
                     }

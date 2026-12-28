@@ -11,7 +11,8 @@ use nimloth_xdm::{Document, Error};
 use nimloth_xml::{ParseOptions, parse_str};
 use nimloth_xsd::{Schema, ValidationOptions};
 
-const BUDGET: Duration = Duration::from_secs(20);
+/// Without optimization, as in CI, a check that takes all the work that it is allowed needs most of a minute.
+const BUDGET: Duration = Duration::from_secs(180);
 
 #[track_caller]
 fn refused(body: &str) -> Error {

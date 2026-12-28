@@ -5,7 +5,7 @@ what is implemented, how it is tested, and the measured results.
 
 ## QT3 results (XPath 3.1 and XQuery 3.1)
 
-Run on 2026-12-22 against a shallow clone of `w3c/qt3tests` (master) with
+Run on 2026-12-28 against a shallow clone of `w3c/qt3tests` (master) with
 `cargo run --release -p qt3-runner`, and for XQuery with `-- --xquery`:
 
 | Status | XPath | XQuery |
@@ -119,7 +119,7 @@ Apart from the suites, `tests/integration/tests/error_codes_listed.rs` checks th
 the specifications is raised and tested or has a reason, and `tests/rules.rs` of `nimloth-xslt` and
 `nimloth-xquery` has examples for their rules.
 
-Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 56 of the
+Besides, 245 tests of the XML Schema suite, 4 of the XML suite and 58 of the
 XSLT suite fail for reasons that are explained in their sections.
 
 ## XML Schema 1.1
@@ -127,7 +127,7 @@ XSLT suite fail for reasons that are explained in their sections.
 The whole of Structures and Datatypes is implemented except for what is in
 "Known limitations" above. Results of the W3C XML Schema test suite
 (https://github.com/w3c/xsdtests), run for XSD 1.1 with
-`cargo run --release -p xsd-runner` on 2026-12-22:
+`cargo run --release -p xsd-runner` on 2026-12-28:
 
 | | Tests |
 |---|---|
@@ -190,6 +190,8 @@ automaton, and the schema reader with the schema for schema documents.
   default namespace differs, the value gets another prefix for its namespace:
   one that the document has, or a new one. So the string value can differ from
   the schema, but the typed value does not.
+- A simple type with a facet that is not in the specification is not in the schema (Part 1 §3.16.2), which
+  `Schema::warnings` says. What refers to it is an error.
 - An `xs:assert` without `test` is an error, as is the circular
   substitution group that XSD 1.0 already forbade.
 - Limits (`NMLT0001`): 1,000 derivation steps, 200 nested schema documents,
@@ -203,13 +205,13 @@ automaton, and the schema reader with the schema for schema documents.
 
 The language is implemented except for what is in "Known limitations" above.
 Results of the W3C XSLT 3.0 test suite (https://github.com/w3c/xslt30-test,
-commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-22:
+commit `fddf1cf`) with `cargo run --release -p xslt-runner` on 2026-12-28:
 
 | Status | Tests |
 |---|---|
-| Passed | 8,873 |
+| Passed | 8,871 |
 | Failed without a known reason | 0 |
-| Failed for a known reason | 56 |
+| Failed for a known reason | 58 |
 | Unsupported | 10 |
 | Not applicable | 5,662 |
 | **Total** | **14,601** |
@@ -339,7 +341,8 @@ Implementation-defined choices (appendix D):
   the result is written as XML 1.1 unless the query says otherwise.
 - Limits: a stack of 256 MiB, depth and steps as in XPath (`Execution::limits`). A function that
   calls another one or itself as the last thing it does takes no stack, up to 10 million times
-  in a row.
+  in a row, also at the end of a branch of `if`, `switch` or `typeswitch`. It does if the two declare different types for
+  their results.
 
 ## ISO Schematron
 
@@ -374,6 +377,7 @@ defaults for parameters, `rule` with `visit-each`, `rules`, `let` on all levels,
 | A variable that hides one of an outer level | Allowed, as in the newer editions; a second one on the same level is an error |
 | Declarations that are global | Computed once per pattern |
 | `is_valid` | No failed assertion and no successful report; `Finding::is_marked` tells warnings apart |
+| An error in the pattern of a context | The node does not match, with a warning, as in XSLT (§5.5.4) |
 | Location | As `fn:path` gives it |
 | `path` of `name` | The value of the expression, as in the conformance tests, not the name of the node that it selects |
 | Phase `#ANY` | The first one in the schema whose `when` holds at the root of the document, with the variables of the schema; if there is none, `nmlt:NMLT0005`. There are no official tests for it |
@@ -386,7 +390,7 @@ processors write, is not in the grammar of SVRL and not written. Unknown attribu
 ## W3C XML test suite
 
 The suite of 2013-09-23 (`xmlts20130923.zip`) with
-`cargo run --release -p xml-runner` on 2026-12-22, for a namespace-aware parser,
+`cargo run --release -p xml-runner` on 2026-12-28, for a namespace-aware parser,
 with and without validation, of XML 1.0, fifth edition, and XML 1.1:
 
 | Status | Tests |
@@ -432,7 +436,7 @@ What the specification leaves open:
 
 ## WebAssembly
 
-The suites also run as WebAssembly in Node.js (tools/wasm/README.md), last on 2026-12-16 with
+The suites also run as WebAssembly in Node.js (tools/wasm/README.md), last on 2026-12-28 with
 the same versions as above:
 
 | Suite | Passed | Native | Why not the same |
@@ -441,12 +445,12 @@ the same versions as above:
 | QT3, XQuery 3.1 | 31,402 | 31,402 | |
 | XML Schema 1.1 | 41,378 | 41,378 | |
 | XML 1.0 and 1.1 | 2,222 | 2,222 | |
-| XSLT 3.0 | 8,872 | 8,873 | 1 test recurses deeper than the stack allows |
+| XSLT 3.0 | 8,869 | 8,871 | 2 tests recurse deeper than the stack allows |
 
 There are no threads, so stylesheets and queries have the 512 KiB of the crates instead of
-256 MiB (576 KiB in `nimloth-wasm`, 200 to 350 nested calls of functions or templates; the host can
-set more). Calls at the end of a function or a named template take no stack. This test
-raises `XPDY0130`; no result is wrong.
+256 MiB (576 KiB in `nimloth-wasm`, 170 to 400 nested calls of functions or templates; the host can
+set more). Calls at the end of a function or a named template take no stack. These tests
+raise `XPDY0130`; no result is wrong.
 
 ## Static analysis
 
@@ -462,7 +466,7 @@ Dynamic errors (such as division by zero) are never raised statically.
 
 ## Implementation-defined and implementation-dependent choices
 
-- `xs:integer`: arbitrary precision up to 2^20 bits (about 315,000 decimal
+- `xs:integer`: arbitrary precision up to 2^20 bits (315,653 decimal
   digits); beyond that FOAR0002 (arithmetic) or FOCA0003 (casts).
 - `xs:decimal`: arbitrary precision (same limit), with up to about 314,000 fractional
   digits: smaller products and quotients are rounded, in the end to 0 (F&O §4.2.3); otherwise
@@ -502,7 +506,7 @@ Dynamic errors (such as division by zero) are never raised statically.
   Earlier and later dates output `[Calendar: AD]`. All calendars are applied
   before their introduction, too. Months of `AM` are counted from Tishri. Weeks
   go from Monday to Sunday and belong to the year of their Thursday; week 1 of a
-  month is the one with its first Thursday.
+  month is the one with its first Thursday, and days before it are in the last week of the month before (`[w]`).
 - Regular expressions: step budget of 300 million per input string
   (XPDY0130 beyond); nesting depth 200.
 - `random-number-generator`: SplitMix64 seeded from the seed's type and

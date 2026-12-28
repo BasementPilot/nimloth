@@ -8,7 +8,8 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 use nimloth_xdm::{Error, QName, Result};
 
@@ -48,11 +49,43 @@ enum Inst {
 type Counters = Vec<u32>;
 
 /// Positions that can match the next child.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Positions {
     /// (program counter of a leaf, counters), sorted.
     configurations: Vec<(u32, Counters)>,
     accepts: bool,
+    /// Which index they have, if they are tabulated. It is not a part of the value.
+    index: Option<usize>,
+}
+
+impl PartialEq for Positions {
+    fn eq(&self, other: &Self) -> bool {
+        self.accepts == other.accepts && self.configurations == other.configurations
+    }
+}
+
+impl Eq for Positions {}
+
+impl std::hash::Hash for Positions {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.configurations.hash(state);
+        self.accepts.hash(state);
+    }
+}
+
+/// The size of a choice that gets an index.
+const MIN_INDEXED: usize = 16;
+/// How often it is searched before that.
+const SEARCHED: u32 = 16;
+/// The largest number of names in an index.
+const MAX_INDEXED: usize = 100_000;
+
+/// The positions of elements by name, for those that are used often.
+#[derive(Debug, Default)]
+struct ByName {
+    uses: AtomicU32,
+    /// The program counters. Names with several are not there.
+    places: OnceLock<HashMap<QName, usize>>,
 }
 
 /// The state of matching the children of one element.
@@ -72,6 +105,9 @@ enum Body {
         minimums: Vec<u32>,
         start: Arc<Positions>,
         follow: Vec<Arc<Positions>>,
+        indexes: Vec<ByName>,
+        /// What it was made from.
+        particle: Particle,
     },
     All {
         members: Vec<(usize, u32, Option<u32>)>,
@@ -284,8 +320,18 @@ impl Model {
         let wildcards = compiler.leaves.iter().filter(|l| l.wildcard.is_some()).count();
         charge(work, compiler.code.len() + wildcards.saturating_mul(copies))?;
         let Compiler { leaves, code, minimums, .. } = compiler;
-        let mut model =
-            Model { leaves, body: Body::Program { code, minimums, start: Arc::default(), follow: Vec::new() }, open };
+        let mut model = Model {
+            leaves,
+            body: Body::Program {
+                code,
+                minimums,
+                start: Arc::default(),
+                follow: Vec::new(),
+                indexes: Vec::new(),
+                particle: particle.clone(),
+            },
+            open,
+        };
         model.prepare(work)?;
         Ok(Some(model))
     }
@@ -295,7 +341,7 @@ impl Model {
     fn prepare(&mut self, work: &mut usize) -> Result<()> {
         let Body::Program { code, minimums, .. } = &self.body else { return Ok(()) };
         let start = closure(code, minimums, [(0, vec![0; minimums.len()])], work)?;
-        let mut follow = Vec::new();
+        let (mut follow, mut tables) = (Vec::new(), 0);
         if minimums.is_empty() {
             // The positions after a leaf only depend on where it continues.
             let mut known: HashMap<usize, Arc<Positions>> = HashMap::new();
@@ -317,7 +363,7 @@ impl Model {
                         // Whether it fits must not depend on the work that is
                         // left, or fewer steps could be enough for the same.
                         let mut rest = left;
-                        let Ok(positions) = closure(code, minimums, [(next, Vec::new())], &mut rest) else {
+                        let Ok(mut positions) = closure(code, minimums, [(next, Vec::new())], &mut rest) else {
                             // Too large to tabulate: computed on demand, which
                             // takes at least the steps of this attempt.
                             follow.clear();
@@ -325,6 +371,7 @@ impl Model {
                         };
                         charge(work, left - rest)?;
                         left = rest;
+                        positions.index = Some(known.len());
                         let positions = Arc::new(positions);
                         known.insert(next, Arc::clone(&positions));
                         positions
@@ -332,10 +379,12 @@ impl Model {
                 };
                 follow.push(positions);
             }
+            tables = known.len();
         }
-        if let Body::Program { start: s, follow: f, .. } = &mut self.body {
+        if let Body::Program { start: s, follow: f, indexes, .. } = &mut self.body {
             *s = Arc::new(start);
             *f = follow;
+            indexes.resize_with(tables, ByName::default);
         }
         Ok(())
     }
@@ -390,6 +439,42 @@ impl Model {
         }
     }
 
+    /// What the element declarations at tabulated positions say about a name, without a look at each of them.
+    /// Nothing means that only that can tell.
+    fn indexed(
+        &self,
+        (code, indexes): (&[Inst], &[ByName]),
+        positions: &Positions,
+        name: &QName,
+    ) -> Option<(usize, ElementId)> {
+        if positions.configurations.len() < MIN_INDEXED {
+            return None;
+        }
+        let ByName { uses, places } = indexes.get(positions.index?)?;
+        if places.get().is_none() && uses.fetch_add(1, Relaxed) < SEARCHED {
+            return None;
+        }
+        let names = |pc: usize| match code.get(pc) {
+            Some(Inst::Leaf(leaf)) => self.leaves.get(*leaf).map(|leaf| &*leaf.names),
+            _ => None,
+        };
+        let places = places.get_or_init(|| {
+            let all = || positions.configurations.iter().map(|(pc, _)| *pc as usize);
+            if all().filter_map(names).map(HashMap::len).sum::<usize>() > MAX_INDEXED {
+                return HashMap::new();
+            }
+            let mut found: HashMap<&QName, Option<usize>> = HashMap::new();
+            for pc in all() {
+                for name in names(pc).into_iter().flat_map(HashMap::keys) {
+                    found.entry(name).and_modify(|place| *place = None).or_insert(Some(pc));
+                }
+            }
+            found.into_iter().filter_map(|(name, pc)| Some((name.clone(), pc?))).collect()
+        });
+        let pc = *places.get(name)?;
+        Some((pc, *names(pc)?.get(name)?))
+    }
+
     fn advance(
         &self,
         schema: &Components,
@@ -398,8 +483,12 @@ impl Model {
         work: &mut usize,
     ) -> Result<Option<(State, Attribution)>> {
         match (&self.body, state) {
-            (Body::Program { code, minimums, follow, .. }, State::Sequence(positions)) => {
+            (Body::Program { code, minimums, follow, indexes, .. }, State::Sequence(positions)) => {
                 charge(work, positions.configurations.len())?;
+                let indexed = self.indexed((code, indexes), positions, name);
+                if let Some((next, id)) = indexed.and_then(|(pc, id)| Some((follow.get(pc)?, id))) {
+                    return Ok(Some((State::Sequence(Arc::clone(next)), Attribution::Element(id))));
+                }
                 let candidates =
                     positions.configurations.iter().filter_map(|(pc, counters)| match code.get(*pc as usize) {
                         Some(Inst::Leaf(leaf)) => Some((*leaf, (*pc as usize, counters))),
@@ -629,6 +718,8 @@ fn visit_rivals(
     // Sets from the table are shared, so comparing addresses is enough.
     let mut tabulated: HashSet<*const Positions> = HashSet::new();
     let mut seen: HashSet<Arc<Positions>> = HashSet::from([Arc::clone(&start)]);
+    // Without counters it only depends on the leaf what follows.
+    let mut followed: HashSet<u32> = HashSet::new();
     let mut pending = vec![start];
     while let Some(positions) = pending.pop() {
         charge(work, positions.configurations.len())?;
@@ -654,6 +745,9 @@ fn visit_rivals(
                 if tabulated.insert(Arc::as_ptr(next)) {
                     pending.push(Arc::clone(next));
                 }
+                continue;
+            }
+            if minimums.is_empty() && !followed.insert(pc) {
                 continue;
             }
             let next = closure(code, minimums, list.into_iter().map(|c| (pc as usize + 1, c.clone())), work)?;
@@ -771,6 +865,21 @@ fn binding(schema: &Components, attribution: &Attribution, name: &QName) -> Bind
     }
 }
 
+/// Says why an element that is bound to the first is less constrained than with the second.
+fn less_constrained(bindings: (Binding, Binding), subsumes: &Subsumes<'_>) -> Option<String> {
+    match bindings {
+        (_, Binding::Keyword(Process::Skip)) => None,
+        (Binding::Keyword(Process::Skip), _) => Some("skip wildcard".to_owned()),
+        (_, Binding::Keyword(Process::Lax)) => None,
+        (Binding::Keyword(Process::Lax), _) => Some("lax wildcard".to_owned()),
+        (Binding::Keyword(Process::Strict), Binding::Keyword(Process::Strict)) => None,
+        (Binding::Declaration(x), Binding::Keyword(Process::Strict)) => subsumes(x, None),
+        (Binding::Keyword(Process::Strict), Binding::Declaration(_)) => Some("wildcard".to_owned()),
+        (Binding::Declaration(x), Binding::Declaration(y)) if x == y => None,
+        (Binding::Declaration(x), Binding::Declaration(y)) => subsumes(x, Some(y)),
+    }
+}
+
 /// Content Type Restricts, complex content (§3.4.6.4): every sequence of
 /// children valid for `derived` is valid for `base`, and each child is
 /// bound at least as strictly, which `subsumes` decides for declarations;
@@ -803,12 +912,28 @@ fn find_violation(
     subsumes: Option<&Subsumes<'_>>,
     work: &mut usize,
 ) -> Result<Option<Violation>> {
-    if let Some(found) = compare_all_groups(schema, derived, base, subsumes, work)? {
-        return Ok(found);
+    #[cfg(test)]
+    let is_wanted = !tests::WITHOUT_SHORTCUT.get();
+    #[cfg(not(test))]
+    let is_wanted = true;
+    if is_wanted {
+        if let Some(found) = compare_all_groups(schema, derived, base, subsumes, work)? {
+            #[cfg(test)]
+            tests::DECIDED.set(tests::DECIDED.get() + 1);
+            return Ok(found);
+        }
     }
     let names = representative_names(schema, [derived, base]);
+    let are_plain = is_wanted && derived.wildcards().chain(base.wildcards()).next().is_none();
+    if are_plain && restricts_by_count(schema, derived, base, subsumes, work)? {
+        #[cfg(test)]
+        tests::DECIDED.set(tests::DECIDED.get() + 1);
+        return Ok(None);
+    }
     let start = (derived.start(), base.start());
     let mut seen = HashSet::from([start.clone()]);
+    // Positions from the tables are shared, so their addresses are enough for most of them.
+    let mut tabulated: HashSet<[*const Positions; 2]> = HashSet::new();
     let mut pending = VecDeque::from([start]);
     // Latest states of `derived` by state of `base`.
     let mut recent: HashMap<State, VecDeque<State>> = HashMap::new();
@@ -824,6 +949,37 @@ fn find_violation(
             let problem = format!("the base type requires more content ({missing})");
             return Ok(Some(Violation { name: None, problem }));
         }
+        let choices = match are_plain {
+            true => derived.choices(&d, work)?.zip(base.choices(&b, work)?),
+            false => None,
+        };
+        if let Some((own, general)) = choices {
+            #[cfg(test)]
+            tests::DECIDED.set(tests::DECIDED.get() + 1);
+            let mut own: Vec<_> = own.into_iter().filter(|(_, (id, _))| !schema.element(*id).is_abstract).collect();
+            own.sort_by(|a, b| by_name(a.0, b.0));
+            for (name, (id, next_d)) in own {
+                let Some((other, next_b)) = general.get(name) else {
+                    let problem = format!("the base type does not allow {} here", shown(name));
+                    return Ok(Some(Violation { name: Some(name.clone()), problem }));
+                };
+                let bindings = (Binding::Declaration(id), Binding::Declaration(*other));
+                if let Some(problem) = subsumes.and_then(|subsumes| less_constrained(bindings, subsumes)) {
+                    let problem = format!("{} is less constrained than in the base type: {problem}", shown(name));
+                    return Ok(Some(Violation { name: Some(name.clone()), problem }));
+                }
+                if tabulated.insert([Arc::as_ptr(next_d), Arc::as_ptr(next_b)]) {
+                    let next = (State::Sequence(Arc::clone(next_d)), State::Sequence(Arc::clone(next_b)));
+                    if seen.insert(next.clone()) {
+                        pending.push_back(next);
+                    }
+                }
+            }
+            if seen.len() > MAX_STATES {
+                return Err(too_complex());
+            }
+            continue;
+        }
         charge(work, names.len())?;
         for name in &names {
             let Some((next_d, bound_d)) = derived.step(schema, &d, name, work)? else { continue };
@@ -835,24 +991,8 @@ fn find_violation(
                 let problem = format!("the base type does not allow {} here", shown(name));
                 return Ok(Some(Violation { name: Some(name.clone()), problem }));
             };
-            let problem = match (binding(schema, &bound_d, name), binding(schema, &bound_b, name)) {
-                _ if subsumes.is_none() => None,
-                (_, Binding::Keyword(Process::Skip)) => None,
-                (Binding::Keyword(Process::Skip), _) => Some("skip wildcard".to_owned()),
-                (_, Binding::Keyword(Process::Lax)) => None,
-                (Binding::Keyword(Process::Lax), _) => Some("lax wildcard".to_owned()),
-                (Binding::Keyword(Process::Strict), Binding::Keyword(Process::Strict)) => None,
-                (Binding::Declaration(x), Binding::Keyword(Process::Strict)) => subsumes.and_then(|s| s(x, None)),
-                (Binding::Keyword(Process::Strict), Binding::Declaration(_)) => Some("wildcard".to_owned()),
-                (Binding::Declaration(x), Binding::Declaration(y)) => {
-                    if x == y {
-                        None
-                    } else {
-                        subsumes.and_then(|s| s(x, Some(y)))
-                    }
-                }
-            };
-            if let Some(problem) = problem {
+            let bindings = (binding(schema, &bound_d, name), binding(schema, &bound_b, name));
+            if let Some(problem) = subsumes.and_then(|subsumes| less_constrained(bindings, subsumes)) {
                 let problem = format!("{} is less constrained than in the base type: {problem}", shown(name));
                 return Ok(Some(Violation { name: Some(name.clone()), problem }));
             }
@@ -868,9 +1008,196 @@ fn find_violation(
     Ok(None)
 }
 
+/// The declaration for each name in a state, and what follows it.
+type Choices<'m> = HashMap<&'m QName, (ElementId, &'m Arc<Positions>)>;
+
+/// The size of a choice, and of an `all` group, for which a shortcut is worth it.
+const MIN_SHORTENED: usize = if cfg!(test) { 1 } else { 8 };
+
+impl Model {
+    /// What can come next in a model without wildcards, as long as each name leads to one tabulated state.
+    /// Nothing means that every name must be tried.
+    fn choices(&self, state: &State, work: &mut usize) -> Result<Option<Choices<'_>>> {
+        let (Body::Program { code, follow, .. }, State::Sequence(positions)) = (&self.body, state) else {
+            return Ok(None);
+        };
+        if follow.is_empty() || positions.configurations.len() < MIN_SHORTENED {
+            return Ok(None);
+        }
+        let mut choices = HashMap::new();
+        for (pc, _) in &positions.configurations {
+            let pc = *pc as usize;
+            let (Some(Inst::Leaf(leaf)), Some(next)) = (code.get(pc), follow.get(pc)) else { return Ok(None) };
+            let Some(leaf) = self.leaves.get(*leaf) else { return Ok(None) };
+            charge(work, leaf.names.len() + 1)?;
+            for (name, id) in leaf.names.iter() {
+                if choices.insert(name, (*id, next)).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(choices))
+    }
+}
+
+/// How often elements for each member of an `all` group occur at least and at most. Others do not occur.
+type Occurrences = HashMap<usize, (u64, Option<u64>)>;
+
+/// Whether counting the elements is enough to know that `derived` is a restriction of an `all` group: its members do not
+/// depend on each other. Trying all sequences can lead to every set of members. Both have no wildcards.
+fn restricts_by_count(
+    schema: &Components,
+    derived: &Model,
+    base: &Model,
+    subsumes: Option<&Subsumes<'_>>,
+    work: &mut usize,
+) -> Result<bool> {
+    let (Body::Program { particle, .. }, Body::All { members, .. }) = (&derived.body, &base.body) else {
+        return Ok(false);
+    };
+    if members.len() < MIN_SHORTENED {
+        return Ok(false);
+    }
+    let mut declared: HashMap<&QName, (usize, ElementId)> = HashMap::new();
+    for (index, (leaf, ..)) in members.iter().enumerate() {
+        let Some(leaf) = base.leaves.get(*leaf) else { return Ok(false) };
+        charge(work, leaf.names.len() + 1)?;
+        for (name, id) in leaf.names.iter() {
+            if declared.insert(name, (index, *id)).is_some() {
+                return Ok(false);
+            }
+        }
+    }
+    for leaf in &derived.leaves {
+        charge(work, leaf.names.len() + 1)?;
+        // Elements cannot have an abstract declaration.
+        for (name, id) in leaf.names.iter().filter(|(_, id)| !schema.element(**id).is_abstract) {
+            let Some((_, other)) = declared.get(name) else { return Ok(false) };
+            let bindings = (Binding::Declaration(*id), Binding::Declaration(*other));
+            if subsumes.and_then(|subsumes| less_constrained(bindings, subsumes)).is_some() {
+                return Ok(false);
+            }
+        }
+    }
+    let counts = occurrences(schema, particle, &declared, work)?;
+    Ok(members.iter().enumerate().all(|(index, (_, min, max))| {
+        let (least, most) = counts.get(&index).copied().unwrap_or((0, Some(0)));
+        least >= u64::from(*min) && max.is_none_or(|max| most.is_some_and(|most| most <= u64::from(max)))
+    }))
+}
+
+fn occurrences(
+    schema: &Components,
+    particle: &Particle,
+    declared: &HashMap<&QName, (usize, ElementId)>,
+    work: &mut usize,
+) -> Result<Occurrences> {
+    let mut found = Occurrences::new();
+    match &particle.term {
+        _ if particle.max == Some(0) => return Ok(found),
+        Term::Wildcard(_) => {}
+        Term::Element(id) => {
+            let names = schema.names_of(*id);
+            charge(work, names.len() + 1)?;
+            let names = names.iter().filter(|(_, id)| !schema.element(**id).is_abstract);
+            found.extend(names.filter_map(|(name, _)| Some((declared.get(name)?.0, (1, Some(1))))));
+            // Substitutes can belong to several members.
+            if found.len() > 1 {
+                found.values_mut().for_each(|(least, _)| *least = 0);
+            }
+        }
+        Term::Sequence(items) | Term::All(items) => {
+            for item in items.iter() {
+                let counts = occurrences(schema, item, declared, work)?;
+                charge(work, counts.len() + 1)?;
+                for (member, (least, most)) in counts {
+                    let sum = found.entry(member).or_insert((0, Some(0)));
+                    *sum = (sum.0.saturating_add(least), sum.1.zip(most).map(|(a, b)| a.saturating_add(b)));
+                }
+            }
+        }
+        Term::Choice(items) => {
+            let mut with: HashMap<usize, usize> = HashMap::new();
+            for item in items.iter() {
+                let counts = occurrences(schema, item, declared, work)?;
+                charge(work, counts.len() + 1)?;
+                for (member, (least, most)) in counts {
+                    *with.entry(member).or_default() += 1;
+                    let range = found.entry(member).or_insert((least, most));
+                    *range = (range.0.min(least), range.1.zip(most).map(|(a, b)| a.max(b)));
+                }
+            }
+            // The others have none of them.
+            for (member, (least, _)) in &mut found {
+                if with.get(member) != Some(&items.len()) {
+                    *least = 0;
+                }
+            }
+        }
+    }
+    for (least, most) in found.values_mut() {
+        *least = least.saturating_mul(particle.min.into());
+        *most = match (*most, particle.max) {
+            (Some(0), _) => Some(0),
+            (most, max) => most.zip(max).map(|(a, b)| a.saturating_mul(b.into())),
+        };
+    }
+    Ok(found)
+}
+
+/// How long elements of a name are left to the member of an `all` group that has them.
+struct Taken {
+    most: Option<u32>,
+    /// The member of the base type that has all of them, if it is one.
+    only: Option<usize>,
+}
+
+/// What matches elements that no member of an `all` group declares.
+struct Others<'m> {
+    /// A wildcard that is a member, with its number.
+    member: Option<(&'m Arc<Wildcard>, usize)>,
+    open: Option<&'m Arc<Wildcard>>,
+}
+
+impl<'m> Others<'m> {
+    /// `None` if it is not simple enough.
+    fn of(model: &'m Model, members: &[(usize, u32, Option<u32>)]) -> Option<Self> {
+        let mut found = members.iter().enumerate().filter_map(|(index, (leaf, _, max))| {
+            let wildcard = model.leaves.get(*leaf)?.wildcard.as_ref()?;
+            (*max != Some(0)).then_some((wildcard, index))
+        });
+        let member = found.next();
+        let open = model.open.as_ref();
+        (found.next().is_none() && open.is_none_or(|open| !open.suffix))
+            .then(|| Self { member, open: open.map(|open| &open.wildcard) })
+    }
+
+    /// What matches elements with this name: the member comes first.
+    fn for_name(
+        &self,
+        name: &QName,
+        is_defined: impl Fn(&QName) -> bool,
+    ) -> Option<(&'m Arc<Wildcard>, Option<usize>)> {
+        let allows = |wildcard: &Wildcard| wildcard.allows(name, || is_defined(name));
+        match self.member {
+            Some((wildcard, index)) if allows(wildcard) => Some((wildcard, Some(index))),
+            _ => self.open.filter(|open| allows(open)).map(|open| (open, None)),
+        }
+    }
+
+    /// What matches everything that a wildcard does.
+    fn for_wildcard(&self, wildcard: &Wildcard) -> Option<(&'m Arc<Wildcard>, Option<usize>)> {
+        match self.member {
+            Some((general, index)) if wildcard.is_subset(general) => Some((general, Some(index))),
+            Some((general, _)) if wildcard.overlaps(general) => None,
+            _ => self.open.filter(|open| wildcard.is_subset(open)).map(|open| (open, None)),
+        }
+    }
+}
+
 /// The same for two `all` groups, member by member: as the order does not matter, only
 /// how often each element can occur counts, while there are as many states as sets of members.
-/// `None` if that does not decide it.
+/// `None` if that does not decide it. With wildcards it only tells that everything is as it should be.
 fn compare_all_groups(
     schema: &Components,
     derived: &Model,
@@ -883,28 +1210,40 @@ fn compare_all_groups(
     else {
         return Ok(None);
     };
-    if derived.wildcards().next().is_some() {
-        return Ok(None);
-    }
-    // Otherwise something else could match what a member does not.
-    let closed = base.wildcards().next().is_none() && !*optional;
+    let Some(others) = Others::of(base, general) else { return Ok(None) };
+    let is_defined = |name: &QName| schema.is_global_element(name);
     // The member of the base type for each name.
     let mut declared: HashMap<&QName, (usize, ElementId)> = HashMap::new();
+    // Names that a later member has as well, which takes over when the first cannot have more.
+    let mut repeated: HashSet<&QName> = HashSet::new();
     for (index, (leaf, ..)) in general.iter().enumerate() {
         let Some(leaf) = base.leaves.get(*leaf) else { return Ok(None) };
         charge(work, leaf.names.len() + 1)?;
         for (name, id) in leaf.names.iter() {
-            if declared.insert(name, (index, *id)).is_some() {
-                return Ok(None);
+            if declared.contains_key(name) {
+                repeated.insert(name);
+            } else {
+                declared.insert(name, (index, *id));
             }
         }
     }
+    // Otherwise something else could match what a member does not.
+    let closed = base.wildcards().next().is_none() && !*optional && repeated.is_empty();
+    let general_maximum = |member: usize| general.get(member).and_then(|(_, _, max)| *max);
     // How often elements for each member of the base type occur, with one of their names.
     let mut counts: Vec<(u32, Option<u32>, Option<&QName>)> = vec![(0, Some(0), None); general.len()];
     let mut known: HashSet<&QName> = HashSet::new();
     let mut needed = false;
+    // The wildcards with how often they can match, and how long an element with some name is left to its member.
+    let mut wildcards: Vec<(&Arc<Wildcard>, u32, Option<u32>)> = Vec::new();
+    let mut taken: HashMap<&QName, Taken> = HashMap::new();
     for (leaf, min, max) in own.iter().filter(|(_, _, max)| *max != Some(0)) {
         let Some(leaf) = derived.leaves.get(*leaf) else { return Ok(None) };
+        if let Some(wildcard) = &leaf.wildcard {
+            wildcards.push((wildcard, *min, *max));
+            needed |= *min > 0;
+            continue;
+        }
         charge(work, leaf.names.len() + 1)?;
         // Elements cannot have an abstract declaration.
         let mut names: Vec<_> = leaf.names.iter().filter(|(_, id)| !schema.element(**id).is_abstract).collect();
@@ -914,13 +1253,30 @@ fn compare_all_groups(
         }
         needed |= *min > 0;
         let mut members: Vec<usize> = Vec::new();
+        let mut elsewhere = false;
         for (name, id) in names {
             if !known.insert(name) {
                 return Ok(None);
             }
             let Some((member, other)) = declared.get(name).copied() else {
                 if !closed {
-                    return Ok(None);
+                    let Some((wildcard, member)) = others.for_name(name, is_defined) else { return Ok(None) };
+                    let general = binding(schema, &Attribution::Wildcard(Arc::clone(wildcard)), name);
+                    let bindings = (Binding::Declaration(*id), general);
+                    if subsumes.and_then(|subsumes| less_constrained(bindings, subsumes)).is_some() {
+                        return Ok(None);
+                    }
+                    match member {
+                        Some(member) if !members.contains(&member) => {
+                            members.push(member);
+                            if let Some((_, most, _)) = counts.get_mut(member) {
+                                *most = most.zip(*max).map(|(a, b)| a.saturating_add(b));
+                            }
+                        }
+                        Some(_) => {}
+                        None => elsewhere = true,
+                    }
+                    continue;
                 }
                 let problem = format!("the base type does not allow {} here", shown(name));
                 return Ok(Some(Some(Violation { name: Some(name.clone()), problem })));
@@ -938,14 +1294,49 @@ fn compare_all_groups(
                 }
             }
         }
-        if let [member] = members.as_slice() {
+        let mut only = None;
+        if let ([member], false) = (members.as_slice(), elsewhere) {
+            only = Some(*member);
             if let Some((least, ..)) = counts.get_mut(*member) {
                 *least = least.saturating_add(*min);
             }
         }
+        taken.extend(leaf.names.keys().map(|name| (name, Taken { most: *max, only })));
     }
-    // Without any element there is less than the members require.
-    let empty = *may_be_empty && needed && !*optional;
+    if let Some(open) = &derived.open {
+        if open.suffix {
+            return Ok(None);
+        }
+        wildcards.push((&open.wildcard, 0, None));
+    }
+    for (wildcard, min, max) in wildcards {
+        let Some((general, member)) = others.for_wildcard(wildcard) else { return Ok(None) };
+        if subsumes.is_some() && general.process > wildcard.process {
+            return Ok(None);
+        }
+        if let Some((least, most, _)) = member.and_then(|member| counts.get_mut(member)) {
+            *least = least.saturating_add(min);
+            *most = most.zip(max).map(|(a, b)| a.saturating_add(b));
+        }
+        // An element that the base type declares is only left to the wildcard when both types have as many as they can have.
+        charge(work, declared.len())?;
+        for (name, (member, _)) in &declared {
+            if !wildcard.allows(name, || is_defined(name)) {
+                continue;
+            }
+            let Some(Taken { most, only }) = taken.get(name) else { return Ok(None) };
+            let allowed = general_maximum(*member);
+            let together = *only == Some(*member) && allowed.is_some_and(|allowed| most.is_some_and(|m| m >= allowed));
+            if most.is_some() && (!together || repeated.contains(name)) {
+                return Ok(None);
+            }
+        }
+    }
+    // Without any element there is less than the members require. The base type has none either then, but not when one of
+    // its members takes what comes from open content.
+    let beside = derived.open.as_ref().and_then(|open| others.for_wildcard(&open.wildcard));
+    let is_taken = beside.is_some_and(|(_, member)| member.is_some());
+    let empty = *may_be_empty && needed && (!*optional || is_taken);
     let mut missing: Option<String> = None;
     for ((least, most, example), (leaf, min, max)) in counts.iter().zip(general) {
         if max.is_some_and(|max| most.is_none_or(|most| most > max)) {
@@ -1156,5 +1547,209 @@ impl Model {
             leaf.names = Arc::new(HashMap::from([(name.clone(), *id)]));
         }
         Ok(model)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    // Those here are `const`, which the lint does not see.
+    #![allow(clippy::missing_const_for_thread_local)]
+
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Whether restrictions of `all` groups are checked like others.
+        pub(super) static WITHOUT_SHORTCUT: Cell<bool> = const { Cell::new(false) };
+        /// How often the comparison of members was enough.
+        pub(super) static DECIDED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 >> 33).unwrap() % n
+        }
+
+        fn one_in(&mut self, n: usize) -> bool {
+            self.below(n) == 0
+        }
+
+        fn pick<'a>(&mut self, words: &[&'a str]) -> &'a str {
+            words[self.below(words.len())]
+        }
+
+        fn wildcard(&mut self) -> String {
+            let namespace =
+                self.pick(&["##other", "##other", "##any", "##targetNamespace", "##local", "urn:o", "urn:o ##local"]);
+            let except =
+                self.pick(&["", "", "", " notQName='##defined'", " notQName='##definedSibling'", " notQName='t:g'"]);
+            let process = self.pick(&["skip", "lax", "lax", "strict"]);
+            format!("namespace='{namespace}'{except} processContents='{process}'")
+        }
+
+        fn occurs(&mut self) -> String {
+            let min = self.pick(&["0", "0", "1"]);
+            format!("minOccurs='{min}' maxOccurs='{}'", self.pick(&["1", "1", "2", "unbounded"]))
+        }
+
+        fn particle(&mut self) -> String {
+            let kind =
+                self.pick(&["name='a'", "name='b'", "name='c'", "ref='t:g'", "ref='t:s'", "ref='t:h'", "any", "any"]);
+            let occurs = self.occurs();
+            match kind {
+                "any" => format!("<xs:any {} {occurs}/>", self.wildcard()),
+                name if name.starts_with("ref") => format!("<xs:element {name} {occurs}/>"),
+                name => {
+                    format!("<xs:element {name} type='{}' {occurs}/>", self.pick(&["xs:int", "xs:int", "xs:integer"]))
+                }
+            }
+        }
+
+        /// The content of a type: open content, the group, and its particles.
+        fn group(&mut self) -> (String, String, Vec<String>) {
+            let mode = self.pick(&["interleave", "interleave", "suffix"]);
+            let open = if self.one_in(3) {
+                format!("<xs:openContent mode='{mode}'><xs:any {}/></xs:openContent>", self.wildcard())
+            } else {
+                String::new()
+            };
+            let min = if self.one_in(5) { "0" } else { "1" };
+            let count = 1 + self.below(4);
+            (open, format!("<xs:all minOccurs='{min}'>"), (0..count).map(|_| self.particle()).collect())
+        }
+    }
+
+    fn text((open, all, particles): &(String, String, Vec<String>)) -> String {
+        format!("{open}{all}{}</xs:all>", particles.concat())
+    }
+
+    impl Random {
+        /// A group of elements and other groups.
+        fn nested(&mut self, depth: usize) -> String {
+            let count = self.below(5);
+            let items = |random: &mut Self| {
+                let item = |random: &mut Self| match depth > 0 && random.one_in(4) {
+                    true => random.nested(depth - 1),
+                    false => {
+                        let name =
+                            random.pick(&["name='a'", "name='b'", "name='c'", "ref='t:h'", "ref='t:g'", "ref='t:x'"]);
+                        let ty = if name.starts_with("ref") {
+                            ""
+                        } else {
+                            random.pick(&["type='xs:int'", "type='xs:int'", "type='xs:byte'"])
+                        };
+                        format!("<xs:element {name} {ty} {}/>", random.occurs())
+                    }
+                };
+                (0..count).map(|_| item(random)).collect::<String>()
+            };
+            let group = self.pick(&["sequence", "sequence", "choice"]);
+            let occurs = self.occurs();
+            format!("<xs:{group} {occurs}>{}</xs:{group}>", items(self))
+        }
+    }
+
+    /// Counting elements and going through the tables say the same as trying all names in all states.
+    #[test]
+    fn sequences_and_shortcuts() {
+        let mut random = Random(0x2545_F491_4F6C_DD1D);
+        let (mut good, mut bad) = (0, 0);
+        let (rounds, least) = if cfg!(target_family = "wasm") { (2_000, 10) } else { (15_000, 100) };
+        for _ in 0..rounds {
+            let own = random.nested(2);
+            let base = match random.below(3) {
+                0 => {
+                    let elements = [
+                        "name='a' type='xs:int'",
+                        "name='b' type='xs:int'",
+                        "name='c' type='xs:int'",
+                        "ref='t:g'",
+                        "ref='t:h'",
+                    ];
+                    let kept = elements.iter().filter(|_| !random.one_in(6)).collect::<Vec<_>>();
+                    let items: String =
+                        kept.into_iter().map(|e| format!("<xs:element {e} {}/>", random.occurs())).collect();
+                    format!("<xs:all minOccurs='{}'>{items}</xs:all>", random.pick(&["0", "1", "1"]))
+                }
+                1 => own.replacen("minOccurs='1'", "minOccurs='0'", 1 + random.below(3)),
+                _ => random.nested(1),
+            };
+            let schema = format!(
+                "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:t='urn:t' targetNamespace='urn:t'>\
+                 <xs:element name='g' type='xs:int'/><xs:element name='s' type='xs:int' substitutionGroup='t:g'/><xs:element name='h' type='xs:int'/>\
+                 <xs:element name='x' type='xs:int' abstract='true'/><xs:element name='y' type='xs:int' substitutionGroup='t:x t:h'/>\
+                 <xs:complexType name='B'>{base}</xs:complexType><xs:complexType name='R'><xs:complexContent>\
+                 <xs:restriction base='t:B'>{own}</xs:restriction></xs:complexContent></xs:complexType></xs:schema>"
+            );
+            let build = |without: bool| {
+                WITHOUT_SHORTCUT.set(without);
+                let built = crate::Schema::parse(&schema).map(|_| ());
+                WITHOUT_SHORTCUT.set(false);
+                built.map_err(|e| e.message().to_owned())
+            };
+            let decided = DECIDED.get();
+            let quick = build(false);
+            if DECIDED.get() > decided {
+                assert_eq!(quick, build(true), "{schema}");
+                if quick.is_ok() { good += 1 } else { bad += 1 }
+            }
+        }
+        assert!(good > least && bad > least, "{good} {bad}");
+    }
+
+    /// The comparison of members says the same as trying all sequences.
+    #[test]
+    fn members_and_sequences() {
+        let mut random = Random(0x9E37_79B9_7F4A_7C15);
+        let (mut good, mut bad) = (0, 0);
+        for _ in 0..if cfg!(target_family = "wasm") { 1_000 } else { 5_000 } {
+            let base = random.group();
+            let mut own = base.clone();
+            for _ in 0..random.below(3) {
+                match random.below(6) {
+                    0 => own.0 = random.group().0,
+                    1 => own.1 = random.group().1,
+                    2 if own.2.len() > 1 => drop(own.2.remove(random.below(own.2.len()))),
+                    3 => own.2.push(random.particle()),
+                    _ => {
+                        let at = random.below(own.2.len());
+                        own.2[at] = random.particle();
+                    }
+                }
+            }
+            let mut schema = format!(
+                "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:t='urn:t' targetNamespace='urn:t'>\
+                 <xs:element name='g' type='xs:int'/><xs:element name='s' type='xs:int' substitutionGroup='t:g'/><xs:element name='h' type='xs:int'/>\
+                 <xs:complexType name='B'>{}</xs:complexType><xs:complexType name='R'><xs:complexContent>\
+                 <xs:restriction base='t:B'>{}</xs:restriction></xs:complexContent></xs:complexType>",
+                text(&base),
+                text(&own)
+            );
+            if random.one_in(3) {
+                schema.push_str(&format!(
+                    "<xs:complexType name='E'><xs:complexContent><xs:extension base='t:R'><xs:all>{}</xs:all></xs:extension></xs:complexContent></xs:complexType>",
+                    random.particle()
+                ));
+            }
+            schema.push_str("</xs:schema>");
+            let build = |without: bool| {
+                WITHOUT_SHORTCUT.set(without);
+                let built = crate::Schema::parse(&schema).map(|_| ());
+                WITHOUT_SHORTCUT.set(false);
+                built.map_err(|e| e.message().split(':').next().unwrap_or_default().to_owned())
+            };
+            let decided = DECIDED.get();
+            let quick = build(false);
+            if DECIDED.get() > decided {
+                assert_eq!(quick, build(true), "{schema}");
+                if quick.is_ok() { good += 1 } else { bad += 1 }
+            }
+        }
+        assert!(good > 100 && bad > 10, "{good} {bad}");
     }
 }

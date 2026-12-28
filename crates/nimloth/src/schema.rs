@@ -144,8 +144,10 @@ impl Schema {
         self.inner.annotations_of(kind, name)
     }
 
-    /// The errors that [`SchemaBuilder::allow_undeclared`] permitted. There are
-    /// none without that option.
+    /// The errors that [`SchemaBuilder::allow_undeclared`] permitted, the
+    /// locations of [`SchemaBuilder::located_by`] that lead nowhere, and simple
+    /// types that are not in the schema as they have a facet of another
+    /// namespace, which Nimloth does not know (Structures §3.16.2).
     pub fn warnings(&self) -> &[crate::Error] {
         self.inner.warnings()
     }

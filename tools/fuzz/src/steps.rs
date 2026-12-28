@@ -12,9 +12,11 @@ const ALLOWED: Duration = Duration::from_secs(4);
 
 /// Expressions that are repeated. `$s` and `$t` are equal strings of a
 /// megabyte, `$n` are 100,000 integers, `$strings` 1,000 strings with a
-/// long common prefix, `$big` has 300,000 digits, `$m` and `$a` are a map
-/// and an array of 100,000 entries, `$dag` is an array that stands for 2^40
-/// values, and the context item is a document with 100,000 elements.
+/// long common prefix, `$big` has 300,000 digits and `$small` 100,000 after
+/// the point, as `$seconds` and `$time` have, `$digits` is `$big` as a string,
+/// `$m` and `$a` are a map and an array of 100,000 entries, `$dag` is an array
+/// that stands for 2^40 values, and the context item is a document with 100,000
+/// elements.
 const OPERATIONS: &[&str] = &[
     "1",
     "string-length($s)",
@@ -237,6 +239,69 @@ const OPERATIONS: &[&str] = &[
     "let $f := function($f, $k) { if ($k = 0) then 0 else $f($f, $k - 1) } return $f($f, 20)",
     "concat#2('a', 'b')",
     "function-lookup(xs:QName('fn:abs'), 1)(1)",
+    // Long numbers.
+    "$small + $big",
+    "$small idiv $small",
+    "$small mod 0.7",
+    "$small lt $big",
+    "$small = 1e0",
+    "-$small",
+    "string($small)",
+    "xs:double($small)",
+    "xs:float($big)",
+    "xs:boolean($big)",
+    "xs:decimal(string($small))",
+    "$digits castable as xs:integer",
+    "$digits castable as xs:long",
+    "$digits castable as xs:dayTimeDuration",
+    "number($digits)",
+    "round($small, 99999)",
+    "round-half-to-even($small, 99999)",
+    "floor($small)",
+    "format-number($small, '0.###')",
+    "max(($big, $small))",
+    "min(($small, 1e0, $big))",
+    "sum(($big, $small))",
+    "avg(($big, $small))",
+    "distinct-values(($big, $small, 1e0))",
+    "sort(($big, $small, 1e0))",
+    "index-of(($big, $small), $big)",
+    "deep-equal($big, $small)",
+    "$n = $big",
+    "$m($big)",
+    "map { $big: 1 }($small)",
+    "map { $small: 1, $big: 2 }",
+    "$big to $big",
+    "($big to $big + 5)[last()]",
+    "$n[$small]",
+    "$seconds + $seconds",
+    "$seconds * 3",
+    "$seconds * 0.7",
+    "$seconds div $seconds",
+    "$seconds lt $seconds",
+    "string($seconds)",
+    "xs:dayTimeDuration(string($seconds))",
+    "$time + $seconds",
+    "$time - $time",
+    "$time lt $time",
+    "$time = $time",
+    "string($time)",
+    "xs:dateTime(string($time))",
+    "xs:time($time)",
+    "seconds-from-dateTime($time)",
+    "format-dateTime($time, '[s].[f]')",
+    "adjust-dateTime-to-timezone($time, xs:dayTimeDuration('PT5H'))",
+    "map { $time: 1 }($time)",
+    // Regular expressions with loops that can be empty, and with many ways to match.
+    "matches(substring($s, 1, 3000), '(a?b? ?)*z')",
+    "matches($s, '((a|b)*)*z')",
+    "matches(substring($s, 1, 3000), '(.*)(.*)(.*)z')",
+    "matches(substring($s, 1, 3000), '(a|ab|b)*\\1z')",
+    "replace(substring($s, 1, 3000), '((a|b)*? ?)', '$2')",
+    "tokenize($s, '(a|b)*c?d')",
+    "analyze-string(substring($s, 1, 3000), '((a)|(b))+')",
+    "base-uri(r/e[99999]/f)",
+    "//f/base-uri()",
 ];
 
 /// Loops that grow their values instead of repeating an operation.
@@ -278,6 +343,9 @@ fn variables() -> Result<Vec<(&'static str, Sequence)>, nimloth::Error> {
         ("strings", strings.collect()),
         ("big", computed(&format!("xs:integer('{}')", "7".repeat(300_000)))?),
         ("small", computed(&format!("xs:decimal('0.{}')", "7".repeat(100_000)))?),
+        ("digits", text("7".repeat(300_000))),
+        ("seconds", computed(&format!("xs:dayTimeDuration('PT5.{}S')", "7".repeat(100_000)))?),
+        ("time", computed(&format!("xs:dateTime('2024-02-29T23:59:59.{}')", "7".repeat(100_000)))?),
         ("m", computed("map:merge((1 to 100000) ! map:entry(., .))")?),
         ("a", computed("array { 1 to 100000 }")?),
         ("empties", computed("array:join((1 to 100000) ! [()])")?),

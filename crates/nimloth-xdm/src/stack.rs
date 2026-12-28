@@ -98,6 +98,14 @@ pub fn on_this_stack<T>(bytes: usize, work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// Runs `work` with at most `bytes` of the current stack for everything that it does, also if parts of it have a budget of
+/// their own. Within [`on_this_stack`] it is what is left there, if that is less.
+pub fn with_budget<T>(bytes: usize, work: impl FnOnce() -> T) -> T {
+    let here = current_position();
+    let left = SHARED.get().map(|(top, bytes)| bytes.saturating_sub(top.abs_diff(here)));
+    on_this_stack(left.map_or(bytes, |left| left.min(bytes)), work)
+}
+
 /// Runs `work`, which starts many programs, with a stack for them: each has all of it, but it is made only once. The
 /// programs that these start have their own.
 ///
@@ -240,6 +248,17 @@ mod tests {
         let caught = std::panic::catch_unwind(|| on_this_stack(1024, || with_stack(1024, |_| panic!("a host"))));
         assert!(caught.is_err());
         assert!(SHARED.get().is_none() && PROGRAMS.get() == 0);
+    }
+
+    #[test]
+    fn budgets_within_a_budget() {
+        let depth = |bytes| recurse(&StackGuard::new(bytes), 0);
+        let alone = depth(128 << 10);
+        // What has a budget of its own gets what is left.
+        assert!(with_budget(64 << 10, || depth(128 << 10)) < alone);
+        let nested = with_budget(64 << 10, || with_budget(1 << 20, || depth(1 << 20)));
+        assert!(nested < alone, "{nested} {alone}");
+        assert!(SHARED.get().is_none());
     }
 
     #[test]

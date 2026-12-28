@@ -352,8 +352,9 @@ fn json_string(text: &str, escaped: bool, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-/// The value of a key as it is written in JSON, with its quotes (for duplicate detection).
-fn unescape_key(quoted: &str) -> String {
+/// The value of a key as it is written in JSON, with its quotes (for duplicate detection): characters, and the codes
+/// that are none.
+fn unescape_key(quoted: &str) -> Vec<u32> {
     let mut units = Vec::new();
     // All that JSON can have, so that keys are the same however they are escaped.
     let _ = json::parse(quoted, false, nimloth_xdm::XmlVersion::V1_1, &mut |e| {
@@ -365,8 +366,8 @@ fn unescape_key(quoted: &str) -> String {
     units
         .iter()
         .map(|u| match u {
-            Unit::Char(c, _) => c.to_string(),
-            Unit::Invalid(code, _) => escape_sequence(*code),
+            Unit::Char(c, _) => u32::from(*c),
+            Unit::Invalid(code, _) => *code,
         })
         .collect()
 }
@@ -402,6 +403,7 @@ fn json_kind(node: &Node) -> Result<&'static str> {
     for attr in node.attributes() {
         let Some(name) = attr.name() else { continue };
         match name.namespace() {
+            // The schema has `escaped` for strings only, but the tests of the W3C also want it for others (bug 29917).
             None if matches!(name.local_name(), "key" | "escaped" | "escaped-key") => {}
             None => return Err(invalid_xml(format!("unexpected attribute {}", name.local_name()))),
             Some(ns) if ns == namespaces::FN => {
@@ -411,7 +413,6 @@ fn json_kind(node: &Node) -> Result<&'static str> {
         }
     }
     boolean_attribute(node, "escaped")?;
-    boolean_attribute(node, "escaped-key")?;
     Ok(kind)
 }
 
@@ -463,7 +464,8 @@ fn xml_to_json(root: &Node) -> Result<String> {
         };
         match json_kind(&node)? {
             "null" => {
-                if !leaf_text(&node)?.trim_matches([' ', '\t', '\n', '\r']).is_empty() {
+                // Its content is empty in the schema, so that not even white space is permitted.
+                if !leaf_text(&node)?.is_empty() {
                     return Err(invalid_xml("a null element must be empty"));
                 }
                 out.push_str("null");
@@ -499,7 +501,8 @@ fn xml_to_json(root: &Node) -> Result<String> {
                         let escaped = boolean_attribute(m, "escaped-key")?;
                         let mut rendered = String::new();
                         json_string(&key, escaped, &mut rendered)?;
-                        let identity = if escaped { unescape_key(&rendered) } else { key };
+                        let identity =
+                            if escaped { unescape_key(&rendered) } else { key.chars().map(u32::from).collect() };
                         if !seen.insert(identity) {
                             return Err(invalid_xml("duplicate key in a map"));
                         }
@@ -549,5 +552,6 @@ fn fn_xml_to_json(ctx: &mut dyn FunctionContext, a: &[Sequence]) -> Result<Seque
     };
     let json = xml_to_json(&root)?;
     let json = if indent { nimloth_xml::indent_json(&json, ctx.limits().max_string_length)? } else { json };
+    ctx.limits().check_string_length(json.len())?;
     Ok(Sequence::from(json.as_str()))
 }

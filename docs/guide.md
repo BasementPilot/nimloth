@@ -92,7 +92,9 @@ assert_eq!(error.location().map(|l| l.line), Some(1));
 - `code()` is the code of the specification, such as `err:FOAR0001`, or one of Nimloth in the namespace
   `urn:nimloth:errors`, such as `nmlt:NMLT0003` for a document that is not well-formed. `is()` compares codes of the W3C;
   for those of Nimloth, compare `code().local_name()`.
-- `location()` is the place in the expression or document, if it is known.
+- `location()` is the place in the expression or document, if it is known, and `origin()` the file. For stylesheets,
+  `origin()` also has the line of the element. `Stylesheet::from_file`, `Stylesheet::parse` and those of `schematron::Schema` know the lines; for a document that
+  you parse yourself, ask for them with `ParseOptions::line_numbers(true)`.
 - The display form has all of that. The wording of messages is not stable: do not compare it.
 
 ### Where a budget ended

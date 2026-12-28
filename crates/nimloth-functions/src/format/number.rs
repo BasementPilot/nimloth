@@ -96,8 +96,11 @@ impl DecimalFormat {
         Ok(())
     }
 
-    /// Checks that the characters with a meaning in pictures differ.
+    /// Checks that the characters with a meaning in pictures differ, and that the zero digit is one.
     pub fn check(&self) -> Result<()> {
+        if digit_zero(self.zero_digit) != Some(self.zero_digit) {
+            return Err(Error::new("XPST0003", format!("'{}' is not a zero digit", self.zero_digit)));
+        }
         let characters = [
             self.decimal_separator,
             self.grouping_separator,

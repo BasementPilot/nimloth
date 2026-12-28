@@ -11,7 +11,8 @@ from the caller without `unsafe`. JavaScript had no functions of its own at all,
 - `StylesheetBuilder`, `QueryBuilder` and the builder of Schematron have `function` and `declare_function` as well, with a `QName`: there are no
   prefixes before there is a program. A name needs a namespace that is not reserved (`nmlt:NMLT0005`).
 - What answers the calls is a `SharedFunctionHost`, an `Arc` of a `FunctionHost` that is `Send` and `Sync`. A function item that leaves a program keeps
-  it. The programs that `fn:transform` and `fn:load-xquery-module` start get it too.
+  it. The programs that `fn:transform` and `fn:load-xquery-module` start get it too, but not the declarations: a library module has to declare
+  the functions as `external`, and a stylesheet that `fn:transform` starts does not know them.
 - In XSLT these are extension functions (§24.1). They are visible in all packages and in static expressions, where declared
   ones have no host yet (`XPDY0002`). A function of the stylesheet with the same name and number of parameters wins,
   unless it says `override-extension-function="no"` (§10.3.1). `xsl:evaluate` sees them, but not where

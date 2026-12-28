@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use nimloth_xdm::{Error, NimlothCode, Node, Result, WorkBudget};
+use nimloth_xdm::{Node, Result, WorkBudget};
 use nimloth_xml::{DtdViolation, ParseOptions};
 
 /// An immutable, parsed XML document. Cloning is cheap.
@@ -112,8 +112,8 @@ impl Document {
         options: &ParseOptions,
         max_violations: usize,
     ) -> Result<DtdValidation> {
-        let (bytes, options) = read_file(path.as_ref(), options)?;
-        Self::validate_dtd(&bytes, &options, max_violations)
+        let validate = |bytes: &[u8], options: &ParseOptions| Self::validate_dtd(bytes, options, max_violations);
+        nimloth_xml::in_file(path.as_ref(), options, validate)
     }
 
     /// Reads and parses a file. The document URI is the file's absolute
@@ -149,8 +149,7 @@ impl Document {
     /// # Ok::<(), nimloth::Error>(())
     /// ```
     pub fn from_file_with(path: impl AsRef<Path>, options: &ParseOptions) -> Result<Document> {
-        let (bytes, options) = read_file(path.as_ref(), options)?;
-        Self::parse_bytes(&bytes, &options)
+        nimloth_xml::parse_file(path.as_ref(), options).map(|inner| Document { inner })
     }
 
     /// The document node.
@@ -186,17 +185,6 @@ impl Document {
     pub fn as_xdm(&self) -> &nimloth_xdm::Document {
         &self.inner
     }
-}
-
-/// The content of a file, and the options with its URI.
-fn read_file(path: &Path, options: &ParseOptions) -> Result<(Vec<u8>, ParseOptions)> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| Error::nimloth(NimlothCode::Resource, format!("cannot read {}: {e}", path.display())))?;
-    let uri = options.document_uri.clone().unwrap_or_else(|| {
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        nimloth_xdm::uri::file_path_to_uri(&absolute.display().to_string())
-    });
-    Ok((bytes, options.clone().document_uri(uri)))
 }
 
 /// The result of checking a document against its DTD

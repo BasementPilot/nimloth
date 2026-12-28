@@ -67,11 +67,11 @@ impl Search {
             return Err(Error::limit_of(nimloth_xdm::LimitKind::Depth, "the expression is nested too deeply"));
         }
         match &expr.kind {
-            ExprKind::FunctionCall { name, args } => {
+            ExprKind::FunctionCall { name, args, .. } => {
                 self.add(name, FunctionUseKind::Call, args.iter().map(literal).collect(), expr.span);
                 self.all(args)
             }
-            ExprKind::PartialCall { name, args } => {
+            ExprKind::PartialCall { name, args, .. } => {
                 let arguments = args.iter().map(|arg| arg.as_ref().and_then(literal)).collect();
                 self.add(name, FunctionUseKind::Partial, arguments, expr.span);
                 self.all(args.iter().flatten())

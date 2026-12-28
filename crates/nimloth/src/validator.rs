@@ -142,8 +142,8 @@ impl Validator {
     ///
     /// # Errors
     ///
-    /// Only if validity cannot be decided, such as errors in the expressions of rules, limits,
-    /// and documents that are missing.
+    /// Only if validity cannot be decided, such as errors in the expressions of rules (but see
+    /// [`ValidationReport::warnings`]), limits, and documents that are missing.
     pub fn run(&self, document: &Document) -> Result<ValidationReport> {
         let mut problems = Vec::new();
         if let Some(schema) = &self.schema {
@@ -192,6 +192,11 @@ impl ValidationReport {
     /// All problems: those of the XML Schema, and then those of the rules.
     pub fn problems(&self) -> &[Problem] {
         &self.problems
+    }
+
+    /// The [warnings](schematron::Report::warnings) of all rules: some of them did not apply because of an error.
+    pub fn warnings(&self) -> impl Iterator<Item = &str> {
+        self.reports.iter().flat_map(|report| report.warnings()).map(String::as_str)
     }
 
     /// The reports for the schemas of Schematron in their order, such as for SVRL. There are none if the

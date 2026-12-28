@@ -157,3 +157,68 @@ fn versions_of_xml() {
     assert!(files.run("xslt --xml-version 1.1 later.xsl in.xml").1.contains("<o>7</o>"));
     assert!(files.run("xslt later.xsl in.xml").2.contains("FOCH0001"));
 }
+
+/// What was ignored without a word, or did something else than expected.
+#[test]
+fn arguments_that_mean_something() {
+    let files = Files::new("xquery-arguments");
+    files.gives("xquery -o - uses.xq -m urn:l=sub/lib.xqm", "y");
+    assert!(!files.0.join("-").exists());
+    // A schema is checked also if nothing is validated.
+    std::fs::write(
+        files.0.join("bad.xsd"),
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r' type='q'/></xs:schema>",
+    )
+    .unwrap();
+    let (status, _, error) = files.run("xquery -s bad.xsd -q 1");
+    assert!(status == 3 && error.contains("src-resolve"), "{error}");
+    files.gives("xquery -s s.xsd -q 1", "1");
+}
+
+/// Environment variables that are not Unicode are not available, and do no harm.
+#[test]
+fn environment_variables_that_are_not_unicode() {
+    #[cfg(windows)]
+    let odd = std::os::windows::ffi::OsStringExt::from_wide(&[97, 0xD800, 98]);
+    #[cfg(unix)]
+    let odd = std::os::unix::ffi::OsStringExt::from_vec(vec![97, 0xFF, 98]);
+    #[cfg(any(windows, unix))]
+    {
+        let odd: std::ffi::OsString = odd;
+        let run = |query: &str| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_nimloth"));
+            command.args(["xquery", "-q", query]).env("NIMLOTH_ODD", &odd).env("NIMLOTH_EVEN", "1").env(&odd, "2");
+            let output = command.output().unwrap();
+            (output.status.code(), String::from_utf8(output.stdout).unwrap())
+        };
+        assert_eq!(run("1 + 1"), (Some(0), "2".to_owned()));
+        let query = "environment-variable('NIMLOTH_EVEN'), count(environment-variable('NIMLOTH_ODD'))";
+        assert_eq!(run(query), (Some(0), "1 0".to_owned()));
+        assert_eq!(run("available-environment-variables() = 'NIMLOTH_ODD'"), (Some(0), "false".to_owned()));
+    }
+}
+
+/// What is left out of an imported schema is said once.
+#[test]
+fn warnings_about_schemas() {
+    let files = Files::new("xquery-warnings");
+    let schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:simpleType name='t'><xs:restriction base='xs:int'>\
+        <m:odd xmlns:m='urn:m'/></xs:restriction></xs:simpleType></xs:schema>";
+    std::fs::write(files.0.join("odd.xsd"), schema).unwrap();
+    std::fs::write(files.0.join("odd.xq"), "import schema '' at 'odd.xsd'; 1").unwrap();
+    std::fs::write(files.0.join("given.xq"), "import schema ''; 1").unwrap();
+    for arguments in ["xquery odd.xq", "xquery -s odd.xsd given.xq", "xquery -s odd.xsd -q 1"] {
+        let (status, output, error) = files.run(arguments);
+        let is_asked = !arguments.ends_with("-q 1");
+        assert_eq!(
+            (status, output.as_str(), error.lines().count()),
+            (0, "1", usize::from(is_asked)),
+            "{arguments}: {error}"
+        );
+        assert_eq!(
+            error.starts_with("warning: ") && error.contains("the type t is not in the schema"),
+            is_asked,
+            "{error}"
+        );
+    }
+}

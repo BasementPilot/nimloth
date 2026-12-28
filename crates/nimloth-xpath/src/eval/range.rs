@@ -133,7 +133,18 @@ impl Evaluator<'_> {
         };
         // Operands are evaluated in source order.
         let (other, bounds) = if std::ptr::eq(other_ir, lhs) {
-            let o = self.eval(other_ir, focus)?;
+            let o = if let IrKind::Range(..) = lhs.kind {
+                self.spend(1)?;
+                let a = self.range_of(lhs, focus)?.flatten();
+                if let Some(a) = a.filter(|a| a.len() > self.env.limits.max_sequence_length as i128) {
+                    // The items do not fit in memory.
+                    let b = self.range_of(rhs, focus)?.flatten();
+                    return Ok(Some(b.is_some_and(|b| ranges_compare(op, a, b))));
+                }
+                self.materialize(a)?
+            } else {
+                self.eval(other_ir, focus)?
+            };
             (o, self.range_of(range_ir, focus)?.flatten())
         } else {
             let b = self.range_of(range_ir, focus)?.flatten();
@@ -155,13 +166,20 @@ impl Evaluator<'_> {
         Ok(Some(false))
     }
 
-    /// `(1 to 5)[2]`: the item of a range at a constant position.
+    /// `(1 to 5)[2]` and `(1 to 5)[last()]`: the item of a range at a constant position.
     pub(super) fn item_of_range(
         &mut self,
         base: &Ir,
         predicate: &Ir,
         focus: Option<&Focus>,
     ) -> Result<Option<Sequence>> {
+        if super::path::is_last(predicate) {
+            let Some(bounds) = self.range_of(base, focus)? else { return Ok(None) };
+            let Some(bounds) = bounds else { return Ok(Some(Sequence::empty())) };
+            // The steps for asking for each item.
+            self.spend(usize::try_from(bounds.len()).unwrap_or(usize::MAX).saturating_mul(3))?;
+            return Ok(Some(Sequence::from(integer(bounds.to))));
+        }
         let Some(position) = predicate.as_const().and_then(super::path::selected_place) else { return Ok(None) };
         let Some(bounds) = self.range_of(base, focus)? else { return Ok(None) };
         let item = bounds.zip(position).and_then(|(b, p)| {
@@ -209,6 +227,18 @@ fn exists_in_range(op: ComparisonOp, a: &AtomicValue, b: Bounds) -> Result<bool>
         ComparisonOp::Gt => value_compare(a, &lo, ComparisonOp::Gt, 0)?,
         ComparisonOp::Ge => value_compare(a, &lo, ComparisonOp::Ge, 0)?,
     })
+}
+
+/// Whether `x op y` holds for some integers of the two ranges.
+fn ranges_compare(op: ComparisonOp, a: Bounds, b: Bounds) -> bool {
+    match op {
+        ComparisonOp::Eq => a.from <= b.to && b.from <= a.to,
+        ComparisonOp::Ne => a.from != b.from || a.to != b.to || a.from != a.to,
+        ComparisonOp::Lt => a.from < b.to,
+        ComparisonOp::Le => a.from <= b.to,
+        ComparisonOp::Gt => a.to > b.from,
+        ComparisonOp::Ge => a.to >= b.from,
+    }
 }
 
 fn is_integral(a: &AtomicValue) -> bool {

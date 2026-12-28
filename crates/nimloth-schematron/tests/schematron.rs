@@ -814,3 +814,112 @@ fn variables_with_other_prefixes_for_the_same_namespace() {
     finds(&format!("{start}<pattern><let name='y:v' value='2'/>{rule}</pattern>"), "<a/>", &["2 2 1"]);
     finds(&format!("{start}<pattern>{rule}</pattern>"), "<a/>", &["1 1 1"]);
 }
+
+/// §5.5.4 of XSLT: a pattern with an error does not match. That must not go unnoticed.
+#[test]
+fn errors_in_contexts_are_warnings() {
+    let content = "<ns prefix='xs' uri='http://www.w3.org/2001/XMLSchema'/><pattern>\
+        <rule context=\"invoice[xs:date(@date) ge xs:date('2020-01-01')]\"><assert test='@total'>no total</assert></rule>\
+        <rule context='line[2 idiv xs:integer(@n) = 1]'><assert test='false()'>two</assert></rule>\
+        <rule context='line'><assert test='false()'>other</assert></rule></pattern>";
+    let report = run(
+        content,
+        "<d><invoice date='x'/><invoice date='y'/><invoice date='2021-01-01'/><line n='0'/><line n='2'/></d>",
+    )
+    .unwrap();
+    // The rule still applies to the others, and the next one can apply instead.
+    assert_eq!(messages(&report), ["no total", "other", "two"]);
+    let [date, division] = report.warnings() else { panic!("{:?}", report.warnings()) };
+    assert!(date.starts_with("a rule does not apply because of an error in its context: "), "{date}");
+    assert!(date.contains("FORG0001"), "{date}");
+    assert!(division.contains("FOAR0001"), "{division}");
+}
+
+#[test]
+fn errors_that_are_not_only_warnings() {
+    let assertion = "<pattern><rule context='a'><assert test=\"xs:date(@d) = ()\">x</assert></rule></pattern>";
+    fails(
+        &format!("<ns prefix='xs' uri='http://www.w3.org/2001/XMLSchema'/>{}", assertion.replace("@d", "'x'")),
+        "FORG0001",
+    );
+    // Variables are no part of a context, also if nothing else uses them.
+    for (schema, pattern) in
+        [("<let name='v' value=\"doc('none.xml')\"/>", ""), ("", "<let name='v' value=\"doc('none.xml')\"/>")]
+    {
+        let content = format!(
+            "{schema}<pattern>{pattern}<rule context='a[. = $v]'><assert test='true()'>x</assert></rule></pattern>"
+        );
+        fails(&content, "FODC0002");
+    }
+    // Limits are never warnings.
+    let slow = compile(
+        "<pattern><rule context='a[count((1 to 100000)[. = string-length(name(current()))]) = 1]'><assert test='true()'>x</assert></rule></pattern>",
+    );
+    let slow = slow.and_then(|schema| {
+        let limits = EvaluationLimits::default().max_steps(1000);
+        Validation::new(&schema).limits(limits).run(&document("urn:in", "<a/>").root())
+    });
+    assert_eq!(slow.unwrap_err().category(), ErrorCategory::Limit);
+    let good = run("<pattern><rule context='a'><assert test='true()'>x</assert></rule></pattern>", "<a/>").unwrap();
+    assert_eq!(good.warnings(), [""; 0]);
+}
+
+/// Elements of Schematron mean the same in elements of other namespaces in messages.
+#[test]
+fn messages_with_foreign_elements() {
+    let message = |content: &str| {
+        let text = schema_text(
+            "queryBinding='xslt2' xmlns:h='urn:h' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'",
+            &format!("<pattern><rule context='line'><assert test='false()'>{content}</assert></rule></pattern>"),
+        );
+        Schema::parse(&text)?
+            .validate(&document("urn:in", "<d><line n='5'/></d>").root())
+            .map(|r| messages(&r).concat())
+    };
+    for (content, expected) in [
+        ("at <h:b k='1'><value-of select='@n'/> of <name/></h:b>!", "at 5 of line!"),
+        ("<h:b><h:i><value-of select='@n'/></h:i> <h:i>z</h:i></h:b>", "5 z"),
+        ("<h:b><h:i><h:u><emph>e<value-of select='1 + 1'/></emph></h:u></h:i></h:b>", "e2"),
+        ("a<xsl:if test='@n'> <value-of select='@n'/> </xsl:if>b", "a5b"),
+        ("a<xsl:if test='@m'><value-of select='@n'/></xsl:if>b", "ab"),
+    ] {
+        assert_eq!(message(content).unwrap(), expected, "{content}");
+    }
+    for content in ["<h:b><pattern/></h:b>", "<h:b><h:i><assert test='1'/></h:i></h:b>", "<h:b><value-of/></h:b>"] {
+        assert!(has_code(&message(content).unwrap_err(), "NMLT0006"), "{content}");
+    }
+}
+
+/// A long value that is used often in an abstract pattern filled the memory.
+#[test]
+fn parameters_that_grow() {
+    let content = |uses: usize, length: usize| {
+        format!(
+            "<pattern abstract='true' id='t'><rule context='a'><assert test='{}'>m</assert></rule></pattern>\
+             <pattern is-a='t'><param name='x' value='{}0'/></pattern>",
+            vec!["$x"; uses].join("+"),
+            " ".repeat(length)
+        )
+    };
+    finds(&content(1, 5_000_000), "<a/>", &["m"]);
+    finds(&content(100, 100), "<a/>", &["m"]);
+    let error = compile(&content(11, 1_000_000)).unwrap_err();
+    assert_eq!(error.category(), ErrorCategory::Limit, "{error}");
+    // They count together.
+    let twice = content(6, 1_000_000);
+    let twice = format!("{twice}<pattern is-a='t'><param name='x' value='{}0'/></pattern>", " ".repeat(1_000_000));
+    assert_eq!(compile(&twice).unwrap_err().category(), ErrorCategory::Limit);
+}
+
+/// Every expression has the version of the query language, which made a context of its own for each of them.
+#[test]
+fn many_prefixes_and_rules() {
+    let count = 400;
+    let prefixes: String = (0..count).map(|i| format!("<ns prefix='p{i}' uri='u{i}'/>")).collect();
+    let rules: String = (0..count).map(|i| always(&format!("p{i}:a"), &format!("m{i}"))).collect();
+    finds(
+        &format!("{prefixes}<pattern>{rules}</pattern>"),
+        "<r><a xmlns='u7'/><a xmlns='u399'/><a/></r>",
+        &["m7", "m399"],
+    );
+}

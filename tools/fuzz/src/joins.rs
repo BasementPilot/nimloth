@@ -100,6 +100,17 @@ const NODE_KEYS: &[&str] = &[
     "count(V/c)",
     "name(V)",
     "V/../@n",
+    "V/../@i",
+    "V/../../@n",
+    "V/parent::a/@i",
+    "V/ancestor::r/@n",
+    "V/ancestor::*/@n",
+    "V/ancestor::*[1]/@i",
+    "V/ancestor::a[@i][1]/@i/string()",
+    "V/ancestor-or-self::a[last()]/@n",
+    "V/../a/@n",
+    "string(V/../@i)",
+    "V/../name()",
     "V/a/@n",
     "V/*",
     "V//@i",
@@ -133,6 +144,50 @@ const NODE_KEYS: &[&str] = &[
 ];
 const ATOM_KEYS: &[&str] =
     &["V", "V", "V", "string(V)", "number(V)", "xs:double(V)", "V + 1", "concat('a', V)", "xs:integer(V)", "data(V)"];
+
+const MAP_KEYS: &[&str] = &[
+    "V?i",
+    "V?i",
+    "V?n",
+    "V?n",
+    "V?u",
+    "V?u",
+    "V?c",
+    "V?m?i",
+    "V?none",
+    "V?*",
+    "V?('i')",
+    "V?('i', 'n')",
+    "(V?i, V?n)",
+    "map:get(V, 'n')",
+    "string(V?i)",
+    "number(V?u)",
+    "V?n + 1",
+    "concat(V?i, '|', V?n)",
+    "V?i ! string(.)",
+    "data(V?c)",
+    "count(V?c)",
+    "V('i')",
+    "V?u || V?n",
+    "V?b",
+];
+const MAPS: &[&str] = &[
+    "$rows",
+    "$rows",
+    "$table?rows?*",
+    "$table?rows?*",
+    "$table?list",
+    "$array?*",
+    "$table('rows')?*",
+    "$table?nested?1?*",
+    "$table?*[1]?*",
+    "$rows[?n > 3]",
+    "$table?rows?*[?i]",
+    "($rows, $array?*)",
+    "reverse($rows)",
+    "$array?1",
+    "$table?rows?*?m",
+];
 
 const NODES: &[&str] = &[
     "$d//a",
@@ -220,6 +275,11 @@ const SHAPES: &[&str] = &[
     "for $x in I return <l>{(J)[P and position() < 9] ! local:id(.)}</l>",
     "for $x in I return <l>{J[P and last() > 2] ! local:id(.)}</l>",
     "for $x in I return <l>{J[P][2][@n] ! local:id(.)}</l>",
+    "for $x in I return <l>{J[@n = '3'][P][1] ! local:id(.)}</l>",
+    "for $x in I return <l>{J[@i][P][last()][@n] ! local:id(.)}</l>",
+    "for $x in I return <l>{J[@n > 2 and P][position() < 3] ! local:id(.)}</l>",
+    "for $x in I return <l>{J[?n = 3][P][1] ! local:id(.)}</l>",
+    "for $x in I return (sum(J ! number(?n)), count(J[P]), max($x/../*/@n), count($x/ancestor::r[1]/*))",
     "for $x in I return <l>{J[@i][2][P] ! local:id(.)}</l>",
     "for $x in I return <l>{J[P] ! local:id(.), J[not(P)] ! local:id(.)}</l>",
     "for $x in I return <l>{J[last()][P] ! local:id(.)}</l>",
@@ -279,6 +339,56 @@ const BESIDE: &[(&str, &str)] = &[
     ("I/(let $k := A return S::T[B = $k]/@j/string())", "I/(let $k := A return S::T[H(B = $k)]/@j/string())"),
     ("I/(let $k := A return S::T[B < $k] ! local:id(.))", "I/(let $k := A return S::T[H(B < $k)] ! local:id(.))"),
     ("I ! count(S::T)", "I ! sum(for $s in S::T return 1)"),
+    ("I/<l>{S::T[B = '5'] ! local:id(.)}</l>", "I/<l>{S::T[H(B = '5')] ! local:id(.)}</l>"),
+    ("I/<l>{S::T[B = ('2', '7')][1] ! local:id(.)}</l>", "I/<l>{S::T[H(B = ('2', '7'))][1] ! local:id(.)}</l>"),
+    ("I/count(S::T[B > 3])", "I/count(S::T[H(B > 3)])"),
+    ("I/count(S::*[@i = '1' or B = '2'][@n])", "I/count(S::*[H(@i = '1' or B = '2')][@n])"),
+    (
+        "I/(count(preceding-sibling::T), count(../preceding-sibling::*), count(preceding-sibling::b))",
+        "I/(sum(for $s in preceding-sibling::T return 1), sum(for $s in ../preceding-sibling::* return 1), \
+         sum(for $s in preceding-sibling::b return 1))",
+    ),
+    (
+        "for $x in I return <l>{$d//*[T[B = $x/A]] ! local:id(.)}</l>",
+        "for $x in I return <l>{$d//*[T[H(B = $x/A)]] ! local:id(.)}</l>",
+    ),
+    (
+        "for $x in I return <l>{$d/r/*[exists(c[$x/A = B][1])][@n] ! local:id(.)}</l>",
+        "for $x in I return <l>{$d/r/*[exists(c[H($x/A = B)][1])][@n] ! local:id(.)}</l>",
+    ),
+    (
+        "for $x in I return <l>{$d//T[parent::*[B = $x/A]][1] ! local:id(.)}</l>",
+        "for $x in I return <l>{$d//T[parent::*[H(B = $x/A)]][1] ! local:id(.)}</l>",
+    ),
+    (
+        "for $x in I, $y in $d//T where $y/c[1][B = $x/A] return <p>{local:id($x), local:id($y)}</p>",
+        "for $x in I, $y in $d//T where $y/c[1][H(B = $x/A)] return <p>{local:id($x), local:id($y)}</p>",
+    ),
+    (
+        "for $v in ('1', '5', '2', '5', '1') return <l>{I[A = $d//T[B = $v]/@i] ! local:id(.)}</l>",
+        "for $v in ('1', '5', '2', '5', '1') return <l>{I[A = $d//T[H(B = $v)]/@i] ! local:id(.)}</l>",
+    ),
+    (
+        "for $v in (1, 5e0, true(), $as[4], 5) return I ! count($d//T[A = $v or B = $v]/@i)",
+        "for $v in (1, 5e0, true(), $as[4], 5) return I ! count($d//T[H(A = $v or B = $v)]/@i)",
+    ),
+    ("I[A = parent::r/T/B] ! local:id(.)", "I[let $k := A return H($k = parent::r/T/B)] ! local:id(.)"),
+    ("I[A = parent::a/T/B] ! local:id(.)", "I[let $k := A return H($k = parent::a/T/B)] ! local:id(.)"),
+    (
+        "let $s := $d//T/@n ! number(.) return I[(A ! number(string(.))) = $s] ! local:id(.)",
+        "let $s := $d//T/@n ! number(.) return I[H((A ! number(string(.))) = $s)] ! local:id(.)",
+    ),
+    (
+        "let $s := $d//T/@n ! (xs:decimal(.) div 2) return I[(@n ! (xs:integer(.) idiv 2)) = $s] ! local:id(.)",
+        "let $s := $d//T/@n ! (xs:decimal(.) div 2) return I[H((@n ! (xs:integer(.) idiv 2)) = $s)] ! local:id(.)",
+    ),
+    (
+        "let $s := I ! number(@i) return I ! <l>{index-of($s, number(@n)), index-of($s, xs:integer(@n))}</l>",
+        "let $s := I ! number(@i) return I ! (let $a := number(@n), $b := xs:integer(@n) return <l>{\
+         for $v at $p in $s where H($v eq $a) return $p, for $v at $p in $s where H($v eq $b) return $p}</l>)",
+    ),
+    ("let $s := I return $d/r/*[A = $s/B] ! local:id(.)", "let $s := I return $d/r/*[H(A = $s/B)] ! local:id(.)"),
+    ("let $s := I return $d//T[$s/B = A][1] ! local:id(.)", "let $s := I return $d//T[H($s/B = A)][1] ! local:id(.)"),
     ("I ! count(./S::T)", "I ! sum(for $s in S::T return 1)"),
     ("I ! (count(S::T) + count(S::*))", "I ! (sum(for $s in S::T return 1) + sum(for $s in S::* return 1))"),
     (
@@ -525,14 +635,19 @@ fn document(rng: &mut Rng, rows: usize) -> Option<Node> {
     Document::parse(&text).ok().map(|d| d.root())
 }
 
-const PROLOG: &str = "declare variable $d := .; declare variable $yes := exists($d/r); \
+const PROLOG: &str = "declare namespace map = 'http://www.w3.org/2005/xpath-functions/map'; declare variable $d := .; declare variable $yes := exists($d/r); \
     declare variable $as := $d/r/a; declare variable $bs := $d/r/b; declare variable $one := $d/r/a[1]; \
     declare variable $none := (); declare variable $shuffled := for $a in $d//a order by $a/@d, $a/@j return $a; \
     declare variable $numbers := (5, 3, 3, 1.5, 7 to 30, xs:double('NaN'), 2e0, xs:float('0.1'), 0.1); \
     declare variable $strings := ('5', '3', 'x', '', 'a5', (1 to 20) ! string(.)); \
     declare variable $mixed := (1 to 20) ! (if (. mod 2) then string(.) else <x>{.}</x>); \
     declare variable $untyped := $d//@i/data(); declare variable $doubles := (1 to 30) ! (. div 2e0); \
-    declare function local:id($n) { $n ! (if (. instance of node()) then concat(name(), @j, '=', string()) else string(.)) }; \
+    declare variable $rows := $d/r/* ! map { 'j': string(@j), 'i': string(@i), 'n': (if (@n) then xs:integer(@n) else ()), \
+        'u': @i/data(), 'c': array { c/data() }, 'm': map { 'i': string(@i), 'j': 'm' || @j }, 'b': exists(c) }; \
+    declare variable $array := array { $rows }; \
+    declare variable $table := map { 'rows': $array, 'list': $rows, 'nested': [$array, 5] }; \
+    declare function local:id($n) { $n ! (if (. instance of node()) then concat(name(), @j, '=', string()) \
+        else if (. instance of map(*)) then concat('map', ?j) else string(.)) }; \
     declare function local:key($n) { string($n/@n) }; \
     declare function local:typed($n as node()) as xs:string? { $n/@i }; \
     declare function local:input($n as node()) as element()* { $n/r/a }; \
@@ -541,7 +656,11 @@ const PROLOG: &str = "declare variable $d := .; declare variable $yes := exists(
 /// An operand for an item.
 fn operand(rng: &mut Rng, keys: &[&str], of: &str) -> String {
     let key = rng.pick(keys);
-    if of == "." && rng.below(2) == 0 { key.replace("V/", "").replace('V', ".") } else { key.replace('V', of) }
+    if of == "." && rng.below(2) == 0 {
+        key.replace("V/", "").replace("V?", "?").replace('V', ".")
+    } else {
+        key.replace('V', of)
+    }
 }
 
 /// Conditions for `x` and `y`, in the form for variables and in that for a predicate.
@@ -668,8 +787,10 @@ pub fn run(iterations: usize, seed: u64) -> usize {
     let setting = Setting { documents };
     let (mut problems, mut checked, mut faster) = (0, 0, 0);
     for _ in 0..iterations {
-        let input = |rng: &mut Rng| {
-            if rng.below(6) == 0 { (rng.pick(ATOMS), ATOM_KEYS) } else { (rng.pick(NODES), NODE_KEYS) }
+        let input = |rng: &mut Rng| match rng.below(12) {
+            0 | 1 => (rng.pick(ATOMS), ATOM_KEYS),
+            2 | 3 => (rng.pick(MAPS), MAP_KEYS),
+            _ => (rng.pick(NODES), NODE_KEYS),
         };
         let ((xs, x_keys), (ys, y_keys)) = (input(&mut rng), input(&mut rng));
         let (with, predicate) = condition(&mut rng, (x_keys, y_keys), 2);

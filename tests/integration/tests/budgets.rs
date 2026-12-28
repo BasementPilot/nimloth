@@ -21,6 +21,29 @@ fn evaluate(expression: &Expression, budget: &WorkBudget) -> Result<Sequence, Er
     expression.context().document(&document).variable("u", bound()).unwrap().evaluate_within(budget)
 }
 
+/// Looking up neighbours takes as many steps for a long sequence as for a short one.
+#[test]
+fn neighbours_in_sequences() {
+    for predicate in [
+        "$i - 1",
+        "$i + 1",
+        "position() = $i - 1",
+        "last() - $i",
+        "position() = last() - $i",
+        "xs:integer($i)",
+        "$m?a",
+        "count($m?a) + $i",
+    ] {
+        let steps = |length: usize| {
+            let source =
+                |loops: &str| format!("let $m := map{{'a': 5}}, $s := (1 to {length}) ! string() return ({loops})");
+            let of = |source: &str| steps_of(&compile(source));
+            of(&source(&format!("for $i in 2 to 50 return $s[{predicate}]"))) - of(&source("$s[$m?a]"))
+        };
+        assert_eq!(steps(100), steps(3000), "{predicate}");
+    }
+}
+
 fn steps_of(expression: &Expression) -> u64 {
     let budget = WorkBudget::unlimited();
     evaluate(expression, &budget).unwrap();

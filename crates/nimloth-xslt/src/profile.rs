@@ -6,6 +6,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nimloth_xdm::Origin;
+
 /// What a [`ProfileEntry`] is about.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -61,11 +63,22 @@ pub(crate) struct Places {
 }
 
 impl Places {
-    pub fn add(&mut self, key: Key, text: &str, module: Option<&str>, line: Option<u32>) {
+    pub fn add(&mut self, key: Key, text: impl Into<Arc<str>>, module: Option<&str>, line: Option<u32>) {
         if self.module.as_deref() != module {
             self.module = module.map(Arc::from);
         }
-        self.places.insert(key, Place { text: Arc::from(text), module: self.module.clone(), line });
+        self.places.insert(key, Place { text: text.into(), module: self.module.clone(), line });
+    }
+
+    /// What it is called.
+    pub fn text(&self, key: Key) -> Option<&str> {
+        self.places.get(&key).map(|place| &*place.text)
+    }
+
+    /// Where something is, for its errors.
+    pub fn origin(&self, key: Key) -> Option<Arc<Origin>> {
+        let Place { module, line, .. } = self.places.get(&key)?;
+        Some(Arc::new(Origin { module: module.clone(), line: *line, expression: None }))
     }
 
     /// The new form of a pattern, which is at the same place in the stylesheet.

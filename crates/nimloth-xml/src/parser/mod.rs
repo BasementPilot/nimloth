@@ -258,6 +258,8 @@ pub(crate) struct State {
     reference_position: Option<usize>,
     /// A position in the main document and its line.
     line: (usize, u32),
+    /// The position of the last error or violation, and where that is.
+    located: std::cell::Cell<(usize, Location)>,
     /// What is checked besides well-formedness, if anything.
     validity: Option<Box<Validity>>,
     /// Whether the declared elements contain only elements, if white space in
@@ -321,6 +323,7 @@ impl State {
             defaulted_bytes: 0,
             reference_position: None,
             line: (0, 1),
+            located: std::cell::Cell::new((0, Location { line: 1, column: 1 })),
             validity: None,
             element_content: HashMap::new(),
             pending_space: String::new(),
@@ -338,6 +341,7 @@ impl State {
     pub(crate) fn move_by(&mut self, length: usize, line: u32) {
         self.parsed = self.parsed.saturating_add(length);
         self.line = (0, line);
+        self.located.set((0, Location { line: 1, column: 1 }));
     }
 }
 
@@ -348,7 +352,30 @@ impl Parser<'_> {
         self.budget.spend_text(c.pos.saturating_sub(start))
     }
 
+    /// The line and column of a position in the main document. It counts from the last one on, as there can be many.
+    fn locate(&self, position: usize) -> Location {
+        let (from, start) = self.s.located.get();
+        let (from, start) = if from <= position { (from, start) } else { (0, Location { line: 1, column: 1 }) };
+        let Some(text) = self.main_text.get(from..position) else {
+            return nimloth_xdm::Span::new(position, position).location(self.main_text);
+        };
+        let found = match text.rfind('\n') {
+            Some(end) => Location {
+                line: start.line + text.matches('\n').count(),
+                column: text.get(end + 1..).unwrap_or_default().chars().count() + 1,
+            },
+            None => Location { line: start.line, column: start.column + text.chars().count() },
+        };
+        self.s.located.set((position, found));
+        found
+    }
+
     pub(crate) fn error(&self, c: &Cursor<'_>, message: impl Into<String>) -> Error {
+        self.error_of(NimlothCode::MalformedXml, c, message)
+    }
+
+    /// The same with another code.
+    fn error_of(&self, code: NimlothCode, c: &Cursor<'_>, message: impl Into<String>) -> Error {
         let position = if c.is_main() { Some(c.pos) } else { self.s.reference_position };
         let mut message = message.into();
         match &c.origin {
@@ -359,11 +386,10 @@ impl Parser<'_> {
             Origin::Expanded(uri) => message.push_str(&format!(" (in '{uri}')")),
             Origin::Main | Origin::Internal => {}
         }
-        let error = Error::nimloth(NimlothCode::MalformedXml, message);
+        let error = Error::nimloth(code, message);
         match position {
             Some(p) => {
-                let span = nimloth_xdm::Span::new(p, p);
-                let Location { line, column } = span.location(self.main_text);
+                let Location { line, column } = self.locate(p);
                 let before = if line == 1 { self.main_start.column - 1 } else { 0 };
                 error.with_location(Location { line: line + self.main_start.line - 1, column: column + before })
             }
@@ -544,7 +570,9 @@ impl Parser<'_> {
 
     /// Starts the expansion of a general entity.
     pub(crate) fn begin_expansion(&mut self, c: &Cursor<'_>, name: &str, in_attribute: bool) -> Result<Expansion> {
-        let declaration = self.s.entities.get(name).filter(|e| !(self.s.standalone && e.external_markup)).cloned();
+        // What standalone documents say about references does not hold in the DTD itself (§4.1).
+        let standalone = self.s.standalone && !self.in_external_markup();
+        let declaration = self.s.entities.get(name).filter(|e| !(standalone && e.external_markup)).cloned();
         match declaration.map(|e| e.content) {
             Some(EntityContent::Internal(text)) => self.enter(c, name, Expansion { text, origin: Origin::Internal }),
             Some(EntityContent::Unparsed) => Err(self.error(c, format!("reference to unparsed entity '{name}'"))),
@@ -554,22 +582,22 @@ impl Parser<'_> {
             Some(EntityContent::Parsed(id)) => match self.load(&id)? {
                 Some(expansion) => self.enter(c, name, expansion),
                 None => self.unknown(c, name, || {
-                    format!("external entity '{name}' is not loaded: that takes a resolver that provides '{}'", id.uri)
+                    format!("external entity '{name}' at '{}' is not loaded: that takes a resolver", id.uri)
                 }),
             },
             Some(EntityContent::Unknown) => self.unknown(c, name, || {
                 format!("the value of entity '{name}' refers to an external entity that is not loaded")
             }),
-            None if self.s.unread && !self.s.standalone => self.unknown(c, name, || {
+            None if self.s.unread && !standalone => self.unknown(c, name, || {
                 format!(
                     "entity '{name}' is not declared, or in a part of the DTD that is not loaded: that takes a resolver"
                 )
             }),
-            None if self.s.external_declarations && !self.s.standalone && self.validates() => {
+            None if self.s.external_declarations && !standalone && self.validates() => {
                 self.violation(c, "Entity Declared", format!("the entity '{name}' is not declared"));
                 self.enter(c, name, Expansion { text: Arc::from(""), origin: Origin::Internal })
             }
-            None if self.s.external_declarations && !self.s.standalone => self.unknown(c, name, || {
+            None if self.s.external_declarations && !standalone => self.unknown(c, name, || {
                 format!(
                     "entity '{name}' is not declared: the document is not valid, and there is no text for the reference"
                 )
@@ -582,7 +610,7 @@ impl Parser<'_> {
     /// (§4.1, §4.4.3).
     fn unknown(&mut self, c: &Cursor<'_>, name: &str, reason: impl FnOnce() -> String) -> Result<Expansion> {
         if !self.options.skip_unknown_entities {
-            return Err(Error::unsupported(reason()));
+            return Err(self.error_of(NimlothCode::Unsupported, c, reason()));
         }
         self.sink.skipped_entity(name)?;
         self.enter(c, name, Expansion { text: Arc::from(""), origin: Origin::Internal })

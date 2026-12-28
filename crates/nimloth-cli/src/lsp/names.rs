@@ -4,10 +4,14 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use nimloth::editor::is_name_char;
+
+use super::complete::form_at;
 use super::json::Json;
 use super::project::{Language, SCH, Source, XSD, XSL, resolved};
 use super::query;
 use super::scan::{Place, split, unescape};
+use super::scopes::Variables;
 use super::text::name_at;
 
 pub(crate) const XML: &str = "http://www.w3.org/XML/1998/namespace";
@@ -61,6 +65,23 @@ impl Kind {
     }
 }
 
+/// The documents of a program. The first is the one that is looked at.
+pub(crate) struct Program {
+    pub parts: Vec<Rc<Source>>,
+    /// How many are not those of packages that it uses, whose private components it does not see.
+    pub own: usize,
+}
+
+impl Program {
+    /// Everything of one kind that is defined, with the index of the document.
+    pub fn definitions(&self, kind: Kind) -> impl Iterator<Item = (usize, Definition)> + '_ {
+        self.parts.iter().enumerate().flat_map(move |(i, source)| {
+            let all = definitions(source).into_iter().filter(move |d| d.kind == kind);
+            all.filter(move |d| i < self.own || d.is_public).map(move |d| (i, d))
+        })
+    }
+}
+
 /// Something that a document defines.
 #[derive(Clone, Debug)]
 pub(crate) struct Definition {
@@ -71,8 +92,19 @@ pub(crate) struct Definition {
     pub name: Range<usize>,
     /// Where the name is known, if not everywhere.
     pub scope: Option<Range<usize>>,
+    /// Whether it is a component that who uses the package sees.
+    pub is_public: bool,
     /// What to show about it.
     pub detail: String,
+}
+
+impl Definition {
+    /// Whether it is known at a place of its document.
+    pub fn is_known_at(&self, offset: usize, source: &Source) -> bool {
+        let end = source.text.as_str().len();
+        // An element without an end tag goes on until the end.
+        self.scope.as_ref().is_none_or(|s| s.contains(&offset) || offset == end && s.end == end)
+    }
 }
 
 /// The namespace of a prefix in an expression.
@@ -133,18 +165,31 @@ pub(crate) fn definitions(source: &Source) -> Vec<Definition> {
         Language::Schematron => Definer::new(source).schematron(),
         Language::Xsd => Definer::new(source).xsd(),
         Language::XQuery => xquery(source),
-        Language::Xml => Vec::new(),
+        Language::Xml | Language::Entity => Vec::new(),
     }
+}
+
+/// Whether other packages see components with this visibility.
+fn is_visible(visibility: &str) -> bool {
+    matches!(visibility.trim(), "public" | "final" | "abstract")
 }
 
 struct Definer<'a> {
     source: &'a Source,
+    /// Whether `xsl:expose` makes components public. Which ones does not matter here.
+    exposes: bool,
     found: Vec<Definition>,
 }
 
 impl<'a> Definer<'a> {
     fn new(source: &'a Source) -> Self {
-        Self { source, found: Vec::new() }
+        let scan = &source.scan;
+        let makes_public = |i: usize| {
+            scan.expanded(i) == (XSL.to_owned(), "expose")
+                && scan.value(i, "visibility").is_some_and(|visibility| is_visible(&visibility))
+        };
+        let exposes = source.language == Language::Xslt && scan.children(scan.root()).any(makes_public);
+        Self { source, exposes, found: Vec::new() }
     }
 
     /// Adds what the attribute `attribute` of an element names.
@@ -163,7 +208,15 @@ impl<'a> Definer<'a> {
         };
         let detail = self.detail(kind, element, &text);
         let (range, name) = (elem.start..elem.end, name.value.clone());
-        self.found.push(Definition { kind, key, range, name, scope, detail });
+        let is_public = match scan.value(element, "visibility") {
+            Some(visibility) => is_visible(&visibility),
+            // Parameters of a stylesheet are public if they are not static (XSLT 3.0 §9.5).
+            None if kind == Kind::Variable && scope.is_none() && split(scan.name(element)).1 == "param" => {
+                scan.value(element, "static").is_none_or(|is_static| !matches!(is_static.trim(), "yes" | "true" | "1"))
+            }
+            None => self.exposes,
+        };
+        self.found.push(Definition { kind, key, range, name, scope, is_public, detail });
     }
 
     fn detail(&self, kind: Kind, element: usize, name: &str) -> String {
@@ -202,6 +255,11 @@ impl<'a> Definer<'a> {
                 "variable" | "param" => {
                     let from = scan.elements.get(index).map_or(0, |e| e.end);
                     let to = parent.and_then(|p| scan.elements.get(p)).map_or(from, |p| p.end);
+                    // The variables of `xsl:try` are not known in `xsl:catch`.
+                    let is = |i: &usize, name| scan.expanded(*i) == (XSL.to_owned(), name);
+                    let attempt = parent.filter(|p| is(p, "try"));
+                    let catch = attempt.and_then(|p| scan.children(Some(p)).find(|i| *i > index && is(i, "catch")));
+                    let to = catch.and_then(|i| scan.elements.get(i)).map_or(to, |e| e.start);
                     self.add(Kind::Variable, index, "name", Some(from..to));
                 }
                 "function" => self.add(Kind::Function, index, "name", None),
@@ -231,6 +289,7 @@ impl<'a> Definer<'a> {
                 range: elem.start..elem.end,
                 name: mode.value.clone(),
                 scope: None,
+                is_public: false,
                 detail: detail.clone(),
             });
         }
@@ -304,6 +363,7 @@ fn xquery(source: &Source) -> Vec<Definition> {
                 range: param.clone(),
                 name: param.clone(),
                 scope: Some(declaration.range.clone()),
+                is_public: false,
             });
         }
         found.push(Definition {
@@ -312,6 +372,7 @@ fn xquery(source: &Source) -> Vec<Definition> {
             range: declaration.range,
             name: declaration.name,
             scope: None,
+            is_public: false,
             detail: format!("{sign}{}", slice(&declaration.head)),
         });
     }
@@ -325,8 +386,10 @@ pub(crate) struct Target {
     pub key: String,
     /// Where the name is.
     pub range: Range<usize>,
-    /// The whole expression, for variables that it binds itself.
-    pub expression: Range<usize>,
+    /// Where the expression binds it, for variables.
+    pub bound: Option<Range<usize>>,
+    /// The element that gives a value to a parameter of a template with this name.
+    pub gives: Option<usize>,
 }
 
 /// The name at an offset and what it can refer to.
@@ -353,18 +416,31 @@ pub(crate) fn target(source: &Source, offset: usize) -> Option<Target> {
             let attribute = scan.elements.get(element)?.attributes.get(attribute)?;
             (Some(element), attribute.value.clone(), scan.slice(&attribute.name))
         }
-        Place::Content(Some(element)) => {
-            let open = scan.elements.get(element)?.content;
-            (Some(element), open..text.len(), "")
-        }
+        Place::Content(Some(element)) => (Some(element), scan.text_around(element, offset), ""),
         _ => return None,
     };
     let local = element.map_or("", |e| split(scan.name(e)).1);
-    let (kind, default) = match reference(source.language, local, attribute) {
+    let mut bound = None;
+    let gives = element.filter(|e| attribute == "name" && local == "with-param" && scan.expanded(*e).0 == XSL);
+    let (kind, default) = match element.and_then(|e| reference_in(source, e, attribute)) {
+        _ if gives.is_some() => (Kind::Variable, String::new()),
         Some(kind) => (kind, default_namespace(source, element?)),
-        None if matches!(source.language, Language::Xsd | Language::Xml) => return None,
-        None if before.ends_with('$') => (Kind::Variable, String::new()),
-        None if ["key('", "key(\"", "key(&quot;"].iter().any(|b| before.ends_with(b)) => (Kind::Key, String::new()),
+        None if matches!(source.language, Language::Xsd | Language::Xml | Language::Entity) => return None,
+        None if before.ends_with('$') => {
+            // It is something else in a string or in text.
+            let inner = &source.without_markup(&expression);
+            let at = range.start.checked_sub(expression.start)?;
+            let form = form_at(source, element, attribute, (inner, at))?;
+            let variables = Variables::new(inner, form);
+            variables.name_at(at)?;
+            let place = variables.binding(inner, at);
+            bound = place.map(|r| expression.start + r.start..expression.start + r.end);
+            (Kind::Variable, String::new())
+        }
+        None if begins_argument(before, &["key"]) => (Kind::Key, String::new()),
+        None if begins_argument(before, &["accumulator-before", "accumulator-after"]) => {
+            (Kind::Accumulator, String::new())
+        }
         None => {
             let after = text.get(range.end..).unwrap_or_default().trim_start();
             if !after.starts_with(['(', '#']) {
@@ -382,7 +458,19 @@ pub(crate) fn target(source: &Source, offset: usize) -> Option<Target> {
         }
         None => key(source, element, name, &default),
     };
-    Some(Target { kind, key, range: range.start..range.start + name.len(), expression })
+    Some(Target { kind, key, range: range.start..range.start + name.len(), bound, gives })
+}
+
+/// Whether the text ends with a call of one of the functions that has a string as its first argument.
+fn begins_argument(text: &str, functions: &[&str]) -> bool {
+    let quoted = ["'", "\"", "&quot;", "&apos;"].iter().find_map(|quote| text.strip_suffix(quote));
+    let call = quoted.and_then(|text| text.trim_end().strip_suffix('(')).map(str::trim_end);
+    call.is_some_and(|text| {
+        functions.iter().any(|name| {
+            let before = text.strip_suffix(name).map(|rest| rest.strip_suffix("fn:").unwrap_or(rest));
+            before.is_some_and(|rest| !rest.ends_with(|c| is_name_char(c) || c == '$'))
+        })
+    })
 }
 
 /// The references in a schema to what it defines itself or with others.
@@ -412,15 +500,38 @@ pub(crate) fn references(source: &Source) -> Vec<Target> {
                     continue;
                 }
                 let from = start + place.start;
-                found.push(Target { kind, key, range: from..start + place.end, expression: attribute.value.clone() });
+                found.push(Target { kind, key, range: from..start + place.end, bound: None, gives: None });
             }
         }
     }
     found
 }
 
+/// The name of an attribute that XSLT knows: of its own elements, or with its namespace in others.
+pub(crate) fn known_attribute<'a>(source: &Source, element: usize, name: &'a str) -> Option<&'a str> {
+    let is_own = source.scan.expanded(element).0 == XSL;
+    match split(name) {
+        ("", local) => is_own.then_some(local),
+        (prefix, local) => {
+            (!is_own && source.scan.namespace(Some(element), prefix).as_deref() == Some(XSL)).then_some(local)
+        }
+    }
+}
+
+/// What the value of an attribute of this element names, if it is not an expression.
+pub(crate) fn reference_in(source: &Source, element: usize, attribute: &str) -> Option<Kind> {
+    let (uri, local) = source.scan.expanded(element);
+    match source.language {
+        Language::Xslt => {
+            let attribute = known_attribute(source, element, attribute)?;
+            reference(Language::Xslt, if uri == XSL { local } else { "" }, attribute)
+        }
+        language => reference(language, local, attribute).filter(|_| matches!(uri.as_str(), XSL | SCH | XSD)),
+    }
+}
+
 /// What the value of an attribute names, if it is not an expression.
-pub(crate) fn reference(language: Language, element: &str, attribute: &str) -> Option<Kind> {
+fn reference(language: Language, element: &str, attribute: &str) -> Option<Kind> {
     let kind = match (language, element, attribute) {
         (Language::Xslt, "template" | "call-template", "name") => Kind::Template,
         (Language::Xslt, _, "mode" | "default-mode") | (Language::Xslt, "mode", "name") => Kind::Mode,
@@ -441,7 +552,9 @@ pub(crate) fn reference(language: Language, element: &str, attribute: &str) -> O
         (Language::Xsd, "element", "ref" | "substitutionGroup" | "name") => Kind::Element,
         (Language::Xsd, "attribute", "ref" | "name") => Kind::Attribute,
         (Language::Xsd, "group", "ref" | "name") => Kind::Group,
-        (Language::Xsd, "attributeGroup", "ref" | "name") => Kind::AttributeGroup,
+        (Language::Xsd, "attributeGroup", "ref" | "name") | (Language::Xsd, "schema", "defaultAttributes") => {
+            Kind::AttributeGroup
+        }
         (Language::Xsd, _, "refer") | (Language::Xsd, "key" | "unique" | "keyref", "ref") => Kind::Constraint,
         _ => return None,
     };
@@ -449,43 +562,100 @@ pub(crate) fn reference(language: Language, element: &str, attribute: &str) -> O
 }
 
 /// Where a target is defined: the documents are those of the program, and the first is that with the name.
-pub(crate) fn find(target: &Target, sources: &[Rc<Source>]) -> Vec<(usize, Definition)> {
-    let Some(source) = sources.first() else { return Vec::new() };
+pub(crate) fn find(target: &Target, program: &Program) -> Vec<(usize, Definition)> {
+    let Some(source) = program.parts.first() else { return Vec::new() };
     let offset = target.range.start;
     let local = target.key.rsplit('}').next().unwrap_or_default();
-    if target.kind == Kind::Variable {
-        let expression = source.text.as_str().get(target.expression.start..target.range.end).unwrap_or_default();
-        let name = source.text.as_str().get(target.range.clone()).unwrap_or_default();
-        let bound = query::bindings(expression).into_iter().rev().find(|r| expression.get(r.clone()) == Some(name));
-        if let Some(bound) = bound {
-            let range = target.expression.start + bound.start..target.expression.start + bound.end;
-            let (key, detail) = (target.key.clone(), format!("${name}"));
-            let name = range.clone();
-            return vec![(0, Definition { kind: Kind::Variable, key, range, name, scope: None, detail })];
-        }
+    if let Some(range) = target.bound.clone() {
+        let detail = format!("${}", source.text.as_str().get(range.clone()).unwrap_or_default());
+        let (key, name) = (target.key.clone(), range.clone());
+        let kind = Kind::Variable;
+        return vec![(0, Definition { kind, key, range, name, scope: None, is_public: false, detail })];
+    }
+    if let Some(element) = target.gives {
+        return parameters(target, element, program);
     }
     let mut global = Vec::new();
     let mut inner: Option<Definition> = None;
-    for (i, source) in sources.iter().enumerate() {
-        for definition in definitions(source).into_iter().filter(|d| d.kind == target.kind) {
-            let is_itself = i == 0 && definition.name.contains(&offset);
-            match &definition.scope {
-                _ if definition.key != target.key => {
-                    // Schemas without namespace take that of the one that includes them.
-                    if source.language == Language::Xsd && definition.key == format!("{{}}{local}") {
-                        global.push((i, definition));
-                    }
+    for (i, definition) in program.definitions(target.kind) {
+        let is_itself = i == 0 && definition.name.contains(&offset);
+        match &definition.scope {
+            _ if definition.key != target.key => {
+                // Schemas without namespace take that of the one that includes them.
+                if source.language == Language::Xsd && definition.key == format!("{{}}{local}") {
+                    global.push((i, definition));
                 }
-                None => global.push((i, definition)),
-                Some(scope) if i == 0 && (scope.contains(&offset) || is_itself) => inner = Some(definition),
-                Some(_) => {}
             }
+            None => global.push((i, definition)),
+            Some(_) if i == 0 && (definition.is_known_at(offset, source) || is_itself) => inner = Some(definition),
+            Some(_) => {}
         }
     }
     match inner {
         Some(definition) => vec![(0, definition)],
         None => global,
     }
+}
+
+/// The parameters of templates that `xsl:with-param` can give a value to.
+fn parameters(target: &Target, element: usize, program: &Program) -> Vec<(usize, Definition)> {
+    let Some(source) = program.parts.first() else { return Vec::new() };
+    let above = |element: usize| source.scan.elements.get(element).and_then(|e| e.parent);
+    let call = above(element);
+    let kind = call.map_or("", |call| split(source.scan.name(call)).1);
+    if kind == "next-iteration" {
+        return parameters_of_loop(target, call, source);
+    }
+    // In `xsl:evaluate`, they are the variables of an expression that is not known.
+    if kind == "evaluate" {
+        return Vec::new();
+    }
+    let is_call = kind == "call-template";
+    let template = call.filter(|_| is_call).and_then(|call| {
+        let name = source.scan.value(call, "name")?;
+        Some(key(source, Some(call), name.trim(), ""))
+    });
+    if is_call && template.is_none() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (i, source) in program.parts.iter().enumerate().filter(|(_, source)| source.language == Language::Xslt) {
+        let scan = &source.scan;
+        for definition in definitions(source).into_iter().filter(|d| d.kind == Kind::Variable && d.key == target.key) {
+            let place = scan.elements.binary_search_by_key(&definition.range.start, |e| e.start).ok();
+            let Some(param) = place.filter(|i| scan.expanded(*i) == (XSL.to_owned(), "param")) else { continue };
+            let Some(owner) = scan.elements.get(param).and_then(|e| e.parent) else { continue };
+            let named = scan.value(owner, "name").map(|name| key(source, Some(owner), name.trim(), ""));
+            let is_meant = match &template {
+                Some(template) => named.as_ref() == Some(template),
+                None => scan.attribute(owner, "match").is_some(),
+            };
+            if scan.expanded(owner) == (XSL.to_owned(), "template") && is_meant {
+                found.push((i, definition));
+            }
+        }
+    }
+    found
+}
+
+/// The parameters of the nearest `xsl:iterate` around `xsl:next-iteration`.
+fn parameters_of_loop(target: &Target, call: Option<usize>, source: &Rc<Source>) -> Vec<(usize, Definition)> {
+    let scan = &source.scan;
+    let above = |element: &usize| scan.elements.get(*element).and_then(|e| e.parent);
+    let around = std::iter::successors(call, above).find(|e| scan.expanded(*e) == (XSL.to_owned(), "iterate"));
+    let is_meant = |definition: &Definition| {
+        let place = scan.elements.binary_search_by_key(&definition.range.start, |e| e.start).ok();
+        place.is_some_and(|i| scan.expanded(i) == (XSL.to_owned(), "param") && above(&i) == around)
+    };
+    let own = definitions(source).into_iter().filter(|d| d.kind == Kind::Variable && d.key == target.key);
+    own.filter(|d| around.is_some() && is_meant(d)).map(|definition| (0, definition)).collect()
+}
+
+/// The names of the packages that a stylesheet uses.
+pub(crate) fn used_packages(source: &Source) -> impl Iterator<Item = String> + '_ {
+    let scan = &source.scan;
+    let is_use = |i: &usize| source.language == Language::Xslt && scan.expanded(*i) == (XSL.to_owned(), "use-package");
+    (0..scan.elements.len()).filter(is_use).filter_map(|i| Some(scan.value(i, "name")?.trim().to_owned()))
 }
 
 /// The document that a reference at an offset leads to.
@@ -505,6 +675,10 @@ pub(crate) fn linked(source: &Source, offset: usize) -> Option<String> {
     }
     // Other locations can be pairs of namespaces and files.
     let value = source.scan.slice(&attribute.value);
+    // What a template yields is not known.
+    if source.language == Language::Xslt && value.contains('{') {
+        return None;
+    }
     let at = offset - attribute.value.start;
     let start = value.get(..at)?.rfind(char::is_whitespace).map_or(0, |i| i + 1);
     let end = value.get(at..)?.find(char::is_whitespace).map_or(value.len(), |i| at + i);
@@ -533,7 +707,7 @@ pub(crate) fn symbols(source: &Source) -> Json {
             let all = definitions(source).into_iter().filter(|d| d.scope.is_none());
             all.map(|d| symbol(source, &d.detail, d.kind.symbol(), &d.range, &d.name, Vec::new())).collect()
         }
-        Language::Xml => Vec::new(),
+        Language::Xml | Language::Entity => Vec::new(),
     };
     Json::List(list)
 }

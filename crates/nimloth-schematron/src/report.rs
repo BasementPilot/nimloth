@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth_xdm::node::construct::{Tree, XSLT};
 use nimloth_xdm::{Document, Error, Item, Node, NodeKind, QName, Result, Sequence, WorkBudget, chars, namespaces};
-use nimloth_xslt::Profile;
+use nimloth_xslt::{PATTERN_ERROR, Profile};
 
 use crate::SVRL_NAMESPACE;
 use crate::model::Rich;
@@ -300,6 +300,7 @@ pub struct Report {
     findings: Vec<Finding>,
     positions: Arc<Positions>,
     fired: usize,
+    warnings: Vec<String>,
     profile: Option<Profile>,
 }
 
@@ -331,13 +332,29 @@ impl Parts<'_> {
 
 impl Report {
     pub(crate) fn new(header: Arc<Header>) -> Self {
-        Self { header, events: Vec::new(), findings: Vec::new(), positions: Arc::default(), fired: 0, profile: None }
+        Self {
+            header,
+            events: Vec::new(),
+            findings: Vec::new(),
+            positions: Arc::default(),
+            fired: 0,
+            warnings: Vec::new(),
+            profile: None,
+        }
     }
 
     /// Adds where the time for a pattern went. Parts of the stylesheet that are not in the schema are left out.
     pub(crate) fn measured(&mut self, mut profile: Profile) {
         profile.retain(|entry| !entry.text().contains(OWN));
         self.profile.get_or_insert_default().add(profile);
+    }
+
+    /// Adds the warnings of the stylesheet for a pattern.
+    pub(crate) fn warn(&mut self, warnings: &[String]) {
+        self.warnings.extend(warnings.iter().map(|warning| match warning.strip_prefix(PATTERN_ERROR) {
+            Some(error) => format!("a rule does not apply because of an error in its context: {error}"),
+            None => warning.clone(),
+        }));
     }
 
     /// Where the time went, if [`Validation::profile`](crate::Validation::profile) asked for it.
@@ -430,6 +447,15 @@ impl Report {
     /// not be for this kind of document.
     pub fn fired_rules(&self) -> usize {
         self.fired
+    }
+
+    /// Errors in the contexts of rules. A rule does not apply to a node if there is an error in finding that out, such
+    /// as in `context="invoice[xs:date(@date) gt $start]"` for a date that is none: XSLT says so for its patterns.
+    /// That can hide what the rule would have found, so look at the warnings also if the document
+    /// [is valid](Report::is_valid). There is one for each context with errors, for the first node. Errors in
+    /// variables of patterns, phases and the schema are errors of the validation, also if only contexts use them.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The phase that was validated, `#ALL` for all patterns.

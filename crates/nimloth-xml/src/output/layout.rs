@@ -2,10 +2,11 @@
 //! §7.4.3).
 //!
 //! Whether the children of an element are indented depends on all of them:
-//! white space must not get next to text. What follows the start of an element is
-//! looked at up to a limit. If there is neither text nor anything else
-//! that forbids it, the children are indented, until such a thing comes after all. So it
-//! does not matter whether a document is in memory or comes in parts.
+//! white space must not get next to text, and without child elements it is content
+//! itself. What follows the start of an element is looked at up to a limit. If there are
+//! elements and neither text nor anything else that forbids it, the children are indented,
+//! until such a thing comes after all. So it does not matter whether a document is in memory
+//! or comes in parts.
 //!
 //! What follows a place whose white space is not decided is written as well, but waits
 //! here until it is.
@@ -24,10 +25,12 @@ pub(super) const NODE: usize = 64;
 pub(super) struct Element {
     /// Whether a `meta` element is written as its first child.
     pub meta: bool,
-    /// Whether its children may be indented as far as it is concerned.
-    pub indentable: bool,
     /// Whether white space matters in it and all elements in it.
+    pub sealed: bool,
+    /// The same by `xml:space`, which elements in it can change.
     pub preserve: bool,
+    /// Whether white space matters in it, but not in the elements in it.
+    pub mixed: bool,
     /// Whether nothing may be indented next to it.
     pub inline: bool,
 }
@@ -46,6 +49,8 @@ struct Open {
     start: usize,
     /// Its number among those that were undecided.
     number: usize,
+    /// Whether it has a child element.
+    parent: bool,
     indented: Option<bool>,
 }
 
@@ -140,22 +145,31 @@ impl Layout {
         self.in_text = false;
     }
 
+    /// The innermost element has a child element.
+    pub fn child(&mut self) {
+        if let Some(open) = self.open.last_mut() {
+            open.parent = true;
+        }
+    }
+
     /// An element starts.
     pub fn start(&mut self, element: Element) {
-        let may = element.indentable && !element.preserve;
+        self.child();
+        let may = !element.sealed && !element.preserve && !element.mixed;
         let number = self.first + self.decisions.len();
         if may {
             self.undecided.push_back(self.open.len());
             self.decisions.push_back(None);
         }
-        self.open.push(Open { element, start: self.amount, number, indented: (!may).then_some(false) });
+        let indented = (!may).then_some(false);
+        self.open.push(Open { element, start: self.amount, number, parent: false, indented });
     }
 
     /// All children of the innermost element are known.
     pub fn complete(&mut self) {
         if self.open.last().is_some_and(|o| o.indented.is_none()) {
             self.undecided.pop_back();
-            self.decide(self.open.len() - 1, true);
+            self.decide(self.open.len() - 1);
         }
     }
 
@@ -168,8 +182,9 @@ impl Layout {
         let Some(open) = self.open.last_mut() else { return };
         match open.indented {
             None => {
+                open.parent = false;
                 self.undecided.pop_back();
-                self.decide(self.open.len() - 1, false);
+                self.decide(self.open.len() - 1);
             }
             Some(_) => open.indented = Some(false),
         }
@@ -183,12 +198,14 @@ impl Layout {
                 return;
             }
             self.undecided.pop_front();
-            self.decide(depth, true);
+            self.decide(depth);
         }
     }
 
-    fn decide(&mut self, depth: usize, indent: bool) {
+    /// Its children are indented if there are elements among them.
+    fn decide(&mut self, depth: usize) {
         let Some(open) = self.open.get_mut(depth) else { return };
+        let indent = open.parent;
         open.indented = Some(indent);
         if let Some(decision) = self.decisions.get_mut(open.number - self.first) {
             *decision = Some(indent);

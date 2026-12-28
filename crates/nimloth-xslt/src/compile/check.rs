@@ -19,6 +19,10 @@ pub(crate) fn check_attributes(elem: &Elem) -> Result<()> {
     }
     for (name, value) in &elem.attributes {
         if name.namespace() == Some(XSL) {
+            // §3.10: what this version does not know is ignored.
+            if forwards {
+                continue;
+            }
             let message = format!("the attribute '{}' is not permitted here", name.lexical());
             return Err(elem.error("XTSE0090", message));
         }
@@ -106,7 +110,9 @@ pub(super) fn check(elem: &Elem) -> Result<()> {
                     }
                     Child::Elem(child) if !name.is_empty() => {
                         let known = find(name);
-                        if !known.is_none_or(|s| s.is_instruction()) {
+                        // It counts as unknown if a later version could permit it here (§3.10).
+                        let has_fallback = || child.scope.is_forwards() && child.elements().any(|c| c.is("fallback"));
+                        if !known.is_none_or(|s| s.is_instruction()) && !has_fallback() {
                             return wrong(child);
                         }
                     }

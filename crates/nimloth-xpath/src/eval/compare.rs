@@ -105,9 +105,7 @@ fn general_pair(
     fn convert(untyped: &str, other: &AtomicValue, resolve: Prefixes<'_>) -> Result<AtomicValue> {
         match other {
             AtomicValue::QName(_) => nimloth_xdm::atomic::cast_string_to_qname(untyped, resolve),
-            AtomicValue::UntypedAtomic(_) | AtomicValue::String(..) | AtomicValue::AnyUri(_) => {
-                Ok(AtomicValue::string(untyped))
-            }
+            AtomicValue::UntypedAtomic(_) | AtomicValue::String(..) => Ok(AtomicValue::string(untyped)),
             o if o.is_numeric() => cast_from_str(untyped, AtomicType::Double),
             // Cast to the primitive type of the other operand (§3.7.2),
             // except that the ordered duration types are kept.

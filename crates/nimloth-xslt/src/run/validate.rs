@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use nimloth_xdm::schema::ValueContext;
-use nimloth_xdm::{AtomicType, Error, ErrorCategory, Node, NodeSource, QName, Result, SchemaType};
+use nimloth_xdm::schema::{ValueContext, Variety};
+use nimloth_xdm::{AtomicType, Error, ErrorCategory, Node, NodeSource, QName, Result, SchemaType, namespaces};
 use nimloth_xsd::{NodeValidation, Schema, ValidationCodes};
 
 use super::Runtime;
@@ -45,8 +45,10 @@ impl Runtime {
     ) -> Result<(String, Option<Arc<SchemaType>>)> {
         let untyped = || Ok((value.to_owned(), None));
         let declared = || {
-            let schema = validate.schema.as_ref()?;
-            schema.components().attribute_declaration(name).map(|d| Arc::clone(&d.ty))
+            let declaration = validate.schema.as_ref().and_then(|s| s.components().attribute_declaration(name));
+            // Without a declaration `xml:id` has the type `xs:ID` (§25.4.3).
+            let is_id = || name.is(Some(namespaces::XML), "id").then(|| SchemaType::of_atomic(AtomicType::Id));
+            declaration.map(|d| Arc::clone(&d.ty)).or_else(is_id)
         };
         let (ty, code) = match &validate.how {
             Validation::Strip | Validation::Preserve => return untyped(),
@@ -68,8 +70,11 @@ impl Runtime {
         if is_name_type(&ty) {
             return Err(Error::new("XTTE1545", "the type of a constructed attribute cannot be a QName or NOTATION"));
         }
-        match ty.parse(value, &context) {
-            Ok(_) => Ok((ty.normalize(value, &context), Some(ty))),
+        match ty.parse_whole(value, &context) {
+            Ok(parsed) => {
+                let ty = ty.for_text(value, &parsed, &context)?;
+                Ok((parsed.text, Some(ty)))
+            }
             Err(e) if e.category() == ErrorCategory::Limit => Err(e),
             Err(e) => Err(Error::new(code, format!("the attribute {} is not valid: {}", name.lexical(), e.message()))),
         }
@@ -94,7 +99,16 @@ fn rules_of(validate: &Validate) -> Result<Option<(Schema, NodeValidation, Valid
     Ok(Some((schema, how, codes)))
 }
 
-/// Whether a type is derived from `xs:QName` or `xs:NOTATION`.
+/// Whether a type is derived from `xs:QName` or `xs:NOTATION`, or is a list or union of such.
 fn is_name_type(ty: &Arc<SchemaType>) -> bool {
-    [AtomicType::QName, AtomicType::Notation].into_iter().any(|t| ty.derives_from(&SchemaType::of_atomic(t)))
+    let mut types = vec![ty];
+    while let Some(ty) = types.pop() {
+        match &ty.variety {
+            Variety::Atomic(AtomicType::QName | AtomicType::Notation) => return true,
+            Variety::List(item) => types.push(item),
+            Variety::Union(members) => types.extend(members),
+            _ => {}
+        }
+    }
+    false
 }

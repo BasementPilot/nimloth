@@ -9,11 +9,11 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use nimloth_xdm::chars::{collapse_whitespace, is_qname, is_xml_whitespace};
 use nimloth_xdm::node::{AxisIter, NodeHandle};
-use nimloth_xdm::schema::ValueContext;
+use nimloth_xdm::schema::{ParsedText, ValueContext};
 use nimloth_xdm::{
     AtomicType, AtomicValue, CancellationToken, Document, DocumentBuilder, Error, ErrorCategory, NimlothCode, Node,
     NodeKind, QName, Result, SchemaType, WorkBudget, namespaces,
@@ -59,6 +59,8 @@ pub struct ValidationOptions {
     pub max_steps: u64,
     /// Cancels the validation from another thread (`nmlt:NMLT0008`).
     pub cancellation: Option<CancellationToken>,
+    /// Whether elements that a wildcard skips have the type `xs:anyType`, and not `xs:untyped`.
+    pub(crate) types_skipped: bool,
 }
 
 /// Every method sets one option and returns the rest unchanged.
@@ -123,6 +125,7 @@ impl Default for ValidationOptions {
             max_violations: 100,
             max_steps: u64::MAX,
             cancellation: None,
+            types_skipped: false,
         }
     }
 }
@@ -200,23 +203,69 @@ pub(crate) fn line_of(node: &Node) -> Option<u32> {
 
 /// The path of a node for messages.
 pub(crate) fn path_of(node: &Node) -> String {
-    let mut steps = Vec::new();
-    let mut current = Some(node.clone());
-    while let Some(n) = current {
-        let parent = n.parent();
-        if let (NodeKind::Element, Some(name)) = (n.kind(), n.name()) {
-            let same = |c: &Node| c.kind() == NodeKind::Element && c.name() == Some(name);
-            let siblings: Vec<Node> = parent.iter().flat_map(Node::children).filter(same).collect();
-            let step = match siblings.iter().position(|s| *s == n) {
-                Some(i) if siblings.len() > 1 => format!("{}[{}]", name.lexical(), i + 1),
-                _ => name.lexical(),
-            };
-            steps.push(step);
+    Paths::default().of(node)
+}
+
+/// Paths of nodes in a tree that is complete. Many of them would take the square of the number of siblings if they were
+/// counted for each one again.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Paths {
+    asked: usize,
+    /// The elements in a node by their names, in document order.
+    children: HashMap<Node, HashMap<QName, Vec<Node>>>,
+}
+
+impl Paths {
+    /// For so many paths the siblings are counted each time, which takes no memory.
+    const FEW: usize = 16;
+
+    fn of(&mut self, node: &Node) -> String {
+        self.asked += 1;
+        let mut steps = Vec::new();
+        let mut current = Some(node.clone());
+        while let Some(n) = current {
+            let parent = n.parent();
+            if let (NodeKind::Element, Some(name)) = (n.kind(), n.name()) {
+                let step = match parent.as_ref().and_then(|parent| self.position(&n, name, parent)) {
+                    Some(i) => format!("{}[{i}]", name.lexical()),
+                    None => name.lexical(),
+                };
+                steps.push(step);
+            }
+            current = parent;
         }
-        current = parent;
+        steps.reverse();
+        format!("/{}", steps.join("/"))
     }
-    steps.reverse();
-    format!("/{}", steps.join("/"))
+
+    /// The position of an element among those with the same name, if there are others.
+    fn position(&mut self, node: &Node, name: &QName, parent: &Node) -> Option<usize> {
+        let elements = || parent.children().filter(|c| c.kind() == NodeKind::Element);
+        if self.asked <= Self::FEW {
+            let (mut count, mut position) = (0, None);
+            for element in elements().filter(|c| c.name() == Some(name)) {
+                count += 1;
+                if element == *node {
+                    position = Some(count);
+                }
+            }
+            return position.filter(|_| count > 1);
+        }
+        let children = self.children.entry(parent.clone()).or_insert_with(|| {
+            let mut children: HashMap<QName, Vec<Node>> = HashMap::new();
+            for element in elements() {
+                if let Some(name) = element.name() {
+                    match children.get_mut(name) {
+                        Some(same) => same.push(element),
+                        None => drop(children.insert(name.clone(), vec![element])),
+                    }
+                }
+            }
+            children
+        });
+        let same = children.get(name).filter(|same| same.len() > 1)?;
+        same.binary_search(node).ok().map(|i| i + 1)
+    }
 }
 
 /// An attribute value handed down to descendants for type alternatives.
@@ -279,9 +328,9 @@ pub(crate) trait Output {
 
     fn place(node: &Node) -> Self::Place;
     /// Where that is, for messages.
-    fn path(place: &Self::Place) -> String;
+    fn path(place: &Self::Place, paths: &mut Paths) -> String;
     fn line(place: &Self::Place) -> Option<u32>;
-    fn path_of(node: &Node) -> String;
+    fn path_of(node: &Node, paths: &mut Paths) -> String;
 
     fn start_element(&mut self, name: QName, namespaces: &[(Option<&str>, &str)]) -> Result<()>;
     fn attribute(&mut self, name: QName, value: &str) -> Result<()>;
@@ -353,16 +402,16 @@ impl Output for Tree {
         node.clone()
     }
 
-    fn path(place: &Node) -> String {
-        path_of(place)
+    fn path(place: &Node, paths: &mut Paths) -> String {
+        paths.of(place)
     }
 
     fn line(place: &Node) -> Option<u32> {
         line_of(place)
     }
 
-    fn path_of(node: &Node) -> String {
-        path_of(node)
+    fn path_of(node: &Node, paths: &mut Paths) -> String {
+        paths.of(node)
     }
 
     fn start_element(&mut self, name: QName, namespaces: &[(Option<&str>, &str)]) -> Result<()> {
@@ -521,12 +570,23 @@ pub(crate) struct Progress<O: Output> {
     /// the elements were closed.
     pub broken: HashSet<Node>,
     damage: Damage<O::Handle>,
+    /// Types for values of a certain member of a union, by the addresses of both (see [`Validator::type_for`]).
+    narrowed: HashMap<(usize, usize), Arc<SchemaType>>,
+    paths: Paths,
 }
 
 impl<O: Output> Progress<O> {
     pub fn new(out: O) -> Self {
         let damage = Damage { elements: Vec::new(), unassessed: false };
-        Self { out, violations: Vec::new(), ids: IdTable::default(), broken: HashSet::new(), damage }
+        Self {
+            out,
+            violations: Vec::new(),
+            ids: IdTable::default(),
+            broken: HashSet::new(),
+            damage,
+            narrowed: HashMap::new(),
+            paths: Paths::default(),
+        }
     }
 }
 
@@ -538,6 +598,8 @@ impl<O: Output + Clone> Clone for Progress<O> {
             ids: self.ids.clone(),
             broken: self.broken.clone(),
             damage: self.damage.clone(),
+            narrowed: self.narrowed.clone(),
+            paths: self.paths.clone(),
         }
     }
 }
@@ -633,6 +695,7 @@ pub(crate) fn validate_within(
         options,
         budget,
         damaged: damage.elements.iter().filter_map(|h| typed.node(*h)).collect(),
+        paths: Paths::default(),
     };
     post.identity_constraints(&constraints, &nillable, damage.unassessed)?;
     post.assertions(&assertions)?;
@@ -645,12 +708,12 @@ impl<O: Output> Validator<'_, O> {
         self.progress.broken.insert(node.clone());
         self.progress.out.damaged();
         self.progress.damage.unassessed |= !is_local(rule);
-        self.add(rule, message.into(), || (O::path_of(node), line_of(node)));
+        self.add(rule, message.into(), |paths| (O::path_of(node, paths), line_of(node)));
     }
 
-    fn add(&mut self, rule: &'static str, message: String, place: impl FnOnce() -> (String, Option<u32>)) {
+    fn add(&mut self, rule: &'static str, message: String, place: impl FnOnce(&mut Paths) -> (String, Option<u32>)) {
         if self.progress.violations.len() < self.options.max_violations.max(1) {
-            let (path, line) = place();
+            let (path, line) = place(&mut self.progress.paths);
             self.progress.violations.push(Violation { rule, message, path, line });
         }
     }
@@ -863,12 +926,17 @@ impl<O: Output> Validator<'_, O> {
                 let selected = self.select_type(node, id, &inherited)?;
                 let ty = self.override_type(node, specified, selected, decl.block);
                 if let Some(local) = local_type.filter(|l| !self.schema.substitutable(ty, *l, Derivations::NONE)) {
-                    let message = format!(
-                        "the type {} is not derived from {}, the type declared for {} in the parent's type",
-                        self.describe(ty),
-                        self.describe(local),
-                        name.readable()
-                    );
+                    let (found, name) = (self.describe(ty), name.readable());
+                    let message = match &*found {
+                        // Schemas use it to rule elements out.
+                        "xs:error" => {
+                            format!("the alternatives for the type of {name} do not allow the element (xs:error)")
+                        }
+                        _ => format!(
+                            "the type {found} is not derived from {}, the type declared for {name} in the parent's type",
+                            self.describe(local)
+                        ),
+                    };
                     self.report("cvc-complex-type.5", message, node);
                 }
                 ty
@@ -877,7 +945,9 @@ impl<O: Output> Validator<'_, O> {
                 (Some(local), specified) => self.override_type(node, specified, local, Derivations::NONE),
                 (None, Some(ty)) => ty,
                 (None, None) => {
-                    if process == Process::Strict {
+                    // That the type is not known was said above.
+                    let is_known = parent.is_none() && self.options.root_type.is_some();
+                    if process == Process::Strict && !is_known {
                         let message = format!("there is no declaration of the element {}", name.readable());
                         let rule = if parent.is_none() { "cvc-elt.1" } else { "cvc-assess-elt.1" };
                         self.report(rule, message, node);
@@ -948,7 +1018,7 @@ impl<O: Output> Validator<'_, O> {
         }
         let mut builder = DocumentBuilder::new();
         builder.parentless();
-        if let Some(base) = node.base_uri() {
+        if let Some(base) = node.outer_base_uri_within(self.budget)? {
             builder.set_base_uri(&base);
         }
         let mut scope = node.in_scope_namespaces();
@@ -986,6 +1056,9 @@ impl<O: Output> Validator<'_, O> {
         self.progress.out.start_element(name, &node.namespace_declarations())?;
         self.progress.out.describe(node);
         let handle = self.progress.out.last_node();
+        if self.options.types_skipped {
+            self.progress.out.annotate(handle, skipped_type(), false);
+        }
         for a in node.attributes() {
             if let Some(name) = a.name() {
                 self.progress.out.attribute(name.clone(), &a.string_value())?;
@@ -1100,12 +1173,15 @@ impl<O: Output> Validator<'_, O> {
             self.progress.out.attribute(name.clone(), &text)?;
             let attribute = self.progress.out.last_node();
             let xdm = &schema.type_def(schema.attribute(id).ty).xdm;
-            self.progress.out.annotate(attribute, xdm, false);
-            match xdm.parse(&text, &ValueContext::new(&|p| resolve_default(node, &added, p, self.budget), self.budget))
-            {
-                Ok(values) if values_key(&values) == value.key => {
-                    self.record_values(&values, attribute, Some(handle), node);
-                    self.progress.out.attribute_values(values);
+            let resolve = |p: Option<&str>| resolve_default(node, &added, p, self.budget);
+            let context = ValueContext::new(&resolve, self.budget);
+            let source = value.source.as_deref().unwrap_or(&text);
+            match xdm.parse_whole(source, &context) {
+                Ok(parsed) if values_key(&parsed.values) == value.key => {
+                    let ty = self.type_for(xdm, xdm, source, &parsed, &context)?;
+                    self.progress.out.annotate(attribute, &ty, false);
+                    self.record_values(&parsed.values, attribute, Some(handle), node);
+                    self.progress.out.attribute_values(parsed.values);
                 }
                 // A QName that cannot be written here.
                 Ok(_) => return Err(unresolvable_default(&name)),
@@ -1173,13 +1249,14 @@ impl<O: Output> Validator<'_, O> {
         let used = complex.and_then(|c| c.attributes.iter().find(|u| schema.attribute(u.decl).name == *name));
         let is_instance = name.namespace() == Some(namespaces::XSI)
             && matches!(name.local_name(), "type" | "nil" | "schemaLocation" | "noNamespaceSchemaLocation");
+        // Its declaration or type, the value that the use of it has, and whether it is inheritable.
         let (id, value, inheritable) = if is_instance {
             match schema.attribute_names.get(name) {
-                Some(id) => (*id, None, false),
+                Some(id) => (Ok(*id), None, false),
                 None => return Ok(false),
             }
         } else if let Some(u) = used {
-            (u.decl, u.value.as_ref(), u.inheritable)
+            (Ok(u.decl), u.value.as_ref(), u.inheritable)
         } else {
             let wildcard = complex.and_then(|c| c.wildcard.as_ref());
             let Some(w) = wildcard.filter(|w| w.allows(name, || schema.is_global_attribute(name))) else {
@@ -1196,7 +1273,11 @@ impl<O: Output> Validator<'_, O> {
                             format!("the type of the attribute {} conflicts with the base type", name.readable());
                         self.report("cvc-complex-type.5", message, node);
                     }
-                    (*id, decl.value.as_ref(), decl.inheritable)
+                    (Ok(*id), decl.value.as_ref(), decl.inheritable)
+                }
+                // Without a declaration it has the type xs:ID (XQuery §3.21, XSLT §25.4.3).
+                None if self.options.xml_ids && name.is(Some(nimloth_xdm::namespaces::XML), "id") => {
+                    (Err(SchemaType::of_atomic(AtomicType::Id)), None, false)
                 }
                 None => {
                     if w.process == Process::Strict {
@@ -1204,27 +1285,31 @@ impl<O: Output> Validator<'_, O> {
                         self.report("cvc-complex-type.3.2.2", message, node);
                     }
                     self.progress.out.attribute(name.clone(), &text)?;
-                    if self.options.xml_ids && name.is(Some(nimloth_xdm::namespaces::XML), "id") {
-                        self.note_id(nimloth_xdm::chars::collapse_whitespace(&text), Some(owner), node);
-                    }
                     return Ok(false);
                 }
             }
         };
-        let decl = schema.attribute(id);
-        let xdm = &schema.type_def(decl.ty).xdm;
+        let (xdm, declared) = match &id {
+            Ok(id) => {
+                let decl = schema.attribute(*id);
+                (&schema.type_def(decl.ty).xdm, decl.value.as_ref())
+            }
+            Err(ty) => (ty, None),
+        };
         let resolve = |p: Option<&str>| resolve_prefix(node, p, self.budget);
         let context = ValueContext::new(&resolve, self.budget);
-        match xdm.parse(&text, &context) {
+        match xdm.parse_whole(&text, &context) {
             Err(e) => {
                 let message = format!("the attribute {} is not valid: {}", name.readable(), message_of(e)?);
                 self.report("cvc-attribute.3", message, node);
             }
-            Ok(values) => {
-                self.progress.out.attribute(name.clone(), &xdm.normalize(&text, &context))?;
+            Ok(parsed) => {
+                self.progress.out.attribute(name.clone(), &parsed.text)?;
                 let handle = self.progress.out.last_node();
-                self.progress.out.annotate(handle, xdm, false);
-                let fixed = [value, decl.value.as_ref()].into_iter().flatten().find(|v| v.fixed && !v.equals(&values));
+                let ty = self.type_for(xdm, xdm, &text, &parsed, &context)?;
+                self.progress.out.annotate(handle, &ty, false);
+                let values = parsed.values;
+                let fixed = [value, declared].into_iter().flatten().find(|v| v.fixed && !v.equals(&values));
                 if let Some(v) = fixed {
                     let message = format!("the attribute {} must have the value '{}'", name.readable(), v.text);
                     self.report("cvc-au", message, node);
@@ -1234,6 +1319,25 @@ impl<O: Output> Validator<'_, O> {
             }
         }
         Ok(inheritable)
+    }
+
+    /// The type for a node with the simple type `simple`, or with `whole`, whose content has that one. It is another
+    /// one if the normalized text of the value is not enough to find the value again.
+    fn type_for(
+        &mut self,
+        whole: &Arc<SchemaType>,
+        simple: &Arc<SchemaType>,
+        text: &str,
+        parsed: &ParsedText,
+        context: &ValueContext<'_>,
+    ) -> Result<Arc<SchemaType>> {
+        let Some(member) = &parsed.member else { return Ok(Arc::clone(whole)) };
+        if simple.accepts_again(text, parsed, context)? {
+            return Ok(Arc::clone(whole));
+        }
+        let key = (Arc::as_ptr(whole) as usize, Arc::as_ptr(member) as usize);
+        let narrowed = self.progress.narrowed.entry(key).or_insert_with(|| Arc::new(whole.for_member(member)));
+        Ok(Arc::clone(narrowed))
     }
 
     fn note_id(&mut self, id: String, owner: Option<O::Handle>, node: &Node) {
@@ -1292,6 +1396,7 @@ impl<O: Output> Validator<'_, O> {
             ..
         } = frame;
         let constraint = declaration.and_then(|d| schema.element(d).value.as_ref());
+        let whole = &schema.type_def(ty).xdm;
         let is_empty = !has_elements && !has_text;
         let mut content: Option<Vec<AtomicValue>> = None;
         match expect {
@@ -1309,8 +1414,12 @@ impl<O: Output> Validator<'_, O> {
                     None => resolve_prefix(&node, p, self.budget),
                 };
                 let context = ValueContext::new(&resolve, self.budget);
-                let text = default.map_or(text, |d| renamed.unwrap_or_else(|| d.text.clone()));
-                match ty.parse(&text, &context) {
+                // Another type than the declared one gets the normalized text.
+                let is_declared =
+                    declaration.is_some_and(|d| Arc::ptr_eq(&schema.type_def(schema.element(d).ty).xdm, whole));
+                let source = |d: &ValueConstraint| d.source.clone().filter(|_| is_declared).unwrap_or(d.text.clone());
+                let text = default.map_or(text, |d| renamed.unwrap_or_else(|| source(d)));
+                match ty.parse_whole(&text, &context) {
                     Err(e) => {
                         let message = format!("the content is not valid: {}", message_of(e)?);
                         if default.is_some_and(|d| is_valid_in_schema(&ty, d, self.budget)) {
@@ -1319,7 +1428,12 @@ impl<O: Output> Validator<'_, O> {
                         }
                         self.report("cvc-datatype-valid", message, &node);
                     }
-                    Ok(values) => {
+                    Ok(parsed) => {
+                        let narrowed = self.type_for(whole, &ty, &text, &parsed, &context)?;
+                        if !Arc::ptr_eq(&narrowed, whole) {
+                            self.progress.out.annotate(handle, &narrowed, false);
+                        }
+                        let ParsedText { values, text: normalized, .. } = parsed;
                         // Without a lexical mapping for the declared type,
                         // the constraint means what its text means for the
                         // actual type.
@@ -1344,7 +1458,6 @@ impl<O: Output> Validator<'_, O> {
                             }
                         }
                         if divided.is_none() || default.is_some() {
-                            let normalized = ty.normalize(&text, &context);
                             if default.is_none() && normalized == text {
                                 // Without nodes between it, this is one node.
                                 let parts = node.children().filter(|c| c.kind() == NodeKind::Text);
@@ -1363,7 +1476,10 @@ impl<O: Output> Validator<'_, O> {
                 if let (Some(state), Some(model)) = (&state, model) {
                     if !model.accepts(state) {
                         let expected = model.expected(schema, state).join(", ");
-                        let message = format!("the content is incomplete; expected: {expected}");
+                        let message = match expected.is_empty() {
+                            true => "the content is incomplete, and no element can complete it".to_owned(),
+                            false => format!("the content is incomplete; expected: {expected}"),
+                        };
                         self.report("cvc-complex-type.2.4", message, &node);
                     }
                 }
@@ -1384,7 +1500,7 @@ impl<O: Output> Validator<'_, O> {
         }
         let found = self.progress.out.end_element(schema, &node, content.as_deref(), self.budget)?;
         for Violation { rule, message, path, line } in found {
-            self.add(rule, message, || (path, line));
+            self.add(rule, message, |_| (path, line));
         }
         if self.progress.broken.contains(&node) {
             self.progress.damage.elements.push(handle);
@@ -1411,7 +1527,7 @@ impl<O: Output> Validator<'_, O> {
         }
         problems.sort();
         for (place, rule, message) in problems {
-            self.add(rule, message, || (O::path(&place), O::line(&place)));
+            self.add(rule, message, |paths| (O::path(&place, paths), O::line(&place)));
         }
     }
 }
@@ -1514,12 +1630,13 @@ pub(crate) struct PostCheck<'a> {
     pub budget: &'a WorkBudget,
     /// Elements that contain violations found before.
     pub damaged: HashSet<Node>,
+    pub paths: Paths,
 }
 
 impl PostCheck<'_> {
     fn report(&mut self, rule: &'static str, message: String, node: &Node) {
         if self.violations.len() < self.options.max_violations.max(1) {
-            self.violations.push(Violation { rule, message, path: path_of(node), line: line_of(node) });
+            self.violations.push(Violation { rule, message, path: self.paths.of(node), line: line_of(node) });
         }
     }
 
@@ -1599,13 +1716,31 @@ impl PostCheck<'_> {
     }
 }
 
+/// The type `xs:anyType` of elements that were not validated, as another object than that of the others.
+fn skipped_type() -> &'static Arc<SchemaType> {
+    static TYPE: OnceLock<Arc<SchemaType>> = OnceLock::new();
+    TYPE.get_or_init(|| {
+        let SchemaType { name, base, variety, restricted_union, simple, owner, asserted } = &*SchemaType::any_type();
+        Arc::new(SchemaType {
+            name: name.clone(),
+            base: base.clone(),
+            variety: variety.clone(),
+            restricted_union: *restricted_union,
+            simple: simple.clone(),
+            owner: owner.clone(),
+            asserted: *asserted,
+        })
+    })
+}
+
 /// Whether a node of the typed copy was not validated.
 fn is_skipped(node: &Node) -> bool {
     node.type_annotation().is_none_or(|t| {
-        t.name.as_ref().is_some_and(|n| {
-            n.is(Some(namespaces::XS), "untyped")
-                || (node.kind() == NodeKind::Attribute && n.is(Some(namespaces::XS), "untypedAtomic"))
-        })
+        Arc::ptr_eq(&t, skipped_type())
+            || t.name.as_ref().is_some_and(|n| {
+                n.is(Some(namespaces::XS), "untyped")
+                    || (node.kind() == NodeKind::Attribute && n.is(Some(namespaces::XS), "untypedAtomic"))
+            })
     })
 }
 
@@ -1615,7 +1750,7 @@ fn is_skipped(node: &Node) -> bool {
 fn copy_typed(element: &Node, budget: &WorkBudget) -> Result<Document> {
     let mut builder = DocumentBuilder::new();
     builder.parentless();
-    if let Some(base) = element.base_uri() {
+    if let Some(base) = element.outer_base_uri_within(budget)? {
         builder.set_base_uri(&base);
     }
     let scope = element.in_scope_namespaces();

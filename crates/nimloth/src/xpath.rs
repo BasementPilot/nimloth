@@ -305,6 +305,7 @@ impl XPathBuilder {
             Some(n) => Some(parse_name(n, self.context.namespaces())?),
             None => None,
         };
+        format.check()?;
         self.context.set_decimal_format(name, format);
         Ok(self)
     }

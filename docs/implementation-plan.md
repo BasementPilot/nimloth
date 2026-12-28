@@ -5,8 +5,8 @@ Actionable next steps, in order. Update as work lands.
 ## Next task (start here)
 
 Milestones 0 to 15 are done. Version 0.4.0 is published (2026-12-23) on crates.io, npm and GitHub
-([releasing.md](releasing.md)); nothing of the next one is started. Groups A to L are done, except for
-sending the reports of J3.
+([releasing.md](releasing.md)). The next one corrects what a search for bugs in all parts found
+([CHANGELOG.md](../CHANGELOG.md)). Groups A to L are done, except for sending the reports of J3.
 
 Version 0.2.0 has streaming in JavaScript (ADR 0032), faster parsing and streaming with a comparison of the speed
 ([performance.md](performance.md)), and Schematron (ADR 0033), which passes the rules of EN 16931. After the first

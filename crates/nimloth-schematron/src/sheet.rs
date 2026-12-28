@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nimloth_xdm::chars::is_xml_whitespace;
 use nimloth_xdm::{Document, DocumentBuilder, Error, Node, NodeKind, QName, Result};
 
 use crate::SVRL_NAMESPACE;
-use crate::load::{Elem, substitute};
+use crate::load::Elem;
 use crate::model::{
-    Assertion, Expression, Label, Let, Model, NoteModel, Part, Phase, Rich, RuleModel, RulePart, RuleSet, XSL,
+    Assertion, Expression, Inside, Label, Let, Model, NoteModel, Part, Phase, Rich, RuleModel, RulePart, RuleSet, XSL,
 };
 
 /// The namespace of the names that schemas cannot see.
@@ -102,7 +103,7 @@ pub(crate) fn choose<'m>(model: &Model, phases: impl Iterator<Item = (usize, &'m
     sheet.root(model)?;
     sheet.hidden = Hidden::new(model, &[&model.lets]);
     for declaration in &model.foreign {
-        sheet.copy(declaration, &declaration.node, 0)?;
+        sheet.copy(declaration, &declaration.node, 0, None)?;
     }
     sheet.globals(&[&model.lets])?;
     sheet.open("template", &[("match", "."), ("mode", &own("start"))], None)?;
@@ -285,11 +286,11 @@ impl Sheet {
         // Functions and keys of the schema do not see the variables of a pattern that hide its own.
         for declaration in &model.foreign {
             self.outside = self.hidden.seen_after(model.lets.len());
-            self.copy(declaration, &declaration.node, 0)?;
+            self.copy(declaration, &declaration.node, 0, None)?;
         }
         self.outside.clear();
         for declaration in &set.foreign {
-            self.copy(declaration, &declaration.node, 0)?;
+            self.copy(declaration, &declaration.node, 0, None)?;
         }
         self.globals(&levels)?;
         let seen = self.hidden.seen_after(model.lets.len() + phase_lets.len());
@@ -336,7 +337,7 @@ impl Sheet {
         self.open("variable", attributes, Some(&variable.elem.node))?;
         self.meant(meant)?;
         if variable.value.is_none() {
-            self.copy_children(&variable.elem, &variable.elem.node, 0)?;
+            self.copy_children(&variable.elem, &variable.elem.node, 0, None)?;
         }
         self.close()
     }
@@ -546,15 +547,15 @@ impl Sheet {
                     self.content(content)?;
                     self.close()?;
                 }
-                Part::Foreign(elem) => self.copy(elem, &elem.node, 0)?,
+                Part::Foreign(elem, inside) => self.copy(elem, &elem.node, 0, Some(inside))?,
             }
         }
         Ok(())
     }
 
     /// Copies an element of another language. Instructions of XSLT in it are
-    /// executed.
-    fn copy(&mut self, elem: &Elem, node: &Node, depth: usize) -> Result<()> {
+    /// executed, and in messages the elements of Schematron as well.
+    fn copy(&mut self, elem: &Elem, node: &Node, depth: usize, inside: Option<&Inside>) -> Result<()> {
         let Some(name) = node.name() else { return Ok(()) };
         if depth > MAX_FOREIGN_DEPTH {
             return Err(Error::limit(format!(
@@ -580,19 +581,34 @@ impl Sheet {
         }
         for attribute in node.attributes() {
             if let Some(name) = attribute.name() {
-                let value = substitute(&attribute.string_value(), &elem.parameters);
+                let value = elem.parameters.replace(&attribute.string_value());
+                elem.parameters.check()?;
                 self.builder.attribute(name.clone(), &value)?;
             }
         }
-        self.copy_children(elem, node, depth + 1)?;
+        self.copy_children(elem, node, depth + 1, inside)?;
         self.close()
     }
 
-    fn copy_children(&mut self, elem: &Elem, node: &Node, depth: usize) -> Result<()> {
+    fn copy_children(&mut self, elem: &Elem, node: &Node, depth: usize, inside: Option<&Inside>) -> Result<()> {
         for child in node.children() {
             match child.kind() {
-                NodeKind::Element => self.copy(elem, &child, depth)?,
-                NodeKind::Text => self.builder.text(&child.string_value()),
+                NodeKind::Element => match inside.and_then(|parts| parts.get(&child.identity())) {
+                    Some(part) => self.content(std::slice::from_ref(part))?,
+                    None => self.copy(elem, &child, depth, inside)?,
+                },
+                NodeKind::Text => {
+                    let text = child.string_value();
+                    // White space alone is nothing in stylesheets, but it separates words in messages.
+                    let counts = inside.is_some() && node.name().is_some_and(|n| n.namespace() != Some(XSL));
+                    if counts && text.chars().all(is_xml_whitespace) {
+                        self.open("text", &[], None)?;
+                        self.builder.text(&text);
+                        self.close()?;
+                    } else {
+                        self.builder.text(&text);
+                    }
+                }
                 _ => {}
             }
         }

@@ -5,13 +5,13 @@
 //! casts, and constant subexpressions are folded. It is immutable and can
 //! be shared between threads and evaluations.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use nimloth_functions::FunctionDefinition;
 use nimloth_xdm::atomic::{ArithmeticOp, ComparisonOp};
 use nimloth_xdm::node::Axis;
 use nimloth_xdm::types::SequenceType;
-use nimloth_xdm::{Sequence, Span};
+use nimloth_xdm::{Error, Origin, Sequence, Span};
 
 use super::types::StaticType;
 use crate::ast::{CastTarget, NodeTest};
@@ -116,6 +116,26 @@ pub(crate) struct InlineFunctionDef {
     pub body: Ir,
     /// Local variable slots of the body's frame (parameters first).
     pub slots: usize,
+    /// What it is written in, for the places of its errors.
+    pub text: Arc<SourceText>,
+}
+
+/// The text of an expression, and where that is in a program, if the program has said it.
+#[derive(Debug)]
+pub(crate) struct SourceText {
+    pub text: Arc<str>,
+    pub origin: OnceLock<Arc<Origin>>,
+}
+
+impl SourceText {
+    /// Adds the place of an error, if it has none yet.
+    pub fn locate(&self, error: Error) -> Error {
+        let error = error.locate(&self.text);
+        match self.origin.get() {
+            Some(origin) => error.with_origin(origin),
+            None => error,
+        }
+    }
 }
 
 #[derive(Debug)]

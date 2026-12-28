@@ -26,11 +26,10 @@ pub(crate) enum Inst {
     Jmp(usize),
     /// Records the position in a capture slot.
     Save(usize),
-    /// Records the position in a progress register.
-    Mark(usize),
-    /// Fails if the position equals the progress register (an iteration
-    /// of an unbounded loop that consumed nothing).
-    Check(usize),
+    /// Begins an iteration that must not be empty.
+    Mark,
+    /// Fails if the iteration that the last `Mark` began has consumed nothing.
+    Check,
     Start,
     End,
     LineStart,
@@ -51,8 +50,10 @@ pub(crate) enum Inst {
     /// empty iterations beyond the minimum) and jumps back to `head`.
     Increment {
         counter: usize,
-        register: Option<usize>,
+        /// Whether a `Mark` began the iteration, as it can be empty.
+        marked: bool,
         min: u32,
+        bounded: bool,
         head: usize,
     },
     Match,
@@ -61,8 +62,14 @@ pub(crate) enum Inst {
 pub(crate) struct Program {
     pub(crate) insts: Vec<Inst>,
     pub(crate) sets: Vec<CharSet>,
-    pub(crate) registers: usize,
+    /// How many loops have marks or counters.
+    pub(crate) loops: usize,
+    /// How many iterations with a `Mark` can be within each other.
+    pub(crate) marks: usize,
+    /// How many counters there are: loops that are not within each other share them.
     pub(crate) counters: usize,
+    /// Only with counters: for each instruction that several ways lead to, how many counters are in use there.
+    pub(crate) joins: Vec<Option<usize>>,
 }
 
 impl Program {
@@ -85,9 +92,12 @@ pub(crate) struct Options {
 
 pub(crate) fn compile(root: &Node, options: &Options) -> Result<Program> {
     let mut c = Compiler {
-        prog: Program { insts: Vec::new(), sets: Vec::new(), registers: 0, counters: 0 },
+        prog: Program { insts: Vec::new(), sets: Vec::new(), loops: 0, marks: 0, counters: 0, joins: Vec::new() },
         options,
         places: HashMap::new(),
+        marks: 0,
+        counters: 0,
+        counters_at: Vec::new(),
     };
     // An unanchored search: a reluctant `.*` prefix.
     c.push(Inst::Split(3, 1))?;
@@ -97,6 +107,7 @@ pub(crate) fn compile(root: &Node, options: &Options) -> Result<Program> {
     c.node(root)?;
     c.push(Inst::Save(1))?;
     c.push(Inst::Match)?;
+    c.find_joins();
     Ok(c.prog)
 }
 
@@ -105,6 +116,11 @@ struct Compiler<'a> {
     options: &'a Options,
     /// Where the sets of nodes are, by address: the copies of a repeated node share them.
     places: HashMap<*const CharSet, usize>,
+    /// How many iterations with a `Mark` and how many counted loops the current place is in.
+    marks: usize,
+    counters: usize,
+    /// The number of counted loops around each instruction.
+    counters_at: Vec<usize>,
 }
 
 impl Compiler<'_> {
@@ -113,7 +129,38 @@ impl Compiler<'_> {
             return Err(Error::dynamic_limit("regular expression is too large"));
         }
         self.prog.insts.push(inst);
+        self.counters_at.push(self.counters);
         Ok(self.prog.insts.len() - 1)
+    }
+
+    fn find_joins(&mut self) {
+        if self.prog.counters == 0 {
+            return;
+        }
+        let mut joins = vec![None; self.prog.insts.len()];
+        for (pc, inst) in self.prog.insts.iter().enumerate() {
+            let targets = match inst {
+                Inst::Split(a, b) => [*a, *b],
+                Inst::Jmp(to) | Inst::Loop { exit: to, .. } | Inst::Increment { head: to, .. } => [*to; 2],
+                _ => continue,
+            };
+            for to in targets.into_iter().filter(|to| *to != pc + 1) {
+                if let (Some(join), Some(counters)) = (joins.get_mut(to), self.counters_at.get(to)) {
+                    *join = Some(*counters);
+                }
+            }
+        }
+        self.prog.joins = joins;
+    }
+
+    /// The body of a loop between `Mark` and what ends the iteration.
+    fn marked(&mut self, node: &Node) -> Result<()> {
+        self.push(Inst::Mark)?;
+        self.marks += 1;
+        self.prog.marks = self.prog.marks.max(self.marks);
+        self.node(node)?;
+        self.marks -= 1;
+        Ok(())
     }
 
     fn pc(&self) -> usize {
@@ -186,19 +233,20 @@ impl Compiler<'_> {
     }
 
     fn counted(&mut self, node: &Node, min: u32, max: Option<u32>, greedy: bool) -> Result<()> {
-        let counter = self.prog.counters;
-        self.prog.counters += 1;
+        let counter = self.counters;
+        let marked = node.nullable();
+        self.prog.loops += 1 + usize::from(marked);
         self.push(Inst::CountInit(counter))?;
+        self.counters += 1;
+        self.prog.counters = self.prog.counters.max(self.counters);
         let head = self.push(Inst::Jmp(0))?;
-        let register = if node.nullable() {
-            self.prog.registers += 1;
-            self.push(Inst::Mark(self.prog.registers - 1))?;
-            Some(self.prog.registers - 1)
+        if marked {
+            self.marked(node)?;
         } else {
-            None
-        };
-        self.node(node)?;
-        self.push(Inst::Increment { counter, register, min, head })?;
+            self.node(node)?;
+        }
+        self.push(Inst::Increment { counter, marked, min, bounded: max.is_some(), head })?;
+        self.counters -= 1;
         let exit = self.pc();
         self.patch(head, Inst::Loop { counter, min, max, greedy, exit });
         Ok(())
@@ -226,11 +274,18 @@ impl Compiler<'_> {
         }
         match max {
             Some(max) => {
-                // Nested optional copies: (x(x(x)?)?)?
+                // Nested optional copies: (x(x(x)?)?)?. As in the other loops, empty iterations beyond the
+                // minimum do not count. `x?` is no loop: there, nothing is what `x` has matched.
+                let marked = node.nullable() && (min, max) != (0, 1);
                 let mut splits = Vec::new();
                 for _ in min..max {
                     splits.push(self.push(Inst::Split(0, 0))?);
-                    self.node(node)?;
+                    if marked {
+                        self.marked(node)?;
+                        self.push(Inst::Check)?;
+                    } else {
+                        self.node(node)?;
+                    }
                 }
                 let end = self.pc();
                 for s in splits {
@@ -239,16 +294,13 @@ impl Compiler<'_> {
                 }
             }
             None => {
-                let nullable = node.nullable();
                 let split = self.push(Inst::Split(0, 0))?;
-                let register = self.prog.registers;
-                if nullable {
-                    self.prog.registers += 1;
-                    self.push(Inst::Mark(register))?;
-                }
-                self.node(node)?;
-                if nullable {
-                    self.push(Inst::Check(register))?;
+                if node.nullable() {
+                    self.prog.loops += 1;
+                    self.marked(node)?;
+                    self.push(Inst::Check)?;
+                } else {
+                    self.node(node)?;
                 }
                 self.push(Inst::Jmp(split))?;
                 let end = self.pc();

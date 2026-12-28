@@ -157,6 +157,7 @@ pub use xpath::{Evaluation, Expression, XPath, XPathBuilder};
 #[doc(hidden)]
 pub mod editor {
     pub use nimloth_functions::FunctionSignature;
+    pub use nimloth_xdm::chars::{is_name_char, is_name_start_char};
     pub use nimloth_xml::decode_document;
     pub use nimloth_xslt::vocabulary;
 

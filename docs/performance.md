@@ -193,6 +193,23 @@ Template rules for the same name that differ in a condition were tried one after
 Of 110 kinds of expressions, two still grow faster than the input, both with strings: `substring($s, $i, 1)` for every `$i` (6 ms for 4,000
 rows, 59 ms for 16,000), and a string that gets longer piece by piece with `concat` (4 and 28 ms).
 
+After 0.4.0, more kinds of reports were measured. Processor time in ms for a shop with 4,000 and 16,000 orders and a tenth as many customers and
+products, without the time to read the document (12 and 35 ms):
+
+| | 4,000 orders in 0.4.0 | now | 16,000 orders in 0.4.0 | now |
+|---|---|---|---|---|
+| `//order[@cust = $c/@id][1]` for every customer | 726 | 8.5 | 13,286 | 26 |
+| `@sum div sum(../order/@sum)` for every order | 6,032 | 7.4 | 97,998 | 18 |
+| `count(//order[line[@product = $p/@id]])` for every product | 1,316 | 15 | 21,904 | 52 |
+| `$json?*[?id = $o/@id]?sum` for every order | 6,315 | 7.2 | 116,199 | 43 |
+| `count(preceding-sibling::h1), count(preceding-sibling::h2)` for every paragraph | 983 | 3.4 | 16,155 | 4.2 |
+| `count(preceding-sibling::order[@paid = "yes"])` for every order | 2,148 | 109 | 34,087 | 1,748 |
+
+The last one still grows with the square. So do shares of a group that a variable names, as in
+`let $g := $o/@st return $o/@n div sum($d//order[@st = $g]/@n)`, unless the sum is in a function with a parameter for the group, and loops over more
+elements in turn than indexes are remembered for (ADR 0029). In return, expressions that are evaluated very often for a few nodes take a little longer:
+`count($d/a)` with three `a` takes 0.7 instead of 0.5 microseconds.
+
 Predicates and conditions that ask for nodes, such as `/a/b[following-sibling::b]`, `xsl:if test="following-sibling::b"` and patterns with
 such predicates, need their first node only since 0.4.0. With 40,000 `b` they take 0.2 s, and took more than 50 s before.
 

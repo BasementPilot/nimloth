@@ -13,6 +13,7 @@ const MAX_NESTING: usize = 200;
 
 /// A parsed regular expression.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) enum Node {
     Empty,
     Set(CharSet),

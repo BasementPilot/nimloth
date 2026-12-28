@@ -13,7 +13,8 @@ use nimloth_xpath::Focus;
 use nimloth_xpath::ast::NodeTest;
 
 use super::{Cx, Dynamic, Frame, Runtime, is_fatal};
-use crate::ir::{Pattern, Predicate, Step, Xp};
+use crate::ir::{Pattern, Predicate, Step, VarRef, Xp};
+use crate::profile::ProfileKind;
 
 /// Whether a path can start at a node. `None` is an imaginary node above a
 /// root that is not a document: the axes `child-or-top` and so on, in the
@@ -32,6 +33,8 @@ struct Origin<'a> {
     address: Option<usize>,
     /// Whether this is one single place, see [`Matcher::with_one_origin`].
     single: bool,
+    /// What selects the places if they can be in other trees, for paths that have their nodes from elsewhere.
+    places: Option<&'a Pattern>,
 }
 
 impl Origin<'_> {
@@ -48,6 +51,7 @@ const EVERYWHERE: Origin<'static> = Origin {
     anywhere: true,
     address: None,
     single: false,
+    places: None,
 };
 
 fn is_descendant_or_top(node: &Node) -> bool {
@@ -79,6 +83,8 @@ enum Selecting {
     Anywhere(usize, Option<usize>),
     /// The pattern at this address, which starts at the root of the tree.
     Rooted(usize),
+    /// The variable or function at this address, for a node of the tree.
+    Given(usize),
 }
 
 type NodeId = (u64, u32, u32);
@@ -181,10 +187,25 @@ impl Runtime {
             (_, Item::Node(node)) => matcher.node(pattern, node, &EVERYWHERE),
             _ => Ok(false),
         };
-        match result {
-            Err(e) if is_fatal(&e) => Err(e),
-            other => Ok(other.unwrap_or(false)),
+        result.or_else(|error| self.no_match(pattern, error).map(|()| false))
+    }
+
+    /// An error in a pattern means that it does not match (§5.5.4). As that can hide a mistake, there is a warning,
+    /// but only one for a pattern.
+    #[cold]
+    fn no_match(&self, pattern: &Pattern, error: Error) -> Result<()> {
+        if is_fatal(&error) || (self.strict_variables && error.is_global()) {
+            return Err(error);
         }
+        let address = std::ptr::from_ref(pattern) as usize;
+        if self.doubtful.borrow_mut().insert(address) {
+            let error = match self.program.places.origin((ProfileKind::Pattern, address)) {
+                Some(origin) => error.with_origin(&origin),
+                None => error,
+            };
+            self.warn(format!("{}{error}", crate::PATTERN_ERROR));
+        }
+        Ok(())
     }
 }
 
@@ -195,7 +216,7 @@ impl Matcher<'_, '_> {
         let value = self.runtime.condition(&predicate.expression, &cx, self.frame, Some(self.item))?;
         if let [Item::Atomic(value)] = value.as_slice() {
             if value.is_numeric() {
-                return Ok(value.to_f64() == Some(position as f64));
+                return Ok(value.to_position().is_some_and(|place| usize::try_from(place) == Ok(position)));
             }
         }
         value.effective_boolean_value()
@@ -234,14 +255,14 @@ impl Matcher<'_, '_> {
         select: &dyn Fn() -> Result<Vec<Node>>,
     ) -> Result<Rc<Vec<Node>>> {
         if !shared || !predicates.iter().all(|p| p.shared) {
-            return self.filter(select()?, predicates).map(Rc::new);
+            return Ok(Rc::new(sorted(self.filter(select()?, predicates)?)));
         }
         let from = place.cloned().unwrap_or_else(|| node.root());
         let what = Selecting::Filtered(predicates.as_ptr() as usize, place.is_none());
         if let Some(nodes) = self.runtime.siblings.borrow_mut().get(&from, |other| *other == what) {
             return Ok(nodes);
         }
-        let nodes = Rc::new(self.filter(select()?, predicates)?);
+        let nodes = Rc::new(sorted(self.filter(select()?, predicates)?));
         self.runtime.siblings.borrow_mut().add(Selected { place: from, what, nodes: Rc::clone(&nodes) });
         Ok(nodes)
     }
@@ -267,7 +288,9 @@ impl Matcher<'_, '_> {
             Pattern::Root => {
                 Ok(node.kind() == NodeKind::Document && node.parent().is_none() && self.has_origin(node, origin)?)
             }
-            Pattern::Nodes(xp) => Ok(self.evaluate(xp, node)?.contains(node) && self.has_origin(node, origin)?),
+            Pattern::Nodes(xp) => {
+                Ok(self.given(xp, node)?.binary_search(node).is_ok() && self.has_origin(node, origin)?)
+            }
             Pattern::Path(lhs, rhs) => {
                 let test = |place: Option<&Node>| match place {
                     Some(place) => self.node(lhs, place, origin),
@@ -275,7 +298,9 @@ impl Matcher<'_, '_> {
                 };
                 let address = (origin.is_fixed() && is_shared(lhs)).then_some(std::ptr::from_ref(pattern) as usize);
                 let number = origin.number;
-                self.node(rhs, node, &Origin { test: &test, number, anywhere: false, address, single: false })
+                let starts = Starts::of(lhs);
+                let places = (starts.at_root && !starts.at_place && !starts.mixed).then_some(&**lhs);
+                self.node(rhs, node, &Origin { test: &test, number, anywhere: false, address, single: false, places })
             }
             Pattern::Step(step) => self.step(step, node, origin),
             Pattern::Filter(base, predicates) => {
@@ -284,7 +309,7 @@ impl Matcher<'_, '_> {
                 }
                 let shared = is_shared(base);
                 let selects = |from: Option<&Node>| -> Result<bool> {
-                    let nodes = self.filtered(predicates, shared, (from, node), &|| self.select(base, from, node))?;
+                    let nodes = self.filtered(predicates, shared, (from, node), &|| self.in_order(base, from, node))?;
                     Ok(nodes.binary_search(node).is_ok())
                 };
                 let starts = Starts::of(base);
@@ -320,6 +345,9 @@ impl Matcher<'_, '_> {
             }
             Ok(is_origin)
         })?;
+        if let Some(places) = origin.places.filter(|_| found.is_empty()) {
+            found.extend(self.select(places, None, node)?.into_iter().next());
+        }
         let result = !found.is_empty();
         if let Some(what) = what {
             self.runtime.siblings.borrow_mut().add(Selected { place: root, what, nodes: Rc::new(found) });
@@ -370,7 +398,7 @@ impl Matcher<'_, '_> {
             Ok(false)
         };
         let number = self.next_number();
-        let origin = Origin { test: &test, number, anywhere: false, address: None, single: false };
+        let origin = Origin { test: &test, number, anywhere: false, address: None, single: false, places: None };
         match self.node(pattern, node, &origin) {
             Err(error) if is_fatal(&error) => Err(error),
             Err(_) => Ok(None),
@@ -422,14 +450,16 @@ impl Matcher<'_, '_> {
                 Some(other) => Ok(given && other == place),
                 None => Ok(is_top),
             };
-            test(&Origin { test: &same, number: self.next_number(), anywhere: true, address: None, single: true })
+            let number = self.next_number();
+            test(&Origin { test: &same, number, anywhere: true, address: None, single: true, places: None })
         })?;
         if found || starts.mixed || !starts.at_root {
             return Ok(found);
         }
         // From all other places, only what starts at the root can select the node: the result is always the same.
         let number = self.next_number();
-        let elsewhere = Origin { test: &|_| Ok(false), number, anywhere: true, address: None, single: true };
+        let elsewhere =
+            Origin { test: &|_| Ok(false), number, anywhere: true, address: None, single: true, places: None };
         if !test(&elsewhere)? || !self.has_origin(node, origin)? {
             return Ok(false);
         }
@@ -458,7 +488,7 @@ impl Matcher<'_, '_> {
             if !(origin.test)(place)? {
                 return Ok(false);
             }
-            let nodes = self.select(base, place, node)?;
+            let nodes = self.in_order(base, place, node)?;
             self.runtime.budget().spend_items(nodes.len())?;
             // Most places only select what starts at the root.
             if last.as_ref() != Some(&nodes) {
@@ -468,10 +498,8 @@ impl Matcher<'_, '_> {
             Ok(false)
         };
         // An error means that nothing is selected from this place.
-        let mut visit = |place: Option<&Node>| match visit(place) {
-            Err(error) if !is_fatal(&error) => Ok(false),
-            other => other,
-        };
+        let mut visit =
+            |place: Option<&Node>| visit(place).or_else(|error| self.runtime.no_match(pattern, error).map(|()| false));
         if root.kind() != NodeKind::Document {
             visit(None)?;
         }
@@ -631,11 +659,6 @@ impl Matcher<'_, '_> {
     }
 
     fn select_anew(&self, pattern: &Pattern, place: Option<&Node>, node: &Node) -> Result<Vec<Node>> {
-        let sorted = |mut nodes: Vec<Node>| {
-            nodes.sort();
-            nodes.dedup();
-            nodes
-        };
         Ok(match pattern {
             Pattern::Item(_) => Vec::new(),
             Pattern::Union(all) => {
@@ -669,13 +692,48 @@ impl Matcher<'_, '_> {
                 self.filter(nodes.to_vec(), &step.predicates)?
             }
             Pattern::Filter(base, predicates) => {
-                let nodes = self.select(base, place, node)?;
-                self.filter(nodes, predicates)?
+                let nodes = self.in_order(base, place, node)?;
+                sorted(self.filter(nodes, predicates)?)
             }
         })
     }
 
+    /// The nodes that a predicate counts: those of a variable or function in the order that they have there, where one
+    /// can be more than once.
+    fn in_order(&self, pattern: &Pattern, place: Option<&Node>, node: &Node) -> Result<Vec<Node>> {
+        match pattern {
+            Pattern::Nodes(xp) => self.evaluate(xp, node),
+            Pattern::Filter(base, predicates) => {
+                self.runtime.check_stack()?;
+                self.filter(self.in_order(base, place, node)?, predicates)
+            }
+            _ => self.select(pattern, place, node),
+        }
+    }
+
     /// The nodes that a variable or function call in a pattern yields.
+    /// The nodes of a variable or function at the start of a pattern, in their order. They are the same for all
+    /// nodes of a tree, unless the variable is a local one.
+    fn given(&self, xp: &Xp, node: &Node) -> Result<Rc<Vec<Node>>> {
+        let is_shared = match xp {
+            Xp::Expression(_, variables, _) => !variables.iter().any(|v| matches!(v, VarRef::Local(_))),
+            Xp::Failure(_) => false,
+        };
+        let root = node.root();
+        let what = Selecting::Given(std::ptr::from_ref(xp) as usize);
+        if is_shared {
+            self.runtime.budget().spend(1)?;
+            if let Some(nodes) = self.runtime.siblings.borrow_mut().get(&root, |other| *other == what) {
+                return Ok(nodes);
+            }
+        }
+        let nodes = Rc::new(sorted(self.evaluate(xp, node)?));
+        if is_shared {
+            self.runtime.siblings.borrow_mut().add(Selected { place: root, what, nodes: Rc::clone(&nodes) });
+        }
+        Ok(nodes)
+    }
+
     fn evaluate(&self, xp: &Xp, node: &Node) -> Result<Vec<Node>> {
         let cx = Cx { focus: Some(Focus::on(Item::Node(node.clone()))), dynamic: Rc::clone(&self.dynamic) };
         let value = self.runtime.eval_for(xp, &cx, self.frame, Some(self.item))?;
@@ -688,6 +746,15 @@ impl Matcher<'_, '_> {
             })
             .collect()
     }
+}
+
+/// Nodes in document order, each one once.
+fn sorted(mut nodes: Vec<Node>) -> Vec<Node> {
+    if !nodes.is_sorted() {
+        nodes.sort();
+    }
+    nodes.dedup();
+    nodes
 }
 
 /// Whether a node matches a pattern of names and kinds of nodes only, such as `@*|node()` or

@@ -231,6 +231,11 @@ impl StaticType {
     }
 }
 
+/// Whether a value with the static type `t` can be one of `required`: an `xs:decimal` may be an `xs:integer`.
+pub(crate) fn may_be(t: AtomicType, required: AtomicType) -> bool {
+    t.derives_from(required) || required.derives_from(t)
+}
+
 /// The least item kind containing both.
 pub(crate) fn join(a: &ItemKind, b: &ItemKind) -> ItemKind {
     use ItemKind::*;
@@ -267,8 +272,9 @@ pub(crate) fn join(a: &ItemKind, b: &ItemKind) -> ItemKind {
 
 /// The atomic type of a value, if a sample of it is representative of
 /// every value the expression can produce. `ItemKind::Atomic(t)` admits
-/// subtypes of `t`; that is harmless for type checks except for
+/// subtypes of `t`; that is harmless for operators except for
 /// `xs:duration`, whose subtypes support operations `xs:duration` does not.
+/// Where a certain type is required, look at [`may_be`] as well.
 pub(crate) fn concrete_atomic(ty: &StaticType) -> Option<AtomicType> {
     match &ty.item {
         ItemKind::Atomic(t)

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use nimloth_functions::DecimalFormat;
 use nimloth_xdm::chars::is_xml_whitespace;
-use nimloth_xdm::types::{Occurrence, SequenceType, is_subtype};
-use nimloth_xdm::{Document, Error, NodeKind, QName, Result, namespaces, uri};
+use nimloth_xdm::types::{Occurrence, SequenceType};
+use nimloth_xdm::{Document, Error, NodeKind, Origin, QName, Result, namespaces, uri};
 use nimloth_xsd::Schema;
 
 use super::check::check;
@@ -19,7 +19,7 @@ use crate::ir::*;
 use crate::loader::{Module, Top, is_limit, read_document};
 use crate::profile::ProfileKind;
 use crate::run::candidates::RuleList;
-use crate::tree::{Child, Elem, Scope, XSL, error};
+use crate::tree::{Child, Elem, Scope, XSL, error, locate_at};
 
 /// The declarations that stay after the names are resolved.
 #[derive(Default)]
@@ -41,6 +41,7 @@ impl Compiler<'_, '_> {
         // packages it uses, which are compiled first.
         self.input_types(&module)?;
         let used = self.use_packages(&module)?;
+        let default_modes = with_default_mode(&module);
         self.flatten(module, &mut all);
         self.package_syntax(&root, &all)?;
         let declarations = self.known(all)?;
@@ -53,6 +54,21 @@ impl Compiler<'_, '_> {
         let mut bodies = Bodies::default();
         let overrides = self.accept(&used)?;
         self.modes(&declarations)?;
+        for elem in default_modes {
+            if elem
+                .scope
+                .default_mode
+                .as_ref()
+                .and_then(|n| n.namespace())
+                .is_some_and(|n| super::RESERVED.contains(&n))
+            {
+                return Err(elem.error("XTSE0080", "the namespace of the default mode is reserved"));
+            }
+            // It is a reference to the mode, whether it is used or not (§3.5.4.1).
+            if self.declared_modes {
+                self.mode(&elem, elem.scope.default_mode.clone())?;
+            }
+        }
         self.names(&declarations, &mut bodies)?;
         if !expose.is_empty() && !self.declared_modes {
             // It also applies to modes that only exist because of their rules.
@@ -204,9 +220,16 @@ impl Compiler<'_, '_> {
     fn schemas(&mut self, declarations: &[Declaration]) -> Result<()> {
         let mut builder = Schema::builder();
         let mut any = false;
-        let mut namespaces_seen = HashSet::new();
+        // Only the declarations with the highest precedence count for a namespace.
+        let mut precedences: HashMap<Option<String>, usize> = HashMap::new();
+        let mut inlines_seen = HashSet::new();
+        // Where the mistake is, if there is no choice.
+        let mut imports = declarations.iter().filter(|d| d.elem.is("import-schema"));
+        let only = imports.next().map(|d| &d.elem).filter(|_| imports.next().is_none());
         for d in declarations.iter().rev().filter(|d| d.elem.is("import-schema")) {
             let elem = &d.elem;
+            let mut counts =
+                |namespace: Option<String>| *precedences.entry(namespace).or_insert(d.precedence) == d.precedence;
             let namespace = elem.attr("namespace").map(str::trim);
             let location = elem.attr("schema-location").map(str::trim);
             if namespace == Some("") {
@@ -228,13 +251,14 @@ impl Compiler<'_, '_> {
                 if namespace.is_some() && target.as_deref() != namespace {
                     return Err(elem.error("XTSE0215", "the schema has another target namespace"));
                 }
-                if namespaces_seen.insert(target) {
+                // The same schema in several modules is no conflict.
+                if counts(target) && inlines_seen.insert(nimloth_xml::serialize_node(&inline)) {
                     builder = builder.schema(&document_of(&inline)?);
                     any = true;
                 }
                 continue;
             }
-            if !namespaces_seen.insert(namespace.map(str::to_owned)) {
+            if !counts(namespace.map(str::to_owned)) {
                 continue;
             }
             match self.schema_document(elem, namespace, location)? {
@@ -243,10 +267,18 @@ impl Compiler<'_, '_> {
                 None if namespace == Some(namespaces::XS) => {}
                 // References to components of the namespace are errors, not
                 // the declaration itself.
-                None if location.is_none() => continue,
                 None => {
-                    let name = location.or(namespace).unwrap_or("no namespace");
-                    return Err(elem.error("XTSE0165", format!("there is no schema for {name}")));
+                    if let Some(document) = nimloth_xsd::known_schema(namespace.unwrap_or_default())? {
+                        builder = builder.fallback(&document);
+                        any = true;
+                        continue;
+                    }
+                    if let Some(location) = location {
+                        let message = format!("there is no schema at {location}");
+                        self.shared.warnings.push(elem.error("XTSE0220", &message).message().to_owned());
+                        self.shared.missing_schemas.push(location.to_owned());
+                    }
+                    continue;
                 }
             }
             any = true;
@@ -265,7 +297,12 @@ impl Compiler<'_, '_> {
                 Some(read_document(&resources, uri, &budget).map(|n| n.document().clone()))
             })
             .build()
-            .map_err(|e| if is_limit(&e) { e } else { error("XTSE0220", e.message()) })?;
+            .map_err(|e| match only {
+                _ if is_limit(&e) => e,
+                Some(elem) => elem.error("XTSE0220", e.message()).with_cause(e),
+                None => error("XTSE0220", e.message()).with_cause(e),
+            })?;
+        self.shared.warnings.extend(schema.warnings().iter().map(|warning| warning.message().to_owned()));
         self.schema = Some(schema.components());
         self.package.schema = Some(schema);
         Ok(())
@@ -281,6 +318,7 @@ impl Compiler<'_, '_> {
             let root = crate::loader::document_element(&document.root());
             root.and_then(|r| r.attribute(None, "targetNamespace")).map(|a| a.string_value())
         };
+        let mut unusable = None;
         for hint in location.unwrap_or_default().split_ascii_whitespace() {
             let absolute = match &elem.scope.base {
                 Some(base) => uri::resolve(base, hint).unwrap_or_else(|| hint.to_owned()),
@@ -300,15 +338,19 @@ impl Compiler<'_, '_> {
                     return Ok(Some(document));
                 }
                 Err(e) if is_limit(&e) => return Err(e),
+                // The document may be missing, but it has to be one of XML (XSD 1.1 Part 1 §4.2.6.2, src-import).
+                Err(e) if !e.is("FODC0002") => {
+                    let message = format!("cannot read the schema {hint}: {}", e.message());
+                    unusable.get_or_insert_with(|| elem.error("XTSE0220", message).with_cause(e));
+                }
                 Err(_) => {}
             }
         }
-        self.shared
-            .schemas
-            .iter()
-            .find(|d| target(d).as_deref() == namespace)
-            .cloned()
-            .map_or_else(|| nimloth_xsd::known_schema(namespace.unwrap_or_default()), |d| Ok(Some(d)))
+        let found = self.shared.schemas.iter().find(|d| target(d).as_deref() == namespace).cloned();
+        match unusable {
+            Some(error) if found.is_none() && !is_known(namespace) => Err(error),
+            _ => Ok(found),
+        }
     }
 
     /// `xsl:namespace-alias` (§11.1.4)
@@ -345,12 +387,13 @@ impl Compiler<'_, '_> {
     /// `xsl:decimal-format` (§5.4)
     fn formats(&mut self, declarations: &[Declaration]) -> Result<()> {
         type Key = (Option<QName>, String);
-        let mut properties: HashMap<Key, Winner<String>> = HashMap::new();
-        let mut names = HashSet::new();
+        let mut properties: HashMap<Key, Winner<(String, Arc<Origin>)>> = HashMap::new();
+        let mut names: HashMap<Option<QName>, Arc<Origin>> = HashMap::new();
         for d in declarations.iter().filter(|d| d.elem.is("decimal-format")) {
             let elem = &d.elem;
             let name = elem.attr("name").map(|n| self.declared_name(elem, n)).transpose()?;
-            names.insert(name.clone());
+            let origin = Arc::new(elem.origin());
+            names.insert(name.clone(), Arc::clone(&origin));
             let syntax = crate::syntax::find("decimal-format");
             let known = |name: &str| syntax.is_some_and(|s| s.attributes().any(|a| a.name == name));
             for (property, value) in elem.attributes.iter().filter(|(n, _)| n.namespace().is_none()) {
@@ -362,29 +405,34 @@ impl Compiler<'_, '_> {
                     continue;
                 }
                 let key = (name.clone(), property.to_owned());
-                if properties.get(&key).is_some_and(|w| w.precedence == d.precedence && w.value == *value) {
+                if properties.get(&key).is_some_and(|w| w.precedence == d.precedence && w.value.0 == *value) {
                     continue;
                 }
-                declare(&mut properties, key, d.precedence, value.clone(), || {
+                declare(&mut properties, key, d.precedence, (value.clone(), Arc::clone(&origin)), || {
                     elem.error("XTSE1290", format!("there are several values of '{property}'"))
                 });
             }
         }
         let mut formats: HashMap<Option<QName>, DecimalFormat> =
-            names.into_iter().map(|n| (n, DecimalFormat::default())).collect();
-        for ((name, property), value) in winners(properties)? {
+            names.keys().map(|n| (n.clone(), DecimalFormat::default())).collect();
+        for ((name, property), (value, origin)) in winners(properties)? {
+            let error =
+                |code: &str, message: &str| error(code, format!("xsl:decimal-format: {message}")).with_origin(&origin);
             let format = formats.entry(name).or_default();
             let single = !matches!(property.as_str(), "infinity" | "NaN");
             if single && value.chars().count() != 1 {
-                return Err(error("XTSE0020", format!("'{value}' is not a single character ({property})")));
+                return Err(error("XTSE0020", &format!("'{value}' is not a single character ({property})")));
             }
             let code = if property == "zero-digit" { "XTSE1295" } else { "XTSE0020" };
             format.set_property(&property, &value).map_err(|e| error(code, e.message()))?;
         }
         let mut sorted: Vec<_> = formats.iter().collect();
-        sorted.sort_by_key(|(name, _)| name.as_ref().map(QName::eqname));
-        for (_, format) in sorted {
-            format.check().map_err(|e| error("XTSE1300", e.message()))?;
+        sorted.sort_by_cached_key(|(name, _)| name.as_ref().map(QName::eqname));
+        for (name, format) in sorted {
+            format.check().map_err(|e| {
+                let error = error("XTSE1300", e.message());
+                names.get(name).map_or(error.clone(), |origin| error.with_origin(origin))
+            })?;
         }
         self.package.formats = formats;
         Ok(())
@@ -419,6 +467,7 @@ impl Compiler<'_, '_> {
     fn character_maps(&mut self, declarations: &[Declaration]) -> Result<()> {
         type Map = (Vec<QName>, Vec<(char, String)>);
         let mut maps: HashMap<QName, Winner<Map>> = HashMap::new();
+        let mut places: HashMap<QName, &Elem> = HashMap::new();
         for d in declarations.iter().filter(|d| d.elem.is("character-map")) {
             let elem = &d.elem;
             let name = self.declared_name(elem, elem.required("name")?)?;
@@ -433,14 +482,19 @@ impl Compiler<'_, '_> {
                 };
                 characters.push((c, child.required("string")?.to_owned()));
             }
+            places.insert(name.clone(), elem);
             declare(&mut maps, name.clone(), d.precedence, (used, characters), || {
                 elem.error("XTSE1580", format!("the character map '{}' is declared twice", name.lexical()))
             });
         }
         let maps: HashMap<QName, Map> = winners(maps)?.into_iter().collect();
         let mut sorted: Vec<_> = maps.iter().collect();
-        sorted.sort_by_key(|(name, _)| name.eqname());
+        sorted.sort_by_cached_key(|(name, _)| name.eqname());
         for (name, (used, _)) in sorted {
+            let error = |code: &str, message: String| match places.get(name) {
+                Some(elem) => elem.error(code, message),
+                None => error(code, message),
+            };
             if let Some(missing) = used.iter().find(|n| !maps.contains_key(n)) {
                 return Err(error("XTSE1590", format!("there is no character map '{}'", missing.lexical())));
             }
@@ -591,10 +645,6 @@ impl Compiler<'_, '_> {
             }
         }
         self.shared.program.streams |= streams;
-        let default = &self.package.default_mode;
-        if self.declared_modes && default.is_some() && !self.package.modes.contains_key(default) {
-            return Err(error("XTSE3085", "the default mode is not declared"));
-        }
         Ok(())
     }
 
@@ -862,7 +912,7 @@ impl Compiler<'_, '_> {
         let text = format!("${}", name.lexical());
         self.shared.program.places.add(
             (ProfileKind::Variable, index),
-            &text,
+            text.as_str(),
             elem.module().as_deref(),
             elem.node.line(),
         );
@@ -872,6 +922,7 @@ impl Compiler<'_, '_> {
             slots: unit.slots,
             is_param,
             required: required || implicit,
+            is_open: false,
             fixed,
             package: self.index,
         });
@@ -1065,7 +1116,7 @@ impl Compiler<'_, '_> {
                         "#default" => elem.scope.default_mode.clone(),
                         "#unnamed" => None,
                         "#current" => return Err(elem.error("XTSE0550", "'#current' is not permitted here")),
-                        _ => Some(elem.scope.qname(token, "XTSE0550").map_err(|e| {
+                        _ => Some(elem.mode_name(token, "XTSE0550").map_err(|e| {
                             if e.is("XTSE0550") && token.starts_with('#') {
                                 elem.error("XTSE0550", e.message())
                             } else {
@@ -1084,11 +1135,11 @@ impl Compiler<'_, '_> {
             }
         }
         // Parts of a union are like rules that follow each other.
+        let text: Arc<str> = Arc::from(elem.attr("match").unwrap_or_default());
         for (pattern, priority) in alternatives {
             let pattern = share(pattern);
             let key = (ProfileKind::Pattern, Arc::as_ptr(&pattern) as usize);
-            let text = elem.attr("match").unwrap_or_default();
-            self.shared.program.places.add(key, text, elem.module().as_deref(), elem.node.line());
+            self.shared.program.places.add(key, Arc::clone(&text), elem.module().as_deref(), elem.node.line());
             let rule = Rule { pattern, template, precedence, lowest, priority, order };
             if all {
                 self.all_modes.push(rule);
@@ -1100,7 +1151,8 @@ impl Compiler<'_, '_> {
                 if mode.package != self.index && matches!(mode.typed, Typed::Strict | Typed::Lax) {
                     // Rules of the package of the mode are changed at its end.
                     let strict = mode.typed == Typed::Strict;
-                    let pattern = typed(&rule.pattern, self.package.schema.as_ref(), strict)?;
+                    let pattern = typed(&rule.pattern, self.package.schema.as_ref(), strict)
+                        .map_err(|e| locate_at(e, &elem.node, None))?;
                     rule.pattern = self.shared.program.places.moved(&rule.pattern, share(pattern));
                 }
                 mode.rules.push(rule);
@@ -1128,21 +1180,18 @@ impl Compiler<'_, '_> {
     }
 
     fn context_item(&mut self, declarations: &[Declaration]) -> Result<()> {
-        let mut found: Option<Rc<Elem>> = None;
+        let mut modules = Vec::new();
         for d in declarations.iter().filter(|d| d.elem.is("global-context-item")) {
             let context = self.context_item_of(&d.elem)?;
-            if let Some(before) = &found {
-                if before.node.parent() == d.elem.node.parent() {
-                    return Err(d.elem.error("XTSE3087", "there are several declarations in the module"));
-                }
-                let any = SequenceType::any();
-                let (a, b) = (context.ty.as_ref().unwrap_or(&any), self.package.context.ty.as_ref().unwrap_or(&any));
-                if context.usage != self.package.context.usage || !is_subtype(a, b) || !is_subtype(b, a) {
-                    return Err(d.elem.error("XTSE3087", "there are several declarations that differ"));
-                }
+            let module = d.elem.node.parent();
+            if modules.contains(&module) {
+                return Err(d.elem.error("XTSE3087", "there are several declarations in the module"));
+            }
+            if !modules.is_empty() && !context.is_same(&self.package.context) {
+                return Err(d.elem.error("XTSE3087", "there are several declarations that differ"));
             }
             self.package.context = context;
-            found = Some(Rc::clone(&d.elem));
+            modules.push(module);
         }
         Ok(())
     }
@@ -1195,7 +1244,7 @@ impl Compiler<'_, '_> {
             let elem = &d.elem;
             let name = self.declared_name(elem, elem.required("name")?)?;
             let mut unit = Unit::default();
-            let pattern = self.pattern(elem, &unit, elem.required("match")?)?;
+            let pattern = self.located_pattern(elem, &unit, elem.required("match")?)?;
             let content = match elem.attr("use") {
                 Some(_) if !elem.children.is_empty() => {
                     return Err(elem.error("XTSE1205", "there is both content and the attribute 'use'"));
@@ -1250,7 +1299,7 @@ impl Compiler<'_, '_> {
                 out.extend(self.package.accumulators.values().copied());
                 continue;
             }
-            let name = elem.scope.qname(token, "XTSE3300")?;
+            let name = elem.name_or(token, "XTSE3300")?;
             if !names.insert(name.clone()) {
                 return Err(elem.error("XTSE3300", "an accumulator is named twice"));
             }
@@ -1272,7 +1321,7 @@ impl Compiler<'_, '_> {
             for rule in elem.elements() {
                 check(rule)?;
                 let mut unit = Unit::default();
-                let pattern = self.pattern(rule, &unit, rule.required("match")?)?;
+                let pattern = self.located_pattern(rule, &unit, rule.required("match")?)?;
                 let slot = unit.declare(QName::local("value"));
                 let content = match rule.attr("select") {
                     Some(_) if !rule.children.is_empty() => {
@@ -1342,6 +1391,19 @@ impl Compiler<'_, '_> {
                         Some(base) => {
                             uri::resolve(base, value.trim_matches(is_xml_whitespace)).unwrap_or_else(|| value.clone())
                         }
+                        None => value.clone(),
+                    },
+                    // The same value can be written in several ways.
+                    "allow-duplicate-names"
+                    | "build-tree"
+                    | "byte-order-mark"
+                    | "escape-uri-attributes"
+                    | "include-content-type"
+                    | "indent"
+                    | "omit-xml-declaration"
+                    | "standalone"
+                    | "undeclare-prefixes" => match crate::syntax::boolean(value) {
+                        Some(yes) => if yes { "yes" } else { "no" }.to_owned(),
                         None => value.clone(),
                     },
                     _ => value.clone(),
@@ -1418,7 +1480,11 @@ impl Compiler<'_, '_> {
                 if matches!(mode.typed, Typed::Strict | Typed::Lax) {
                     let strict = mode.typed == Typed::Strict;
                     for rule in &mut mode.rules {
-                        let pattern = share(typed(&rule.pattern, self.package.schema.as_ref(), strict)?);
+                        let places = &self.shared.program.places;
+                        let key = (ProfileKind::Pattern, Arc::as_ptr(&rule.pattern) as usize);
+                        let pattern = typed(&rule.pattern, self.package.schema.as_ref(), strict)
+                            .map_err(|e| places.origin(key).map_or(e.clone(), |origin| e.with_origin(&origin)))?;
+                        let pattern = share(pattern);
                         rule.pattern = self.shared.program.places.moved(&rule.pattern, pattern);
                     }
                 }
@@ -1485,12 +1551,42 @@ pub(super) fn visibility(elem: &Elem) -> Result<Option<Visibility>> {
     Ok(elem.attr("visibility").and_then(Visibility::parse))
 }
 
+/// The elements of a package that say what the default mode is.
+fn with_default_mode(module: &Module) -> Vec<Rc<Elem>> {
+    let mut found = Vec::new();
+    let mut modules = vec![module];
+    while let Some(module) = modules.pop() {
+        let mut open = vec![&module.root];
+        for top in module.top.iter().rev() {
+            match top {
+                Top::Elem(elem) => open.push(elem),
+                Top::Include(module) | Top::Import(module) => modules.push(module),
+            }
+        }
+        while let Some(elem) = open.pop() {
+            let has_mode = |(name, _): &(QName, String)| {
+                name.local_name() == "default-mode" && name.namespace() == elem.xsl().map_or(Some(XSL), |_| None)
+            };
+            if elem.attributes.iter().any(has_mode) {
+                found.push(Rc::clone(elem));
+            }
+            open.extend(elem.elements());
+        }
+    }
+    found
+}
+
 /// The declarations with one name.
 fn named(declarations: &[Declaration], name: &str) -> Vec<Rc<Elem>> {
     declarations.iter().filter(|d| d.elem.is(name)).map(|d| Rc::clone(&d.elem)).collect()
 }
 
 /// A document with a copy of `element`.
+/// Whether there is a schema for the namespace without a document (see [`nimloth_xsd::known_schema`]).
+fn is_known(namespace: Option<&str>) -> bool {
+    matches!(namespace, Some(namespaces::FN | namespaces::XML))
+}
+
 fn document_of(element: &nimloth_xdm::Node) -> Result<Document> {
     crate::run::tree::copy_to_document(element)
 }

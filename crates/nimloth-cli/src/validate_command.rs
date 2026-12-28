@@ -1,6 +1,8 @@
 //! `nimloth validate`.
 
+use std::borrow::Cow;
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 use nimloth::schematron::{self, Finding, FindingKind};
@@ -11,7 +13,8 @@ use nimloth::{
 use crate::Status;
 use crate::args::{Spec, parse};
 use crate::input::{
-    load, load_schema, options as parse_options, read, warn_skipped, warn_undeclared, working_directory,
+    load, load_named, load_schema, options as parse_options, read, told, warn_skipped, warn_skipped_in,
+    warn_undeclared, working_directory,
 };
 
 pub(crate) const HELP: &str = "\
@@ -71,7 +74,8 @@ OPTIONS:
         --max-steps N     Give up if reading the schema, or reading or
                           validating a document, takes more than N steps
                           (by default there is no limit)
-    -q, --quiet           Print nothing, only set the exit status
+    -q, --quiet           Print no findings, only set the exit status; errors
+                          and warnings still go to standard error
     -h, --help            Print this help
 
 Each violation is printed on its own line as
@@ -79,7 +83,7 @@ Each violation is printed on its own line as
 rule in the XSD specification, or of the validity constraint in that of XML;
 with --dtd the place is a line and a column. For rules in Schematron the line is
 'FILE: ID: MESSAGE (at PATH, line N)', with their role, flag and severity in
-brackets before ID.
+brackets before ID, and their diagnostics after it as '; ID: MESSAGE'.
 
 EXIT STATUS:
     0 valid, 1 not valid, 2 usage error, 3 input error (unreadable or
@@ -112,10 +116,13 @@ fn usage_error(stderr: &mut dyn Write, message: &str) -> Status {
     Status::Usage
 }
 
-fn dtd_violations(path: &str, options: &ParseOptions, max: usize) -> Result<Vec<String>> {
+fn dtd_violations(path: &str, options: &ParseOptions, max: usize) -> Result<Found> {
     let (bytes, options) = read(path, options)?;
-    let validation = Document::validate_dtd(&bytes, &options, max)?;
-    Ok(validation.violations().iter().map(ToString::to_string).collect())
+    // One more tells whether there are more.
+    let validation = Document::validate_dtd(&bytes, &options, max.saturating_add(1))?;
+    let mut found = Found::default();
+    found.violations(validation.violations(), max);
+    Ok(found)
 }
 
 /// The options about Schematron.
@@ -128,15 +135,40 @@ struct Rules<'a> {
     svrl: Option<&'a str>,
 }
 
+/// A message with values of the document, which must not look like several.
+fn in_one_line(message: &str) -> Cow<'_, str> {
+    if !message.contains(char::is_control) {
+        return message.into();
+    }
+    let escaped = |c: char| if c.is_control() { c.escape_default().to_string() } else { c.to_string() };
+    message.chars().map(escaped).collect::<String>().into()
+}
+
 /// What is found in a document.
 #[derive(Default)]
 struct Found {
     lines: Vec<String>,
+    /// How many of the lines, the first ones, are violations of schemas or DTDs.
+    violations: usize,
     is_invalid: bool,
     /// How many findings of rules are not among them.
     omitted: usize,
+    /// Whether there are violations that are not among them. How many is not known.
+    has_more: bool,
+    /// Rules that did not apply because of errors.
+    warnings: Vec<String>,
     /// Why the rest is not known.
     error: Option<Error>,
+}
+
+impl Found {
+    /// Puts the first `max` violations before what is there.
+    fn violations(&mut self, violations: &[impl ToString], max: usize) {
+        self.is_invalid |= !violations.is_empty();
+        self.has_more = violations.len() > max;
+        self.violations = violations.len().min(max);
+        self.lines.splice(0..0, violations.iter().take(max).map(ToString::to_string));
+    }
 }
 
 /// Schemas of Schematron that are ready for documents.
@@ -151,10 +183,7 @@ struct Schematron<'a> {
 
 impl<'a> Schematron<'a> {
     fn load(rules: &'a Rules<'a>, parsing: &ParseOptions, max_shown: usize, stderr: &mut dyn Write) -> Result<Self> {
-        let mut resources = Resources::new();
-        resources.allow_file_access(true);
-        resources.set_entity_resolver(parsing.resolver.clone());
-        let resources = Arc::new(resources);
+        let resources = Arc::new(crate::input::resources(parsing));
         let mut schemas = Vec::new();
         for file in &rules.files {
             let document = load(file, &parsing.clone().xinclude(false))?;
@@ -179,6 +208,7 @@ impl<'a> Schematron<'a> {
             let validation = schematron::Validation::new(schema).resources(Arc::clone(&self.resources));
             let validation = validation.limits(self.limits.clone()).profile(self.rules.profile);
             let report = validation.run(&document.root())?;
+            found.warnings.extend_from_slice(report.warnings());
             if let Some(profile) = report.profile() {
                 crate::xslt_command::tell_profile(profile, stderr);
             }
@@ -186,10 +216,14 @@ impl<'a> Schematron<'a> {
                 let svrl = report.to_svrl()?;
                 let text =
                     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}\n", nimloth::serialize_node(&svrl.root()));
-                let written = if path == "-" { stdout.write_all(text.as_bytes()) } else { std::fs::write(path, text) };
-                written.map_err(|e| {
-                    Error::nimloth(NimlothCode::Resource, format!("cannot write the report {path}: {e}"))
-                })?;
+                if path == "-" {
+                    let written = stdout.write_all(text.as_bytes());
+                    written.map_err(|e| {
+                        Error::nimloth(NimlothCode::Resource, format!("cannot write the report {path}: {e}"))
+                    })?;
+                } else {
+                    crate::xslt_command::write(Path::new(path), text.as_bytes())?;
+                }
             }
             for finding in report.findings() {
                 match found.lines.len() < self.max_shown {
@@ -217,7 +251,11 @@ fn line_of(finding: &Finding) -> String {
         (None, FindingKind::FailedAssert) => "assert: ",
         (None, FindingKind::SuccessfulReport) => "report: ",
     };
-    format!("{marks}{id}{finding}")
+    let diagnostics = finding.diagnostics().iter().map(|note| match note.text().trim() {
+        "" => String::new(),
+        text => format!("; {}: {text}", note.id()),
+    });
+    format!("{marks}{id}{finding}{}", diagnostics.collect::<String>())
 }
 
 pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> Status {
@@ -285,8 +323,11 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     if dtd && !rules.files.is_empty() {
         return usage_error(stderr, "--dtd cannot be used with --schematron");
     }
-    if dtd && (use_locations || flag("--skip-entities") || flag("--lax") || !schemas.is_empty()) {
-        return usage_error(stderr, "--dtd cannot be used with --schema, --use-locations, --skip-entities or --lax");
+    if dtd && (use_locations || flag("--skip-entities") || !schemas.is_empty()) {
+        return usage_error(stderr, "--dtd cannot be used with --schema, --use-locations or --skip-entities");
+    }
+    if schemas.is_empty() && !use_locations && (flag("--lax") || allow_undeclared) {
+        return usage_error(stderr, "--lax and --allow-undeclared need --schema or --use-locations");
     }
     if dtd && parsed.positionals.is_empty() {
         return usage_error(stderr, "--dtd needs a document");
@@ -312,7 +353,7 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
     let (shared, parsing) = match shared {
         Ok(s) => s,
         Err(e) => {
-            let _ = writeln!(stderr, "error: {e}");
+            let _ = writeln!(stderr, "error: {}", told(&e));
             return Status::Input;
         }
     };
@@ -320,15 +361,20 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
         warn_undeclared(schema, stderr);
     }
     let parsing = parsing.line_numbers(true);
-    let schematron = match Schematron::load(&rules, &parsing, options.max_violations, stderr) {
+    let max_shown = options.max_violations;
+    // One more tells whether there are more.
+    options.max_violations = max_shown.saturating_add(1);
+    let schematron = match Schematron::load(&rules, &parsing, max_shown, stderr) {
         Ok(schematron) => schematron,
+        // The only option that a schema can refuse is the phase.
+        Err(e) if e.code().local_name() == "NMLT0005" => return usage_error(stderr, e.message()),
         Err(e) => {
-            let _ = writeln!(stderr, "error: {e}");
+            let _ = writeln!(stderr, "error: {}", told(&e));
             return Status::Input;
         }
     };
     let against_schema = |path: &str, stdout: &mut dyn Write, stderr: &mut dyn Write| -> Result<Found> {
-        let document = load(path, &parsing)?;
+        let document = load_named(path, &parsing)?;
         warn_skipped(&document, stderr);
         let mut found = Found::default();
         // What is wrong with the structure is of use, also if a rule fails because of it.
@@ -344,26 +390,36 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
                 schema.assess(&document, &options)
             }
         }?;
-        found.is_invalid |= !validation.is_valid();
-        found.lines.splice(0..0, validation.violations().iter().map(ToString::to_string));
+        found.violations(validation.violations(), max_shown);
         Ok(found)
     };
-    let is_quiet = flag("--quiet") || rules.svrl == Some("-");
+    let is_quiet = flag("--quiet");
+    let is_report = rules.svrl == Some("-");
     let mut status = Status::Success;
     for path in &parsed.positionals {
         let result = match dtd {
-            true => dtd_violations(path, &parsing, options.max_violations).map(|lines| Found {
-                is_invalid: !lines.is_empty(),
-                lines,
-                ..Found::default()
-            }),
+            true => dtd_violations(path, &parsing, max_shown),
             false => against_schema(path, stdout, stderr),
         };
         match result {
             Ok(found) => {
-                if !is_quiet {
+                for warning in found.warnings {
+                    let _ = writeln!(stderr, "warning: {path}: {}", in_one_line(&warning));
+                }
+                if is_report && !is_quiet {
+                    // The report on standard output says nothing about them.
+                    for line in found.lines.iter().take(found.violations) {
+                        let _ = writeln!(stderr, "{path}: {}", in_one_line(line));
+                    }
+                    if found.has_more {
+                        let _ = writeln!(stderr, "note: {path}: there are more violations (see --max-errors)");
+                    }
+                } else if !is_quiet {
                     for line in found.lines {
-                        let _ = writeln!(stdout, "{path}: {line}");
+                        let _ = writeln!(stdout, "{path}: {}", in_one_line(&line));
+                    }
+                    if found.has_more {
+                        let _ = writeln!(stderr, "note: {path}: there are more violations (see --max-errors)");
                     }
                     if found.omitted > 0 {
                         let _ = writeln!(stderr, "note: {path}: {} more findings (see --max-errors)", found.omitted);
@@ -376,15 +432,22 @@ pub(crate) fn run(arguments: &[String], stdout: &mut dyn Write, stderr: &mut dyn
                     status = status.max(Status::ExpressionError);
                 }
                 if let Some(e) = found.error {
-                    let _ = writeln!(stderr, "error: {path}: {e}");
+                    let _ = writeln!(stderr, "error: {path}: {}", told(&e));
                     status = Status::Input;
                 }
             }
             Err(e) => {
-                let _ = writeln!(stderr, "error: {path}: {e}");
+                // `--dtd` checks references to all entities.
+                let text = if dtd {
+                    e.to_string().replace("that takes a resolver", "that takes --entities DIR")
+                } else {
+                    told(&e)
+                };
+                let _ = writeln!(stderr, "error: {path}: {text}");
                 status = Status::Input;
             }
         }
     }
+    warn_skipped_in(&schematron.resources, None, stderr);
     status
 }

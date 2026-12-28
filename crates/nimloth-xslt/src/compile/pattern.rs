@@ -12,6 +12,7 @@ use nimloth_xsd::Schema;
 
 use super::{Compiler, Unit, locate_in};
 use crate::ir::{Pattern, Predicate, Step, VarRef, Xp};
+use crate::profile::ProfileKind;
 use crate::tree::Elem;
 
 /// Functions that have no value in patterns, with the error for them.
@@ -47,12 +48,22 @@ fn after_space(text: &str) -> &str {
 struct Source<'a> {
     elem: &'a Elem,
     unit: &'a Unit,
-    text: &'a str,
+    text: Arc<str>,
+    /// Whether nothing in the text can depend on the current item.
+    is_fixed: bool,
     prepared: &'a PreparedContext,
 }
 
 impl Compiler<'_, '_> {
     /// Compiles a pattern.
+    /// A pattern whose place is known when it fails.
+    pub(super) fn located_pattern(&mut self, elem: &Elem, unit: &Unit, source: &str) -> Result<Arc<Pattern>> {
+        let pattern = Arc::new(self.pattern(elem, unit, source)?);
+        let key = (ProfileKind::Pattern, Arc::as_ptr(&pattern) as usize);
+        self.shared.program.places.add(key, source, elem.module().as_deref(), elem.node.line());
+        Ok(pattern)
+    }
+
     pub(super) fn pattern(&mut self, elem: &Elem, unit: &Unit, source: &str) -> Result<Pattern> {
         let prepared = self.prepared(&elem.scope)?;
         let invalid = |e: Error| match e.code().local_name() {
@@ -64,9 +75,11 @@ impl Compiler<'_, '_> {
             _ => locate_in(e, elem, Some(source)),
         };
         let ast = prepared.parse(source, self.shared.budget).map_err(invalid)?;
-        let source = Source { elem, unit, text: source, prepared: &prepared };
+        // The whole pattern is searched, which can only find too much.
+        let is_fixed = !["current", "function-lookup"].iter().any(|name| source.contains(name));
+        let source = Source { elem, unit, text: Arc::from(source), is_fixed, prepared: &prepared };
         if let Some(predicates) = item_predicates(&ast) {
-            if after_space(source.text).starts_with('(') {
+            if after_space(&source.text).starts_with('(') {
                 return Err(Self::wrong(&source));
             }
             return Ok(Pattern::Item(self.predicates(&source, &predicates)?));
@@ -155,7 +168,7 @@ impl Compiler<'_, '_> {
             }
             ExprKind::Binary { .. } => self.union(source, expr),
             ExprKind::VarRef(_) if first => Ok(Pattern::Nodes(self.part(source, expr)?)),
-            ExprKind::FunctionCall { name, args } if first => {
+            ExprKind::FunctionCall { name, args, .. } if first => {
                 let known = name.namespace() == Some(namespaces::FN)
                     && matches!(name.local_name(), "doc" | "id" | "element-with-id" | "key" | "root");
                 let literal = |e: &Expr| {
@@ -192,11 +205,9 @@ impl Compiler<'_, '_> {
                     Xp::Expression(e, ..) => !e.ignores_position(),
                     Xp::Failure(_) => false,
                 };
-                // The whole pattern is searched, which can only find too much.
-                let is_fixed = !["current", "function-lookup"].iter().any(|name| source.text.contains(name));
                 let shared = match &expression {
                     Xp::Expression(_, variables, _) => {
-                        is_fixed && !variables.iter().any(|v| matches!(v, VarRef::Local(_)))
+                        source.is_fixed && !variables.iter().any(|v| matches!(v, VarRef::Local(_)))
                     }
                     Xp::Failure(_) => false,
                 };
@@ -207,8 +218,8 @@ impl Compiler<'_, '_> {
 
     /// Compiles an expression in a pattern.
     fn part(&mut self, source: &Source<'_>, expr: &Expr) -> Result<Xp> {
-        let Source { elem, unit, text, prepared } = source;
-        let compiled = prepared.compile_ast(expr, text, self.shared.budget, &|name| {
+        let Source { elem, unit, text, prepared, .. } = source;
+        let compiled = prepared.compile_part(expr, text, self.shared.budget, &|name| {
             self.variable(Some(&elem.scope), unit, name).is_some()
         });
         if let Ok(compiled) = &compiled {
@@ -218,7 +229,7 @@ impl Compiler<'_, '_> {
                 }
             }
         }
-        self.placed(elem, unit, source.text, compiled)
+        self.placed(elem, unit, text, compiled)
     }
 }
 
@@ -254,11 +265,8 @@ fn priority(pattern: &Pattern) -> f64 {
         Pattern::Item(predicates) if predicates.is_empty() => -1.0,
         Pattern::Item(_) => 1.0,
         Pattern::Intersect(a, _) | Pattern::Except(a, _) => priority(a),
-        Pattern::Step(step) if step.predicates.is_empty() => match step.axis {
-            Axis::Child | Axis::Attribute | Axis::SelfAxis | Axis::Namespace => test_priority(&step.test),
-            // `/descendant-or-self::node()` has more than one step.
-            _ => 0.5,
-        },
+        // Any axis can come before the test. Paths such as `//a` have more than one step.
+        Pattern::Step(step) if step.predicates.is_empty() => test_priority(&step.test),
         _ => 0.5,
     }
 }

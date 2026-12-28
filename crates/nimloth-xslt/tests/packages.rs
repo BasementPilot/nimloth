@@ -3,7 +3,7 @@
 
 mod common;
 use common::{compile_with, document, fails, files, gives, invalid, local, sheet, yields};
-use nimloth_xdm::{AtomicValue, Item, Result, Sequence};
+use nimloth_xdm::{AtomicValue, Item, QName, Result, Sequence};
 use nimloth_xslt::{Stylesheet, Transformation};
 
 fn package(name: &str, attributes: &str, content: &str) -> String {
@@ -160,6 +160,8 @@ fn components_of_packages() {
     };
     using_fails(one, &main(&accept("f:pub#0", "hidden"), "{f:pub()}"), "XPST0017");
     using_fails(one, &main(&accept("f:none#0", "private"), ""), "XTSE3030");
+    let error = using(one, &main(&accept("f:fin", "private"), "")).unwrap_err();
+    assert!(error.is("XTSE3030") && error.message().ends_with("'f:fin'; the function is 'f:fin#0'"), "{error}");
     using_fails(one, &main(&accept("f:fin#0", "public"), ""), "XTSE3040");
     // Versions.
     let version = |v: &str| {
@@ -253,7 +255,6 @@ fn schemas() {
     gives(&with("{f:small(4) instance of f:small}{f:small('4') + 1}"), "<r/>", "true5");
     fails(&with("{f:small(10)}"), "<r/>", "FORG0001");
     gives(&with("{type-available('f:small')}{type-available('f:none')}"), "<r/>", "truefalse");
-    invalid("<xsl:import-schema schema-location='none.xsd'/>", "XTSE0165");
     invalid(
         "<xsl:import-schema><xs:schema><xs:element name='a' type='b'/></xs:schema></xsl:import-schema>",
         "XTSE0220",
@@ -550,4 +551,372 @@ fn packages_that_are_used_very_often() {
     }
     let error = compile_with(builder, "<xsl:use-package name='urn:p0'/>").unwrap_err();
     assert!(error.is("XPDY0130"), "{error}");
+}
+
+/// §3.5.3.3: what counts as the same signature.
+#[test]
+fn equal_signatures_of_templates() {
+    let library = |children: &str| {
+        [package("urn:p", "", &format!("<xsl:template name='t' visibility='public'>{children}</xsl:template>"))]
+    };
+    let main = |children: &str, call: &str| {
+        format!(
+            "<xsl:use-package name='urn:p'><xsl:override><xsl:template name='t'>{children}</xsl:template></xsl:override>
+             </xsl:use-package><xsl:template match='/'>{call}</xsl:template>"
+        )
+    };
+    let call = "<xsl:call-template name='t'/>";
+    // Without `xsl:context-item` it is optional and any item.
+    let any = "<xsl:context-item as='item()'/>";
+    assert_eq!(using(&library(&format!("{any}a")), &main("b", call)).unwrap(), "b");
+    assert_eq!(using(&library("a"), &main(&format!("{any}b"), call)).unwrap(), "b");
+    using_fails(&library(&format!("{any}a")), &main("<xsl:context-item as='node()'/>b", call), "XTSE3070");
+    using_fails(&library("a"), &main("<xsl:context-item use='required'/>b", call), "XTSE3070");
+    // Only what `required` says counts, not whether there is a value.
+    let (without, with) = ("<xsl:param name='p' as='xs:integer'/>", "<xsl:param name='p' as='xs:integer' select='1'/>");
+    let given = "<xsl:call-template name='t'><xsl:with-param name='p' select='3'/></xsl:call-template>";
+    assert_eq!(using(&library(without), &main(&format!("{with}{{$p}}"), given)).unwrap(), "3");
+    assert_eq!(using(&library(with), &main(&format!("{without}{{$p}}"), given)).unwrap(), "3");
+    assert_eq!(using(&library("a"), &main(&format!("{without}b"), "x")).unwrap(), "x");
+    let required = "<xsl:param name='p' as='xs:integer' required='yes'/>";
+    using_fails(&library(without), &main(required, given), "XTSE3070");
+    using_fails(&library("a"), &main(required, given), "XTSE3070");
+}
+
+/// §3.5.3.1: components of used packages are in the package as well.
+#[test]
+fn exposing_components_of_used_packages() {
+    let library = [package(
+        "urn:p",
+        "",
+        "<xsl:function name='f:g' visibility='public'>1</xsl:function><xsl:function name='f:h'>0</xsl:function>",
+    )];
+    let main = |children: &str, name: &str| {
+        package(
+            "urn:main",
+            "",
+            &format!(
+                "<xsl:use-package name='urn:p'>{children}</xsl:use-package><xsl:mode/>
+                 <xsl:expose component='function' names='{name}' visibility='public'/>
+                 <xsl:template match='/'>{{f:g()}}</xsl:template>"
+            ),
+        )
+    };
+    let run = |main: &str| {
+        let main = document("main.xsl", main);
+        let sheet = Stylesheet::builder().package(document("p.xsl", &library[0]).root()).compile(&main.root())?;
+        let source = document("in.xml", "<r/>");
+        Transformation::new(&sheet).source(source.root()).run().into_result()?.principal().serialize()
+    };
+    let change = "<xsl:override><xsl:function name='f:g'>2</xsl:function></xsl:override>";
+    assert_eq!(run(&main("", "f:g#0")).unwrap(), "1");
+    assert_eq!(run(&main(change, "f:g#0")).unwrap(), "2");
+    for missing in ["f:g#1", "f:i#0"] {
+        assert!(run(&main("", missing)).unwrap_err().is("XTSE3020"), "{missing}");
+    }
+}
+
+/// §3.5.3.2: a private component cannot be named, not even to hide it.
+#[test]
+fn accepting_private_components() {
+    let library = [package("urn:p", "", "<xsl:function name='f:g'>1</xsl:function>")];
+    let main = |names: &str| {
+        format!(
+            "<xsl:use-package name='urn:p'><xsl:accept component='function' names='{names}' visibility='hidden'/>
+             </xsl:use-package><xsl:template match='/'>x</xsl:template>"
+        )
+    };
+    using_fails(&library, &main("f:g#0"), "XTSE3040");
+    assert_eq!(using(&library, &main("f:*")).unwrap(), "x");
+}
+
+/// §3.5.3.4: it is only another name for the function.
+#[test]
+fn names_of_original_functions() {
+    let library =
+        [package("urn:p", "", "<xsl:function name='f:g' visibility='public'><xsl:param name='a'/>{$a}</xsl:function>")];
+    let main = "<xsl:use-package name='urn:p'><xsl:override><xsl:function name='f:g'><xsl:param name='a'/>
+        <xsl:sequence select='function-name(xsl:original#1) = xs:QName(\"f:g\"), xsl:original#1($a), xsl:original(?)($a),
+            function-available(\"xsl:original\"), exists(function-lookup(xs:QName(\"xsl:original\"), 1))'/></xsl:function>
+        </xsl:override></xsl:use-package><xsl:template match='/'>{f:g(5)}</xsl:template>";
+    assert_eq!(using(&library, main).unwrap(), "true 55 false false");
+}
+
+#[test]
+fn modes_of_overriding_rules() {
+    let library = [package(
+        "urn:p",
+        "",
+        "<xsl:mode name='m' visibility='public'/><xsl:mode name='n' visibility='public'/><xsl:template match='.' mode='m n'>a</xsl:template>",
+    )];
+    let main = |mode: &str| {
+        format!(
+            "<xsl:use-package name='urn:p'><xsl:override><xsl:template match='.' mode='{mode}'>b</xsl:template></xsl:override>
+             </xsl:use-package><xsl:template match='/'><xsl:apply-templates select='1' mode='m'/>
+             <xsl:apply-templates select='1' mode='n'/></xsl:template>"
+        )
+    };
+    assert_eq!(using(&library, &main("m")).unwrap(), "ba");
+    assert_eq!(using(&library, &main(" n  m ")).unwrap(), "bb");
+    for wrong in ["", " ", "m m", "m n m", "#current", "1"] {
+        using_fails(&library, &main(wrong), "XTSE0550");
+    }
+    using_fails(&library, &main("#all"), "XTSE3440");
+}
+
+/// §3.5.4.1: an attribute `default-mode` is a reference, whether something uses it or not.
+#[test]
+fn default_modes_that_are_not_declared() {
+    let run = |attributes: &str, content: &str| {
+        let main = document("main.xsl", &package("urn:main", attributes, content));
+        let sheet = Stylesheet::builder().compile(&main.root())?;
+        let source = document("in.xml", "<r/>");
+        Transformation::new(&sheet).source(source.root()).run().into_result()?.principal().serialize()
+    };
+    let declared = "<xsl:mode/><xsl:mode name='m'/>";
+    let rule = |attributes: &str, content: &str| {
+        format!("{declared}<xsl:template match='/' {attributes}>{content}</xsl:template>")
+    };
+    let inside = |mode: &str| rule("", &format!("<e xsl:default-mode='{mode}'>1</e>"));
+    assert_eq!(run("", &inside("m")).unwrap(), "<e>1</e>");
+    assert_eq!(run("", &rule("default-mode='m' mode='#unnamed'", "1")).unwrap(), "1");
+    assert_eq!(run("declared-modes='no'", &inside("z")).unwrap(), "<e>1</e>");
+    for content in [
+        inside("z"),
+        rule("default-mode='z' mode='#unnamed'", "1"),
+        rule("", "<xsl:sequence select='1' default-mode='z'/>"),
+        "<xsl:mode name='m'/><xsl:template match='/' mode='m' default-mode='#unnamed'>1</xsl:template>".to_owned(),
+    ] {
+        assert!(run("", &content).unwrap_err().is("XTSE3085"), "{content}");
+    }
+    assert!(run("default-mode='z'", &rule("mode='#unnamed'", "1")).unwrap_err().is("XTSE3085"));
+}
+
+/// §3.5.6
+#[test]
+fn several_declarations_of_the_context_item() {
+    let item = |attributes: &str| format!("<xsl:global-context-item {attributes}/>");
+    let run = |main: &str, included: &str| {
+        let resources = files(&[("i.xsl", &sheet(included))]);
+        let content = format!("{main}<xsl:template match='/'>x</xsl:template>");
+        compile_with(Stylesheet::builder().resources(resources), &content).map(|_| ())
+    };
+    let include = "<xsl:include href='i.xsl'/>";
+    run(&format!("{}{include}", item("use='optional'")), &item("as='item()'")).unwrap();
+    run(&format!("{}{include}", item("")), &item("use=' optional '")).unwrap();
+    let wrong = [
+        // Two in one module, also with another one between them.
+        (format!("{0}{include}{0}", item("")), item("")),
+        (format!("{include}{0}{0}", item("")), String::new()),
+        (format!("{}{include}", item("")), item("as='node()'")),
+        (format!("{}{include}", item("")), item("use='required'")),
+    ];
+    for (main, included) in wrong {
+        assert!(run(&main, &included).unwrap_err().is("XTSE3087"), "{main}");
+    }
+}
+
+/// §9.5: whoever starts the transformation can give values for parameters of used packages as well.
+#[test]
+fn values_for_parameters_of_used_packages() {
+    let run = |library: &str, main: &str, given: &[(&str, &str)]| {
+        let library = [
+            package(
+                "urn:q",
+                "",
+                "<xsl:param name='q' select='0'/><xsl:function name='f:q' visibility='public'>{$q}</xsl:function>",
+            ),
+            package("urn:p", "", library),
+        ];
+        let mut builder = Stylesheet::builder();
+        for (i, package) in library.iter().enumerate() {
+            builder = builder.package(document(&format!("p{i}.xsl"), package).root());
+        }
+        let sheet = compile_with(builder, main)?;
+        let source = document("in.xml", "<r/>");
+        let mut transformation = Transformation::new(&sheet).source(source.root());
+        for (name, value) in given {
+            transformation = transformation.parameter(QName::local(name), Sequence::from(*value));
+        }
+        let outcome = transformation.run();
+        let warnings = outcome.warnings().len();
+        Ok::<_, nimloth_xdm::Error>((outcome.into_result()?.principal().serialize()?, warnings))
+    };
+    let library =
+        "<xsl:param name='p' required='yes'/><xsl:function name='f:p' visibility='public'>{$p}</xsl:function>";
+    let main = "<xsl:use-package name='urn:p'/><xsl:template match='/'>{f:p()}</xsl:template>";
+    assert_eq!(run(library, main, &[("p", "7")]).unwrap(), ("7".to_owned(), 0));
+    assert!(run(library, main, &[]).unwrap_err().is("XTDE0050"));
+    assert_eq!(run(library, main, &[("p", "7"), ("z", "8")]).unwrap(), ("7".to_owned(), 1));
+    // Through several packages.
+    let through = "<xsl:use-package name='urn:q'/><xsl:function name='f:p' visibility='public'>{f:q()}</xsl:function>";
+    assert_eq!(run(through, main, &[]).unwrap().0, "0");
+    assert_eq!(run(through, main, &[("q", "3")]).unwrap(), ("3".to_owned(), 0));
+    // A variable that replaces the parameter is none.
+    let change = "<xsl:use-package name='urn:p'><xsl:override><xsl:variable name='p' select='5'/></xsl:override></xsl:use-package>
+        <xsl:template match='/'>{f:p()}</xsl:template>";
+    assert_eq!(run(library, change, &[("p", "7")]).unwrap(), ("5".to_owned(), 1));
+    let change = change.replace("xsl:variable name='p' select='5'", "xsl:param name='p' select='$xsl:original || 5'");
+    let with_default = library.replace("required='yes'", "select='1'");
+    assert_eq!(run(&with_default, &change, &[("p", "7")]).unwrap(), ("7".to_owned(), 0));
+    assert_eq!(run(&with_default, &change, &[]).unwrap(), ("15".to_owned(), 0));
+}
+
+/// §3.15
+#[test]
+fn several_schemas_for_one_namespace() {
+    let element = |name: &str, ty: &str| {
+        format!(
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='{name}' type='xs:{ty}'/></xs:schema>"
+        )
+    };
+    let (n, m) = (element("n", "int"), element("m", "int"));
+    let imported = format!("<xsl:import-schema>{}</xsl:import-schema>", element("m", "date"));
+    let resources =
+        files(&[("n.xsd", &n), ("m.xsd", &m), ("other.xsd", &element("n", "date")), ("i.xsl", &sheet(&imported))]);
+    let run = |declarations: &str, content: &str| {
+        let main = format!("{declarations}<xsl:template match='/'>{content}</xsl:template>");
+        let sheet = compile_with(Stylesheet::builder().resources(std::sync::Arc::clone(&resources)), &main)?;
+        let source = document("in.xml", "<r/>");
+        let result = Transformation::new(&sheet).source(source.root()).run().into_result()?.principal().serialize()?;
+        Ok::<_, nimloth_xdm::Error>((result, sheet.warnings().to_vec()))
+    };
+    let import = |location: &str| format!("<xsl:import-schema schema-location='{location}'/>");
+    let both = "<o><n xsl:validation='strict'>1</n><m xsl:validation='strict'>2</m></o>";
+    assert_eq!(run(&(import("n.xsd") + &import("m.xsd")), both).unwrap().0, "<o><n>1</n><m>2</m></o>");
+    let inline = format!("<xsl:import-schema>{n}</xsl:import-schema>");
+    assert_eq!(run(&format!("{inline}{inline}{}", import("m.xsd")), both).unwrap().0, "<o><n>1</n><m>2</m></o>");
+    assert!(run(&(import("n.xsd") + &import("other.xsd")), both).unwrap_err().is("XTSE0220"));
+    // Those of imported modules do not count beside them.
+    assert_eq!(
+        run(&format!("<xsl:import href='i.xsl'/>{}{}", import("n.xsd"), import("m.xsd")), both).unwrap().1.len(),
+        0
+    );
+    // One that is not there is an error only for what refers to it.
+    let (result, warnings) = run(&import("gone.xsd"), "<n/>").unwrap();
+    assert_eq!((result.as_str(), warnings.len()), ("<n/>", 1), "{warnings:?}");
+    let error = run(&import("gone.xsd"), "<n xsl:type='t'/>").unwrap_err();
+    assert!(error.is("XTSE1520") && error.message().contains("gone.xsd"), "{error}");
+}
+
+/// §5.1.3
+#[test]
+fn modes_in_reserved_namespaces() {
+    for content in [
+        "<xsl:template match='/' mode='xs:m'/>",
+        "<xsl:template match='/'><xsl:apply-templates mode='fn:m'/></xsl:template>",
+        "<xsl:template match='/' default-mode='xs:m'/>",
+        "<xsl:template match='/'><e xsl:default-mode='map:m'/></xsl:template>",
+    ] {
+        fails(content, "<r/>", "XTSE0080");
+    }
+    gives("<xsl:template match='/' mode='#default f:m'>1</xsl:template>", "<r/>", "1");
+}
+
+/// One part of a schema needs a known namespace, and a later one brings its own document for it.
+#[test]
+fn known_schemas_beside_own_ones() {
+    let schema = |attributes: &str, content: &str| {
+        format!("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' {attributes}>{content}</xs:schema>")
+    };
+    for (namespace, name, kind) in [
+        ("http://www.w3.org/XML/1998/namespace", "lang", "attribute"),
+        ("http://www.w3.org/2005/xpath-functions", "map", "element"),
+    ] {
+        let own =
+            schema(&format!("targetNamespace='{namespace}'"), &format!("<xs:{kind} name='{name}' type='xs:string'/>"));
+        let part = |location: &str, name: &str, content: &str| {
+            let import = format!("<xs:import namespace='{namespace}' {location}/>");
+            let element = format!("<xs:element name='{name}'><xs:complexType>{content}</xs:complexType></xs:element>");
+            schema("targetNamespace='urn:v' xmlns:fn='http://www.w3.org/2005/xpath-functions'", &(import + &element))
+        };
+        let first = match kind {
+            "attribute" => "<xs:attribute ref='xml:lang'/>",
+            _ => "<xs:sequence><xs:element ref='fn:map'/></xs:sequence>",
+        };
+        let (first, second) = (part("", "a", first), part("schemaLocation='own.xsd'", "b", ""));
+        let all = "<xs:include schemaLocation='first.xsd'/><xs:include schemaLocation='second.xsd'/>";
+        let all = schema("targetNamespace='urn:v'", all);
+        let resources = files(&[("own.xsd", &own), ("first.xsd", &first), ("second.xsd", &second), ("all.xsd", &all)]);
+        let import = "<xsl:import-schema namespace='urn:v' schema-location='all.xsd'/>";
+        let known = format!("<xsl:import-schema namespace='{namespace}'/>");
+        for declarations in [import.to_owned(), format!("{import}{known}"), format!("{known}{import}")] {
+            let builder = Stylesheet::builder().resources(std::sync::Arc::clone(&resources));
+            if let Err(error) = compile_with(builder, &declarations) {
+                panic!("{declarations}: {error}");
+            }
+        }
+        // Without a document of its own the known one counts.
+        let resources = files(&[("first.xsd", &first)]);
+        let import = "<xsl:import-schema namespace='urn:v' schema-location='first.xsd'/>";
+        let sheet = compile_with(Stylesheet::builder().resources(resources), &format!("{import}{known}")).unwrap();
+        assert!(sheet.warnings().is_empty(), "{:?}", sheet.warnings());
+    }
+}
+
+/// §3.15: the schemas that need no document are there once, however often they are imported, and give way to a document.
+#[test]
+fn imports_of_known_schemas() {
+    let resources = files(&[
+        (
+            "xml.xsd",
+            "<xs:schema targetNamespace='http://www.w3.org/XML/1998/namespace' xmlns:xs='http://www.w3.org/2001/XMLSchema'>\
+             <xs:attribute name='lang' type='xs:language'/><xs:attribute name='own' type='xs:int'/></xs:schema>",
+        ),
+        (
+            "a.xsd",
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:import namespace='http://www.w3.org/XML/1998/namespace' schemaLocation='xml.xsd'/>\
+             <xs:element name='e'><xs:complexType><xs:attribute ref='xml:lang'/></xs:complexType></xs:element></xs:schema>",
+        ),
+    ]);
+    let run = |declarations: &str, content: &str| {
+        let main = format!("{declarations}<xsl:template match='/'>{content}</xsl:template>");
+        let sheet = compile_with(Stylesheet::builder().resources(std::sync::Arc::clone(&resources)), &main)?;
+        let source = document("in.xml", "<r/>");
+        Transformation::new(&sheet).source(source.root()).run().into_result()?.principal().serialize()
+    };
+    let functions = "<xsl:import-schema namespace='http://www.w3.org/2005/xpath-functions'/>";
+    let content = "<fn:number xsl:validation='strict'>1</fn:number>";
+    let number = run(functions, content).unwrap();
+    assert_eq!(run(&functions.repeat(2), content).unwrap(), number);
+    let xml = "<xsl:import-schema namespace='http://www.w3.org/XML/1998/namespace'/>";
+    let located = xml.replace("/>", " schema-location='xml.xsd'/>");
+    let lang = "<e><xsl:attribute name='xml:lang' validation='strict'>de</xsl:attribute></e>";
+    let own = "<e><xsl:attribute name='xml:own' validation='strict'>1</xsl:attribute></e>";
+    for declarations in [xml.repeat(2), format!("{xml}{located}"), format!("{located}{xml}{located}")] {
+        assert_eq!(run(&declarations, lang).unwrap(), "<e xml:lang=\"de\"/>", "{declarations}");
+        assert_eq!(run(&declarations, own).is_ok(), declarations.contains("xml.xsd"), "{declarations}");
+    }
+    let schema = "<xsl:import-schema schema-location='a.xsd'/>";
+    let typed = "<e xsl:validation='strict' xml:lang='de'/>";
+    for declarations in
+        [schema.to_owned(), format!("{schema}{xml}"), format!("{xml}{schema}"), format!("{schema}{located}")]
+    {
+        assert_eq!(run(&declarations, typed).unwrap(), "<e xml:lang=\"de\"/>", "{declarations}");
+    }
+}
+
+/// Packages that each use the next two were compiled twice as often with each of them.
+#[test]
+fn packages_that_are_used_again_and_again() {
+    let packages = |count: usize| {
+        let mut all = Vec::new();
+        for i in 1..=count {
+            for name in ["p", "q"] {
+                let uses = match i < count {
+                    true => format!("<xsl:use-package name='p{0}'/><xsl:use-package name='q{0}'/>", i + 1),
+                    false => String::new(),
+                };
+                all.push(format!(
+                    "<xsl:package name='{name}{i}' package-version='1' version='3.0' \
+                     xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>{uses}<xsl:variable name='v' select='1'/></xsl:package>"
+                ));
+            }
+        }
+        all
+    };
+    let main = "<xsl:use-package name='p1'/><xsl:template match='/'><o/></xsl:template>";
+    assert_eq!(using(&packages(6), main).unwrap(), "<o/>");
+    let error = using(&packages(30), main).unwrap_err();
+    assert_eq!(error.category(), nimloth_xdm::ErrorCategory::Limit, "{error}");
 }

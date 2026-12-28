@@ -4,6 +4,218 @@ All notable user-visible changes. Format: Keep a Changelog; versions follow SemV
 
 ## [Unreleased]
 
+Ten rounds of a search for bugs in all parts, and what they corrected. Most of the mistakes needed unusual input. These could
+give wrong results with ordinary input:
+
+- XSLT: templates for `descendant::x` had a higher priority than those for `x`, and a pattern whose predicate failed stopped the transformation.
+- XQuery: `group by $x` changed `$x` for the clauses that run before the groups are made.
+- XML Schema: values of unions with white space around them, and restrictions that change the types of alternatives.
+- Dates in formats such as `[D01,1-2]` lost their leading zero.
+- XPath: conditions such as `$x/(b, b) = $y` in a loop over `$x` could leave out matches when an index was used for them.
+
+### Added
+
+- `Stylesheet::from_file` compiles a stylesheet with the modules beside it, as those for schemas and rules do. Its errors have the file and the line.
+- `ValidationReport::warnings`, `Report::warnings` of Schematron and `warnings` in JavaScript: what did not end the validation, such as a context of
+  a rule that fails for a node. The program prints them.
+- `Schema::warnings` also names the schema documents of `xsi:schemaLocation` that cannot be found, and `nimloth validate --use-locations` prints them.
+- A warning for parameters that a stylesheet does not have.
+- `Resources::skipped_entities`: the entities that documents of a program lack. The program warns about them everywhere.
+- XSLT: whoever starts a transformation can give values for parameters of used packages as well.
+- `Query::warnings`, and `warnings` of queries in JavaScript: types that an imported schema leaves out. The program prints them, and
+  `Stylesheet::warnings` has them as well.
+- In the inner crates: `SchemaBuilder::fallback` for a schema document that counts if there is no other for its namespace,
+  `CompiledExpression::set_origin` for the place of an expression, `stack::with_budget`, `nimloth_xml::parse_file`, and `Item::identity`, which tells
+  whether two items are the same map or array.
+- Language server: definitions of parameters at `xsl:with-param`, also of those of `xsl:next-iteration`. Names mean what is in scope at the place:
+  not what is in strings and comments, and not a variable of the same name elsewhere.
+- Language server: names of packages that a stylesheet uses and their parameters, shadow attributes such as `_select`, `defaultAttributes` of schemas,
+  `accumulator-after('…')`, and names in every script. Values for more attributes, such as `method` of `xsl:output`.
+- JavaScript: `using` frees documents, programs and results where the language has it.
+
+### Changed
+
+- XSLT: a document that is not well-formed is `FODC0002` for `document()`, `xsl:source-document` and `xsl:merge` as it was for `doc()`, and not
+  `NMLT0003`, which is its cause. Such a document with parameters for the output is `SEPM0017`, and such a schema is `XTSE0220` with the reason.
+- XSLT: elements that a wildcard with `processContents="skip"` allows have the type `xs:anyType` when an instruction validates them, not
+  `xs:untyped`.
+- Errors that have a place show line and column also if they are in another document than the main one.
+- The program `nimloth`: mistakes in options are the exit code 2 everywhere. A schema that is not valid is an error for `xquery` and `xslt` as well.
+  `--schematron` refuses options that only mean something for XML Schema.
+- `nimloth lsp` ends with an error if its input is not a message, instead of as if all were well.
+- JavaScript: options of a wrong type are the error `NMLT0005` everywhere instead of having no effect. `entities`, `xinclude` and
+  `skipUnknownEntities` also count for `transform` and `Schematron.validate`. `-0` for a declared integer type is `0`.
+- XSLT: `Transformation::source` and `selection` count also after `source_uri`, and of several values for a parameter of a template the last one.
+- XSLT: `xsl:import-schema` for a schema that is not found is a warning. What refers to its components is still an error.
+- XML Schema: a type with a facet that this version does not know, such as one of an implementation, is left out with a warning, and is an error for
+  what refers to it. The whole schema was refused.
+- XQuery: decimal formats of the host in which a character has several meanings are the error `XQST0098`.
+- The limit for the length of a result counts what is written, not what could still be written.
+- Integers can have up to 315,653 digits.
+- Schemas may take ten times as much work for one check before they are "too complex", and the error names the type. Sequences with many optional
+  elements, restrictions of them, and sequences that restrict `xs:all` take much less work: with 800, 300 and 40 elements they were refused.
+- An element without a namespace in a restriction is an error of the schema, not a facet that is not known.
+- Schema documents that are read again and again with other overrides or namespaces, and modules of stylesheets that are included or imported again
+  and again, are `NMLT0001` after two million and one million nodes. A few small files that refer to each other twice could fill the memory. The
+  same is true for packages that are used again and again (one million nodes) and for the values of parameters of abstract patterns in Schematron,
+  which can add ten million bytes to a schema.
+- Messages: errors in the content of `json-doc` and `unparsed-text` name the file, `XTTE0590` names the parameter, `XTTE0780` the function,
+  `XQST0059` the locations, and a module of a stylesheet that is not well-formed has the mistake in it as its cause. Errors in the default value of a
+  parameter and in the result of a function are at the declaration, not at the call.
+- Messages: static errors for names, prefixes, decimal formats and character maps in stylesheets have the file and the line.
+- Messages: a file that is not well-formed is named, also by `Document::from_file` and if a schema or another document includes it. For an entity that is not loaded, the place is told, and the
+  program says that `--entities` or `--skip-entities` helps. `XTDE3362` names the accumulator and `use-accumulators`, `XTDE0555` the element,
+  `XTSE3020` says that a function needs its arity, `XTSE0150` that a stylesheet has another namespace than that of XSLT, and
+  `derivation-ok-restriction.4` that `block` is the reason.
+- `nimloth validate --schematron` shows the diagnostics of a finding behind it.
+- `nimloth validate` writes control characters of a document as `\n` or `\u{85}`, so that each violation is one line.
+- Expressions take another number of steps than in 0.4.0 if they are of one of these kinds. Of 31,780 expressions of the test suite, 188 do:
+
+  | Expression | 0.4.0 | now | Reason |
+  |---|---:|---:|---|
+  | `contains(?, 'e')` in `let $f := contains(?, 'e') return //name[$f(.)]` | 89 | 91 | the arguments of a partial application are converted when it is made |
+  | `fold-left(1 to 5, '', concat(?, '.', ?))` | 87 | 89 | the same |
+  | `map:merge((map:entry('a', 3), map:entry('a', 4)), map { 'duplicates': 'use-last' })` | 37 | 39 | the option is converted as the specification says |
+  | `sort(('2000-01-01', '1999-01-01'), (), xs:date#1)` | 1 | 26 | what can depend on the time zone is not calculated when compiling |
+  | the same, compiling it | 61 | 38 | the same |
+  | `exists(xs:date#1)` | 1 | 2 | the same |
+  | `string-join#1 is string-join#1` | 3 | 0 | this type error is found when compiling |
+  | `(1 to 20)[last() - 1]` | 103 | 7 | a position that is the same for all items is calculated once |
+  | `string-to-codepoints("abcdefg")[last() - 1]` | 37 | 6 | the same |
+  | `empty((1, 2, 3, current-time())[last() + 1])` | 28 | 16 | the same |
+  | `(0, 1, current-time(), 4)[position() = 2]` in a comparison | 24 | 10 | the same |
+  | `(1 to 5000)[position() = 2001 to 2020]` | 35,003 | 25 | the same |
+  | `(3, 4)[$f()]` in `let $f := false#0 return (3, 4)[$f()]` | 14 | 8 | the same |
+  | `map:put(map {}, 'foo', 1 to 5)` | 23 | 19 | a value takes one step when it is put into a map or an array, whatever its size |
+  | `array:append(['a', 'b'], ('c', 'd'))` | 8 | 7 | the same |
+  | `xs:integer(string-join((1 to 5000) ! '9'))` | 25,318 | 25,393 | calculations with long numbers and durations cost what they take |
+  | `matches('ab', '^(a?b?){2,3}$')`, compiling it | 55 | 57 | loops in regular expressions whose content can be empty |
+  | `matches('aaaaaaaaaaaaaaaaaaaa', '^(a*)*b$')`, compiling it | 84 | 94 | the same |
+  | XQuery: `<r>{for $i in 1 to 100 return <a n="{$i}">{$i}</a>}</r>` | 905 | 606 | elements in content are made where they belong, and not copied there |
+
+  Programs also take other numbers of steps for calls such as `count(//a)`, `sum(../a)` or `max($s)` that give the same in every turn of a loop, and
+  for `(//a)[$i]` in one (the nodes are kept from the second time on), for `current-group()` with many items, for the lookup of a node among many
+  that are beside it, for global variables and keys that fail (they are evaluated once), patterns with `key()` or a variable,
+  `fn:base-uri` and `fn:lang` in deep documents, comparisons of long numbers in the mode for XPath 1.0, conditions such as `$x/(b, b) = $y` in
+  loops, numbers with more than about 150 digits that become text in nodes, JSON, adaptive output and messages about equal keys, and elements with
+  more than 64 namespaces. Schemas do for the checks of large content models, for more than seven attribute groups in one, and for wildcards that
+  exclude more than 63 names.
+
+### Fixed
+
+- XPath: `group by`, static type errors for values whose type is only known to be more general than the required one, `-()`, empty arrays in
+  comparisons and calls, `map(xs:numeric, …)`. `max`, `min`, `xsl:sort` and `order by` compare numbers of several types as values of one type,
+  `xs:float` divides as `xs:float` with `idiv`, and the sum of one value keeps its type.
+- XQuery: the variables of `group by` keep the type of their values: `group by $y := $b/@year where $y > 1995` works, as `$y` is untyped and not a
+  string.
+- XPath: `(1 to 3)/a` and `map{}/a` are `XPTY0019`, not `XPTY0020`. Names of calendars that are empty or have an unknown prefix are `FOFD1340`.
+- XPath: comparisons of untyped values with dates, and sort keys that are dates, use the time zone of the evaluation, not UTC.
+- Partial applications check their arguments at once: `substring((1, 2), ?)` is an error also if nobody calls it.
+- XQuery: an element that is copied into a new one keeps that it has no default namespace (`xmlns=""` in the output, if the new one has one), and
+  has the prefixes of the new one also below an element with the same prefix. It could also depend on how the content was written.
+- XQuery: with `declare copy-namespaces no-preserve`, an element written directly in another one lost namespaces that it declares. It is no copy.
+- XSLT: `xsl:include` and `xsl:import` say so if something in the module is not supported, such as an entity of a DTD that is not loaded. They said that it is not well-formed. Mistakes in documents that are read with `--stream` name the file.
+- `xmlns=""` on an element that has no default namespace anyway made a difference for copies of it: they did not inherit the one of their new parent.
+- Untyped values that are compared with an `xs:anyURI` lose the white space around them: `<a> urn:x </a> = xs:anyURI('urn:x')` is true.
+- XQuery: errors of global variables cannot be caught by a `try` that only uses them. A declared encoding of a module counts. `switch` and
+  `typeswitch` at the end of a function take no stack for calls. Errors in declarations name the module and the line where they are.
+- Dates and times: `[D01,1-2]` and similar widths, time zones with unusual pictures. Rounding of `xs:float` in one step.
+- Regular expressions: groups in loops whose content can be empty, and such loops with a least number of repetitions after an empty round.
+- JSON: integers with many digits, limits for the length of `fn:xml-to-json`, equal keys after escaping. `fn:xml-to-json` refuses text in `null`, and
+  ignores a wrong `escaped-key` of the outermost element.
+- XPath: the types of the function items `parse-xml#1` and `analyze-string#2`, places of errors in `fn:parse-xml-fragment`, and `fn:deep-equal` for
+  namespace nodes with a collation.
+- Validation in XQuery and XSLT gives `xml:id` the type `xs:ID` without a declaration, and refuses values that are none. An element with children as
+  `xs:untypedAtomic` is the error `XPTY0004` in XQuery.
+- Serialization: thirteen mistakes with indentation, HTML, CDATA sections and declarations of namespaces. Elements whose type allows text beside
+  elements are not indented after validation.
+- XSLT: priorities of patterns with `descendant::` and `descendant-or-self::`, positions in patterns that start at a variable, composite keys
+  with `NaN`, `xsl:analyze-string` for nothing, sort and merge keys that mix number types, `inherit-namespaces="no"` for grandchildren,
+  `has-children()` in a streamed document after its content was read, reading a file that the transformation has written or is
+  writing (`XTDE1500`), validation of constructed attributes whose type is a union or has names.
+- XSLT: base URIs of copies with a relative `xml:base` and of processing instructions, entities and document nodes in trees that built-in rules copy,
+  namespaces of what is copied with `inherit-namespaces="no"` or `copy-namespaces="no"`, accumulators for documents of the host.
+  Values for attributes of `xsl:result-document` that are not permitted are `XTDE0030`. Attributes such as `xsl:new` on elements of XSLT are ignored in
+  stylesheets for later versions. A file that was looked for but is not there can be written.
+- XSLT, streaming: `head(*) | head(b)` and the like, rules of accumulators for the end of an element that use other accumulators, and paths such as
+  `copy-of(section)//section/p` if sections are in each other. These were refused with `NMLT0002`.
+- XSLT, packages: the rules for compatible signatures, for names in `xsl:expose`, for private components in `xsl:accept` and for modes in
+  `xsl:override`. `function-name(xsl:original#1)` is the name of the function. Several global context items (`XTSE3087`), default modes that are not
+  declared (`XTSE3085`), and modes in reserved namespaces (`XTSE0080`) are errors.
+- XSLT, versions: text value templates in `version="1.0"` do not follow XPath 1.0, and unknown standard functions are errors there. In later versions
+  `xsl:fallback` counts for elements that are permitted elsewhere.
+- XSLT: all `xsl:import-schema` for a namespace count, not only the last one. Dynamic calls of `fn:key` are `XTDE1260`, names such as `Q{urn:x}a` for
+  `xsl:element` and `xsl:attribute` are `XTDE0820` and `XTDE0850`. A static variable that is declared again needs a value of the same type.
+  `indent="yes"` and `indent="true"` do not conflict. A single attribute `xml:id` can be validated without a declaration.
+- XSLT: `xsl:namespace-alias` copied the namespace that it replaces with the other prefix. Where an element declares that prefix itself, the result
+  differed from run to run.
+- XSLT: spaces in `href` of `xsl:result-document` and `xsl:source-document` become `%20`. With `version="1.0"`, unknown functions after `=>` are
+  errors when they are called, as others are. Several `xsl:import-schema` for a namespace that every processor knows do not define it twice, nor
+  does a schema that brings its own document for it. The same is true for `import schema` in XQuery.
+- Errors in global variables, parameters, keys, accumulators and function items name the module and the line of their declaration, not of what uses
+  them, also in Schematron. Errors in calls with `=>` are at the name of the function. Those in `use-when`, static variables and shadow attributes
+  had the place in the expression, without the stylesheet, and so had `err:line-number` of XQuery for errors in functions of stylesheets.
+- XSLT and Schematron: an error in a pattern means that the node does not match (§5.5.4), with a warning.
+- XML Schema: unions keep the member that the text as written belongs to, `block` and `final` count for members of unions, bounds that the base type
+  does not have, durations of more than 2^40 months, wildcards of extensions, type alternatives and their defaults in restrictions, fields of
+  identity constraints that select too much beside empty ones. A root type that does not exist is one violation, not two. Names in `notQName` of an
+  included schema without a target namespace belong to that of the including one. Bounds need not match the patterns of the base type, and those that
+  cannot be compared, such as `P1M` and `P30D`, are no error. A fixed `maxInclusive` does not forbid a narrower `maxExclusive`, and so on.
+- XML: entities in documents with `standalone="yes"`, line numbers with lone carriage returns, default values after a parameter entity that is not read.
+- The program: working directories that are the root of a drive, `file:///C%3A/…`, `--xinclude` and `--skip-entities` together with `--schematron`,
+  environment variables that are not Unicode (they ended the program), and file names with `\` on other systems than Windows. `xsl:result-document`
+  with an `--output` on a network path, `FILE:///` in capital letters, and `--svrl` in a directory that does not exist yet. `nimloth xslt` refuses
+  prefixes for `--namespace` that are no names, as the other commands do. With `--svrl -` violations of a schema are on standard error; they were
+  only in the exit code.
+- Language server: variables after a comment, declarations with elements that have an apostrophe, `;` or `(:` in their text, CDATA sections with
+  `expand-text`, and `xsl:use-attribute-sets` of elements of the result. There are no proposals in strings, comments and text, and declarations in
+  strings of queries are none. Attributes with braces follow the same rules. DTDs and entities are not checked as documents, and count for others
+  also before they are saved. No errors stay after the schema, module or package that they came from has become something else, and a schema that is
+  open and not complete counts, not its file. Modules in other folders than the main one are found, variables after `default return` are known,
+  those of `xsl:try` end at `xsl:catch`, and `href` with braces leads nowhere. Elements that have no end yet count in the outline. The extension for
+  VS Code ends each server that it has started, and can start another one if a program does not answer.
+- Schemas in which a type with an assertion is needed by many others in a row could overflow a stack of 1 MiB. That is `NMLT0001` now.
+- JavaScript: `Atomic` of the type `QName` with a prefix that is no name or has no namespace, decimals without digits of the binary number, causes of
+  errors that belong to an earlier one, values that have no text, types of results with any prefix for `xs`, and memory that `Nimloth.validate` and
+  `validateStream` for a node kept in long loops.
+
+These took time with the square of the input, or steps that nobody counted: functions that pass a long sequence with a declared type to
+themselves, restricted unions in unions, restrictions of large `xs:all` groups with wildcards, `xsl:evaluate` in stylesheets with many functions,
+`map:merge` in `fold-left`, elements with many namespaces around them, global variables and keys that fail, base URIs of deep documents, elements with
+a choice of many others (with 400, validation takes a ninth of the time). Keys, accumulators and numbers of temporary trees no longer stay in memory:
+100,000 trees took 329 MB, and take 17 MB now. More of the same:
+
+- `$s[$i - 1]`, `$s[$i + 1]`, `$s[last() - $i]`, `$s[position() = $i - 1]` and `$s[current()]` looked at every item. For every `$i` of 20,000 this
+  took 25 s, and takes 0.1 s now. The same is true for `$s[position() = ($i, $i + 1)]`, `$s[position() = $i to $j]`, `$s[position() > $i][1]`,
+  `exists($s[position() > $i])` and `$s[position() != last()]`.
+- What is the same in every turn of a loop, or for all elements that have the same parent: `count(//a)`, `sum(../a)`, `max($s)`, `(//a)[$i]`,
+  `$s[@b][$i + 1]`. It is kept from the second time on.
+- `//item[../@id = $x]`, `//order[@cust = $x][1]` and `//order[@cust = $x][last()]` in loops looked at all items each time. With 4,000 orders this took
+  more than 38 s, and takes 0.2 s now. The same is true for data from JSON: `$rows[?id = $x]`, `$data?orders?*[?customer = $x]`, and
+  `sum($data?orders?*?price)`.
+- Conditions with `$s/@id`, where `$s` are many nodes, compared all pairs: `//invoice[@supplier = $s/@id]` took 5.5 s for 8,000 invoices, and takes
+  0.05 s now. The same is true for paths with variables in their predicates, such as `//supplier[@country = $g]/@id`, for `parent::order/@id`, for
+  `let $s := //supplier/@id` in documents with a schema, and for `=` and `fn:index-of` with long lists of `xs:double`, as from JSON, or `xs:decimal`.
+- Conditions inside of conditions: `//invoice[line[@product = $p]]` and `exists($x/line[@product = $p])` use an index as `line/@product = $p` does.
+- Numbers of several levels, such as `count(preceding-sibling::h1)` followed by `count(preceding-sibling::h2)`, and
+  `count(preceding-sibling::invoice[@paid = 'yes'])`.
+- Many lookups in turn: with nine different ones such as `//product[@code = $x]`, or a table with 17 columns, none had an index any more.
+- Loading of stylesheets with thousands of functions, templates or variables.
+- Shares of a whole, such as `@qty div sum(../../order/item/@qty)` and `count(ancestor::orders//item)`: the sum is kept for all items below the same
+  element.
+- XQuery: `<r>{for $x in … return <a>…</a>}</r>` made each element for itself and then copied it. 300,000 elements took 1.7 s and 600 MB, and take
+  0.6 s and 77 MB now. This holds for `if`, `switch`, `typeswitch`, `let` and `!` in content as well.
+- `nimloth xpath` wrote each line on its own: 200,000 numbers took 0.9 s, and take 0.04 s now.
+- `$a = $b` for two long sequences, also the first time.
+- Long values in maps and arrays: `map:put`, `map:entry`, `array:append` and `array:put` went through the value that they store, and `$map?key` copied
+  the one that it found. `current-group()` counted all items each time.
+- Parameters and functions of the type `element(a)*`, which looked at all nodes again for each call.
+- Copies of elements with many namespaces around them, and literal result elements in stylesheets with many. Elements in each other that have
+  them from the same place share them now.
+- More than a few hundred violations of a schema or a DTD: 20,000 took 13 s, and take 0.6 s.
+- Schematron: every expression had a list of all prefixes of its own.
+- Chains of attribute groups with `notQName` or `notNamespace`, and patterns of XSLT with thousands of alternatives.
+
 ## [0.4.0] - 2026-12-22
 
 Validation in practice: XML Schema and Schematron in one call with one report, violations while a document is read, profiles that show what takes

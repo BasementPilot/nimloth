@@ -125,7 +125,10 @@ fn of(ir: &Ir, nesting: usize) -> Option<Requirement> {
                 (Some(values), None) => (b, values),
                 _ => return None,
             };
-            let fits = |value: &AtomicValue| value.is_numeric() || value.as_str().is_some();
+            // Untyped values lose white space if they are compared with URIs.
+            let is_text =
+                |value: &AtomicValue| value.as_str().is_some() && !matches!(value.plain(), AtomicValue::AnyUri(_));
+            let fits = |value: &AtomicValue| value.is_numeric() || is_text(value);
             let values = values.iter().map(|item| match item {
                 Item::Atomic(value) if fits(value) => Some(value.clone()),
                 _ => None,

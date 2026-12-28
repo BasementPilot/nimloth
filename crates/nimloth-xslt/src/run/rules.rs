@@ -4,11 +4,14 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nimloth_xdm::budget::digits_cost;
 use nimloth_xdm::node::Axis;
+use nimloth_xdm::node::construct::namespace_steps;
 use nimloth_xdm::{Error, Item, Node, NodeKind, QName, Result, Sequence};
 use nimloth_xpath::{Focus, Joining};
 
 use super::candidates::RuleList;
+use super::exec::Bases;
 use super::tree::Out;
 use super::{CurrentRule, Cx, Dynamic, Frame, Passed, Runtime, Tunnel};
 use crate::ir::*;
@@ -403,12 +406,12 @@ impl Runtime {
     ) -> Result<()> {
         let Some(item) = cx.item().cloned() else { return Ok(()) };
         if declared.warn_no_match {
-            self.warn(format!("no rule matches {}", item.describe()));
+            self.warn(format!("no rule matches {}", told(&item)));
         }
         match (declared.no_match, &item) {
             (NoMatch::Fail, _) => {
                 let name = declared.name.as_ref().map(|n| n.lexical()).unwrap_or_else(|| "#unnamed".to_owned());
-                Err(Error::new("XTDE0555", format!("no rule of the mode {name} matches {}", item.describe())))
+                Err(Error::new("XTDE0555", format!("no rule of the mode {name} matches {}", told(&item))))
             }
             (NoMatch::DeepCopy, Item::Node(node)) => self.copy_node(node, true, true, &PRESERVE, None, out),
             (NoMatch::DeepCopy, _) => out.item(&item, self.budget()),
@@ -437,7 +440,10 @@ impl Runtime {
                 let items: Sequence = array.members().iter().flat_map(|member| member.iter().cloned()).collect();
                 self.apply(&items, mode, &passed, cx, out)
             }
-            (NoMatch::TextOnlyCopy, Item::Atomic(value)) => out.text(&value.string_value(), None),
+            (NoMatch::TextOnlyCopy, Item::Atomic(value)) => {
+                self.budget().spend(digits_cost(value))?;
+                out.text(&value.string_value(), None)
+            }
             _ => Ok(()),
         }
     }
@@ -461,12 +467,18 @@ impl Runtime {
             NodeKind::Element => {
                 let Some(name) = node.name() else { return Ok(()) };
                 // Only an element with a tree of its own needs it.
-                let base = if matches!(out, Out::Tree(_)) { None } else { node.base_uri() };
-                self.construct(name, true, &PRESERVE, base.as_deref(), out, &mut |out| {
+                let (usual, outer) = match out {
+                    Out::Tree(_) => (None, None),
+                    _ => (node.base_uri_within(self.budget())?, node.outer_base_uri_within(self.budget())?),
+                };
+                let base = Bases { usual: usual.as_deref(), of_attribute: outer.as_deref() };
+                self.construct(name, true, &PRESERVE, base, out, &mut |out| {
                     match out {
                         Out::Tree(tree) => tree.scope_of(node, self.budget())?,
                         _ => {
-                            for (prefix, uri) in node.in_scope_namespaces() {
+                            let namespaces = node.in_scope_namespaces();
+                            self.budget().spend(namespace_steps(namespaces.len()))?;
+                            for (prefix, uri) in namespaces {
                                 out.namespace(prefix.as_deref(), &uri)?;
                             }
                         }
@@ -475,10 +487,19 @@ impl Runtime {
                 })
             }
             NodeKind::Document => {
-                if let Out::Tree(_) = out {
-                    return content(out);
+                // In a tree its children take its place, without a tree in between.
+                if let Out::Tree(tree) = out {
+                    let outer = tree.begin_document(node);
+                    let result = content(out);
+                    if let Out::Tree(tree) = out {
+                        tree.end_document(outer);
+                    }
+                    return result;
                 }
-                let mut own = Out::document(node.base_uri().as_deref());
+                let mut own = Out::document(node.base_uri_within(self.budget())?.as_deref());
+                if let Out::Tree(tree) = &mut own {
+                    tree.copy_entities(node);
+                }
                 content(&mut own)?;
                 out.sequence(&own.finish()?, self.budget())
             }
@@ -498,3 +519,11 @@ fn context_node(cx: &Cx) -> Result<&Node> {
 
 /// Built-in rules keep the types of what they copy.
 static PRESERVE: Validate = Validate { how: Validation::Preserve, schema: None };
+
+/// An item as messages name it.
+fn told(item: &Item) -> String {
+    match item.as_node().and_then(|node| Some((node.kind(), node.name()?))) {
+        Some((kind, name)) => format!("the {} '{}'", kind.name(), name.lexical()),
+        None => item.describe(),
+    }
+}

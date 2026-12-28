@@ -30,6 +30,8 @@ accumulators. The specification knows optional features, among them streaming.
 - **Patterns** are matched from the right to the left against a node. Rules are
   sorted by precedence and priority and indexed by the names of elements. Only
   variables, `id()` and `key()` at the start of a pattern are evaluated.
+- **What is computed for a tree stays as long as the tree** (`run/trees.rs`): indexes of keys, values of accumulators and
+  numbers. They hold nodes of the tree, so the runtime counts these handles, and forgets a tree now and then when nobody else has it.
 - **Own stack.** Compiling and transforming run on a thread with 256 MiB, whose use
   is measured as elsewhere. Recursion in stylesheets is common, and the stack of the
   caller should not decide how deep it may go. A call that is the last instruction of a

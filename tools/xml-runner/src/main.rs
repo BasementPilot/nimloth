@@ -169,7 +169,8 @@ fn compare_with_reader(path: &Path, options: &ParseOptions) -> Result<(), String
     let result = catch_unwind(AssertUnwindSafe(read)).map_err(|_| "reading in pieces: panic".to_owned())?;
     match (whole, result) {
         (Ok(whole), Ok(text)) if whole.to_xml() == text => Ok(()),
-        (Err(whole), Err(error)) if whole.to_string() == error.to_string() => Ok(()),
+        // Only a file has a name that its errors can have.
+        (Err(whole), Err(error)) if whole.to_string() == error.clone().in_document(&uri).to_string() => Ok(()),
         (_, Ok(_)) => Err("reading in pieces: another result".to_owned()),
         (_, Err(error)) => Err(format!("reading in pieces: {error}")),
     }

@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use crate::atomic::{AtomicType, AtomicValue, cast, cast_from_str, cast_string_to_qname};
-use crate::budget::WorkBudget;
+use crate::budget::{WorkBudget, text_cast_cost};
 use crate::chars::{collapse_whitespace, is_xml_whitespace, replace_whitespace};
 use crate::error::{Error, ErrorCategory, Result};
 use crate::namespaces;
@@ -50,6 +50,15 @@ pub trait SimpleType: Send + Sync {
     /// raise `FORG0001`.
     fn parse(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<Vec<AtomicValue>>;
 
+    /// The same with what else is known about the value.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`SimpleType::parse`].
+    fn parse_whole(&self, ty: &Arc<SchemaType>, text: &str, context: &ValueContext<'_>) -> Result<ParsedText> {
+        Ok(ParsedText { values: self.parse(ty, text, context)?, text: self.normalize(ty, text), member: None })
+    }
+
     /// The text after the whitespace normalization of the type `ty`.
     fn normalize(&self, ty: &SchemaType, text: &str) -> String;
 
@@ -58,6 +67,19 @@ pub trait SimpleType: Send + Sync {
     /// values without a context-free lexical form, such as QNames. Fails
     /// only if a limit is exceeded.
     fn check_value(&self, value: &AtomicValue, context: &ValueContext<'_>) -> Result<bool>;
+}
+
+/// The value of a text for a simple type, and how it was found.
+#[derive(Clone, Debug)]
+pub struct ParsedText {
+    /// The typed value.
+    pub values: Vec<AtomicValue>,
+    /// The *schema normalized value*: whitespace is preserved, replaced or
+    /// collapsed as the type requires, or for a union the member below.
+    pub text: String,
+    /// For unions, the member that accepts the text. If that is a union as
+    /// well, its member, and so on (the *member type definition*).
+    pub member: Option<Arc<SchemaType>>,
 }
 
 /// What the values of a type look like.
@@ -155,6 +177,12 @@ impl SchemaType {
             owner: None,
             asserted: false,
         })
+    }
+
+    /// Whether this is a complex type for which text and elements can be mixed, other than `xs:anyType` and
+    /// `xs:untyped`.
+    pub fn is_mixed(&self) -> bool {
+        matches!(self.variety, Variety::Complex(Content::Mixed))
     }
 
     /// Whether this is a simple type.
@@ -255,10 +283,8 @@ impl SchemaType {
     /// type that accepts the text decides.
     pub fn normalize(&self, text: &str, context: &ValueContext<'_>) -> String {
         if let Variety::Union(members) = &self.variety {
-            return match members.iter().find(|m| m.parse(text, context).is_ok()) {
-                Some(m) => m.normalize(text, context),
-                None => text.to_owned(),
-            };
+            let accepted = members.iter().find_map(|m| m.parse_whole(text, context).ok());
+            return accepted.map_or_else(|| text.to_owned(), |parsed| parsed.text);
         }
         if let Some(simple) = &self.simple {
             return simple.normalize(self, text);
@@ -288,7 +314,10 @@ impl SchemaType {
                 AtomicValue::QName(q) => Ok(vec![AtomicValue::Notation(q)]),
                 other => Ok(vec![other]),
             },
-            Variety::Atomic(t) => cast_from_str(text, *t).map(|v| vec![v]),
+            Variety::Atomic(t) => {
+                context.budget.spend(text_cast_cost(text, *t))?;
+                cast_from_str(text, *t).map(|v| vec![v])
+            }
             Variety::List(item) => {
                 let mut out = Vec::new();
                 for token in text.split(is_xml_whitespace).filter(|t| !t.is_empty()) {
@@ -309,6 +338,107 @@ impl SchemaType {
                 Err(Error::new("FORG0001", format!("'{text}' is not valid for {}", self.describe())))
             }
             Variety::Complex(_) => Err(Error::new("XPTY0004", format!("{} is not a simple type", self.describe()))),
+        }
+    }
+
+    /// The typed value of `text` with what else is known about it.
+    ///
+    /// # Errors
+    ///
+    /// `FORG0001` when it is not valid.
+    pub fn parse_whole(self: &Arc<Self>, text: &str, context: &ValueContext<'_>) -> Result<ParsedText> {
+        if let Some(simple) = &self.simple {
+            context.budget.spend_text(text.len())?;
+            return simple.parse_whole(self, text, context);
+        }
+        if let Variety::Union(members) = &self.variety {
+            context.budget.spend_text(text.len())?;
+            let invalid = || Error::new("FORG0001", format!("'{text}' is not valid for {}", self.describe()));
+            return Self::parse_as_member(members, text, context)?.ok_or_else(invalid);
+        }
+        Ok(ParsedText { values: self.parse(text, context)?, text: self.normalize(text, context), member: None })
+    }
+
+    /// The value for the first member of a union that accepts the text.
+    ///
+    /// # Errors
+    ///
+    /// Only if a limit is exceeded.
+    pub fn parse_as_member(
+        members: &[Arc<SchemaType>],
+        text: &str,
+        context: &ValueContext<'_>,
+    ) -> Result<Option<ParsedText>> {
+        for member in members {
+            match member.parse_whole(text, context) {
+                Ok(parsed) => {
+                    let member = parsed.member.unwrap_or_else(|| Arc::clone(member));
+                    return Ok(Some(ParsedText { member: Some(member), ..parsed }));
+                }
+                Err(e) if e.category() == ErrorCategory::Limit => return Err(e),
+                Err(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// This union, or complex type with such content, for a value of which it
+    /// is known what member accepts it: the others do not count. It is the
+    /// [same type](SchemaType::is_same) if it has a name.
+    ///
+    /// A node needs this if another member would accept the normalized text,
+    /// which is all that it has.
+    #[must_use]
+    pub fn for_member(&self, member: &Arc<SchemaType>) -> SchemaType {
+        SchemaType {
+            name: self.name.clone(),
+            base: self.base.clone(),
+            variety: match &self.variety {
+                Variety::Union(_) => Variety::Union(vec![Arc::clone(member)]),
+                Variety::Complex(Content::Simple(ty)) => {
+                    Variety::Complex(Content::Simple(Arc::new(ty.for_member(member))))
+                }
+                other => other.clone(),
+            },
+            restricted_union: self.restricted_union,
+            simple: self.simple.clone(),
+            owner: self.owner.clone(),
+            asserted: self.asserted,
+        }
+    }
+
+    /// The type that an attribute or element with the normalized text of `parsed` needs to have the same value: this one,
+    /// or that for one member if another one accepts the text. With a member that is a string without white space and
+    /// `xs:integer` as the next one, the text ` 1 ` is a number, and `1` a string.
+    ///
+    /// # Errors
+    ///
+    /// Only if a limit is exceeded.
+    pub fn for_text(
+        self: &Arc<Self>,
+        text: &str,
+        parsed: &ParsedText,
+        context: &ValueContext<'_>,
+    ) -> Result<Arc<SchemaType>> {
+        Ok(match &parsed.member {
+            Some(member) if !self.accepts_again(text, parsed, context)? => Arc::new(self.for_member(member)),
+            _ => Arc::clone(self),
+        })
+    }
+
+    /// Whether the normalized text of a value has the same value.
+    #[doc(hidden)]
+    pub fn accepts_again(
+        self: &Arc<Self>,
+        text: &str,
+        parsed: &ParsedText,
+        context: &ValueContext<'_>,
+    ) -> Result<bool> {
+        let Some(member) = parsed.member.as_ref().filter(|_| parsed.text != text) else { return Ok(true) };
+        match self.parse_whole(&parsed.text, context) {
+            Ok(again) => Ok(again.member.is_some_and(|m| Arc::ptr_eq(&m, member))),
+            Err(e) if e.category() == ErrorCategory::Limit => Err(e),
+            Err(_) => Ok(false),
         }
     }
 

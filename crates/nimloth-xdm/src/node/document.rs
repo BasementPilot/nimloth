@@ -247,13 +247,27 @@ impl std::ops::Deref for Shared {
 }
 
 /// Tells whether a [`Document`] still exists, without keeping it.
-#[derive(Clone, Debug)]
-pub struct WeakDocument(std::sync::Weak<DocumentData>);
+#[derive(Clone)]
+pub struct WeakDocument {
+    data: std::sync::Weak<DocumentData>,
+    handles: std::sync::Weak<Counted>,
+}
+
+impl fmt::Debug for WeakDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WeakDocument").field("is_alive", &self.is_alive()).finish()
+    }
+}
 
 impl WeakDocument {
     /// Whether somebody has the document.
     pub fn is_alive(&self) -> bool {
-        self.0.strong_count() > 0
+        self.data.strong_count() > 0
+    }
+
+    /// The number of its handles, see [`Document::handles`].
+    pub fn handles(&self) -> usize {
+        self.handles.strong_count()
     }
 }
 
@@ -265,7 +279,44 @@ impl Document {
 
     /// A reference that does not keep the document.
     pub fn downgrade(&self) -> WeakDocument {
-        WeakDocument(Arc::downgrade(&self.data.0.0))
+        WeakDocument { data: Arc::downgrade(&self.data.0.0), handles: Arc::downgrade(&self.data.0) }
+    }
+
+    /// How many documents and nodes there are that refer to this tree and share a counter, see
+    /// [`Document::detached`]. A sequence that several have counts once.
+    pub fn handles(&self) -> usize {
+        self.data.holders()
+    }
+
+    /// Another tree with the same nodes and properties. A part of a document that is being read stays as it is.
+    pub(crate) fn duplicate(&self) -> Self {
+        let data = &*self.data;
+        if data.part.is_some() {
+            return self.clone();
+        }
+        Self::from_data(DocumentData {
+            id: next_document_id(),
+            nodes: data.nodes.clone(),
+            names: data.names.clone(),
+            values: data.values.clone(),
+            namespaces: data.namespaces.clone(),
+            prefix_names: std::sync::OnceLock::new(),
+            by_name: std::sync::OnceLock::new(),
+            document_uri: data.document_uri.clone(),
+            base_uri: data.base_uri.clone(),
+            entity_bases: data.entity_bases.clone(),
+            lines: data.lines.clone(),
+            ids: data.ids.clone(),
+            element_ids: data.element_ids.clone(),
+            idrefs: data.idrefs.clone(),
+            id_attributes: data.id_attributes.clone(),
+            typed: data.typed.clone(),
+            parentless: data.parentless,
+            unparsed_entities: data.unparsed_entities.clone(),
+            skipped_entities: data.skipped_entities.clone(),
+            unescaped: data.unescaped.clone(),
+            part: None,
+        })
     }
 
     pub(crate) fn from_data(data: DocumentData) -> Self {

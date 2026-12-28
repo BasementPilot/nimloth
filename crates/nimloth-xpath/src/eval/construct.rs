@@ -19,6 +19,50 @@ enum NameOf {
     Attribute,
 }
 
+/// Whether [`Evaluator::write_in_place`] knows the parts of an expression.
+fn has_parts(ir: &Ir) -> bool {
+    match &ir.kind {
+        IrKind::Sequence(_)
+        | IrKind::If { .. }
+        | IrKind::Let { .. }
+        | IrKind::For { .. }
+        | IrKind::SimpleMap { .. } => true,
+        IrKind::Query(query) => matches!(
+            **query,
+            QueryIr::Element(_) | QueryIr::Flwor { .. } | QueryIr::Switch { .. } | QueryIr::Typeswitch { .. }
+        ),
+        _ => false,
+    }
+}
+
+/// Whether constructors of elements are among the expressions that have the items of a value.
+/// Of long rows of conditions, only the first ones are looked at.
+fn makes_elements(ir: &Ir) -> bool {
+    const MOST: usize = 32;
+    let mut open = vec![ir];
+    for _ in 0..MOST {
+        let Some(ir) = open.pop() else { return false };
+        match &ir.kind {
+            IrKind::Sequence(parts) => open.extend(parts.iter().take(MOST)),
+            IrKind::For { body, .. } | IrKind::Let { body, .. } => open.push(body),
+            IrKind::If { then_branch, else_branch, .. } => open.extend([&**else_branch, &**then_branch]),
+            IrKind::SimpleMap { rhs, .. } => open.push(rhs),
+            IrKind::Query(query) => match &**query {
+                QueryIr::Element(_) => return true,
+                QueryIr::Flwor { body, .. } => open.push(body),
+                QueryIr::Switch { cases, default, .. } => {
+                    open.push(default);
+                    open.extend(cases.iter().take(MOST).map(|(_, body)| body));
+                }
+                QueryIr::Typeswitch { cases, .. } => open.extend(cases.iter().take(MOST).map(|case| &case.body)),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
 #[inline(never)]
 fn finished(tree: Box<Tree>) -> Value {
     Ok(Sequence::one(Item::Node(tree.finish()?)))
@@ -144,6 +188,8 @@ impl Evaluator<'_> {
         tree.start(&name, settings.inherit_namespaces, settings.preserve_types)?;
         if nested {
             tree.nested();
+        } else {
+            tree.apart();
         }
         for (prefix, uri) in &element.namespaces {
             tree.namespace(prefix.as_deref(), uri)?;
@@ -151,7 +197,7 @@ impl Evaluator<'_> {
         if element.offered.len() > MANY_NAMESPACES {
             self.spend(element.offered.len())?;
         }
-        tree.offer_namespaces(&element.offered);
+        tree.offer(&element.offered);
         match &element.stat {
             None => self.write_parts(element, focus, tree)?,
             Some(stat) => {
@@ -187,19 +233,76 @@ impl Evaluator<'_> {
     #[inline(never)]
     fn write_value(&mut self, ir: &Ir, focus: Option<&Focus>, nested: bool, tree: &mut Tree) -> Result<()> {
         tree.separate();
-        let settings = self.stat.settings;
-        // A new element that would be copied as it is can be made in place.
-        if let IrKind::Query(query) = &ir.kind {
-            if let (QueryIr::Element(element), true) = (&**query, settings.preserve_namespaces) {
-                self.enter(ir)?;
-                let result = match self.env.budget.spend(1) {
-                    Ok(()) => self.write_element(element, focus, nested, tree),
-                    Err(e) => Err(e),
-                };
-                self.depth -= 1;
-                return result.map_err(|e| e.with_span(ir.span));
-            }
+        // A new element that would be copied as it is can be made in place. One of a nested constructor is no copy (1.d).
+        let in_place = (nested || self.stat.settings.preserve_namespaces) && makes_elements(ir);
+        self.write_items(ir, focus, (nested, in_place), tree)?;
+        tree.separate();
+        Ok(())
+    }
+
+    /// Writes the items of a value. `in_place` says that there are constructors of elements among
+    /// the expressions that have the items.
+    fn write_items(
+        &mut self,
+        ir: &Ir,
+        focus: Option<&Focus>,
+        (nested, in_place): (bool, bool),
+        tree: &mut Tree,
+    ) -> Result<()> {
+        if !in_place || !has_parts(ir) {
+            return self.write_copies(ir, focus, tree);
         }
+        self.enter(ir)?;
+        let result = self.env.budget.spend(1).and_then(|()| self.write_in_place(ir, focus, nested, tree));
+        self.depth -= 1;
+        result.map_err(|e| e.with_span(ir.span))
+    }
+
+    /// Writes what the parts of an expression have, one after the other, so that the value is
+    /// never there as a whole.
+    #[inline(never)]
+    fn write_in_place(&mut self, ir: &Ir, focus: Option<&Focus>, nested: bool, tree: &mut Tree) -> Result<()> {
+        let how = (false, true);
+        match &ir.kind {
+            IrKind::Query(query) => match &**query {
+                QueryIr::Element(element) => self.write_element(element, focus, nested, tree),
+                QueryIr::Flwor { clauses, body } => {
+                    self.each_tuple(clauses, focus, &mut |ev| ev.write_items(body, focus, how, tree))
+                }
+                query => match self.chosen(query, focus)? {
+                    Some(body) => self.write_items(body, focus, how, tree),
+                    None => Ok(()),
+                },
+            },
+            IrKind::Sequence(parts) => parts.iter().try_for_each(|part| self.write_items(part, focus, how, tree)),
+            IrKind::If { condition, then_branch, else_branch } => {
+                let branch = if self.ebv(condition, focus)? { then_branch } else { else_branch };
+                self.write_items(branch, focus, how, tree)
+            }
+            IrKind::Let { slot, value, body } => {
+                let value = self.eval(value, focus)?;
+                self.set_local(*slot, value);
+                self.write_items(body, focus, how, tree)
+            }
+            IrKind::For { slot, input, body, lookup } => {
+                let mut write = |ev: &mut Self, item, _| {
+                    ev.set_local(*slot, Sequence::one(item));
+                    ev.write_items(body, focus, how, tree).map(|()| false)
+                };
+                self.visit_input(lookup.as_deref(), input, focus, &mut write).map(|_| ())
+            }
+            IrKind::SimpleMap { lhs, rhs } => {
+                let mut write = |ev: &mut Self, f: Focus| ev.write_items(rhs, Some(&f), how, tree).map(|()| false);
+                self.visit_focused(lhs, focus, self.needs_size(rhs), &mut write).map(|_| ())
+            }
+            _ => self.write_copies(ir, focus, tree),
+        }
+    }
+
+    /// Writes copies of the items of a value.
+    #[inline(never)]
+    fn write_copies(&mut self, ir: &Ir, focus: Option<&Focus>, tree: &mut Tree) -> Result<()> {
+        let settings = self.stat.settings;
         let value = self.eval(ir, focus)?;
         self.spend(value.len())?;
         let mode =
@@ -211,7 +314,6 @@ impl Evaluator<'_> {
             }
             tree.item(item, self.env.budget).map_err(|e| e.with_span(ir.span))?;
         }
-        tree.separate();
         Ok(())
     }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use nimloth_functions::{DecimalFormat, FunctionDefinition, FunctionLibrary, Resources, SharedFunctionHost};
 use nimloth_xdm::atomic::DateTime;
 use nimloth_xdm::stack::{PROGRAM_STACK, StackGuard, with_stack};
-use nimloth_xdm::{CancellationToken, Document, Item, Node, QName, Result, Sequence, WorkBudget, XmlVersion};
+use nimloth_xdm::{CancellationToken, Document, Error, Item, Node, QName, Result, Sequence, WorkBudget, XmlVersion};
 use nimloth_xml::{OutputParams, serialize_sequence, serialize_to_bytes};
 use nimloth_xpath::{DynamicContext, EvaluationLimits, PreparedContext, ProgramContext, StaticContext};
 
@@ -54,6 +54,11 @@ impl Query {
     /// have a default value.
     pub fn external_variables(&self) -> impl Iterator<Item = (&QName, bool)> {
         self.program.globals.iter().filter(|g| g.external).map(|g| (&g.name, g.value.is_some()))
+    }
+
+    /// What is suspicious about the schemas that the query and its modules import, but not an error.
+    pub fn warnings(&self) -> &[String] {
+        &self.program.warnings
     }
 
     /// A textual rendering of the compiled expressions.
@@ -112,7 +117,8 @@ impl QueryBuilder {
     /// The static context that prologs start with: namespaces, functions,
     /// collations, decimal formats. By default it is
     /// [`QueryBuilder::default_context`]. Its functions can have
-    /// declarations that are `external`.
+    /// declarations that are `external`. It replaces what other methods have
+    /// set in the context before, such as namespaces.
     #[must_use]
     pub fn context(mut self, context: StaticContext) -> Self {
         self.context = context;
@@ -231,7 +237,8 @@ impl QueryBuilder {
     }
 
     /// Declares a decimal format for `fn:format-number`; `None` is the
-    /// default one.
+    /// default one. With one in which a character has several meanings, no
+    /// query can be compiled (`XQST0098`).
     #[must_use]
     pub fn decimal_format(mut self, name: Option<QName>, format: DecimalFormat) -> Self {
         self.context.set_decimal_format(name, format);
@@ -333,6 +340,9 @@ impl QueryBuilder {
     ///
     /// Static errors (`XPST*`, `XQST*`), and type errors that are certain.
     pub fn compile(self, text: &str) -> Result<Query> {
+        for format in self.context.decimal_formats().values() {
+            format.check().map_err(|e| Error::new("XQST0098", e.message()))?;
+        }
         let loader = Arc::new(ModuleFunction::of(Self { resources: Arc::default(), ..self.clone() }));
         let program = self.with_compiler(|compiler| compiler.query(text)).0?;
         Ok(Query { program: Arc::new(program), loader })
@@ -506,7 +516,9 @@ impl<'q> Execution<'q> {
     /// Dynamic errors and type errors.
     pub fn run(&self) -> Result<Outcome> {
         let (value, steps) = with_stack(self.max_stack_bytes, |stack| self.run_here(stack))??;
-        Ok(Outcome { value, steps, output: self.query.program.output.clone() })
+        let mut output = self.query.program.output.clone();
+        output.max_length = output.max_length.min(self.context.limits().max_string_length);
+        Ok(Outcome { value, steps, output })
     }
 
     fn run_here(&self, stack: usize) -> Result<(Sequence, u64)> {
@@ -520,7 +532,7 @@ impl<'q> Execution<'q> {
             loader: Arc::clone(&self.query.loader),
         });
         rt.check_given()?;
-        let value = rt.body().and_then(|value| rt.export(value))?;
+        let value = rt.body().and_then(|value| rt.export(value)).map_err(Error::out_of_global)?;
         Ok((value, rt.budget().spent()))
     }
 }

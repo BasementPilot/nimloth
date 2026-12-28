@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nimloth_xdm::schema::{Content, TypeOwner, Variety};
-use nimloth_xdm::stack::{DEFAULT_STACK_BUDGET, StackGuard};
+use nimloth_xdm::stack::{DEFAULT_STACK_BUDGET, StackGuard, with_budget};
 use nimloth_xdm::{
     AtomicType, AtomicValue, Error, ErrorCategory, Integer, Node, QName, Result, SchemaType, WorkBudget, namespaces,
 };
@@ -146,8 +146,10 @@ pub(crate) struct Builder<'a> {
     /// a strict wildcard, and whether the current check permits it.
     allow_undeclared: bool,
     tolerant: bool,
-    /// What was permitted only for that reason.
+    /// What was permitted only for that reason, and the types that are left out.
     warnings: Vec<Error>,
+    /// Types that are not in the schema because of a facet that is not known, with that facet.
+    left_out: HashMap<QName, String>,
 }
 
 /// The most steps spent on the default and fixed values of a schema.
@@ -180,15 +182,21 @@ pub(crate) fn build(loader: Loader<'_>, allow_undeclared: bool) -> Result<(Compo
         allow_undeclared,
         tolerant: false,
         warnings: Vec::new(),
+        left_out: HashMap::new(),
     };
-    b.builtins();
-    b.allocate();
-    let order = b.loader.order.clone();
-    for (space, name) in &order {
-        b.build_global(*space, name)?;
-        b.drain()?;
-    }
-    b.finish()
+    // Assertions are compiled in the middle of the types that have them.
+    with_budget(DEFAULT_STACK_BUDGET, move || {
+        b.guard = StackGuard::new(DEFAULT_STACK_BUDGET);
+        b.leave_out();
+        b.builtins();
+        b.allocate();
+        let order = b.loader.order.clone();
+        for (space, name) in &order {
+            b.build_global(*space, name)?;
+            b.drain()?;
+        }
+        b.finish()
+    })
 }
 
 /// The error for a type whose definition needs the type itself (§3.4.6.1,
@@ -224,6 +232,31 @@ impl<'a> Builder<'a> {
         });
         self.value_steps.set(left.saturating_sub(spent));
         result
+    }
+
+    /// Removes simple types with facets that are not known: they are no error, but not in the schema, and references to
+    /// them lead nowhere (§3.16.2, §3.16.6.1).
+    fn leave_out(&mut self) {
+        let Builder { loader, left_out, warnings, .. } = self;
+        loader.order.retain(|(space, name)| {
+            let mut definition =
+                loader.definitions.get(&(*space, name.clone())).filter(|_| *space == ComponentKind::Type);
+            while let Some(d) = definition {
+                let is_simple = crate::syntax::is_schema_element(&d.node, "simpleType");
+                if let Some(facet) = is_simple.then(|| crate::syntax::unknown_facet_in(&d.node)).flatten() {
+                    let facet_name = facet.name().map(QName::readable).unwrap_or_default();
+                    let message = format!(
+                        "the type {} is not in the schema: the facet {facet_name} is not known",
+                        name.readable()
+                    );
+                    warnings.push(schema_error("st-props-correct.5", message, &facet));
+                    left_out.insert(name.clone(), facet_name);
+                    return false;
+                }
+                definition = d.redefines.as_deref();
+            }
+            true
+        });
     }
 
     /// Registers the built-in types and attributes (§3.2.7, §3.4.7, §3.16.7).
@@ -266,7 +299,7 @@ impl<'a> Builder<'a> {
                 let (min, max) = t.integer_bounds();
                 let bound = |value: Option<i128>| {
                     let value = AtomicValue::Integer(Integer::from_i128(value?), AtomicType::Integer);
-                    Some(Facet { value: Bound { value, inclusive: true }, fixed: false })
+                    Some(Facet { value: Bound { value, inclusive: true, is_other_fixed: false }, fixed: false })
                 };
                 let facets = Facets {
                     white_space: Some(white_space),
@@ -531,8 +564,22 @@ impl<'a> Builder<'a> {
         self.loader.documents.get(scope.document).and_then(|d| d.namespace.as_deref())
     }
 
-    /// Resolves a QName written in a schema document (§3.17.6.2).
+    /// Resolves a QName written in a schema document that refers to a component (§3.17.6.2).
     fn qname(&self, scope: &Scope, node: &Node, text: &str) -> Result<QName> {
+        let name = self.name_in(scope, node, text)?;
+        let uri = name.namespace().map(str::to_owned);
+        let document = self.loader.documents.get(scope.document);
+        let known = uri.as_deref() == Some(namespaces::XSI) || document.is_none_or(|d| d.visible.contains(&uri));
+        if !known {
+            let shown = uri.unwrap_or_else(|| "(no namespace)".to_owned());
+            let message = format!("'{text}': the namespace {shown} is not imported");
+            return Err(schema_error("src-resolve.4", message, node));
+        }
+        Ok(name)
+    }
+
+    /// The name that a QName in a schema document stands for, whether there is a component or not.
+    fn name_in(&self, scope: &Scope, node: &Node, text: &str) -> Result<QName> {
         let document = self.loader.documents.get(scope.document);
         let (prefix, local) = text.split_once(':').map_or((None, text), |(p, l)| (Some(p), l));
         let mut uri = node.lookup_namespace(prefix);
@@ -544,18 +591,14 @@ impl<'a> Builder<'a> {
                 uri.clone_from(&d.namespace);
             }
         }
-        let known = uri.as_deref() == Some(namespaces::XSI) || document.is_none_or(|d| d.visible.contains(&uri));
-        if !known {
-            let shown = uri.unwrap_or_else(|| "(no namespace)".to_owned());
-            let message = format!("'{text}': the namespace {shown} is not imported");
-            return Err(schema_error("src-resolve.4", message, node));
-        }
         Ok(QName::with_prefix(prefix, uri.as_deref(), local))
     }
 
     fn not_found(&self, what: &str, name: &QName, node: &Node) -> Error {
         let mut message = format!("the {what} {} is not defined", name.readable());
-        if !self.loader.unresolved.is_empty() {
+        if let Some(facet) = self.left_out.get(name).filter(|_| what == "type") {
+            message.push_str(&format!(", as its facet {facet} is not known"));
+        } else if !self.loader.unresolved.is_empty() {
             let unresolved = &self.loader.unresolved;
             let shown = unresolved.get(..unresolved.len().min(5)).unwrap_or_default().join(", ");
             let more = if unresolved.len() > 5 { ", ..." } else { "" };

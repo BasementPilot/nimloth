@@ -1,6 +1,13 @@
 //! A backtracking matcher with an explicit stack. Without back-references
-//! it memoizes visited (instruction, position) states, which bounds the
-//! work by the program size times the input length.
+//! it memoizes visited states, which bounds the work by the program size
+//! times the input length.
+//!
+//! A state is everything that decides how the search goes on from there: the
+//! instruction, the position, how many of the iterations around it are still empty, and
+//! the counters of the loops around it. When an outer iteration is empty the inner ones are,
+//! so that their number says which ones.
+
+use std::collections::{HashMap, HashSet};
 
 use nimloth_xdm::{Error, Result, WorkBudget};
 
@@ -56,21 +63,45 @@ const MAX_DENSE_BITS: usize = 1 << 16;
 /// Words per page of a sparse memo.
 const PAGE_WORDS: usize = 32;
 
-/// Visited (instruction, position) states.
+/// Steps per character and instruction before states with counters are remembered, which most
+/// expressions do not need. Tests want to see what remembering does.
+const STEPS_WITHOUT_MEMO: u64 = if cfg!(test) { 0 } else { 4 };
+/// The largest number of states with counters that are remembered.
+const MAX_COUNTED_STATES: usize = 1 << 20;
+
+/// Visited states.
 enum Memo<'a> {
     None,
     Dense(&'a mut [u64]),
     /// Bit pages by page number: states near each other share a page.
-    Sparse(std::collections::HashMap<usize, Box<[u64; PAGE_WORDS]>>),
+    Sparse(HashMap<u64, Box<[u64; PAGE_WORDS]>>),
+    /// States with up to two counters, only of instructions that several ways lead to, once so many steps are taken.
+    Counted {
+        after: u64,
+        seen: HashSet<(u64, [u32; 2])>,
+    },
 }
 
 impl Memo<'_> {
-    /// Marks a state; returns false if it was already visited.
-    fn visit(&mut self, key: usize) -> bool {
+    /// Marks a state; returns false if it was already visited. `counters` are those in use where several ways
+    /// lead to.
+    #[inline]
+    fn visit(&mut self, key: u64, counters: impl FnOnce() -> Option<[u32; 2]>) -> bool {
         match self {
             Memo::None => true,
+            Memo::Counted { after, seen } => {
+                if *after > 0 {
+                    *after -= 1;
+                    return true;
+                }
+                match counters() {
+                    Some(counters) if seen.len() < MAX_COUNTED_STATES => seen.insert((key, counters)),
+                    Some(counters) => !seen.contains(&(key, counters)),
+                    None => true,
+                }
+            }
             Memo::Dense(bits) => {
-                let (word, bit) = (key / 64, 1u64 << (key % 64));
+                let (word, bit) = ((key / 64) as usize, 1u64 << (key % 64));
                 match bits.get_mut(word) {
                     Some(w) if *w & bit != 0 => false,
                     Some(w) => {
@@ -81,8 +112,8 @@ impl Memo<'_> {
                 }
             }
             Memo::Sparse(pages) => {
-                let page = pages.entry(key / (64 * PAGE_WORDS)).or_insert_with(|| Box::new([0; PAGE_WORDS]));
-                let (word, bit) = (key / 64 % PAGE_WORDS, 1u64 << (key % 64));
+                let page = pages.entry(key / (64 * PAGE_WORDS as u64)).or_insert_with(|| Box::new([0; PAGE_WORDS]));
+                let (word, bit) = ((key / 64) as usize % PAGE_WORDS, 1u64 << (key % 64));
                 let fresh = page[word] & bit == 0;
                 page[word] |= bit;
                 fresh
@@ -96,15 +127,14 @@ impl Memo<'_> {
 pub(crate) struct Scratch {
     visited: Vec<u64>,
     slots: Vec<usize>,
-    registers: Vec<usize>,
     counters: Vec<u32>,
     stack: Vec<Job>,
 }
 
 enum Job {
-    Try(usize, usize),
+    /// Goes on at an instruction and a position, within so many empty iterations.
+    Try(usize, usize, u32),
     RestoreSlot(usize, usize),
-    RestoreRegister(usize, usize),
     RestoreCounter(usize, u32),
 }
 
@@ -121,6 +151,18 @@ impl Machine<'_> {
     fn set_matches(&self, set: usize, c: char) -> bool {
         // Case-insensitive sets are closed under case mapping when compiled.
         self.program.sets.get(set).is_some_and(|s| s.contains(c))
+    }
+
+    /// The counters that decide how the search goes on from an instruction that several ways lead to.
+    /// There is no answer for others, and with more than two.
+    fn counters_at(&self, pc: usize, counters: &[u32]) -> Option<[u32; 2]> {
+        let used = counters.get(..self.program.joins.get(pc).copied().flatten()?)?;
+        match used {
+            [] => Some([0, 0]),
+            [a] => Some([*a, 0]),
+            [a, b] => Some([*a, *b]),
+            _ => None,
+        }
     }
 
     fn chars_equal(&self, a: char, b: char) -> bool {
@@ -151,40 +193,38 @@ impl Machine<'_> {
         dense: &mut Vec<u64>,
     ) -> Result<Option<Vec<Option<usize>>>> {
         // Setting up the search.
-        steps.take_block(8 + 2 * self.groups + self.program.registers + self.program.counters)?;
+        steps.take_block(8 + 2 * self.groups + self.program.loops)?;
         let insts = &self.program.insts;
         let width = input.len() - start + 1;
-        let memo_bits = insts.len().saturating_mul(width);
+        // With 32-bit addresses, numbers of states can be larger than those.
+        let stages = self.program.marks as u64 + 1;
+        let states = (insts.len() as u64).saturating_mul(stages);
+        let memo_bits = usize::try_from(states.saturating_mul(width as u64)).unwrap_or(usize::MAX);
         let mut visited = if !self.memoize {
             Memo::None
+        } else if self.program.counters > 0 {
+            let after = (insts.len() as u64).saturating_mul(width as u64).saturating_mul(STEPS_WITHOUT_MEMO);
+            Memo::Counted { after, seen: HashSet::new() }
         } else if memo_bits <= MAX_DENSE_BITS {
             dense.clear();
             dense.resize(memo_bits.div_ceil(64), 0);
             Memo::Dense(dense)
         } else {
-            Memo::Sparse(std::collections::HashMap::new())
+            Memo::Sparse(HashMap::new())
         };
-        let Scratch { slots, registers, counters, stack, .. } = scratch;
+        let Scratch { slots, counters, stack, .. } = scratch;
         slots.clear();
         slots.resize(2 * self.groups + 2, NONE);
-        registers.clear();
-        registers.resize(self.program.registers, NONE);
         counters.clear();
         counters.resize(self.program.counters, 0);
         stack.clear();
-        stack.push(Job::Try(0, start));
+        stack.push(Job::Try(0, start, 0));
         while let Some(job) = stack.pop() {
-            let (mut pc, mut pos) = match job {
-                Job::Try(pc, pos) => (pc, pos),
+            let (mut pc, mut pos, mut empty) = match job {
+                Job::Try(pc, pos, empty) => (pc, pos, empty),
                 Job::RestoreSlot(s, v) => {
                     if let Some(slot) = slots.get_mut(s) {
                         *slot = v;
-                    }
-                    continue;
-                }
-                Job::RestoreRegister(r, v) => {
-                    if let Some(reg) = registers.get_mut(r) {
-                        *reg = v;
                     }
                     continue;
                 }
@@ -197,7 +237,8 @@ impl Machine<'_> {
             };
             loop {
                 steps.take()?;
-                if !visited.visit((pos - start) * insts.len() + pc) {
+                let state = ((pos - start) as u64 * insts.len() as u64 + pc as u64) * stages + u64::from(empty);
+                if !visited.visit(state, || self.counters_at(pc, counters)) {
                     break;
                 }
                 let Some(inst) = insts.get(pc) else { break };
@@ -206,6 +247,7 @@ impl Machine<'_> {
                         Some(c) if self.set_matches(*set, *c) => {
                             pc += 1;
                             pos += 1;
+                            empty = 0;
                         }
                         _ => break,
                     },
@@ -213,6 +255,7 @@ impl Machine<'_> {
                         Some(c) if *c != '\n' && *c != '\r' => {
                             pc += 1;
                             pos += 1;
+                            empty = 0;
                         }
                         _ => break,
                     },
@@ -220,12 +263,13 @@ impl Machine<'_> {
                         if pos < input.len() {
                             pc += 1;
                             pos += 1;
+                            empty = 0;
                         } else {
                             break;
                         }
                     }
                     Inst::Split(a, b) => {
-                        stack.push(Job::Try(*b, pos));
+                        stack.push(Job::Try(*b, pos, empty));
                         pc = *a;
                     }
                     Inst::Jmp(a) => pc = *a,
@@ -237,16 +281,12 @@ impl Machine<'_> {
                         }
                         pc += 1;
                     }
-                    Inst::Mark(r) => {
-                        let old = registers.get(*r).copied().unwrap_or(NONE);
-                        stack.push(Job::RestoreRegister(*r, old));
-                        if let Some(reg) = registers.get_mut(*r) {
-                            *reg = pos;
-                        }
+                    Inst::Mark => {
+                        empty += 1;
                         pc += 1;
                     }
-                    Inst::Check(r) => {
-                        if registers.get(*r).copied() == Some(pos) {
+                    Inst::Check => {
+                        if empty > 0 {
                             break;
                         }
                         pc += 1;
@@ -292,6 +332,9 @@ impl Machine<'_> {
                                     break;
                                 }
                                 pos += len;
+                                if len > 0 {
+                                    empty = 0;
+                                }
                             }
                             // A group that has not matched matches the empty string.
                             _ => {}
@@ -313,25 +356,31 @@ impl Machine<'_> {
                         } else if max.is_some_and(|m| k >= m) {
                             pc = *exit;
                         } else if *greedy {
-                            stack.push(Job::Try(*exit, pos));
+                            stack.push(Job::Try(*exit, pos, empty));
                             pc += 1;
                         } else {
-                            stack.push(Job::Try(pc + 1, pos));
+                            stack.push(Job::Try(pc + 1, pos, empty));
                             pc = *exit;
                         }
                     }
-                    Inst::Increment { counter, register, min, head } => {
+                    Inst::Increment { counter, marked, min, bounded, head } => {
                         let k = counters.get(*counter).copied().unwrap_or(0);
-                        let mut next = k.saturating_add(1);
-                        if let Some(r) = register {
-                            if registers.get(*r).copied() == Some(pos) {
-                                // An iteration that consumed nothing: further
-                                // empty iterations can only satisfy the minimum.
-                                if k >= *min {
-                                    break;
-                                }
-                                next = *min;
+                        // Without a maximum, all numbers from the minimum on are the same.
+                        let mut next = if *bounded { k.saturating_add(1) } else { k.saturating_add(1).min(*min) };
+                        if *marked && empty > 0 {
+                            // An iteration that consumed nothing: further
+                            // empty iterations can only satisfy the minimum.
+                            if k >= *min {
+                                break;
                             }
+                            // From here on every iteration fails that is not empty: this one was tried with all
+                            // others before. At least as many as there are more iterations than characters
+                            // must be empty; without them it is the same search with fewer iterations.
+                            if self.memoize {
+                                let characters = u32::try_from(input.len() - pos).unwrap_or(u32::MAX);
+                                next = next.max(min.saturating_sub(characters));
+                            }
+                            empty -= 1;
                         }
                         stack.push(Job::RestoreCounter(*counter, k));
                         if let Some(c) = counters.get_mut(*counter) {
