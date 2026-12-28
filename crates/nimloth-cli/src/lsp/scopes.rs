@@ -721,7 +721,7 @@ mod tests {
         let shown = variables
             .names
             .iter()
-            .map(|name| variables.binding(text, name.start).as_ref().map_or_else(|| "-".to_owned(), &place));
+            .map(|name| variables.binding(text, name.start).as_ref().map_or_else(|| "-".to_owned(), place));
         shown.collect::<Vec<_>>().join(" ")
     }
 
