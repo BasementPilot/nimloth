@@ -15,6 +15,7 @@ give wrong results with ordinary input:
 
 ### Added
 
+- `Resources::allow_files_below` lets programs read the files of one directory and below, and no others.
 - `Stylesheet::from_file` compiles a stylesheet with the modules beside it, as those for schemas and rules do. Its errors have the file and the line.
 - `ValidationReport::warnings`, `Report::warnings` of Schematron and `warnings` in JavaScript: what did not end the validation, such as a context of
   a rule that fails for a node. The program prints them.
