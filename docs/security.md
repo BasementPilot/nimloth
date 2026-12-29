@@ -19,7 +19,7 @@ All crates forbid `unsafe` and have no third-party dependencies.
 
 | Capability | Default | Enabled by |
 |---|---|---|
-| Reading files (`fn:doc`, `fn:unparsed-text`, `fn:json-doc`, directory collections) | off | `Resources::allow_file_access(true)` |
+| Reading files (`fn:doc`, `fn:unparsed-text`, `fn:json-doc`, directory collections) | off | `Resources::allow_file_access(true)`, or `allow_files_below` for one directory |
 | Network access | does not exist | – |
 | Reading schema documents, rules of Schematron | off | `Schema::from_file` of each, `SchemaBuilder::allow_file_access`, or a resolver |
 | Locations in documents (`xsi:schemaLocation`) | ignored | `SchemaBuilder::located_by`, `nimloth validate --use-locations` |

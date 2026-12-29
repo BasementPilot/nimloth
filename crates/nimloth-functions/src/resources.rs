@@ -10,11 +10,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Read;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nimloth_xdm::budget::text_cost;
 use nimloth_xdm::uri::{encode_path, file_uri_to_path};
-use nimloth_xdm::{Document, Error, ErrorCategory, Item, Result, Sequence, WorkBudget, XmlVersion};
+use nimloth_xdm::{Document, Error, ErrorCategory, Item, NimlothCode, Result, Sequence, WorkBudget, XmlVersion};
 use nimloth_xml::{ParseOptions, Reopen, ResourceResolver};
 
 use crate::builtins::resources::must_pass;
@@ -97,6 +98,8 @@ pub struct Resources {
     uri_collections: HashMap<Option<String>, Vec<String>>,
     readers: HashMap<String, Reader>,
     file_access: bool,
+    /// The directory outside of which no file is read, if there is one.
+    file_root: Option<Arc<Path>>,
     spelling: Option<Arc<Spelling>>,
     environment: Vec<(String, String)>,
     entity_resolver: Option<Arc<dyn ResourceResolver>>,
@@ -372,6 +375,38 @@ impl Resources {
     /// Allows `file:` URIs to be read from the file system.
     pub fn allow_file_access(&mut self, allow: bool) {
         self.file_access = allow;
+        self.file_root = None;
+    }
+
+    /// Allows `file:` URIs to be read, but only files in `directory` and below it. Others are refused, also
+    /// through `..` or a symbolic link, without telling whether they exist: for programs that may read what
+    /// lies beside them and nothing else.
+    ///
+    /// The path is checked before the file is opened, so nobody untrusted should be able to change the
+    /// directory.
+    ///
+    /// # Errors
+    ///
+    /// `nmlt:NMLT0004` if it is not an accessible directory.
+    pub fn allow_files_below(&mut self, directory: impl AsRef<Path>) -> Result<()> {
+        let directory = directory.as_ref();
+        let root = std::fs::canonicalize(directory).ok().filter(|root| root.is_dir()).ok_or_else(|| {
+            let message = format!("'{}' is not an accessible directory", directory.display());
+            Error::nimloth(NimlothCode::Resource, message)
+        })?;
+        self.file_root = Some(root.into());
+        self.file_access = true;
+        Ok(())
+    }
+
+    /// The path of a `file:` URI, or why it cannot be read. `None` for other URIs, and without file access.
+    fn readable(&self, uri: &str) -> Option<std::result::Result<String, String>> {
+        let path = if self.file_access { file_uri_to_path(uri)? } else { return None };
+        let Some(root) = &self.file_root else { return Some(Ok(path)) };
+        Some(match std::fs::canonicalize(&path) {
+            Ok(real) if real.starts_with(root) => Ok(path),
+            _ => Err(format!("cannot read {path}: the permitted directory has no such file")),
+        })
     }
 
     /// Whether `file:` URIs can be read.
@@ -499,12 +534,8 @@ impl Resources {
             let read = open.open().and_then(|mut input| input.read_to_end(&mut bytes));
             return Some(read.map(|_| bytes).map_err(|e| format!("cannot read {uri}: {e}")));
         }
-        if self.file_access {
-            if let Some(path) = file_uri_to_path(uri) {
-                return Some(std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}")));
-            }
-        }
-        None
+        let path = self.readable(uri)?;
+        Some(path.and_then(|path| std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))))
     }
 
     /// The same for something whose text takes steps from `budget` afterwards: it is not read any further when there cannot
@@ -570,8 +601,8 @@ impl Resources {
                 }
             });
         }
-        let path = if self.file_access { file_uri_to_path(uri)? } else { return None };
-        Some(read_file(&path).map_err(|e| format!("cannot read {path}: {e}")))
+        let path = self.readable(uri)?;
+        Some(path.and_then(|path| read_file(&path).map_err(|e| format!("cannot read {path}: {e}"))))
     }
 
     /// A collection: a registered one or, with file access, a directory
@@ -603,10 +634,10 @@ impl Resources {
 
     /// The path of a directory and the files in it, by name with their URIs.
     fn directory(&self, uri: &str) -> Option<(String, Vec<(String, String)>)> {
-        if !self.file_access || !uri.ends_with('/') {
+        if !uri.ends_with('/') {
             return None;
         }
-        let dir = file_uri_to_path(uri)?;
+        let dir = self.readable(uri)?.ok()?;
         let entries = std::fs::read_dir(&dir).ok()?;
         let mut names: Vec<String> = entries
             .filter_map(|e| e.ok())
@@ -733,6 +764,41 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(error.to_string().contains("changed"), "{error}");
         assert!(read_file(&name).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "needs a temporary directory")]
+    fn files_below_one_directory() {
+        let outer = std::env::temp_dir().join(format!("nimloth-below-{}", std::process::id()));
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(inner.join("deeper")).unwrap();
+        for file in ["outside.txt", "inner/a.txt", "inner/deeper/b.txt"] {
+            std::fs::write(outer.join(file), file).unwrap();
+        }
+        let uri = |name: &str| format!("{}/{name}", nimloth_xdm::uri::file_path_to_uri(&outer.display().to_string()));
+        let mut resources = Resources::new();
+        resources.allow_files_below(&inner).unwrap();
+        let read =
+            |name: &str| (resources.bytes(&uri(name)).unwrap(), resources.reader(&uri(name)).unwrap().map(|_| ()));
+        for inside in ["inner/a.txt", "inner/deeper/b.txt", "inner/deeper/../a.txt"] {
+            let (bytes, reader) = read(inside);
+            assert!(bytes.is_ok() && reader.is_ok(), "{inside}");
+        }
+        for outside in ["outside.txt", "inner/../outside.txt", "inner/%2e%2e/outside.txt", "none.txt", "inner/none.txt"]
+        {
+            let (bytes, reader) = read(outside);
+            assert!(bytes.unwrap_err().contains("permitted"), "{outside}");
+            assert!(reader.unwrap_err().contains("permitted"), "{outside}");
+        }
+        assert_eq!(resources.uri_collection(Some(&uri("inner/"))).unwrap().len(), 1);
+        assert!(resources.uri_collection(Some(&uri(""))).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outer.join("outside.txt"), inner.join("link.txt")).unwrap();
+            assert!(read("inner/link.txt").0.is_err());
+        }
+        assert!(resources.allow_files_below(inner.join("a.txt")).is_err());
+        std::fs::remove_dir_all(&outer).unwrap();
     }
 
     #[test]
